@@ -6,15 +6,16 @@
 //! Everything else stays the user's one Claude Code: the folder links back to the main config
 //! (`~/.claude`) for the transcripts (`projects`, so the Sessions list, resume and memory sync see
 //! every account's chats, and a chat started on one account goes on with another), settings,
-//! `CLAUDE.md`, skills, agents, commands and plugins. Nothing in the main config is changed,
-//! except that `projects` is created there when it doesn't exist yet.
+//! skills, agents, commands and plugins. Nothing in the main config is changed,
+//! except that `projects` is created there when it doesn't exist yet. The account's `CLAUDE.md` is
+//! one line that imports the main one.
 use crate::error::{AppError, AppResult};
 use std::path::{Path, PathBuf};
 
 /// Folders shared with the main config (created there when missing only for `projects`).
 const SHARED_DIRS: [&str; 7] = ["projects", "skills", "agents", "commands", "plugins", "output-styles", "hooks"];
-/// Files shared with the main config, when it has them.
-const SHARED_FILES: [&str; 3] = ["settings.json", "CLAUDE.md", "keybindings.json"];
+/// Files linked to the main config, when it has them. `CLAUDE.md` isn't: see `write_claude_md_stub`.
+const SHARED_FILES: [&str; 2] = ["settings.json", "keybindings.json"];
 
 /// Claude Code's own config folder: `$CLAUDE_CONFIG_DIR` or `~/.claude`.
 pub fn main_dir() -> PathBuf {
@@ -39,7 +40,10 @@ pub fn email(config_dir: &Path) -> Option<String> {
 }
 
 /// Make (or complete) an account's config folder: links to what's shared with `main`. Links
-/// already there, and files Claude Code wrote there itself, are left alone.
+/// already there, and files Claude Code wrote there itself, are left alone. Runs on every launch of
+/// an own-login connection. A settings file that was linked and drifted (a hard link an editor
+/// broke) is linked again when it holds nothing the main one doesn't; `CLAUDE.md` becomes an
+/// import of the main one.
 pub fn prepare(dir: &Path, main: &Path) -> AppResult<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::create_dir_all(main.join("projects"))?;
@@ -51,12 +55,59 @@ pub fn prepare(dir: &Path, main: &Path) -> AppResult<()> {
     }
     for name in SHARED_FILES {
         let (target, at) = (main.join(name), dir.join(name));
-        if target.is_file() && at.symlink_metadata().is_err() {
+        if !target.is_file() {
+            continue;
+        }
+        if at.symlink_metadata().is_err() {
             // a file that can't be linked: the account gets its own once Claude Code writes one
             let _ = link_file(&target, &at);
+        } else if is_drifted_copy(&target, &at) && std::fs::remove_file(&at).is_ok() && link_file(&target, &at).is_err() {
+            let _ = std::fs::copy(&target, &at);
         }
     }
+    write_claude_md_stub(dir, main);
     Ok(())
+}
+
+/// A plain file (not a symlink) whose JSON holds nothing the main file doesn't: safe to replace.
+fn is_drifted_copy(target: &Path, at: &Path) -> bool {
+    let Ok(m) = at.symlink_metadata() else { return false };
+    if m.file_type().is_symlink() || !m.is_file() {
+        return false;
+    }
+    let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok());
+    match (read(at), read(target)) {
+        (Some(a), Some(t)) => a.is_object() && t.is_object() && json_subset(&a, &t),
+        _ => false,
+    }
+}
+
+/// Every key of `a` is in `b` with an equal value (objects recursively, arrays whole).
+fn json_subset(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    match (a, b) {
+        (serde_json::Value::Object(x), serde_json::Value::Object(y)) => x.iter().all(|(k, v)| y.get(k).is_some_and(|w| json_subset(v, w))),
+        _ => a == b,
+    }
+}
+
+/// The account's `CLAUDE.md` is one line importing the main one. A link (or a copy) would make
+/// Claude Code load the same file twice in a folder under the home dir, and a hard link silently
+/// goes stale when the file is rewritten. A `CLAUDE.md` with other content is the user's: left.
+fn write_claude_md_stub(dir: &Path, main: &Path) {
+    let (target, at) = (main.join("CLAUDE.md"), dir.join("CLAUDE.md"));
+    let Ok(want) = std::fs::read(&target) else { return };
+    let stub = format!("@{}\n", target.to_string_lossy().replace('\\', "/"));
+    let replace = match at.symlink_metadata() {
+        Err(_) => true,
+        Ok(m) if m.file_type().is_symlink() => true,
+        // a hard link or a stale copy has the main file's bytes; the stub itself stays as it is
+        Ok(m) => m.is_file() && std::fs::read(&at).is_ok_and(|b| b == want),
+    };
+    if replace {
+        // removed first: writing through a link would change the main file
+        let _ = std::fs::remove_file(&at);
+        let _ = std::fs::write(&at, stub);
+    }
 }
 
 /// Delete an account's folder (its login). The links go first, one by one, so nothing of the
@@ -165,5 +216,82 @@ mod tests {
         assert!(acct.join("projects/keep").is_file());
         let _ = std::fs::remove_dir_all(main);
         let _ = std::fs::remove_dir_all(acct);
+    }
+
+    #[test]
+    fn claude_md_is_an_import_stub() {
+        let (main, acct) = (tmp(), tmp().join("a3"));
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::write(main.join("CLAUDE.md"), "rules").unwrap();
+        let stub = format!("@{}\n", main.join("CLAUDE.md").to_string_lossy().replace('\\', "/"));
+        prepare(&acct, &main).unwrap();
+        assert_eq!(std::fs::read_to_string(acct.join("CLAUDE.md")).unwrap(), stub);
+        // a second run changes nothing, and main's file is untouched
+        prepare(&acct, &main).unwrap();
+        assert_eq!(std::fs::read_to_string(acct.join("CLAUDE.md")).unwrap(), stub);
+        // a stale identical copy (what a broken hard link leaves) is replaced
+        std::fs::write(acct.join("CLAUDE.md"), "rules").unwrap();
+        prepare(&acct, &main).unwrap();
+        assert_eq!(std::fs::read_to_string(acct.join("CLAUDE.md")).unwrap(), stub);
+        // a hard link to main's file is replaced without changing main's bytes
+        std::fs::remove_file(acct.join("CLAUDE.md")).unwrap();
+        std::fs::hard_link(main.join("CLAUDE.md"), acct.join("CLAUDE.md")).unwrap();
+        prepare(&acct, &main).unwrap();
+        assert_eq!(std::fs::read_to_string(acct.join("CLAUDE.md")).unwrap(), stub);
+        assert_eq!(std::fs::read_to_string(main.join("CLAUDE.md")).unwrap(), "rules");
+        // removing the account deletes the stub with the folder and never touches main
+        remove(&acct).unwrap();
+        assert!(acct.symlink_metadata().is_err());
+        assert_eq!(std::fs::read_to_string(main.join("CLAUDE.md")).unwrap(), "rules");
+        let _ = std::fs::remove_dir_all(main);
+    }
+
+    #[test]
+    fn account_specific_claude_md_is_left_alone() {
+        let (main, acct) = (tmp(), tmp().join("a4"));
+        std::fs::create_dir_all(&acct).unwrap();
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::write(main.join("CLAUDE.md"), "rules").unwrap();
+        std::fs::write(acct.join("CLAUDE.md"), "mine").unwrap();
+        prepare(&acct, &main).unwrap();
+        assert_eq!(std::fs::read_to_string(acct.join("CLAUDE.md")).unwrap(), "mine");
+        // no CLAUDE.md in main: nothing is written
+        let (main2, acct2) = (tmp(), tmp().join("a5"));
+        prepare(&acct2, &main2).unwrap();
+        assert!(acct2.join("CLAUDE.md").symlink_metadata().is_err());
+        for d in [main, acct, main2, acct2] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn drifted_settings_are_linked_again_but_own_keys_stay() {
+        let (main, acct) = (tmp(), tmp().join("a6"));
+        std::fs::create_dir_all(&acct).unwrap();
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::write(main.join("settings.json"), r#"{"a":1,"o":{"x":1,"y":2},"l":[1,2],"new":true}"#).unwrap();
+        std::fs::write(acct.join("settings.json"), r#"{"a":1,"o":{"x":1},"l":[1,2]}"#).unwrap();
+        prepare(&acct, &main).unwrap();
+        // now it follows main
+        std::fs::write(main.join("settings.json"), r#"{"a":2}"#).unwrap();
+        assert_eq!(std::fs::read_to_string(acct.join("settings.json")).unwrap(), r#"{"a":2}"#);
+        // an array is compared whole, so a different one is the account's own
+        std::fs::write(main.join("keybindings.json"), r#"{"l":[1,2,3]}"#).unwrap();
+        std::fs::write(acct.join("keybindings.json"), r#"{"l":[1,2]}"#).unwrap();
+        prepare(&acct, &main).unwrap();
+        std::fs::write(main.join("keybindings.json"), "{}").unwrap();
+        assert_eq!(std::fs::read_to_string(acct.join("keybindings.json")).unwrap(), r#"{"l":[1,2]}"#);
+        // a key main doesn't have, and JSON that doesn't parse: left alone
+        std::fs::write(main.join("settings.json"), r#"{"a":1}"#).unwrap();
+        std::fs::remove_file(acct.join("settings.json")).unwrap();
+        std::fs::write(acct.join("settings.json"), r#"{"a":1,"mine":2}"#).unwrap();
+        prepare(&acct, &main).unwrap();
+        assert_eq!(std::fs::read_to_string(acct.join("settings.json")).unwrap(), r#"{"a":1,"mine":2}"#);
+        std::fs::write(acct.join("settings.json"), "{oops").unwrap();
+        prepare(&acct, &main).unwrap();
+        assert_eq!(std::fs::read_to_string(acct.join("settings.json")).unwrap(), "{oops");
+        remove(&acct).unwrap();
+        assert!(main.join("settings.json").is_file());
+        let _ = std::fs::remove_dir_all(main);
     }
 }
