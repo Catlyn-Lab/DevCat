@@ -62,17 +62,25 @@ pub fn prepare(dir: &Path, main: &Path) -> AppResult<()> {
             // a file that can't be linked: the account gets its own once Claude Code writes one
             let _ = link_file(&target, &at);
         } else if is_drifted_copy(&target, &at) && std::fs::remove_file(&at).is_ok() && link_file(&target, &at).is_err() {
-            let _ = std::fs::copy(&target, &at);
+            // create_new: never opens (and writes through) a path that is still there
+            let _ = std::fs::read(&target).and_then(|b| new_file(&at, &b));
         }
     }
     write_claude_md_stub(dir, main);
     Ok(())
 }
 
-/// A plain file (not a symlink) whose JSON holds nothing the main file doesn't: safe to replace.
+/// A plain file (not a symlink) whose JSON holds nothing the main file doesn't, and that differs
+/// from it: safe to replace. An identical file (a hard link that still holds, or a copy that
+/// matches) is left, so a launch doesn't relink it each time. A subset may still be an account's
+/// own choice of a value main also has: it follows main from then on.
 fn is_drifted_copy(target: &Path, at: &Path) -> bool {
     let Ok(m) = at.symlink_metadata() else { return false };
     if m.file_type().is_symlink() || !m.is_file() {
+        return false;
+    }
+    let (Ok(a_raw), Ok(t_raw)) = (std::fs::read(at), std::fs::read(target)) else { return false };
+    if a_raw == t_raw {
         return false;
     }
     let read = |p: &Path| std::fs::read_to_string(p).ok().and_then(|r| serde_json::from_str::<serde_json::Value>(&r).ok());
@@ -101,13 +109,30 @@ fn write_claude_md_stub(dir: &Path, main: &Path) {
         Err(_) => true,
         Ok(m) if m.file_type().is_symlink() => true,
         // a hard link or a stale copy has the main file's bytes; the stub itself stays as it is
-        Ok(m) => m.is_file() && std::fs::read(&at).is_ok_and(|b| b == want),
+        Ok(m) => m.is_file() && std::fs::read(&at).is_ok_and(|b| b == want || (is_stub(&b) && b != stub.as_bytes())),
     };
     if replace {
         // removed first: writing through a link would change the main file
-        let _ = std::fs::remove_file(&at);
-        let _ = std::fs::write(&at, stub);
+        // removed first, and written only as a new file: if the remove fails (the file is open
+        // or read-only), writing through a link would change the main file
+        if std::fs::remove_file(&at).is_ok() || at.symlink_metadata().is_err() {
+            let _ = new_file(&at, stub.as_bytes());
+        }
     }
+}
+
+/// One line importing a `CLAUDE.md`: a stub of ours (maybe of an old main path).
+fn is_stub(b: &[u8]) -> bool {
+    std::str::from_utf8(b).is_ok_and(|t| {
+        let t = t.trim_end();
+        t.starts_with('@') && !t.contains('\n') && t.ends_with("/CLAUDE.md")
+    })
+}
+
+/// Write `bytes` to `at` only if nothing is there.
+fn new_file(at: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::OpenOptions::new().write(true).create_new(true).open(at)?.write_all(bytes)
 }
 
 /// Delete an account's folder (its login). The links go first, one by one, so nothing of the
@@ -293,5 +318,42 @@ mod tests {
         remove(&acct).unwrap();
         assert!(main.join("settings.json").is_file());
         let _ = std::fs::remove_dir_all(main);
+    }
+
+    #[test]
+    fn a_stub_of_an_old_path_is_refreshed() {
+        let (main, acct) = (tmp(), tmp().join("a7"));
+        std::fs::create_dir_all(&acct).unwrap();
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::write(main.join("CLAUDE.md"), "rules").unwrap();
+        std::fs::write(acct.join("CLAUDE.md"), "@C:/old/place/CLAUDE.md\n").unwrap();
+        prepare(&acct, &main).unwrap();
+        let stub = format!("@{}\n", main.join("CLAUDE.md").to_string_lossy().replace('\\', "/"));
+        assert_eq!(std::fs::read_to_string(acct.join("CLAUDE.md")).unwrap(), stub);
+        for d in [main, acct] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    // a hard link that can't be removed (read-only on Windows) must never be written through
+    #[cfg(windows)]
+    #[test]
+    fn a_link_that_cant_be_removed_leaves_main_alone() {
+        let (main, acct) = (tmp(), tmp().join("a8"));
+        std::fs::create_dir_all(&acct).unwrap();
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::write(main.join("CLAUDE.md"), "rules").unwrap();
+        std::fs::hard_link(main.join("CLAUDE.md"), acct.join("CLAUDE.md")).unwrap();
+        let mut perm = std::fs::metadata(main.join("CLAUDE.md")).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(main.join("CLAUDE.md"), perm.clone()).unwrap();
+        prepare(&acct, &main).unwrap();
+        assert_eq!(std::fs::read_to_string(main.join("CLAUDE.md")).unwrap(), "rules");
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(main.join("CLAUDE.md"), perm).unwrap();
+        for d in [main, acct] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 }
