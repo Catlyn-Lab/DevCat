@@ -104,6 +104,37 @@ the new path; a JDBC folder entry becomes the list of imported jar paths. Kubeco
 `gcloud`, `kubelogin`) still need installing on the new PC; the result screen says so when a kubeconfig uses
 `exec`.
 
+### SSH files that settings don't name (user's choice: bundle, never overwrite)
+
+DB-over-SSH with no key path tries `~/.ssh/id_ed25519`, `id_ecdsa`, `id_rsa` (`db/ssh.rs` `key_candidates`), and
+SSH sessions run the system `ssh`, which reads `~/.ssh/config`. When the Connections category has any SSH-based
+item, export also bundles `~/.ssh/config` and the default identity files (`id_ed25519`, `id_ecdsa`, `id_rsa` and
+their `.pub`) that exist, listed in the file list like other files (each can be unticked).
+
+On import each goes to `~/.ssh/<same name>` **only if no file with that name exists there**; `~/.ssh` is created
+0700 if missing, private keys 0600, `config` 0600, `.pub` 0644, CRLF → LF for keys. If the name exists (even with
+different content) it is left alone, the copy goes under `<data>/imported/…`, and the result says so. Lines in
+the imported `config` that name Windows paths (`IdentityFile C:\…`, `%USERPROFILE%`, Windows `ProxyCommand`
+executables) are listed as warnings; DevCat doesn't rewrite them. ssh-agent / Pageant keys that exist only in the
+agent can't be exported; the result mentions it when a session uses agent auth.
+
+### Kubeconfig contents
+
+Files a bundled kubeconfig names (`certificate-authority`, `client-certificate`, `client-key`, `tokenFile`) are
+bundled too, and the **imported copy** of the kubeconfig is rewritten (YAML) to point at their imported paths; the
+user's original is never edited. The "keep the original path when identical" rule compares the original bytes
+and applies only when no inner path needed rewriting. `exec` commands that are Windows paths or `.exe` are
+flagged ("install `<tool>` on this PC").
+
+### Duplicates and projects
+
+- **Projects match by id, then by name (case-insensitive)**, because `ProjectStore::save` refuses two projects
+  with the same name. A file project that matches a local one by name only is mapped to the local id, and every
+  reference to it in the file (connections, profiles, notes) is rewritten to that id. This is the one exception
+  to "ids are kept".
+- Connections and profiles with the same kind + name + host as a local item but another id are flagged in the
+  preview as "looks like a duplicate"; import still saves both.
+
 ### Project folders
 
 `Project.folders` are machine paths. On import a local folder is kept only if it exists on this PC; an
@@ -171,10 +202,14 @@ body    XChaCha20-Poly1305(zip bytes), with the header above as associated data
 Matching is by id, per ticked category.
 
 - **Merge:** items in the file are saved over same-id items on this PC (settings and secrets); this PC's other
-  items stay. Notes: a same-id note keeps the newer `updated_at`. Quick commands: same id replaced, others kept,
+  items stay. A local password stays when the file has none for that item. A project on both PCs keeps its local
+  folders plus the file's folders that exist here. Notes: a same-id note keeps the newer `updated_at`. Quick commands: same id replaced, others kept,
   order = this PC's order then new ones.
 - **Replace:** after saving the file's items, this PC's items **of the ticked categories** that aren't in the file
-  are deleted, with their keychain secrets (and network config files). Before deleting or overwriting a network
+  are deleted, with their keychain secrets (and network config files). A same-id item's local password is
+  deleted when the file has none. **Projects are never deleted** (memory, ticket boards and window state are
+  filed by project id); projects matched in the file get the file's name / color / description and the folder
+  rule above. Before deleting or overwriting a network
   profile that's connected, it's disconnected. Connections with open tabs: the builder follows whatever
   `delete_connection` does today.
 - Order of apply: projects → network profiles → connections (parents before SSH variants) → bookmarks / saved
