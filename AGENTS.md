@@ -87,8 +87,10 @@ full). Network profiles have their own (`NetProfile::agent_access`, default read
 also disconnect and edit). Rules that hold whatever the caller: a connection an agent adds gets AI access read;
 agents never raise a connection's or profile's access (an edit may turn `read_only` on, never off); an agent's edit
 (`devcat_connection_edit`, only connections it sees, SSH sessions and JDBC never) that points a connection elsewhere
-(host, port, url, file, network, options, a weaker ssl_mode) needs a new password where one is saved, so the saved one
-never goes to a server the agent chose, and drops AI access full to read; VPN configs an agent writes can't run programs
+(host, port, url, file, network, options, a weaker ssl_mode) needs a new password on every kind that logs in with one,
+whatever the keychain returned, so the saved one never goes to a server the agent chose, and can't change where a
+connection through an SSH tunnel goes; pointing it elsewhere or a new `user` drops AI access full to read, and an
+edit saves nothing if the user changed the connection meanwhile; VPN configs an agent writes can't run programs
 (`network::agent_config_problem`, the passwordless helper's checks); jobs stay in the agent's folder and never Bypass;
 secret-looking values are hidden (`redact_secrets`). A run fed outside text (a ticket's agent: `Scope::unattended`)
 gets no tool that reaches boards, jobs, connection setup, profile changes, notes or rooms, and tests only existing

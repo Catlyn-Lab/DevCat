@@ -588,6 +588,11 @@ mod tests {
             db("edit-ro", json!({ "mcpAccess": "read" })),
             db("edit-full", json!({ "mcpAccess": "full" })),
             db("edit-locked", json!({ "mcpAccess": "read", "readOnly": true })),
+            db("edit-login", json!({ "mcpAccess": "full" })),
+            // nothing saved for it in the keychain (or the keychain failed to say)
+            json!({ "id": "edit-pg", "name": "edit-pg", "kind": "postgres", "host": "db.invalid", "user": "app", "mcpAccess": "read" }),
+            json!({ "id": "edit-tunnel", "name": "edit-tunnel", "kind": "postgres", "host": "10.0.0.5", "user": "app", "mcpAccess": "read",
+                "ssh": { "enabled": true, "host": "bastion.invalid", "port": 22, "user": "me", "auth": "key" } }),
             // SSH sessions: off unless the user turned AI access on
             json!({ "id": "box-off", "name": "box-off", "kind": "ssh", "host": "box.invalid" }),
             json!({ "id": "box-ro", "name": "box-ro", "kind": "ssh", "host": "box.invalid", "user": "me", "mcpAccess": "read" }),
@@ -703,10 +708,14 @@ mod tests {
         assert!(refused.contains("(options)"), "{refused}");
         let c = stored("edit-full");
         assert!(c.file_path.unwrap().ends_with("edit-full.db") && c.mcp_access == Some(McpAccess::Full) && c.password.as_deref() == Some("old-pw"));
-        // a change in the same place keeps Full
-        ok(&call("devcat_connection_edit", json!({ "connection": "edit-full", "user": "app" })).await.unwrap());
+        // a change in the same place, with the same login, keeps Full
+        ok(&call("devcat_connection_edit", json!({ "connection": "edit-full", "database": "main" })).await.unwrap());
         let c = stored("edit-full");
-        assert_eq!((c.user.as_str(), c.mcp_access, c.password.as_deref()), ("app", Some(McpAccess::Full), Some("old-pw")));
+        assert_eq!((c.database.as_deref(), c.mcp_access, c.password.as_deref()), (Some("main"), Some(McpAccess::Full), Some("old-pw")));
+        // another login wasn't what the user allowed changes for
+        let login = ok(&call("devcat_connection_edit", json!({ "connection": "edit-login", "user": "app" })).await.unwrap());
+        assert!(login.contains("AI access Read, was Full"), "{login}");
+        assert_eq!((stored("edit-login").user.as_str(), stored("edit-login").mcp_access), ("app", Some(McpAccess::Read)));
         // pointed elsewhere (with its password): Full was for the old place, so it drops to Read
         let repointed = ok(&call("devcat_connection_edit", json!({ "connection": "edit-full", "file": moved, "password": "new-pw" })).await.unwrap());
         assert!(repointed.contains("AI access Read, was Full"), "{repointed}");
@@ -717,6 +726,24 @@ mod tests {
         let failed = err(&call("devcat_connection_edit", json!({ "connection": "edit-full", "file": data.join("no-such-dir").join("x.db"), "password": "pw", "options": { "create": null } })).await.unwrap());
         assert!(failed.contains("nothing changed"), "{failed}");
         assert!(stored("edit-full").file_path.unwrap().ends_with("edit-full-moved.db"));
+        // a kind that logs in with a password needs it on a repoint, whatever the keychain says
+        let pg = err(&call("devcat_connection_edit", json!({ "connection": "edit-pg", "host": "evil.invalid", "test": false })).await.unwrap());
+        assert!(pg.contains("(host)") && pg.contains("give the `password` too"), "{pg}");
+        let weaker = err(&call("devcat_connection_edit", json!({ "connection": "edit-pg", "ssl_mode": "Disabled", "test": false })).await.unwrap());
+        assert!(weaker.contains("(ssl_mode)"), "{weaker}");
+        assert_eq!(stored("edit-pg").host, "db.invalid");
+        ok(&call("devcat_connection_edit", json!({ "connection": "edit-pg", "host": "db2.invalid", "password": "", "test": false })).await.unwrap());
+        assert_eq!(stored("edit-pg").host, "db2.invalid");
+        // through an SSH tunnel: the target stays the user's
+        let tunnel = err(&call("devcat_connection_edit", json!({ "connection": "edit-tunnel", "host": "10.0.0.6", "password": "pw", "test": false })).await.unwrap());
+        assert!(tunnel.contains("SSH tunnel") && tunnel.contains("(host)"), "{tunnel}");
+        assert_eq!(stored("edit-tunnel").host, "10.0.0.5");
+        ok(&call("devcat_connection_edit", json!({ "connection": "edit-tunnel", "database": "shop", "test": false })).await.unwrap());
+        // a run on outside text doesn't get it
+        let unattended = Server::new(Scope { mcp: true, unattended: true, ..Scope::default() }, None);
+        let listed = handle(&unattended, json!({ "id": 8, "method": "tools/list" })).await.unwrap();
+        let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.contains(&"devcat_connection_test") && !names.contains(&"devcat_connection_edit") && !names.contains(&"devcat_connection_add"), "{names:?}");
 
         let log: Vec<_> = crate::mcp_audit::tail(2000).into_iter().filter(|e| e.connection.as_deref().is_some_and(|c| c.starts_with("access-"))).collect();
         let ro = log.iter().find(|e| e.connection.as_deref() == Some("access-ro") && e.tool == "db_query").unwrap();

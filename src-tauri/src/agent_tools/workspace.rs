@@ -8,9 +8,13 @@
 //!   of the kinds it may add (no SSH sessions, no JDBC), keeps their kind and project, and keeps
 //!   fields not given. It never raises access: `read_only` can be turned on, not off, and AI
 //!   access stays or drops. Pointing a connection elsewhere (host, port, url, file, network,
-//!   options, a weaker ssl_mode: `repointed`) needs a new password when one is saved, so the
-//!   keychain's never goes to a server the agent chose, and drops AI access Full to Read (the
-//!   user allowed changes on the old server). It tests before saving, like adding.
+//!   options, a weaker ssl_mode as its driver reads it: `repointed`, `ssl_rank`) needs a new
+//!   password on every kind that logs in with one (and wherever one is saved), whatever the
+//!   keychain returned, so the saved one never goes to a server the agent chose; a connection
+//!   through an SSH tunnel keeps where it connects (the tunnel logs in with the user's saved
+//!   secret). Pointing it elsewhere or changing its `user` drops AI access Full to Read (the
+//!   user allowed changes for the old server and login). It tests before saving, like adding,
+//!   and saves nothing if the user changed the connection in DevCat meanwhile.
 //! - Jobs run in the app (`agent_jobs.rs`); an agent can't make one that runs without asking
 //!   (the Bypass mode), and only in its own folder (or below).
 //! - Ticket boards follow the folder rule of connections; DevCat, not the agent, talks to the
@@ -201,15 +205,50 @@ impl Tool for ConnAdd {
 
 struct ConnEdit(Arc<Scope>);
 
-/// How much a `ssl_mode` protects the login: a change down the list is like sending the password
-/// somewhere new (anyone on the way could read it).
-fn ssl_rank(m: Option<&str>) -> u8 {
-    match m.map(str::trim).unwrap_or("") {
-        "disable" => 0,
-        "require" => 2,
-        "verify-full" => 3,
-        _ => 1,
+/// How much `ssl_mode` protects the login on a `kind` connection, as its driver reads it: a
+/// change down the list is like sending the password somewhere new (anyone on the way could read
+/// it). Values a driver doesn't know rank lowest.
+fn ssl_rank(kind: ConnectionKind, m: Option<&str>) -> u8 {
+    let m = m.map(str::trim).filter(|m| !m.is_empty());
+    match kind {
+        // the drivers lowercase it and know these spellings (db/postgres.rs, db/mysql.rs)
+        ConnectionKind::Postgres | ConnectionKind::Mysql => match m.map(str::to_ascii_lowercase).as_deref() {
+            None | Some("prefer" | "preferred") => 1,
+            // Postgres tries without TLS first; MySQL takes it as preferred
+            Some("allow") => u8::from(kind == ConnectionKind::Mysql),
+            Some("require" | "required") => 2,
+            Some("verify-ca" | "verify_ca") => 3,
+            Some("verify-full" | "verify_full" | "verify-identity" | "verify_identity") => 4,
+            _ => 0,
+        },
+        // anything but these exact words is no TLS (db/mongo.rs, db/redis.rs)
+        ConnectionKind::Mongodb | ConnectionKind::Redis => match m {
+            Some("require") => 2,
+            Some("verify-ca") => 3,
+            Some("verify-full") => 4,
+            _ => 0,
+        },
+        // anything but these is TLS without checking the certificate (db/mssql.rs)
+        ConnectionKind::Mssql => match m {
+            Some("disable") => 0,
+            Some("require") => 2,
+            Some("verify-ca") => 3,
+            Some("verify-full") => 4,
+            _ => 1,
+        },
+        // no ssl_mode (RabbitMQ's TLS is the `useTls` option): any change counts
+        _ => u8::from(m.is_none()),
     }
+}
+
+/// Kinds that log in without a password DevCat keeps (a file, a kubeconfig, a Docker engine).
+fn passwordless(kind: ConnectionKind) -> bool {
+    matches!(kind, ConnectionKind::Sqlite | ConnectionKind::Kubernetes | ConnectionKind::Docker)
+}
+
+/// A connection as stored, without its secrets: to see whether it changed while the tool ran.
+fn as_stored(st: St, id: &str) -> Option<Value> {
+    st.store.load_all().ok()?.into_iter().find(|c| c.id == id).and_then(|c| serde_json::to_value(c).ok())
 }
 
 /// What makes `new` reach another server than `old` (or the same one less safely): the fields
@@ -236,7 +275,7 @@ fn repointed(old: &ConnectionConfig, new: &ConnectionConfig) -> Vec<&'static str
     if others(&old.options) != others(&new.options) {
         out.push("options");
     }
-    if ssl_rank(new.ssl_mode.as_deref()) < ssl_rank(old.ssl_mode.as_deref()) {
+    if ssl_rank(new.kind, new.ssl_mode.as_deref()) < ssl_rank(old.kind, old.ssl_mode.as_deref()) {
         out.push("ssl_mode");
     }
     out
@@ -256,7 +295,7 @@ impl Tool for ConnEdit {
         m.insert("test".into(), json!({ "type": "boolean", "description": "Connect first and save only if that works (default true)" }));
         ToolSpec {
             name: "devcat_connection_edit".into(),
-            description: "Change an existing DevCat connection instead of adding a second one: its login (user, password), database, host, port, url, file, ssl_mode, context, network (VPN / tunnel), options or name. Fields you leave out stay as they are. DevCat connects first and saves only if that works (`test: false` saves anyway). Pointing it somewhere else (host, port, url, file, network, options, a weaker ssl_mode) needs the `password` too: DevCat doesn't send the saved one to a new place. Agents can't raise what they may do with it: `read_only` can be turned on, not off, and a connection where agents could change data drops to read access when it's pointed elsewhere (the user raises it again in DevCat). It stays in its project.".into(),
+            description: "Change an existing DevCat connection instead of adding a second one: its login (user, password), database, host, port, url, file, ssl_mode, context, network (VPN / tunnel), options or name. Fields you leave out stay as they are. DevCat connects first and saves only if that works (`test: false` saves anyway). Pointing it somewhere else (host, port, url, file, network, options, a weaker ssl_mode) needs the `password` too: DevCat doesn't send the saved one to a new place. A connection through an SSH tunnel keeps where it connects. Agents can't raise what they may do with it: `read_only` can be turned on, not off, and a connection where agents could change data drops to read access when it's pointed elsewhere or gets another `user` (the user raises it again in DevCat). It stays in its project.".into(),
             input_schema: json!({ "type": "object", "properties": props, "required": ["connection"] }),
         }
     }
@@ -293,6 +332,7 @@ impl Tool for ConnEdit {
             return ToolOutput::err(format!("{} is read-only, and only the user can turn that off (in DevCat).", c.name));
         }
         let st = St::get();
+        let before = as_stored(st, &c.id);
         // with its password, from the keychain
         let old = match st.store.get(&c.id) {
             Ok(full) => full,
@@ -338,7 +378,7 @@ impl Tool for ConnEdit {
         if let Some(m) = input.get("ssl_mode").and_then(Value::as_str) {
             let m = Some(m.trim().to_string()).filter(|m| !m.is_empty());
             // a weaker one counts as pointing it elsewhere (below)
-            if m != old.ssl_mode && ssl_rank(m.as_deref()) >= ssl_rank(old.ssl_mode.as_deref()) {
+            if m != old.ssl_mode && ssl_rank(old.kind, m.as_deref()) >= ssl_rank(old.kind, old.ssl_mode.as_deref()) {
                 changed.push("ssl_mode");
             }
             cfg.ssl_mode = m;
@@ -393,10 +433,21 @@ impl Tool for ConnEdit {
             }
         }
         let moved = repointed(&old, &cfg);
-        // the saved password is for the server the user set up, not wherever the agent points it
-        if !moved.is_empty() && password.is_none() && old.password.as_deref().is_some_and(|p| !p.is_empty()) {
+        // through an SSH tunnel DevCat logs in to the user's server with its saved key or password
+        // and forwards to the target: not one the agent picks
+        let tunnelled: Vec<&str> = moved.iter().copied().filter(|f| ["host", "port", "url", "file", "network"].contains(f)).collect();
+        if !tunnelled.is_empty() && old.ssh.as_ref().is_some_and(|s| s.enabled) {
             return ToolOutput::err(format!(
-                "That changes where {} connects ({}), and DevCat doesn't send its saved password to a new place: give the `password` too. Nothing changed.",
+                "{} goes through an SSH tunnel, so agents don't change where it connects ({}); the user edits tunnelled connections in DevCat. Nothing changed.",
+                old.name,
+                tunnelled.join(", ")
+            ));
+        }
+        // the saved password is for the server the user set up, not wherever the agent points it;
+        // asked for whether or not the keychain gave one (a keychain error reads as none)
+        if !moved.is_empty() && password.is_none() && (!passwordless(old.kind) || old.password.as_deref().is_some_and(|p| !p.is_empty())) {
+            return ToolOutput::err(format!(
+                "That changes where {} connects ({}), and DevCat doesn't send its saved password to a new place: give the `password` too (\"\" if it has none). Nothing changed.",
                 old.name,
                 moved.join(", ")
             ));
@@ -411,8 +462,8 @@ impl Tool for ConnEdit {
         if let Err(e) = super::network::usable(&self.0, &cfg) {
             return e;
         }
-        // Full was granted for the server it pointed at, not the new one
-        let dropped = !moved.is_empty() && access == McpAccess::Full;
+        // Full was granted for the server it pointed at and the login it used, not new ones
+        let dropped = (!moved.is_empty() || changed.contains(&"user")) && access == McpAccess::Full;
         if dropped {
             cfg.mcp_access = Some(McpAccess::Read);
         }
@@ -430,6 +481,11 @@ impl Tool for ConnEdit {
         if let Some(ssh) = cfg.ssh.as_mut() {
             ssh.password = None;
         }
+        // the test can take a while: if the user changed it in DevCat meanwhile (say turned AI
+        // access off), writing this back would undo that
+        if as_stored(st, &old.id) != before {
+            return ToolOutput::err(format!("{} changed in DevCat meanwhile, so nothing changed; try again.", old.name));
+        }
         match crate::commands::connections::save_connection(st, cfg).await {
             Ok(saved) => {
                 // every window reloads its connections
@@ -439,7 +495,7 @@ impl Tool for ConnEdit {
                     text.push_str(&format!(" Connected: {v}."));
                 }
                 if dropped {
-                    text.push_str(" It now points somewhere else, so agents only read it (AI access Read, was Full); the user can allow changes again in DevCat.");
+                    text.push_str(" It now points somewhere else or logs in as someone else, so agents only read it (AI access Read, was Full); the user can allow changes again in DevCat.");
                 }
                 ToolOutput::ok(text)
             }
@@ -1423,6 +1479,30 @@ fn file_to_open(ctx: &ToolCtx, p: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_weaker_ssl_mode_counts_as_pointing_it_elsewhere() {
+        use ConnectionKind::{Mongodb, Mssql, Mysql, Postgres, Redis};
+        let conn = |kind: &str, ssl: Option<&str>| -> ConnectionConfig { serde_json::from_value(json!({ "id": "1", "name": "x", "kind": kind, "sslMode": ssl })).unwrap() };
+        let weaker = |kind: &str, from: Option<&str>, to: Option<&str>| repointed(&conn(kind, from), &conn(kind, to)) == vec!["ssl_mode"];
+        // the drivers' spellings, any case
+        for (from, to) in [("require", "Disabled"), ("REQUIRED", "disable"), ("verify-full", "verify_ca"), ("verify_identity", "Required"), ("prefer", "allow"), ("verify-ca", "nonsense")] {
+            assert!(weaker("postgres", Some(from), Some(to)), "{from} → {to}");
+        }
+        assert!(weaker("postgres", Some("require"), None) && weaker("mysql", Some("Preferred"), Some("DISABLED")));
+        for (from, to) in [("require", "Required"), ("disable", "DISABLED"), ("verify-full", "verify_full"), ("prefer", "preferred")] {
+            assert!(repointed(&conn("postgres", Some(from)), &conn("postgres", Some(to))).is_empty(), "{from} → {to}");
+        }
+        assert!(repointed(&conn("postgres", None), &conn("postgres", Some("verify-full"))).is_empty(), "stronger is fine");
+        // MySQL reads allow as preferred; Postgres tries without TLS first
+        assert_eq!((ssl_rank(Mysql, Some("allow")), ssl_rank(Postgres, Some("allow"))), (1, 0));
+        // MongoDB and Redis take only the exact words: anything else is no TLS
+        assert!(weaker("mongodb", Some("require"), Some("Require")) && weaker("redis", Some("verify-full"), Some("required")));
+        assert_eq!((ssl_rank(Mongodb, None), ssl_rank(Redis, Some("prefer"))), (0, 0));
+        // SQL Server: only "disable" turns TLS off
+        assert!(weaker("mssql", None, Some("disable")) && weaker("mssql", Some("require"), Some("Require")));
+        assert_eq!(ssl_rank(Mssql, Some("whatever")), 1);
+    }
 
     #[test]
     fn opened_queries_run_only_as_far_as_the_agent_may() {
