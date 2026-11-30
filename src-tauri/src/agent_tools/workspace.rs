@@ -275,7 +275,9 @@ fn repointed(old: &ConnectionConfig, new: &ConnectionConfig) -> Vec<&'static str
     if others(&old.options) != others(&new.options) {
         out.push("options");
     }
-    if ssl_rank(new.kind, new.ssl_mode.as_deref()) < ssl_rank(old.kind, old.ssl_mode.as_deref()) {
+    // with a url, `ssl_mode` overrides the url's own sslmode, which the ranks don't see
+    let url_set = !text(old.url.as_ref()).is_empty() || !text(new.url.as_ref()).is_empty();
+    if (url_set && old.ssl_mode != new.ssl_mode) || ssl_rank(new.kind, new.ssl_mode.as_deref()) < ssl_rank(old.kind, old.ssl_mode.as_deref()) {
         out.push("ssl_mode");
     }
     out
@@ -378,7 +380,8 @@ impl Tool for ConnEdit {
         if let Some(m) = input.get("ssl_mode").and_then(Value::as_str) {
             let m = Some(m.trim().to_string()).filter(|m| !m.is_empty());
             // a weaker one counts as pointing it elsewhere (below)
-            if m != old.ssl_mode && ssl_rank(old.kind, m.as_deref()) >= ssl_rank(old.kind, old.ssl_mode.as_deref()) {
+            let url_set = [&old.url, &cfg.url].iter().any(|u| u.as_deref().is_some_and(|u| !u.trim().is_empty()));
+            if m != old.ssl_mode && !url_set && ssl_rank(old.kind, m.as_deref()) >= ssl_rank(old.kind, old.ssl_mode.as_deref()) {
                 changed.push("ssl_mode");
             }
             cfg.ssl_mode = m;
@@ -1502,6 +1505,9 @@ mod tests {
         // SQL Server: only "disable" turns TLS off
         assert!(weaker("mssql", None, Some("disable")) && weaker("mssql", Some("require"), Some("Require")));
         assert_eq!(ssl_rank(Mssql, Some("whatever")), 1);
+        // with a url, ssl_mode overrides the url's sslmode: any change counts
+        let with_url = |ssl: Option<&str>| -> ConnectionConfig { serde_json::from_value(json!({ "id": "1", "name": "x", "kind": "postgres", "url": "postgres://h/db?sslmode=verify-full", "sslMode": ssl })).unwrap() };
+        assert_eq!(repointed(&with_url(None), &with_url(Some("prefer"))), vec!["ssl_mode"]);
     }
 
     #[test]
