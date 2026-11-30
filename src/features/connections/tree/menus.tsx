@@ -2,7 +2,7 @@
 import {
   Activity, AppWindow, ArrowDown, Cable, FolderCode, ArrowDownUp, ArrowLeftRight, Bot, Crosshair, LogOut, ArrowUp, Check, Code, Copy, CopyPlus, Eraser, ExternalLink, FilePlus, Folder, FolderInput,
   FolderMinus, FolderPlus, GitCompare, GitFork, Network, Palette, Pencil, PencilRuler, Play, Plug, Plus, RefreshCw, RotateCw, SquareTerminal,
-  Star, StarOff, Table2, Trash2, Unplug,
+  Star, StarOff, Table2, Trash2, Unplug, FileDown, FileUp,
 } from "lucide-react";
 import type { Project } from "../../../lib/types";
 import { openBookmark, opensInTab, revealBookmark } from "../bookmarks/actions";
@@ -10,6 +10,7 @@ import { findBookmark, useBookmarks } from "../bookmarks/store";
 import { COLOR_PRESETS } from "../dialog/sections";
 import { openMcpActivity } from "../mcp/McpActivityDialog";
 import { openMcpSync } from "../mcp/McpSyncDialog";
+import { openSetupExport, openSetupImport } from "../../setupTransfer/SetupTransferDialog";
 import { openProjectAgents } from "../mcp/ProjectAgentsDialog";
 import {
   createProject, deleteProject, focusProject, moveConnections, moveProject, moveToNewProject, newConnectionIn, openProjectInNewWindow, renameProject,
@@ -309,6 +310,9 @@ export function backgroundMenu(): MenuItem[] {
     { label: "New project…", icon: ic(FolderPlus), onClick: () => void createProject() },
     { label: "Sync MCP…", icon: ic(Cable), onClick: openMcpSync },
     { label: "MCP activity…", icon: ic(Activity), onClick: openMcpActivity },
+    "separator",
+    { label: "Export setup…", icon: ic(FileDown), onClick: openSetupExport },
+    { label: "Import setup…", icon: ic(FileUp), onClick: openSetupImport },
     "separator",
     { label: "Refresh all", icon: ic(RefreshCw), onClick: () => void refreshAll() },
     { label: "Collapse all", onClick: () => useTree.getState().collapseAll() },

@@ -3,7 +3,7 @@
 // the computer is kept awake.
 // Tickets have their own view in the left bar.
 import clsx from "clsx";
-import { AppWindow, ArrowUpCircle, Bot, Brain, Compass, MousePointerClick, Palette, Settings, Smartphone, Wand2 } from "lucide-react";
+import { AppWindow, ArrowUpCircle, Bot, Brain, Compass, FileDown, FileUp, MousePointerClick, Palette, Settings, Smartphone, Wand2 } from "lucide-react";
 import { openSetup, startTour } from "../../features/onboarding/store";
 import { openIntegrations } from "../../features/integrations/store";
 import { openAppearance } from "../../features/appearance/AppearanceDialog";
@@ -13,6 +13,7 @@ import { KeepAwakeButton, useKeepAwake } from "../../features/keepawake/KeepAwak
 import { openMemory } from "../../features/memory/MemoryDialog";
 import { useMobile } from "../../features/mobile/store";
 import { openReviewDialog } from "../../features/review/ReviewUrlDialog";
+import { openSetupExport, openSetupImport } from "../../features/setupTransfer/SetupTransferDialog";
 import { useUpdate } from "../../features/update/store";
 import { NEW_WINDOW_SHORTCUT, openNewWindow } from "../../lib/windows";
 import { useConnections } from "../../store/connections";
@@ -33,6 +34,9 @@ export function SettingsMenu() {
       { label: "New window", icon: <AppWindow className="size-3.5" />, shortcut: NEW_WINDOW_SHORTCUT, onClick: () => void openNewWindow(useConnections.getState().focusProjectId) },
       { label: "Review page…", icon: <MousePointerClick className="size-3.5" />, onClick: openReviewDialog },
       { label: "Check for updates…", icon: <ArrowUpCircle className="size-3.5" />, onClick: () => void useUpdate.getState().check(true) },
+      "separator",
+      { label: "Export setup…", icon: <FileDown className="size-3.5" />, onClick: openSetupExport },
+      { label: "Import setup…", icon: <FileUp className="size-3.5" />, onClick: openSetupImport },
       "separator",
       { label: "Set up DevCat…", icon: <Wand2 className="size-3.5" />, onClick: openSetup },
       { label: "Take the tour", icon: <Compass className="size-3.5" />, onClick: startTour },

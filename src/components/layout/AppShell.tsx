@@ -37,6 +37,7 @@ import TicketsPanel from "../../features/tickets/TicketsPanel";
 import { TicketsDialog } from "../../features/tickets/TicketsTab";
 import { startTickets, useTickets } from "../../features/tickets/store";
 import { AppearanceDialog } from "../../features/appearance/AppearanceDialog";
+import { SetupTransferDialog } from "../../features/setupTransfer/SetupTransferDialog";
 import { MemoryDialog } from "../../features/memory/MemoryDialog";
 import { MemoryPairPrompt } from "../../features/memory/OtherComputers";
 import { useAppearance, useIsDark } from "../../features/appearance/store";
@@ -194,6 +195,7 @@ export default function AppShell() {
       <GithubConfirmPrompt />
       <ShareToRoomDialog />
       <AppearanceDialog />
+      <SetupTransferDialog />
       <MemoryDialog />
       <ReviewUrlDialog />
       <TicketsDialog />
