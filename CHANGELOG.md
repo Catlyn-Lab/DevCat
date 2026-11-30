@@ -12,7 +12,9 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
-- **Move your setup to another computer**: **Settings → Export setup…** writes your connections (with
+## 0.36.0 - 2026-11-30
+
+- **Move your setup to another computer** (#261): **Settings → Export setup…** writes your connections (with
   projects, bookmarks and saved queries), VPNs and tunnels, notes and quick commands into one file protected by a
   passphrase, with their passwords and copies of the files they use (SSH keys, `~/.ssh/config`, kubeconfigs and
   their certificates, JDBC driver jars; SQLite databases if you tick them). **Import setup…** on the other computer
