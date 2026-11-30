@@ -52,6 +52,7 @@ mod rt;
 #[doc(hidden)]
 pub mod remotedemo;
 mod secrets;
+mod setup_transfer;
 mod state;
 mod store;
 mod tickets;
@@ -108,6 +109,7 @@ fn init_backend(dir: std::path::PathBuf) {
     ai::init(dir.clone());
     agent::init(dir.clone());
     state::init(dir.clone());
+    setup_transfer::init(dir.clone());
     mcp_sync::init(dir.clone());
     mcp_audit::init(dir.clone());
     memory::init(dir.clone());
@@ -499,6 +501,12 @@ pub fn run() {
             tickets::tickets_jobs,
             tickets::tickets_history,
             tickets::tickets_webhook_test,
+            // moving the setup to another computer (desktop only)
+            setup_transfer::setup_export_scan,
+            setup_transfer::setup_export,
+            setup_transfer::setup_import_open,
+            setup_transfer::setup_import_cancel,
+            setup_transfer::setup_import_apply,
             // notes
             notes::notes_list,
             notes::note_save,

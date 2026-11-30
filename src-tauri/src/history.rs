@@ -116,6 +116,18 @@ impl HistoryStore {
         Ok(q)
     }
 
+    /// Save `q` as it is, id and time included (a setup imported from another computer).
+    pub fn saved_put(&self, q: SavedQuery) -> AppResult<()> {
+        let _g = self.lock.lock();
+        let mut all: Vec<SavedQuery> = read_json(&self.saved_path);
+        match all.iter_mut().find(|x| x.id == q.id) {
+            Some(x) => *x = q,
+            None => all.push(q),
+        }
+        write_atomic(&self.saved_path, &serde_json::to_string_pretty(&all)?)?;
+        Ok(())
+    }
+
     pub fn saved_delete(&self, id: &str) -> AppResult<()> {
         let _g = self.lock.lock();
         let mut all: Vec<SavedQuery> = read_json(&self.saved_path);
