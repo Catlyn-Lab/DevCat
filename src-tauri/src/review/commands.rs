@@ -110,8 +110,14 @@ pub async fn review_place(
     let err = |e: tauri::Error| AppError::Msg(format!("Couldn't place the review page: {e}"));
     let wv = match find(&app, &id) {
         Some(wv) => {
-            wv.set_position(pos).map_err(err)?;
-            wv.set_size(size).map_err(err)?;
+            // Linux: Tauri can't move a child webview there, see `review::linux`
+            #[cfg(target_os = "linux")]
+            super::linux::place(&wv, pos.x, pos.y, size.width, size.height).map_err(err)?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                wv.set_position(pos).map_err(err)?;
+                wv.set_size(size).map_err(err)?;
+            }
             wv
         }
         None => {
@@ -121,6 +127,8 @@ pub async fn review_place(
                 let _ = wv.close();
                 return Err(no_review());
             }
+            #[cfg(target_os = "linux")]
+            super::linux::place(&wv, pos.x, pos.y, size.width, size.height).map_err(err)?;
             wv
         }
     };
@@ -219,6 +227,8 @@ pub async fn review_close(app: AppHandle, window: Window, state: St, id: String)
         if let Some(wv) = find(&app, &id) {
             wv.close().map_err(|e| AppError::Msg(format!("Couldn't close the review page: {e}")))?;
         }
+        #[cfg(target_os = "linux")]
+        super::linux::forget(&webview::label(&id));
     }
     prune_images(&state.notes);
     Ok(())

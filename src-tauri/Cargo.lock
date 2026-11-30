@@ -1786,6 +1786,7 @@ dependencies = [
  "fontdb",
  "futures",
  "getrandom 0.3.4",
+ "gtk",
  "hex",
  "if-addrs",
  "ignore",
