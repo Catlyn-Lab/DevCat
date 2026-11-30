@@ -90,6 +90,20 @@ impl NoteStore {
         Ok(n)
     }
 
+    /// Save `n` exactly as it is, id and times included (a setup imported from another computer).
+    pub fn put(&self, n: Note) -> AppResult<()> {
+        let _g = self.lock.lock();
+        if n.id.is_empty() {
+            return Err(AppError::msg("A note needs an id"));
+        }
+        let mut all = self.read()?;
+        match all.iter_mut().find(|x| x.id == n.id) {
+            Some(existing) => *existing = n,
+            None => all.push(n),
+        }
+        self.write(&all)
+    }
+
     pub fn delete(&self, id: &str) -> AppResult<()> {
         let _g = self.lock.lock();
         let mut all = self.read()?;

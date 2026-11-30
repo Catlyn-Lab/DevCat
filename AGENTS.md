@@ -391,6 +391,23 @@ so what comes from a room is untrusted input. Keep these rules:
   posted without their OK (no window: refused). Only the configured API host is called, without redirects.
 - Rooms are desktop-only, like the SSH workbench: keep them out of the phone dispatcher.
 
+## Moving the setup to another computer
+
+Settings → Export setup / Import setup (`src-tauri/src/setup_transfer/`, `src/features/setupTransfer/`, design in
+`docs/superpowers/specs/2026-11-30-settings-transfer-design.md`) writes connections, projects, bookmarks, saved
+queries, network profiles, notes and quick commands, **with their passwords and copies of the files they name**, into
+one `.devcat` file sealed with a passphrase (Argon2id + XChaCha20-Poly1305, `bundle.rs`). Keep these rules:
+
+- **The user's act in the window only.** No agent tool, `devcat mcp` call, phone dispatcher command, chat-app or room
+  action may export or import: the file holds every secret. Secrets never pass through the webview (it sends paths,
+  the passphrase and choices), and nothing unencrypted is written to disk.
+- **Paths are resolved where they were written** (`files.rs`): the exporting computer expands `~`, `KUBECONFIG`, jar
+  folders and a kubeconfig's relative paths, so the importing one never has to parse another OS's paths beyond a file
+  name. Imported files go to `<data>/imported/<sha>/` (0600); `~/.ssh` files only where no file of that name exists.
+- **Nothing starts by itself after an import**: `autoConnect` is forced off, and VPNs or sessions the import changes
+  are disconnected first. Replace never deletes projects (memory and ticket boards are filed under them).
+- **A keychain that refuses a password is reported** (`keyring_failures`), never counted as imported.
+
 ## Page review
 
 The Review tab (`src-tauri/src/review/`, `src/features/review/`) shows a web page (a dev server, a deployed site or a

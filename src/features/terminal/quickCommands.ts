@@ -65,6 +65,21 @@ export const useQuickCommands = create<QuickState>((set, get) => {
   };
 });
 
+/** Commands from a setup file (`setupTransfer`): merge keeps this computer's others (same id
+ *  replaced, new ones after), replace keeps only the file's. */
+export function importQuickCommands(list: QuickCommand[], mode: "merge" | "replace") {
+  const valid = list.filter((c) => !!c && typeof c.id === "string" && typeof c.label === "string" && typeof c.text === "string")
+    .map((c) => ({ id: c.id, label: c.label, text: c.text, enter: c.enter !== false, scope: typeof c.scope === "string" ? c.scope : null }));
+  const s = useQuickCommands.getState();
+  let commands = valid;
+  if (mode === "merge") {
+    const byId = new Map(valid.map((c) => [c.id, c]));
+    commands = [...s.commands.map((c) => byId.get(c.id) ?? c), ...valid.filter((c) => !s.commands.some((x) => x.id === c.id))];
+  }
+  useQuickCommands.setState({ commands });
+  persist({ commands, visible: s.visible });
+}
+
 // Other windows' edits.
 window.addEventListener("storage", (e) => { if (e.key === KEY) useQuickCommands.setState(load()); });
 

@@ -12,6 +12,14 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Move your setup to another computer**: **Settings → Export setup…** writes your connections (with
+  projects, bookmarks and saved queries), VPNs and tunnels, notes and quick commands into one file protected by a
+  passphrase, with their passwords and copies of the files they use (SSH keys, `~/.ssh/config`, kubeconfigs and
+  their certificates, JDBC driver jars; SQLite databases if you tick them). **Import setup…** on the other computer
+  shows what's in it, then **Merge** (keep what's there) or **Replace** (match the file). It works between Windows,
+  macOS and Linux: paths are rewritten, keys get the right permissions and line ends, and what only worked on the
+  other system (a Java path, a Docker pipe, Windows-only VPN options) is listed. VPN auto-connect is off after an
+  import. Also in the Connections tab's right-click menu.
 - **To do list: off until you turn it on** (#254): agents keep To do lists only when you turn that on. After this
   update it is off, also where your agents were keeping a list: turn it on again in the To do panel (**Agents keep
   To do lists**, or **Turn on** in the empty panel; one switch for every project). The lists already written stay. Keeping the list costs your agents

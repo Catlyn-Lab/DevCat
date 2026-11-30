@@ -69,6 +69,32 @@ impl ProjectStore {
         Ok(p)
     }
 
+    /// Save `p` with its id as it is (a setup imported from another computer): updates the project
+    /// with that id, else adds it after the others. Names stay unique.
+    pub fn put(&self, mut p: Project) -> AppResult<()> {
+        let _g = self.lock.lock();
+        p.name = p.name.trim().to_string();
+        if p.id.is_empty() || p.name.is_empty() {
+            return Err(AppError::msg("Project name is required"));
+        }
+        let mut all = self.read()?;
+        if all.iter().any(|x| x.id != p.id && x.name.eq_ignore_ascii_case(&p.name)) {
+            return Err(AppError::msg(format!("A project named \"{}\" already exists", p.name)));
+        }
+        p.folders = clean_folders(&p.folders);
+        match all.iter_mut().find(|x| x.id == p.id) {
+            Some(existing) => {
+                p.order = existing.order;
+                *existing = p;
+            }
+            None => {
+                p.order = all.iter().map(|x| x.order).max().map_or(0, |m| m + 1);
+                all.push(p);
+            }
+        }
+        self.write(&all)
+    }
+
     pub fn delete(&self, id: &str) -> AppResult<()> {
         let _g = self.lock.lock();
         let mut all = self.read()?;

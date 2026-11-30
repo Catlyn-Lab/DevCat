@@ -54,6 +54,22 @@ impl BookmarkStore {
         Ok(b)
     }
 
+    /// Save `b` with its id (a setup imported from another computer), replacing a bookmark with
+    /// that id or of the same node; a new one goes last.
+    pub fn put(&self, mut b: Bookmark) -> AppResult<()> {
+        let _g = self.lock.lock();
+        if b.id.is_empty() || b.connection_id.is_empty() || b.path.is_empty() {
+            return Err(AppError::msg("A bookmark needs a connection and a path"));
+        }
+        let mut all = self.read()?;
+        let order = all.iter().find(|x| x.id == b.id).map(|x| x.order);
+        all.retain(|x| x.id != b.id && !(x.connection_id == b.connection_id && x.path == b.path));
+        b.order = order.unwrap_or_else(|| all.iter().map(|x| x.order).max().map_or(0, |m| m + 1));
+        all.push(b);
+        all.sort_by_key(|x| x.order);
+        self.write(&all)
+    }
+
     pub fn remove(&self, id: &str) -> AppResult<()> {
         let _g = self.lock.lock();
         let mut all = self.read()?;

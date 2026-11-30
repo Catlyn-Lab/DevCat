@@ -172,6 +172,22 @@ pub fn passive() -> bool {
     PASSIVE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The profile store (`setup_transfer` reads and writes it directly).
+pub(crate) fn net_store() -> AppResult<&'static NetStore> {
+    store()
+}
+
+/// Disconnect a profile before an import replaces or deletes it.
+pub(crate) async fn release(id: &str) {
+    let _ = disconnect(id).await;
+}
+
+/// Forget a deleted profile's live state.
+pub(crate) fn forget(id: &str) {
+    registry::remove(id);
+    traffic::remove(id);
+}
+
 /// Every saved profile (without secrets); none before `init`.
 pub fn profiles() -> Vec<NetProfile> {
     store().and_then(|s| s.load_all()).unwrap_or_default()

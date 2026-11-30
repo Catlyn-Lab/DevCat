@@ -217,6 +217,18 @@ impl NetStore {
         Ok(p)
     }
 
+    /// Set a profile's VPN password (`ssh` false) or SSH password; empty deletes it.
+    pub fn set_secret(&self, id: &str, ssh: bool, value: &str) -> AppResult<()> {
+        check_id(id)?;
+        let key = if ssh { ssh_key(id) } else { pw_key(id) };
+        if value.is_empty() {
+            self.secrets.delete(&key);
+            Ok(())
+        } else {
+            self.secrets.set(&key, value)
+        }
+    }
+
     pub fn delete(&self, id: &str) -> AppResult<()> {
         check_id(id)?;
         let mut all = self.load_all()?;
