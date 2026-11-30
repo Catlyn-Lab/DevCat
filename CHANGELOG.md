@@ -12,7 +12,9 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
-- **Move your setup to another computer**: **Settings → Export setup…** writes your connections (with
+## 0.36.0 - 2026-11-30
+
+- **Move your setup to another computer** (#261): **Settings → Export setup…** writes your connections (with
   projects, bookmarks and saved queries), VPNs and tunnels, notes and quick commands into one file protected by a
   passphrase, with their passwords and copies of the files they use (SSH keys, `~/.ssh/config`, kubeconfigs and
   their certificates, JDBC driver jars; SQLite databases if you tick them). **Import setup…** on the other computer
@@ -37,6 +39,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **Delegating to other models: large jobs only** (#259): with models allowed for `agent_delegate`, agents were told
   to delegate by default, even small work. They are now told to hand over large mechanical code work (a module or
   test suite of more than about 150 lines, the same edit across many files, boilerplate) and do the rest themselves.
+- **Claude accounts: CLAUDE.md read once and kept up to date** (#260): a Claude Code account with its own login
+  now gets a one-line import of your `~/.claude/CLAUDE.md` instead of a link to it. On Windows without Developer
+  Mode the link could quietly go stale (an account kept reading an old CLAUDE.md), and in folders under your home
+  Claude Code read the same file twice, paying its tokens twice. An account's `settings.json` / `keybindings.json`
+  that fell behind yours is linked again; one with settings of its own is left alone.
 
 ## 0.35.0 - 2026-11-28
 
