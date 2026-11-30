@@ -73,8 +73,8 @@ Two ways an agent works on a server, both desktop-only, nothing installed on the
 
 Agents get what DevCat manages through the tools in `src-tauri/src/agent_tools/` (one file per area: `mod.rs`
 connections, schema, query, dump, export, drop, k8s get / logs, `brief`; `db.rs`, `k8s.rs`, `docker.rs`,
-`rabbitmq.rs`, `network.rs` VPNs and tunnels, `ssh.rs` SSH sessions (see above), `workspace.rs` adding connections,
-history, scheduled jobs, tickets):
+`rabbitmq.rs`, `network.rs` VPNs and tunnels, `ssh.rs` SSH sessions (see above), `workspace.rs` adding and editing
+connections, history, scheduled jobs, tickets):
 built into the DevCat Agent, and served to other agents by `devcat mcp` (`mcp_server.rs`, `tools_for`), which Sync
 MCP (`mcp_sync.rs`) writes into Claude Code / Codex / Cursor / Gemini configs. Keep one implementation: a new tool
 goes in `agent_tools/` and both get it. `for_scope` only offers tools for what the folder has (no Docker tools
@@ -85,7 +85,12 @@ Which connections, network profiles, notes and ticket boards an agent sees follo
 (`may_change`; connections without the setting follow the project's `mcp_writes`; a read-only connection is never
 full). Network profiles have their own (`NetProfile::agent_access`, default read: status, logs and connect; full
 also disconnect and edit). Rules that hold whatever the caller: a connection an agent adds gets AI access read;
-agents never change a connection's or profile's access; VPN configs an agent writes can't run programs
+agents never raise a connection's or profile's access (an edit may turn `read_only` on, never off); an agent's edit
+(`devcat_connection_edit`, only connections it sees, SSH sessions and JDBC never) that points a connection elsewhere
+(host, port, url, file, network, options, a weaker ssl_mode) needs a new password on every kind that logs in with one,
+whatever the keychain returned, so the saved one never goes to a server the agent chose, and can't change where a
+connection through an SSH tunnel goes; pointing it elsewhere or a new `user` drops AI access full to read, and an
+edit saves nothing if the user changed the connection meanwhile; VPN configs an agent writes can't run programs
 (`network::agent_config_problem`, the passwordless helper's checks); jobs stay in the agent's folder and never Bypass;
 secret-looking values are hidden (`redact_secrets`). A run fed outside text (a ticket's agent: `Scope::unattended`)
 gets no tool that reaches boards, jobs, connection setup, profile changes, notes or rooms, and tests only existing
