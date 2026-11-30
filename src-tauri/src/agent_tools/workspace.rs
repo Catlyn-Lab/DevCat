@@ -1,9 +1,16 @@
-//! DevCat's own things beyond one connection: adding and testing connections, the query history
-//! and saved queries, scheduled DevCat Agent jobs, and ticket boards.
+//! DevCat's own things beyond one connection: adding, editing and testing connections, the query
+//! history and saved queries, scheduled DevCat Agent jobs, and ticket boards.
 //!
-//! - Agents add connections but don't edit or delete them, and can't raise what agents may do
+//! - Agents add and edit connections but don't delete them, and can't raise what agents may do
 //!   with one: a connection an agent adds has AI access Read (the user raises it in DevCat), and
 //!   it may be made read-only. Passwords go to the keychain like the app's.
+//! - `devcat_connection_edit` changes only connections the agent sees (so never AI access off),
+//!   of the kinds it may add (no SSH sessions, no JDBC), keeps their kind and project, and keeps
+//!   fields not given. It never raises access: `read_only` can be turned on, not off, and AI
+//!   access stays or drops. Pointing a connection elsewhere (host, port, url, file, network,
+//!   options, a weaker ssl_mode: `repointed`) needs a new password when one is saved, so the
+//!   keychain's never goes to a server the agent chose, and drops AI access Full to Read (the
+//!   user allowed changes on the old server). It tests before saving, like adding.
 //! - Jobs run in the app (`agent_jobs.rs`); an agent can't make one that runs without asking
 //!   (the Bypass mode), and only in its own folder (or below).
 //! - Ticket boards follow the folder rule of connections; DevCat, not the agent, talks to the
@@ -37,6 +44,7 @@ pub(super) fn add(out: &mut Vec<Arc<dyn Tool>>, s: &Arc<Scope>, v: &View) {
         out.push(Arc::new(OpenQuery(s.clone())));
     }
     out.push(Arc::new(ConnAdd(s.clone())));
+    out.push(Arc::new(ConnEdit(s.clone())));
     out.push(Arc::new(Jobs(s.clone())));
     out.push(Arc::new(JobSave(s.clone())));
     out.push(Arc::new(JobRun(s.clone())));
@@ -181,6 +189,257 @@ impl Tool for ConnAdd {
                 let mut text = format!("Added {}.", describe(&saved));
                 if let Some(v) = tested.filter(|v| !v.is_empty()) {
                     text.push_str(&format!(" Connected: {v}."));
+                }
+                ToolOutput::ok(text)
+            }
+            Err(e) => ToolOutput::err(format!("Couldn't save the connection: {e}")),
+        }
+    }
+}
+
+// ---------- devcat_connection_edit
+
+struct ConnEdit(Arc<Scope>);
+
+/// How much a `ssl_mode` protects the login: a change down the list is like sending the password
+/// somewhere new (anyone on the way could read it).
+fn ssl_rank(m: Option<&str>) -> u8 {
+    match m.map(str::trim).unwrap_or("") {
+        "disable" => 0,
+        "require" => 2,
+        "verify-full" => 3,
+        _ => 1,
+    }
+}
+
+/// What makes `new` reach another server than `old` (or the same one less safely): the fields
+/// whose change keeps DevCat from sending the saved password along.
+fn repointed(old: &ConnectionConfig, new: &ConnectionConfig) -> Vec<&'static str> {
+    let text = |s: Option<&String>| s.map(|s| s.trim().to_string()).unwrap_or_default();
+    let mut out = vec![];
+    if old.host.trim() != new.host.trim() {
+        out.push("host");
+    }
+    if old.port != new.port {
+        out.push("port");
+    }
+    if text(old.url.as_ref()) != text(new.url.as_ref()) {
+        out.push("url");
+    }
+    if text(old.file_path.as_ref()) != text(new.file_path.as_ref()) {
+        out.push("file");
+    }
+    if old.options.get("networkId") != new.options.get("networkId") {
+        out.push("network");
+    }
+    let others = |o: &std::collections::HashMap<String, String>| o.iter().filter(|(k, _)| *k != "networkId").map(|(k, v)| (k.clone(), v.clone())).collect::<std::collections::HashMap<_, _>>();
+    if others(&old.options) != others(&new.options) {
+        out.push("options");
+    }
+    if ssl_rank(new.ssl_mode.as_deref()) < ssl_rank(old.ssl_mode.as_deref()) {
+        out.push("ssl_mode");
+    }
+    out
+}
+
+#[async_trait]
+impl Tool for ConnEdit {
+    fn spec(&self) -> ToolSpec {
+        let mut props = conn_props();
+        let m = props.as_object_mut().unwrap();
+        m.remove("kind");
+        m.insert("connection".into(), json!({ "type": "string", "description": "The connection to change (name or id)" }));
+        m.insert("name".into(), json!({ "type": "string", "description": "A new name" }));
+        m.insert("network".into(), json!({ "type": "string", "description": "The network profile (VPN / tunnel) it goes through: name or id, or \"none\"" }));
+        m.insert("options".into(), json!({ "type": "object", "description": "Driver options to set, as strings (null removes one)" }));
+        m.insert("read_only".into(), json!({ "type": "boolean", "description": "true: nothing can change data through it (agents can't turn this off)" }));
+        m.insert("test".into(), json!({ "type": "boolean", "description": "Connect first and save only if that works (default true)" }));
+        ToolSpec {
+            name: "devcat_connection_edit".into(),
+            description: "Change an existing DevCat connection instead of adding a second one: its login (user, password), database, host, port, url, file, ssl_mode, context, network (VPN / tunnel), options or name. Fields you leave out stay as they are. DevCat connects first and saves only if that works (`test: false` saves anyway). Pointing it somewhere else (host, port, url, file, network, options, a weaker ssl_mode) needs the `password` too: DevCat doesn't send the saved one to a new place. Agents can't raise what they may do with it: `read_only` can be turned on, not off, and a connection where agents could change data drops to read access when it's pointed elsewhere (the user raises it again in DevCat). It stays in its project.".into(),
+            input_schema: json!({ "type": "object", "properties": props, "required": ["connection"] }),
+        }
+    }
+    fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
+        Kind::EditOutside
+    }
+    fn summary(&self, input: &Value) -> String {
+        format!("edit {}", conn_summary(input))
+    }
+    fn timeout(&self, _: &Value) -> Duration {
+        Duration::from_secs(90)
+    }
+    async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
+        // only what this agent sees (AI access off and SSH sessions never are)
+        let c = match find(&self.0, &input) {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        if !KINDS.contains(&kind_name(c.kind)) {
+            return ToolOutput::err(format!("{} is a {} connection: agents don't change those; the user edits it in DevCat.", c.name, kind_name(c.kind)));
+        }
+        let v = view(&self.0);
+        let access = v.access(&c);
+        if access == McpAccess::Off {
+            return ToolOutput::err(format!("No DevCat connection is called \"{}\".", c.name));
+        }
+        if let Some(k) = arg(&input, "kind").filter(|k| k != kind_name(c.kind)) {
+            return ToolOutput::err(format!("{} is a {} connection; it can't become {k}. Add a new connection for that.", c.name, kind_name(c.kind)));
+        }
+        if arg(&input, "project").is_some() {
+            return ToolOutput::err("Agents don't move connections between projects; the user does that in DevCat.");
+        }
+        if c.read_only && arg_bool(&input, "read_only") == Some(false) {
+            return ToolOutput::err(format!("{} is read-only, and only the user can turn that off (in DevCat).", c.name));
+        }
+        let st = St::get();
+        // with its password, from the keychain
+        let old = match st.store.get(&c.id) {
+            Ok(full) => full,
+            Err(e) => return ToolOutput::err(e.to_string()),
+        };
+        let mut cfg = old.clone();
+        let mut changed: Vec<&str> = vec![];
+        if let Some(n) = arg(&input, "name").filter(|n| *n != old.name) {
+            if st.store.load_all().unwrap_or_default().iter().any(|o| o.id != old.id && o.name.eq_ignore_ascii_case(&n) && o.project_id == old.project_id) {
+                return ToolOutput::err(format!("There's already a connection called \"{n}\" there; pick another name."));
+            }
+            cfg.name = n;
+            changed.push("name");
+        }
+        if let Some(h) = arg(&input, "host") {
+            cfg.host = h;
+        }
+        if let Some(p) = input.get("port").and_then(Value::as_u64) {
+            match u16::try_from(p) {
+                Ok(p) => cfg.port = Some(p),
+                Err(_) => return ToolOutput::err(format!("Bad port {p}.")),
+            }
+        }
+        if let Some(u) = input.get("user").and_then(Value::as_str) {
+            if u.trim() != old.user {
+                changed.push("user");
+            }
+            cfg.user = u.trim().to_string();
+        }
+        if let Some(d) = input.get("database").and_then(Value::as_str) {
+            let d = Some(d.trim().to_string()).filter(|d| !d.is_empty());
+            if d != old.database {
+                changed.push("database");
+            }
+            cfg.database = d;
+        }
+        if let Some(f) = input.get("file").and_then(Value::as_str) {
+            cfg.file_path = Some(f.trim()).filter(|f| !f.is_empty()).map(|f| local_path(ctx, f));
+        }
+        if let Some(u) = input.get("url").and_then(Value::as_str) {
+            cfg.url = Some(u.trim().to_string()).filter(|u| !u.is_empty());
+        }
+        if let Some(m) = input.get("ssl_mode").and_then(Value::as_str) {
+            let m = Some(m.trim().to_string()).filter(|m| !m.is_empty());
+            // a weaker one counts as pointing it elsewhere (below)
+            if m != old.ssl_mode && ssl_rank(m.as_deref()) >= ssl_rank(old.ssl_mode.as_deref()) {
+                changed.push("ssl_mode");
+            }
+            cfg.ssl_mode = m;
+        }
+        if let Some(m) = input.get("options").and_then(Value::as_object) {
+            for (k, val) in m {
+                // the network goes by `network`: a profile this agent may use
+                if k == "networkId" {
+                    continue;
+                }
+                if val.is_null() {
+                    cfg.options.remove(k);
+                } else {
+                    cfg.options.insert(k.clone(), val.as_str().map(String::from).unwrap_or_else(|| val.to_string()));
+                }
+            }
+        }
+        if let Some(cx) = input.get("context").and_then(Value::as_str) {
+            if cx.trim().is_empty() {
+                cfg.options.remove("context");
+            } else {
+                cfg.options.insert("context".into(), cx.trim().to_string());
+            }
+        }
+        if let Some(n) = input.get("network").and_then(Value::as_str) {
+            if ["", "none"].contains(&n.trim().to_ascii_lowercase().as_str()) {
+                cfg.options.remove("networkId");
+            } else {
+                match super::network::find_for_connection(&self.0, n.trim()) {
+                    Ok(p) => {
+                        cfg.options.insert("networkId".into(), p);
+                    }
+                    Err(e) => return e,
+                }
+            }
+        }
+        if arg_bool(&input, "read_only") == Some(true) && !old.read_only {
+            cfg.read_only = true;
+            changed.push("read_only");
+        }
+        let password = input.get("password").and_then(Value::as_str).map(String::from);
+        if password.is_some() {
+            changed.push("password");
+        }
+        // a kubeconfig can run a program to log in: not one the agent names (see config_from)
+        if cfg.kind == ConnectionKind::Kubernetes && input.get("file").is_some() {
+            if let Some(file) = cfg.file_path.as_deref().filter(|f| !f.trim().is_empty()) {
+                let temp = std::env::temp_dir();
+                if let Some(why) = crate::infra::k8s::agent_kubeconfig_problem(file, &[ctx.cwd.as_path(), temp.as_path()]) {
+                    return ToolOutput::err(why);
+                }
+            }
+        }
+        let moved = repointed(&old, &cfg);
+        // the saved password is for the server the user set up, not wherever the agent points it
+        if !moved.is_empty() && password.is_none() && old.password.as_deref().is_some_and(|p| !p.is_empty()) {
+            return ToolOutput::err(format!(
+                "That changes where {} connects ({}), and DevCat doesn't send its saved password to a new place: give the `password` too. Nothing changed.",
+                old.name,
+                moved.join(", ")
+            ));
+        }
+        changed.extend(moved.iter().copied());
+        if changed.is_empty() {
+            return ToolOutput::err(format!("Nothing to change: {} already has those settings.", old.name));
+        }
+        if let Some(p) = &password {
+            cfg.password = Some(p.clone());
+        }
+        if let Err(e) = super::network::usable(&self.0, &cfg) {
+            return e;
+        }
+        // Full was granted for the server it pointed at, not the new one
+        let dropped = !moved.is_empty() && access == McpAccess::Full;
+        if dropped {
+            cfg.mcp_access = Some(McpAccess::Read);
+        }
+        let mut tested = None;
+        if arg_bool(&input, "test") != Some(false) {
+            match crate::commands::connections::test_connection(cfg.clone()).await {
+                Ok(version) => tested = Some(version),
+                Err(e) => return ToolOutput::err(format!("Couldn't connect, so nothing changed: {e}. Fix the settings, or pass `test: false` to save anyway.")),
+            }
+        }
+        // no new password: the keychain keeps the saved ones (the store writes only those given)
+        if password.is_none() {
+            cfg.password = None;
+        }
+        if let Some(ssh) = cfg.ssh.as_mut() {
+            ssh.password = None;
+        }
+        match crate::commands::connections::save_connection(st, cfg).await {
+            Ok(saved) => {
+                // every window reloads its connections
+                crate::events::emit("devcat://window-sync", json!({ "kind": "connections", "from": "agent" }));
+                let mut text = format!("Changed {} of {}.", changed.join(", "), describe(&saved).trim_start_matches("- "));
+                if let Some(v) = tested.filter(|v| !v.is_empty()) {
+                    text.push_str(&format!(" Connected: {v}."));
+                }
+                if dropped {
+                    text.push_str(" It now points somewhere else, so agents only read it (AI access Read, was Full); the user can allow changes again in DevCat.");
                 }
                 ToolOutput::ok(text)
             }

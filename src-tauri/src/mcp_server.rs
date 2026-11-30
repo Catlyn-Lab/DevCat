@@ -491,7 +491,8 @@ fn connections(scope: &Scope) -> String {
          reading .env files or running psql / mysql / redis-cli / kubectl / docker / openvpn yourself: `devcat_connections` lists them, `db_schema` reads \
          tables and columns, `db_query` runs SQL / MongoDB shell / Redis commands, `k8s_*` reads and manages clusters, `docker_*` engines, `rmq_*` brokers, \
          `net_status` / `net_connect` the VPNs and tunnels (DevCat also connects the one a connection needs by itself), `devcat_connection_add` and \
-         `net_profile_save` set new ones up when the user asks. \
+         `net_profile_save` set new ones up when the user asks, and `devcat_connection_edit` changes an existing connection (a new login, host or \
+         database) instead of adding a second one. \
          Prefer reads (SELECT with a LIMIT). Changing data works only where the user allowed it.",
     );
     if let Some(p) = &v.project {
@@ -524,6 +525,8 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::McpAccess;
+    use crate::state::St;
 
     #[test]
     fn unfilled_variables_are_no_value() {
@@ -582,6 +585,9 @@ mod tests {
             db("access-rw", json!({ "mcpAccess": "full" })),
             db("access-off", json!({ "mcpAccess": "off" })),
             db("access-locked", json!({ "mcpAccess": "full", "readOnly": true })),
+            db("edit-ro", json!({ "mcpAccess": "read" })),
+            db("edit-full", json!({ "mcpAccess": "full" })),
+            db("edit-locked", json!({ "mcpAccess": "read", "readOnly": true })),
             // SSH sessions: off unless the user turned AI access on
             json!({ "id": "box-off", "name": "box-off", "kind": "ssh", "host": "box.invalid" }),
             json!({ "id": "box-ro", "name": "box-ro", "kind": "ssh", "host": "box.invalid", "user": "me", "mcpAccess": "read" }),
@@ -589,6 +595,7 @@ mod tests {
         ]);
         std::fs::write(data.join("connections.json"), conns.to_string()).unwrap();
         crate::state::init(data.clone());
+        crate::secrets::set("edit-full:password", "old-pw").unwrap();
         let server = Server::new(Scope { mcp: true, ..Scope::default() }, None);
         handle(&server, json!({ "id": 0, "method": "initialize", "params": { "clientInfo": { "name": "claude-code" } } })).await.unwrap();
         let call = |name: &str, args: Value| handle(&server, json!({ "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } }));
@@ -642,7 +649,7 @@ mod tests {
         // DevCat's own tools: listed for what the folder has, and working over MCP
         let tools = handle(&server, json!({ "id": 5, "method": "tools/list" })).await.unwrap();
         let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-        for want in ["devcat_connection_add", "devcat_connection_test", "db_ddl", "db_export", "db_history", "net_status", "net_profile_save", "agent_jobs", "devcat_notes", "devcat_open_file", "todo_write", "todo_list"] {
+        for want in ["devcat_connection_add", "devcat_connection_edit", "devcat_connection_test", "db_ddl", "db_export", "db_history", "net_status", "net_profile_save", "agent_jobs", "devcat_notes", "devcat_open_file", "todo_write", "todo_list"] {
             assert!(names.contains(&want), "{want} missing: {names:?}");
         }
         assert!(!names.iter().any(|n| n.starts_with("docker_") || n.starts_with("rmq_") || n.starts_with("k8s_")), "no tools for kinds the folder hasn't: {names:?}");
@@ -663,6 +670,53 @@ mod tests {
         assert_eq!(docker["result"]["isError"], false, "{docker}");
         assert!(server.tools_changed() && !server.tools_changed(), "changed once");
         assert!(server.names().iter().any(|n| n == "docker_list"));
+
+        // editing a connection: fields not given stay, and agents never get more than they had
+        let stored = |id: &str| St::get().store.get(id).unwrap();
+        let err = |v: &Value| (v["result"]["isError"] == true).then(|| text(v)).unwrap_or_else(|| panic!("should fail: {v}"));
+        let ok = |v: &Value| (v["result"]["isError"] == false).then(|| text(v)).unwrap_or_else(|| panic!("should work: {v}"));
+        // (a read-only SQLite connection opens its file read-only: there's none yet to test)
+        let renamed = ok(&call("devcat_connection_edit", json!({ "connection": "edit-ro", "name": "edit-ro2", "read_only": true, "test": false })).await.unwrap());
+        assert!(renamed.contains("Changed name, read_only of edit-ro2 (sqlite"), "{renamed}");
+        let c = stored("edit-ro");
+        assert_eq!((c.name.as_str(), c.read_only, c.mcp_access), ("edit-ro2", true, Some(McpAccess::Read)));
+        assert!(c.file_path.as_deref().unwrap().ends_with("edit-ro.db") && c.options.get("create").map(String::as_str) == Some("true"), "{c:?}");
+        // no saved password: nothing to keep from a new place
+        ok(&call("devcat_connection_edit", json!({ "connection": "edit-ro2", "file": data.join("edit-ro-moved.db"), "test": false })).await.unwrap());
+        assert!(stored("edit-ro").file_path.unwrap().ends_with("edit-ro-moved.db"));
+        let locked = err(&call("devcat_connection_edit", json!({ "connection": "edit-locked", "read_only": false })).await.unwrap());
+        assert!(locked.contains("only the user can turn that off") && stored("edit-locked").read_only, "{locked}");
+        for unseen in ["access-off", "box-rw"] {
+            let out = err(&call("devcat_connection_edit", json!({ "connection": unseen, "name": "mine" })).await.unwrap());
+            assert!(out.contains("No DevCat connection is called"), "{unseen}: {out}");
+        }
+        assert_eq!(stored("access-off").name, "access-off");
+        let taken = err(&call("devcat_connection_edit", json!({ "connection": "edit-full", "name": "ACCESS-RW" })).await.unwrap());
+        assert!(taken.contains("already a connection"), "{taken}");
+        let nothing = err(&call("devcat_connection_edit", json!({ "connection": "edit-full", "name": "edit-full" })).await.unwrap());
+        assert!(nothing.contains("Nothing to change"), "{nothing}");
+        // the saved password doesn't go to wherever the agent points it
+        let moved = data.join("edit-full-moved.db");
+        let refused = err(&call("devcat_connection_edit", json!({ "connection": "edit-full", "file": moved })).await.unwrap());
+        assert!(refused.contains("(file)") && refused.contains("give the `password` too"), "{refused}");
+        let refused = err(&call("devcat_connection_edit", json!({ "connection": "edit-full", "network": "none", "options": { "create": "false" } })).await.unwrap());
+        assert!(refused.contains("(options)"), "{refused}");
+        let c = stored("edit-full");
+        assert!(c.file_path.unwrap().ends_with("edit-full.db") && c.mcp_access == Some(McpAccess::Full) && c.password.as_deref() == Some("old-pw"));
+        // a change in the same place keeps Full
+        ok(&call("devcat_connection_edit", json!({ "connection": "edit-full", "user": "app" })).await.unwrap());
+        let c = stored("edit-full");
+        assert_eq!((c.user.as_str(), c.mcp_access, c.password.as_deref()), ("app", Some(McpAccess::Full), Some("old-pw")));
+        // pointed elsewhere (with its password): Full was for the old place, so it drops to Read
+        let repointed = ok(&call("devcat_connection_edit", json!({ "connection": "edit-full", "file": moved, "password": "new-pw" })).await.unwrap());
+        assert!(repointed.contains("AI access Read, was Full"), "{repointed}");
+        let c = stored("edit-full");
+        assert_eq!((c.id.as_str(), c.mcp_access, c.password.as_deref()), ("edit-full", Some(McpAccess::Read), Some("new-pw")));
+        assert!(c.file_path.unwrap().ends_with("edit-full-moved.db"));
+        assert_eq!(St::get().store.load_all().unwrap().iter().filter(|c| c.name.starts_with("edit-full")).count(), 1, "edited, not added");
+        let failed = err(&call("devcat_connection_edit", json!({ "connection": "edit-full", "file": data.join("no-such-dir").join("x.db"), "password": "pw", "options": { "create": null } })).await.unwrap());
+        assert!(failed.contains("nothing changed"), "{failed}");
+        assert!(stored("edit-full").file_path.unwrap().ends_with("edit-full-moved.db"));
 
         let log: Vec<_> = crate::mcp_audit::tail(2000).into_iter().filter(|e| e.connection.as_deref().is_some_and(|c| c.starts_with("access-"))).collect();
         let ro = log.iter().find(|e| e.connection.as_deref() == Some("access-ro") && e.tool == "db_query").unwrap();
