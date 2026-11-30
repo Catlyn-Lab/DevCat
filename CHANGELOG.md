@@ -12,6 +12,9 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Page review on Linux** (#264): the reviewed page now shows in the Review tab, next to the notes, instead of
+  below the DevCat window.
+
 ## 0.36.0 - 2026-11-30
 
 - **Move your setup to another computer** (#261): **Settings → Export setup…** writes your connections (with
