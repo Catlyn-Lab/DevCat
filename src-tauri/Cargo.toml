@@ -21,7 +21,7 @@ crate-type = ["rlib"]
 # The app with its windows. Without it (`cargo build --no-default-features`): the CLI alone
 # (`devcat serve`), with no Tauri / WebKit / GTK, for servers and terminal-only installs.
 default = ["gui"]
-gui = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:tauri-plugin-fs", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:clipboard-rs", "dep:fontdb"]
+gui = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:tauri-plugin-fs", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:clipboard-rs", "dep:fontdb", "dep:gtk"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -113,6 +113,10 @@ strip = true
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", optional = true }
+
+# Linux: placing the review page over the window (`review::linux`); the gtk Tauri itself uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", optional = true }
 
 [dev-dependencies]
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

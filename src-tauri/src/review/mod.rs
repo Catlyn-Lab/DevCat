@@ -8,6 +8,8 @@ pub mod remote;
 pub mod serve;
 #[cfg(feature = "gui")]
 mod webview;
+#[cfg(all(feature = "gui", target_os = "linux"))]
+mod linux;
 #[cfg(feature = "gui")]
 pub mod commands;
 #[cfg(feature = "gui")]
