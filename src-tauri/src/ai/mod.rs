@@ -1,5 +1,5 @@
 //! AI connections for the AI workspace: saved profiles for the coding-agent CLI that runs in
-//! the workspace terminal (Claude Code, Cursor, Codex, Gemini, Antigravity, Copilot, Aider, opencode, Hermes or a
+//! the workspace terminal (Claude Code, Cursor, Codex, Gemini, Antigravity, Copilot, Aider, opencode, Command Code, Hermes or a
 //! custom command). `pty_open(provider_id)` resolves program / args / env here, so API keys go
 //! from the keychain straight into the child's environment and never reach the frontend.
 pub mod claude_account;
@@ -32,6 +32,8 @@ pub enum AiKind {
     Copilot,
     Aider,
     Opencode,
+    /// Command Code (`commandcode`; the npm package also installs `cmd`, which on Windows is cmd.exe).
+    Commandcode,
     /// Nous Research's Hermes Agent (`hermes`): any provider it knows (Nous Portal, whose free plan
     /// runs the `:free` models, OpenRouter, a local server…), with the model and provider the
     /// connection chooses ([`HermesSettings`]).
@@ -42,7 +44,7 @@ pub enum AiKind {
 }
 
 impl AiKind {
-    pub const BUILT_IN: [AiKind; 9] = [AiKind::Claude, AiKind::Cursor, AiKind::Codex, AiKind::Gemini, AiKind::Antigravity, AiKind::Copilot, AiKind::Aider, AiKind::Opencode, AiKind::Hermes];
+    pub const BUILT_IN: [AiKind; 10] = [AiKind::Claude, AiKind::Cursor, AiKind::Codex, AiKind::Gemini, AiKind::Antigravity, AiKind::Copilot, AiKind::Aider, AiKind::Opencode, AiKind::Commandcode, AiKind::Hermes];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -54,6 +56,7 @@ impl AiKind {
             AiKind::Copilot => "GitHub Copilot",
             AiKind::Aider => "Aider",
             AiKind::Opencode => "opencode",
+            AiKind::Commandcode => "Command Code",
             AiKind::Hermes => "Hermes Agent",
             AiKind::Custom => "Custom",
             AiKind::Agent => "DevCat Agent",
@@ -71,6 +74,7 @@ impl AiKind {
             AiKind::Copilot => Some("copilot"),
             AiKind::Aider => Some("aider"),
             AiKind::Opencode => Some("opencode"),
+            AiKind::Commandcode => Some("commandcode"),
             AiKind::Hermes => Some("hermes"),
             AiKind::Custom | AiKind::Agent => None,
         }
@@ -83,6 +87,7 @@ impl AiKind {
             AiKind::Cursor => Some("CURSOR_API_KEY"),
             AiKind::Codex | AiKind::Aider | AiKind::Opencode => Some("OPENAI_API_KEY"),
             AiKind::Gemini | AiKind::Antigravity => Some("GEMINI_API_KEY"),
+            AiKind::Commandcode => Some("COMMAND_CODE_API_KEY"),
             AiKind::Copilot => Some("GH_TOKEN"),
             // Nous Portal logs in with `hermes setup --portal` (no key); a key is most often OpenRouter's
             AiKind::Hermes => Some("OPENROUTER_API_KEY"),
@@ -102,6 +107,7 @@ impl AiKind {
             AiKind::Copilot => Some("npm i -g @github/copilot"),
             AiKind::Aider => Some("pip install aider-chat"),
             AiKind::Opencode => Some("npm i -g opencode-ai"),
+            AiKind::Commandcode => Some("npm i -g command-code"),
             AiKind::Hermes => Some("curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"),
             AiKind::Custom | AiKind::Agent => None,
         }

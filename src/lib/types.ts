@@ -476,7 +476,7 @@ export interface TrafficSample {
 
 // ---- AI connections (mirror src-tauri/src/ai/mod.rs)
 
-export type AiKind = "claude" | "cursor" | "codex" | "gemini" | "antigravity" | "copilot" | "aider" | "opencode" | "hermes" | "custom" | "agent";
+export type AiKind = "claude" | "cursor" | "codex" | "gemini" | "antigravity" | "copilot" | "aider" | "opencode" | "commandcode" | "hermes" | "custom" | "agent";
 /** Hermes Agent: the model and provider it runs with ("" = what Hermes has set up). `baseUrl`: the `custom` provider's address. */
 export interface HermesSettings { model: string; provider: string; baseUrl: string }
 /** Model API of a DevCat Agent connection. */

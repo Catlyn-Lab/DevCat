@@ -200,7 +200,7 @@ pub(crate) fn tools_for(scope: &Scope, client: &str, in_app: bool) -> Vec<Arc<dy
 /// The agent's name as memories record it.
 fn client_name(info: &Value) -> String {
     let name = info.get("name").and_then(Value::as_str).unwrap_or("").trim().to_lowercase();
-    let known = [("claude", "claude-code"), ("codex", "codex"), ("gemini", "gemini"), ("cursor", "cursor"), ("opencode", "opencode"), ("copilot", "copilot"), ("devcat", "devcat-agent")];
+    let known = [("claude", "claude-code"), ("codex", "codex"), ("gemini", "gemini"), ("cursor", "cursor"), ("opencode", "opencode"), ("command code", "command-code"), ("commandcode", "command-code"), ("command-code", "command-code"), ("copilot", "copilot"), ("devcat", "devcat-agent")];
     match known.iter().find(|(k, _)| name.contains(k)) {
         Some((_, n)) => n.to_string(),
         None if name.is_empty() => "an agent".into(),

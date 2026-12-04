@@ -33,12 +33,13 @@ export const KINDS: Record<AiKind, KindInfo> = {
   copilot: { label: "GitHub Copilot", program: "copilot", keyEnv: "GH_TOKEN", keyEnvEditable: true, install: "npm i -g @github/copilot", login: "Use /login on first start, or set a GitHub token." },
   aider: { label: "Aider", program: "aider", keyEnv: "OPENAI_API_KEY", keyEnvEditable: true, install: "pip install aider-chat", login: "Aider reads the API key of the model's vendor." },
   opencode: { label: "opencode", program: "opencode", keyEnv: "OPENAI_API_KEY", keyEnvEditable: true, install: "npm i -g opencode-ai", login: "Run opencode auth login once, or set an API key." },
+  commandcode: { label: "Command Code", program: "commandcode", keyEnv: "COMMAND_CODE_API_KEY", keyEnvEditable: false, install: "npm i -g command-code", login: "Run commandcode once and type /login, or set an API key." },
   hermes: { label: "Hermes Agent", program: "hermes", keyEnv: "OPENROUTER_API_KEY", keyEnvEditable: true, install: "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", login: "Run hermes setup --portal once to sign in to Nous Portal (its free plan runs the :free models), or set a provider's API key." },
   custom: { label: "Custom", program: "", keyEnv: null, keyEnvEditable: true, install: null, login: "Any CLI that runs in a terminal." },
   agent: { label: "DevCat Agent", program: "", keyEnv: null, keyEnvEditable: false, install: null, login: "Built in: talks to a model API directly. Nothing to install." },
 };
 
-export const KIND_ORDER: AiKind[] = ["claude", "agent", "cursor", "codex", "gemini", "antigravity", "copilot", "aider", "opencode", "hermes", "custom"];
+export const KIND_ORDER: AiKind[] = ["claude", "agent", "cursor", "codex", "gemini", "antigravity", "copilot", "aider", "opencode", "commandcode", "hermes", "custom"];
 
 export const builtinClaude = (): AiProvider => ({ id: CLAUDE_PROVIDER_ID, name: "Claude Code", kind: "claude", args: [], env: [], builtin: true });
 
@@ -58,6 +59,9 @@ export const AGENT_PRESETS: { label: string; settings: AgentSettings; keyHint: s
   // its OpenAI-style one much less.
   { label: "Z.ai GLM Coding Plan", settings: { protocol: "anthropic", baseUrl: "https://api.z.ai/api/anthropic", model: "glm-5.3-flash" }, keyHint: "Your Z.ai API key (z.ai → API keys)." },
   { label: "Z.ai GLM (OpenAI-style)", settings: { protocol: "openai-chat", baseUrl: "https://api.z.ai/api/coding/paas/v4", model: "glm-5.3-flash" }, keyHint: "Your Z.ai API key. The Anthropic-style preset caches more." },
+  // Command Code's Provider API: its /messages route rejects a "system" role inside messages (the harness sends system separately)
+  { label: "Command Code (Goat)", settings: { protocol: "anthropic", baseUrl: "https://api.commandcode.ai/provider/v1", model: "z-ai/glm-5.3-flash" }, keyHint: "Your Command Code API key (Command Code Studio → API keys)." },
+  { label: "Command Code (OpenAI-style)", settings: { protocol: "openai-chat", baseUrl: "https://api.commandcode.ai/provider/v1", model: "deepseek/deepseek-v4.1-flash" }, keyHint: "Your Command Code API key. This one also reaches the free models (stealth/glyph-cluster:free, recursive/flint-v1.1:free, reflection/beam-contributor:free)." },
   { label: "DeepSeek", settings: { protocol: "openai-chat", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" }, keyHint: "From platform.deepseek.com." },
   { label: "OpenAI", settings: { protocol: "openai-chat", baseUrl: "https://api.openai.com/v1", model: "gpt-5" }, keyHint: "From platform.openai.com." },
   { label: "OpenAI (Responses API)", settings: { protocol: "openai-responses", baseUrl: "https://api.openai.com/v1", model: "gpt-5-codex" }, keyHint: "From platform.openai.com. Also for the models only on the Responses API, such as gpt-5-codex." },

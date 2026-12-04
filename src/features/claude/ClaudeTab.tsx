@@ -1,5 +1,5 @@
 // AI workspace tab, like an agent CLI in iTerm2: the tab's AI connection (Claude Code by default, or
-// Codex / Gemini / Copilot / Aider / opencode / custom) in a terminal (Chat), plus Diff and — for
+// Codex / Gemini / Copilot / Aider / opencode / Command Code / custom) in a terminal (Chat), plus Diff and — for
 // Claude — Code Review views, a git branch chip and a review badge in the header. Other agents get a
 // "Review" button that types a review request into their terminal.
 // ⌥⇧⌘1/2/3 switch views when the tab is active. "Terminal" (⌥⇧⌘T) opens a shell in the folder in

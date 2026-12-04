@@ -1,6 +1,6 @@
 # Memory
 
-One memory for all your coding agents. Claude Code, Codex, Gemini, Cursor and the DevCat Agent read and save it
+One memory for all your coding agents. Claude Code, Codex, Gemini, Cursor, Command Code and the DevCat Agent read and save it
 through DevCat's MCP server, and each new session starts with a short brief of it, so you can switch models
 mid-task and the next one knows what the last one learned. Open it with the brain button at the top right.
 

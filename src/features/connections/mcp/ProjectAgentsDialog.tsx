@@ -68,7 +68,7 @@ function AgentsView({ project, onClose }: { project: Project; onClose: () => voi
     >
       <div className="flex flex-col gap-4 text-[13px]">
         <p className="text-fg/90">
-          Agents working in these folders (Claude Code, Codex, Cursor, Gemini and DevCat Agent) get this project's connections,
+          Agents working in these folders (Claude Code, Codex, Cursor, Gemini, Command Code and DevCat Agent) get this project's connections,
           plus the connections in no project. Without folders, this project's connections are shared with every folder.
         </p>
         <div className="flex flex-col gap-1">

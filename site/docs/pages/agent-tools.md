@@ -1,6 +1,6 @@
 # What agents can do
 
-The tools Claude Code, Codex, Cursor, Gemini CLI and the DevCat Agent get in DevCat, and the rules DevCat holds them to.
+The tools Claude Code, Codex, Cursor, Gemini CLI, Command Code and the DevCat Agent get in DevCat, and the rules DevCat holds them to.
 
 Agents connected through [Sync MCP](sync-mcp.md), and the DevCat Agent in the AI workspace, can do most of what
 you do in DevCat: use your databases, clusters, Docker engines and RabbitMQ brokers, connect your VPNs and tunnels,
