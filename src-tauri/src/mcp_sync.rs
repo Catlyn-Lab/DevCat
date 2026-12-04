@@ -1,11 +1,12 @@
 //! Sync MCP: writes DevCat's MCP server (`devcat mcp`, see `mcp_server.rs`) into the coding
-//! agents' configs, so Claude Code, Codex, Cursor and Gemini find the user's connections without
+//! agents' configs, so Claude Code, Codex, Cursor, Gemini and Command Code find the user's connections without
 //! setting anything up.
 //!
 //! - Claude Code (`~/.claude.json`): one entry for every folder (`mcpServers.devcat`), and one per
 //!   code folder of a project (`projects["<folder>"].mcpServers.devcat`, Claude's private "local"
 //!   scope: nothing goes into the repository, and it wins over the shared entry).
-//! - Codex (`~/.codex/config.toml`), Cursor (`~/.cursor/mcp.json`), Gemini (`~/.gemini/settings.json`):
+//! - Codex (`~/.codex/config.toml`), Cursor (`~/.cursor/mcp.json`), Gemini (`~/.gemini/settings.json`),
+//!   Command Code (`~/.commandcode/mcp.json`, its user scope):
 //!   one entry; the server picks the project from the folder the agent works in.
 //!
 //! An existing DevCat entry (named `devcat`, or any `devcat mcp` command) is replaced, never
@@ -303,10 +304,11 @@ fn run(env: &Env, apply: bool, replace: &[String]) -> AppResult<Plan> {
     }
     servers_json(env, "Cursor", &env.home.join(".cursor"), "mcp.json", &["--folder", "${workspaceFolder}"], apply, replace, &mut plan)?;
     servers_json(env, "Gemini CLI", &env.home.join(".gemini"), "settings.json", &[], apply, replace, &mut plan)?;
+    servers_json(env, "Command Code", &env.home.join(".commandcode"), "mcp.json", &[], apply, replace, &mut plan)?;
     codex(env, apply, replace, &mut plan)?;
     repo_lookalikes(env, apply, replace, &mut plan)?;
     if plan.agents.is_empty() {
-        plan.notes.push("No Claude Code, Codex, Cursor or Gemini CLI found on this computer (DevCat looks for their settings in your home folder; run the agent once first).".into());
+        plan.notes.push("No Claude Code, Codex, Cursor, Gemini CLI or Command Code found on this computer (DevCat looks for their settings in your home folder; run the agent once first).".into());
     }
     Ok(plan)
 }
@@ -810,6 +812,30 @@ mod tests {
         assert!(again.changes.iter().all(|c| c.action == Action::Unchanged));
         let toml = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
         assert!(!toml.contains("mcp-server-redis") && toml.contains("[mcp_servers.devcat]"), "{toml}");
+        let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
+    }
+
+    #[test]
+    fn command_code_gets_its_user_mcp_json_and_keeps_other_servers() {
+        let (home, folder) = (tmp(), tmp());
+        std::fs::create_dir_all(home.join(".commandcode")).unwrap();
+        let mine = r#"{"mcpServers":{"web":{"transport":"http","url":"https://x.example/mcp"},"old":{"command":"devcat","args":["mcp"]}},"other":1}"#;
+        std::fs::write(home.join(".commandcode/mcp.json"), mine).unwrap();
+        let env = env(&home, &folder);
+        let plan = run(&env, true, &[]).unwrap();
+        assert_eq!(plan.agents, ["Command Code"]);
+        let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(home.join(".commandcode/mcp.json")).unwrap()).unwrap() };
+        let v = read();
+        assert_eq!(v["other"], 1);
+        assert_eq!(v["mcpServers"]["web"]["url"], "https://x.example/mcp");
+        assert!(v["mcpServers"].get("old").is_none(), "an old devcat mcp entry is replaced, not duplicated");
+        assert_eq!(v["mcpServers"]["devcat"]["args"], json!(["mcp"]));
+        assert!(home.join(".commandcode/mcp.json.devcat-bak").exists());
+        assert!(run(&env, true, &[]).unwrap().changes.iter().all(|c| c.action == Action::Unchanged));
+        // removing: only DevCat's entry goes
+        let mut doc = read();
+        set_server(servers_mut(doc.as_object_mut().unwrap()), None);
+        assert_eq!(doc["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["web"]);
         let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
     }
 

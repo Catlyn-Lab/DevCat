@@ -1,4 +1,4 @@
-//! The memory block in the agents' user rules files (`~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`):
+//! The memory block in the agents' user rules files (`~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.commandcode/AGENTS.md`):
 //! for agents that don't show an MCP server's instructions to the model, it says the shared memory
 //! exists and how to use it, and lists the memories for every project. Only with the user's
 //! consent (the Memory dialog); DevCat replaces only its own block, between its markers, and
@@ -21,7 +21,7 @@ pub fn files() -> Vec<PathBuf> {
 }
 
 fn files_in(home: &Path) -> Vec<PathBuf> {
-    [(".codex", "AGENTS.md"), (".gemini", "GEMINI.md")].iter().filter(|(dir, _)| home.join(dir).is_dir()).map(|(dir, file)| home.join(dir).join(file)).collect()
+    [(".codex", "AGENTS.md"), (".gemini", "GEMINI.md"), (".commandcode", "AGENTS.md")].iter().filter(|(dir, _)| home.join(dir).is_dir()).map(|(dir, file)| home.join(dir).join(file)).collect()
 }
 
 /// The block for the memories in `global`.
@@ -144,6 +144,23 @@ mod tests {
         assert_eq!(with_block(&format!("{b1}\n"), None), "");
         assert_eq!(with_block("", Some(&b1)), format!("{b1}\n"));
         assert_eq!(with_block("no block\n", None), "no block\n");
+    }
+
+    #[test]
+    fn command_code_rules_file_is_its_global_agents_md() {
+        let home = std::env::temp_dir().join(format!("devcat-rules-cc-{}", uuid::Uuid::new_v4()));
+        assert!(files_in(&home).is_empty(), "not installed: nothing to write");
+        std::fs::create_dir_all(home.join(".commandcode")).unwrap();
+        std::fs::write(home.join(".commandcode/AGENTS.md"), "# Mine\n").unwrap();
+        let files = files_in(&home);
+        assert_eq!(files, [home.join(".commandcode/AGENTS.md")]);
+        let b = block(&[]);
+        assert_eq!(write_block(&files, Some(&b)).unwrap().len(), 1);
+        let text = std::fs::read_to_string(&files[0]).unwrap();
+        assert!(text.starts_with("# Mine\n\n<!-- devcat-memory:start"), "{text}");
+        write_block(&files, None).unwrap();
+        assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), "# Mine\n");
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

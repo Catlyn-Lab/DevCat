@@ -1,6 +1,6 @@
 # Sync MCP
 
-Let Claude Code, Codex, Cursor and Gemini CLI use your DevCat connections, with the access you choose for each one.
+Let Claude Code, Codex, Cursor, Gemini CLI and Command Code use your DevCat connections, with the access you choose for each one.
 
 DevCat has its own MCP server, `devcat mcp`. Agents connected to it can list your connections, read schemas, run
 queries (SQL, MongoDB, Redis), work with Kubernetes, Docker and RabbitMQ, connect and set up your VPNs and tunnels,
@@ -27,6 +27,7 @@ agents right away, without syncing again.
 | Codex | `~/.codex/config.toml` |
 | Cursor | `~/.cursor/mcp.json` |
 | Gemini CLI | `~/.gemini/settings.json` |
+| Command Code | `~/.commandcode/mcp.json` |
 
 ## Rooms
 

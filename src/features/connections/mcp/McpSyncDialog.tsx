@@ -1,4 +1,4 @@
-// Sync MCP: puts DevCat's MCP server (`devcat mcp`) into Claude Code, Codex, Cursor and Gemini,
+// Sync MCP: puts DevCat's MCP server (`devcat mcp`) into Claude Code, Codex, Cursor, Gemini and Command Code,
 // so they use the user's connections without any setup. The dialog previews what changes in each
 // agent's config (DevCat's own entry is added or replaced, never duplicated) and offers to replace
 // other MCP servers that reach the same databases. Mounted once by ConnectionDialog.

@@ -60,6 +60,7 @@ pub fn client_label(client: &str) -> String {
         "gemini" => "Gemini".into(),
         "cursor" => "Cursor".into(),
         "opencode" => "OpenCode".into(),
+        "command-code" => "Command Code".into(),
         "copilot" => "Copilot".into(),
         "devcat-agent" => "DevCat Agent".into(),
         "" | "an agent" => "a coding agent".into(),

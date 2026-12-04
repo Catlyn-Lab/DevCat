@@ -56,7 +56,7 @@ function MemoryView({ onClose }: { onClose: () => void }) {
     >
       <div className="flex flex-col gap-4 text-[13px]">
         <p className="text-fg/90">
-          One memory for all your coding agents. Claude Code, Codex, Gemini, Cursor and the DevCat Agent read and save it through
+          One memory for all your coding agents. Claude Code, Codex, Gemini, Cursor, Command Code and the DevCat Agent read and save it through
           DevCat's MCP server, and each new session starts with a short brief of it. Switch models mid-task and the next one knows what
           the last one learned, with no other software to install.
         </p>
@@ -164,7 +164,7 @@ function ClaudeSync({ onClose, onDone }: { onClose: () => void; onDone: () => vo
           <Checkbox label={`Also tell agents about the memory in ${plan.rulesFiles.join(" and ")}`} checked={rules} onChange={setRules} />
         )}
         <span className="pl-5 text-[11px] text-faint">
-          Syncing also adds DevCat's MCP server to Claude Code, Codex, Cursor and Gemini (as Sync MCP does). Start a new agent session to pick it up.
+          Syncing also adds DevCat's MCP server to Claude Code, Codex, Cursor, Gemini and Command Code (as Sync MCP does). Start a new agent session to pick it up.
         </span>
       </div>
       <div className="flex justify-end gap-2 border-t border-line pt-3">

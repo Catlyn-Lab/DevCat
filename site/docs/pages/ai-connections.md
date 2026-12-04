@@ -13,6 +13,7 @@ An *AI connection* tells DevCat which agent CLI to start in the AI workspace. Cl
 | GitHub Copilot | `copilot` | `GH_TOKEN` |
 | Aider | `aider` | the key of the model's vendor |
 | opencode | `opencode` | `OPENAI_API_KEY` or another vendor's |
+| Command Code | `commandcode` (not `cmd`, which is Windows' own) | `COMMAND_CODE_API_KEY`, or run `commandcode` and type `/login` |
 | Hermes Agent | `hermes` | `OPENROUTER_API_KEY` or another provider's (none for Nous Portal) |
 | Custom | any CLI that runs in a terminal | your choice |
 | DevCat Agent (built in) | none: it talks to a model API | the provider's API key |
@@ -50,7 +51,7 @@ Hermes's other settings (tools, skills, memory) are its own, in `~/.hermes`.
 DevCat Agent is built into DevCat: no CLI to install. It talks to a model API directly and has its own chat view.
 
 1. **Add AI connection** → **DevCat Agent**.
-2. Pick a **Provider** (Z.ai GLM, DeepSeek, OpenAI, Anthropic, OpenRouter, Kimi, Ollama, LM Studio), or set the
+2. Pick a **Provider** (Z.ai GLM, DeepSeek, OpenAI, Anthropic, OpenRouter, Kimi, Command Code, Ollama, LM Studio), or set the
    **API style** and **API address** of any OpenAI- or Anthropic-compatible endpoint. For OpenAI's newer models,
    including the ones only on its Responses API (such as `gpt-5-codex`), pick **OpenAI (Responses API)**.
 3. Enter the **API key** and pick a **Model** from the provider's list.

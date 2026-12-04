@@ -75,7 +75,7 @@ export const api = {
   deleteProject: (id: string, deleteConnections = false) => invoke<void>("delete_project", { id, deleteConnections }),
   moveConnections: (ids: string[], projectId: string | null) => invoke<void>("move_connections", { ids, projectId }),
   reorderProjects: (ids: string[]) => invoke<Project[]>("reorder_projects", { ids }),
-  // Sync MCP: DevCat's MCP server in Claude Code / Codex / Cursor / Gemini configs
+  // Sync MCP: DevCat's MCP server in Claude Code / Codex / Cursor / Gemini / Command Code configs
   mcpSyncPreview: () => invoke<McpSyncPlan>("mcp_sync_preview"),
   mcpSyncApply: (replace: string[]) => invoke<McpSyncPlan>("mcp_sync_apply", { replace }),
   mcpSyncDismiss: () => invoke<void>("mcp_sync_dismiss"),
