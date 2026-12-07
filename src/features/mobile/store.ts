@@ -3,6 +3,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { create } from "zustand";
+import { useTabs } from "../../store/tabs";
+import { basename, chatTabTitle, claudeTabKey } from "../claude/open";
 import { mobileApi, type PtyInfo, type RemoteStatus } from "./api";
 
 export type MobileTab = "remote" | "notify" | "activity" | "help";
@@ -25,6 +27,29 @@ export const useMobile = create<MobileStore>((set) => ({
   setStatus: (status) => set({ status }),
 }));
 
+/** A terminal a phone started gets a tab here too, in the background (nothing is switched to, the
+ *  window isn't raised): the same live program, so the work can go on at the computer. Closing the
+ *  tab only stops showing it; the program belongs to the phone's session. */
+export function showPhoneTerminal(p: PtyInfo) {
+  const who = p.origin.replace(/^phone:/, "");
+  useTabs.getState().openBackground(
+    { type: "terminal", cwd: p.cwd, program: p.program, attach: p.id },
+    `${p.agent ? p.program : "Terminal"} · ${basename(p.cwd)} (${who})`,
+    `phone-pty:${p.id}`,
+  );
+}
+
+/** The same for a DevCat Agent chat a phone started: its tab is the chat, joined while it runs. */
+export function showPhoneChat(c: { sessionId: string; cwd: string; title: string; providerId: string; providerName: string }) {
+  const tabs = useTabs.getState();
+  const key = claudeTabKey(c.cwd, c.sessionId);
+  tabs.openBackground(
+    { type: "claude", cwd: c.cwd, sessionId: c.sessionId, view: "chat", providerId: c.providerId },
+    c.title.trim() ? chatTabTitle(c.cwd, c.title) : `${basename(c.cwd)} · ${c.providerName}`,
+    key,
+  );
+}
+
 let started = false;
 /** Subscribe once per window. */
 export function startMobileStatus() {
@@ -36,6 +61,12 @@ export function startMobileStatus() {
     const p = e.payload;
     const who = p.origin.replace(/^phone:/, "");
     const folder = p.cwd.split(/[\\/]/).filter(Boolean).pop() ?? p.cwd;
-    toast.info(`${who} started ${p.agent ? "an agent" : p.program} in ${folder}`, { description: "It runs on this computer and keeps running if the phone disconnects." });
+    showPhoneTerminal(p);
+    toast.info(`${who} started ${p.agent ? "an agent" : p.program} in ${folder}`, { description: "It's open in a tab here too. It runs on this computer and keeps running if the phone disconnects or you close the tab." });
+  });
+  void listen<{ sessionId: string; cwd: string; title: string; providerId: string; providerName: string; origin: string }>("remote-chat-opened", (e) => {
+    const c = e.payload;
+    showPhoneChat(c);
+    toast.info(`${c.origin.replace(/^phone:/, "")} started a chat in ${basename(c.cwd)}`, { description: "It's open in a tab here too. It keeps running if you close the tab." });
   });
 }

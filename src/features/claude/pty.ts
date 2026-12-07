@@ -2,12 +2,13 @@
 // Output that arrives before a subscriber exists (ptyOpen still resolving) is buffered.
 import { listen } from "@tauri-apps/api/event";
 
-type OutFn = (bytes: Uint8Array) => void;
+/** `end`: bytes the terminal had output when this chunk was (see `ptyAttach`); absent on older backends. */
+type OutFn = (bytes: Uint8Array, end?: number) => void;
 type ExitFn = (code: number | null) => void;
 
 const outSubs = new Map<string, OutFn>();
 const exitSubs = new Map<string, ExitFn>();
-const pendingOut = new Map<string, Uint8Array[]>();
+const pendingOut = new Map<string, [Uint8Array, number | undefined][]>();
 const pendingExit = new Map<string, number | null>();
 /** Ptys we detached from: drop their late events instead of buffering. */
 const closed = new Set<string>();
@@ -24,13 +25,13 @@ let ready: Promise<void> | null = null;
 export function ptyEventsReady(): Promise<void> {
   if (!ready) {
     ready = Promise.all([
-      listen<{ id: string; data: string }>("pty-output", (e) => {
+      listen<{ id: string; data: string; end?: number }>("pty-output", (e) => {
         const bytes = b64ToBytes(e.payload.data);
         const fn = outSubs.get(e.payload.id);
-        if (fn) fn(bytes);
+        if (fn) fn(bytes, e.payload.end);
         else if (!closed.has(e.payload.id)) {
           const buf = pendingOut.get(e.payload.id) ?? [];
-          if (buf.length < 5000) buf.push(bytes);
+          if (buf.length < 5000) buf.push([bytes, e.payload.end]);
           pendingOut.set(e.payload.id, buf);
         }
       }),
@@ -48,7 +49,7 @@ export function ptyEventsReady(): Promise<void> {
 export function subscribePty(id: string, onOut: OutFn, onExit: ExitFn): () => void {
   outSubs.set(id, onOut);
   exitSubs.set(id, onExit);
-  pendingOut.get(id)?.forEach(onOut);
+  pendingOut.get(id)?.forEach(([b, end]) => onOut(b, end));
   pendingOut.delete(id);
   if (pendingExit.has(id)) {
     const c = pendingExit.get(id) ?? null;

@@ -276,6 +276,9 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 return Err(json!("This phone has read-only access: it can watch chats but not start one."));
             }
             let origin = format!("phone:{}", client.device.name);
+            // a chat that wasn't running yet is the phone starting (or resuming) it: the computer
+            // shows it as a tab (`remote-chat-opened`)
+            let started = ghost.is_none() && !session_id.as_deref().is_some_and(crate::agent::is_running);
             // Attach first: events sent while the chat opens reach the phone (it skips the ones
             // `open` returns, by `seq`).
             if let Some(id) = &session_id {
@@ -292,6 +295,11 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 }
             };
             client.attach(&opened.session_id);
+            if started {
+                if let Some(c) = crate::agent::info_of(&opened.session_id) {
+                    crate::events::emit("remote-chat-opened", &c);
+                }
+            }
             out(Ok(opened))
         }
         "agent_detach" => {

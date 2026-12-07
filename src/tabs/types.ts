@@ -30,7 +30,10 @@ export type TabSpec =
    *  path = file-history filter, sha = commit to select in History (consumed once shown). */
   /** A shell in a folder (local or ssh://…), on its own tab. connId = its SSH session. */
   /** `program` / `args`: run that instead of a shell (a container's shell: `docker exec -it`). */
-  | { type: "terminal"; cwd: string; connId?: string; program?: string; args?: string[] }
+  | { type: "terminal"; cwd: string; connId?: string; program?: string; args?: string[];
+      /** Shows a terminal that is already running (one a phone started) instead of starting one:
+       *  its pty id. Closing the tab only stops showing it; the program keeps running. */
+      attach?: string }
   /** Files on an SSH host next to this computer's, copied both ways. connId = its SSH session. */
   | { type: "sftp"; cwd: string; connId?: string }
   /** Markdown note (see features/notes). */

@@ -417,6 +417,16 @@ pub fn owner(session_id: &str) -> Option<String> {
     RUNS.lock().get(session_id).map(|r| r.owner.clone())
 }
 
+/// A chat that's open (running) right now, as opposed to one saved on disk.
+pub fn is_running(session_id: &str) -> bool {
+    RUNS.lock().contains_key(session_id)
+}
+
+/// An open chat's info, even one that has no message yet (`list` leaves those out).
+pub fn info_of(session_id: &str) -> Option<ChatInfo> {
+    RUNS.lock().get(session_id).map(|r| info(r))
+}
+
 /// A chat that's running, or saved on disk.
 pub fn exists(session_id: &str) -> bool {
     RUNS.lock().contains_key(session_id) || (valid_id(session_id) && dir().is_ok_and(|d| d.join(format!("{session_id}.jsonl")).exists()))

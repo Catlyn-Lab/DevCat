@@ -2,7 +2,8 @@
 //! user's shell / any program) for the xterm.js view.
 //!
 //! Events to the frontend:
-//!   `pty-output` → { id, data }   (raw bytes, base64; batched ~12ms / 16KB)
+//!   `pty-output` → { id, data, end }   (raw bytes, base64; batched ~12ms / 16KB; `end`: bytes output so far)
+//!   `pty-resize` → { id, cols, rows }  (a viewer resized it: a window showing a phone's terminal follows)
 //!   `pty-exit`   → { id, code }
 use super::locate;
 use super::remote::LoginPrompt;
@@ -57,6 +58,9 @@ struct Pty {
     owner: Mutex<Option<String>>,
     info: Mutex<PtyInfo>,
     scrollback: Mutex<Vec<u8>>,
+    /// Bytes output so far, counted under the `scrollback` lock: a window attaching later skips
+    /// the `pty-output` events its snapshot already has (`attach_snapshot`).
+    sent: std::sync::atomic::AtomicU64,
     /// Input has been written (by the user, a quick command, a phone…): see `AutoPass`.
     typed: std::sync::atomic::AtomicBool,
     /// The program has exited (set by the exit watcher).
@@ -318,6 +322,7 @@ pub(crate) async fn open(
         owner: Mutex::new(None),
         info: Mutex::new(info),
         scrollback: Mutex::new(Vec::new()),
+        sent: std::sync::atomic::AtomicU64::new(0),
         typed: std::sync::atomic::AtomicBool::new(false),
         exited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
@@ -342,15 +347,17 @@ pub(crate) async fn open(
     let (s, pid) = (sink.clone(), id.clone());
     let batcher = std::thread::spawn(move || {
         let emit = |data: &[u8]| {
-            {
+            let end = {
                 let mut sb = pty.scrollback.lock();
                 sb.extend_from_slice(data);
+                let end = pty.sent.fetch_add(data.len() as u64, std::sync::atomic::Ordering::SeqCst) + data.len() as u64;
                 if sb.len() > SCROLLBACK_MAX {
                     let cut = sb.len() - SCROLLBACK_KEEP;
                     sb.drain(..cut);
                 }
-            }
-            s("pty-output", json!({ "id": pid, "data": base64::engine::general_purpose::STANDARD.encode(data) }));
+                end
+            };
+            s("pty-output", json!({ "id": pid, "data": base64::engine::general_purpose::STANDARD.encode(data), "end": end }));
         };
         while let Ok(first) = rx.recv() {
             let mut batch = first;
@@ -442,9 +449,42 @@ pub async fn pty_write(id: String, data: String) -> AppResult<()> {
 pub async fn pty_resize(id: String, cols: u16, rows: u16) -> AppResult<()> {
     let pty = get(&id)?;
     pty.master.lock().resize(size(cols, rows)).map_err(|e| AppError::msg(format!("resize: {e}")))?;
-    let mut info = pty.info.lock();
-    (info.cols, info.rows) = (cols.max(1), rows.max(1));
+    let (cols, rows) = (cols.max(1), rows.max(1));
+    {
+        let mut info = pty.info.lock();
+        (info.cols, info.rows) = (cols, rows);
+    }
+    crate::events::emit("pty-resize", json!({ "id": id, "cols": cols, "rows": rows }));
     Ok(())
+}
+
+/// What a desktop tab needs to show a terminal somebody else opened (a phone): its info and screen
+/// so far, and `end`, how many bytes of output that is (`pty-output`'s `end`: skip what's at or
+/// below it).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PtyAttached {
+    pub info: PtyInfo,
+    /// Base64.
+    pub data: String,
+    pub end: u64,
+}
+
+pub fn attach_snapshot(id: &str) -> AppResult<PtyAttached> {
+    let pty = get(id)?;
+    let (data, end) = {
+        let sb = pty.scrollback.lock();
+        (sb.clone(), pty.sent.load(std::sync::atomic::Ordering::SeqCst))
+    };
+    let info = pty.info.lock().clone();
+    Ok(PtyAttached { info, data: base64::engine::general_purpose::STANDARD.encode(data), end })
+}
+
+/// Show a terminal that's already running (one a phone started) in a desktop tab. Nothing is
+/// started, and closing the tab doesn't end it.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn pty_attach(id: String) -> AppResult<PtyAttached> {
+    attach_snapshot(&id)
 }
 
 /// Every open terminal, oldest first.
@@ -611,13 +651,19 @@ mod tests {
         assert!(list().iter().any(|i| i.id == id && i.origin == "phone:Test" && i.program == "cat" && !i.agent));
         pty_write(id.clone(), "ping\r".into()).await.unwrap();
         let mut seen = String::new();
+        let mut last_end = 0;
         while !seen.contains("ping") {
             let (e, v) = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
             if e == "pty-output" {
+                last_end = v["end"].as_u64().unwrap();
                 seen.push_str(&String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap()).unwrap()));
             }
         }
         assert!(String::from_utf8_lossy(&scrollback(&id).unwrap()).contains("ping"));
+        // a window attaching now gets the screen so far, and where in the output it stands
+        let a = attach_snapshot(&id).unwrap();
+        assert!(a.info.id == id && a.info.origin == "phone:Test" && a.end >= last_end);
+        assert!(String::from_utf8_lossy(&base64::engine::general_purpose::STANDARD.decode(&a.data).unwrap()).contains("ping"));
         pty_close(id.clone()).await.unwrap();
         let (_, code) = collect_until_exit(&mut rx).await;
         assert_ne!(code, 0);
