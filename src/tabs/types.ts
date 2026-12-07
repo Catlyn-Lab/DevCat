@@ -33,7 +33,14 @@ export type TabSpec =
   | { type: "terminal"; cwd: string; connId?: string; program?: string; args?: string[];
       /** Shows a terminal that is already running (one a phone started) instead of starting one:
        *  its pty id. Closing the tab only stops showing it; the program keeps running. */
-      attach?: string }
+      attach?: string;
+      /** A terminal on another computer (Computers): its id. `cwd` is then a path there, `attach` a pty
+       *  id there and `providerId` one of its Claude Code connections (`program: "claude"`). Closing the
+       *  tab ends the program there, unless it is detached first (tab menu: Detach). */
+      computer?: string;
+      /** The computer's name, for the tab's title and badge. */
+      computerName?: string;
+      providerId?: string | null }
   /** Files on an SSH host next to this computer's, copied both ways. connId = its SSH session. */
   | { type: "sftp"; cwd: string; connId?: string }
   /** Markdown note (see features/notes). */
@@ -62,8 +69,10 @@ export type Tab = TabSpec & {
 /** The folder (or file) a tab works in, for project focus mode; null = none. */
 export function tabFolder(t: TabSpec): string | null {
   switch (t.type) {
-    case "claude":
     case "terminal":
+      // a path on another computer is no folder of ours (no project, no recent folder)
+      return t.computer ? null : t.cwd;
+    case "claude":
     case "sftp":
       return t.cwd;
     case "file":

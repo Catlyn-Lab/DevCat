@@ -83,7 +83,7 @@ Options for keeper: --port <n> (UDP, default any), --relay <public|off|url> (def
 While it runs, type a command and press Enter:
   pair (or just Enter)     A new pairing code and QR code
   status                   Addresses, relay and connected phones
-  devices                  Paired phones (numbered)
+  devices                  Paired devices (numbered)
   access <n> full|readonly Change a phone's access
   revoke <n>               Unpair a phone
   log                      Recent activity from phones

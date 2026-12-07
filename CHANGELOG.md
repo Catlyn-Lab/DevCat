@@ -12,6 +12,15 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Remote computers: a terminal on another computer, as a tab**: Sidebar → **Computers** → **Add a computer**
+  pairs this DevCat with another computer's (DevCat → Mobile → Copy link there; it asks "Allow …?", Full or
+  Read-only). **New terminal…** picks a folder on that computer and a Shell or Claude Code (with one of its
+  Claude Code connections), and opens it as a tab that runs there, so this computer stays free. Keys, paste,
+  resize and output work as in a local tab; if the connection drops the tab says so, reconnects and shows only
+  what it missed; if the other computer removes this one, its tabs say so and stop retrying. Closing the tab
+  ends the program there; **Detach** in the tab menu leaves it running. The other computer shows the terminal
+  as a background tab. Pasting or dropping images and files, and opening printed paths, are off in these tabs.
+  DevCat → Mobile lists paired computers next to phones ("Paired devices"). Design: `docs/remote-computers.md`.
 - **Page review on Linux** (#264): the reviewed page now shows in the Review tab, next to the notes, instead of
   below the DevCat window.
 - **DevCat Mobile: pick the account and the agent**: Resume on a past session asks which Claude Code connection

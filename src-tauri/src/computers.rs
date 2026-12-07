@@ -1,0 +1,272 @@
+//! Computers: other computers' DevCat this one drives (a terminal there, shown as a tab here).
+//! The desktop is a client of the same protocol DevCat Mobile uses (`crates/remote-client`): it pairs
+//! with a pairing link, connects as a device and asks the computer to run `pty_*` calls. Nothing new
+//! is accepted on the other side: pairing, approval, Full / Read-only, revoke and every refusal are
+//! the phone dispatcher's (`remote/dispatch.rs`). See `docs/remote-computers.md`.
+//!
+//! The client has its **own key**, `<data>/computers/key` (0600), not the host key in
+//! `<data>/remote/`: the host's "reset identity" mustn't unpair this computer from its computers, and
+//! the other side can revoke this computer as a client without touching it as a host.
+//!
+//! Window events (never re-emitted under their own names: a remote `pty-output` must not reach the
+//! local terminals' listener, a remote `remote-pty-opened` must not open a local tab):
+//!   `computer-event` ({ computer, event, payload }), `computer-conn` ({ computer, state:
+//!   connecting|online|offline, error?, denied }), `computer-pair` ({ stage, hostName }),
+//!   `computer-path` ({ computer, path }).
+use crate::error::{AppError, AppResult};
+use devcat_remote_client::client::{Client, Hello, Sink};
+use devcat_remote_client::store::{Machine, Store};
+use once_cell::sync::OnceCell;
+use parking_lot::Mutex;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// What this computer may ask another one to run. Terminals, the folder picker's lists and the
+/// Claude Code connections to pick from: a bug or a bad page in this window can't drive anything
+/// else the other computer would allow a phone.
+pub const CALLS: &[&str] = &[
+    "pty_open", "pty_attach", "pty_detach", "pty_write", "pty_resize", "pty_close", "agents", "home_dir", "list_projects", "claude_projects", "fs_list", "ai_providers_list",
+];
+
+static DIR: OnceCell<PathBuf> = OnceCell::new();
+static CLIENT: Mutex<Option<Arc<Client>>> = Mutex::new(None);
+
+pub fn init(data_dir: PathBuf) {
+    let _ = DIR.set(data_dir.join("computers"));
+}
+
+/// The client events as window events (see the module doc).
+pub(crate) fn translate(kind: &str, v: Value) -> Option<(&'static str, Value)> {
+    let computer = v["id"].clone();
+    Some(match kind {
+        "m-conn" => ("computer-conn", json!({ "computer": computer, "state": v["state"], "error": v["error"], "denied": v["denied"] })),
+        "m-event" => ("computer-event", json!({ "computer": computer, "event": v["event"], "payload": v["payload"] })),
+        "m-path" => ("computer-path", json!({ "computer": computer, "path": v["path"] })),
+        "m-pair" => ("computer-pair", v),
+        _ => return None,
+    })
+}
+
+fn window_sink() -> Sink {
+    Arc::new(|kind, v| {
+        let Some((event, payload)) = translate(kind, v) else { return };
+        // To the windows only: not through `events::emit`, whose taps hand events to phones.
+        #[cfg(feature = "gui")]
+        if let Some(app) = crate::events::app() {
+            use tauri::Emitter;
+            let _ = app.emit(event, payload);
+        }
+        #[cfg(not(feature = "gui"))]
+        let _ = (event, payload);
+    })
+}
+
+fn hello() -> Hello {
+    Hello { name: crate::remote::this_computer(), platform: std::env::consts::OS.to_string(), app_version: env!("CARGO_PKG_VERSION").to_string() }
+}
+
+/// The client, made on first use (so the key file isn't created for someone who never uses Computers).
+fn client() -> AppResult<Arc<Client>> {
+    let mut g = CLIENT.lock();
+    if let Some(c) = g.as_ref() {
+        c.set_name(hello().name);
+        return Ok(c.clone());
+    }
+    let dir = DIR.get().ok_or_else(|| AppError::msg("Computers isn't initialized"))?.clone();
+    let c = Client::new(Arc::new(Store::with_key_file(dir, "key")), window_sink(), hello()).map_err(AppError::msg)?;
+    *g = Some(c.clone());
+    Ok(c)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComputerInfo {
+    pub id: String,
+    /// The name the user gave it here, else the one it reports.
+    pub name: String,
+    pub host_name: String,
+    pub os: String,
+    pub app_version: String,
+    /// What it granted this computer: "full" | "readonly".
+    pub access: String,
+    pub last_seen: Option<i64>,
+    pub online: bool,
+}
+
+fn info(m: &Machine, online: &[String]) -> ComputerInfo {
+    ComputerInfo {
+        id: m.id.clone(),
+        name: m.alias.clone().filter(|a| !a.trim().is_empty()).unwrap_or_else(|| m.name.clone()),
+        host_name: m.name.clone(),
+        os: m.os.clone(),
+        app_version: m.app_version.clone(),
+        access: m.access.clone(),
+        last_seen: m.last_seen,
+        online: online.contains(&m.id),
+    }
+}
+
+fn list(c: &Client, store: &Store) -> Vec<ComputerInfo> {
+    let online = c.online();
+    store.machines().iter().map(|m| info(m, &online)).collect()
+}
+
+fn store() -> AppResult<Store> {
+    let dir = DIR.get().ok_or_else(|| AppError::msg("Computers isn't initialized"))?.clone();
+    Ok(Store::with_key_file(dir, "key"))
+}
+
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_list() -> AppResult<Vec<ComputerInfo>> {
+    // no client (and no key file) until something is paired
+    let store = store()?;
+    if store.machines().is_empty() {
+        return Ok(vec![]);
+    }
+    Ok(list(&*client()?, &store))
+}
+
+/// Pair with the computer in a pairing link (DevCat → Mobile → Copy link there). It asks its user
+/// "Allow …?"; this waits for the answer (`computer-pair` reports the progress).
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_pair(link: String) -> AppResult<ComputerInfo> {
+    let c = client()?;
+    let m = c.pair(link.trim(), None).await.map_err(AppError::msg)?;
+    Ok(info(&m, &c.online()))
+}
+
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_rename(id: String, name: String) -> AppResult<Vec<ComputerInfo>> {
+    let name: String = name.trim().chars().take(60).collect();
+    let c = client()?;
+    let store = store()?;
+    store.update(&id, |m| m.alias = Some(name).filter(|n| !n.is_empty())).map_err(AppError::msg)?;
+    Ok(list(&c, &store))
+}
+
+/// Delete this computer's side of the pairing. The other computer still lists it: remove it there too.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_forget(id: String) -> AppResult<Vec<ComputerInfo>> {
+    let c = client()?;
+    c.forget(&id).map_err(AppError::msg)?;
+    Ok(list(&c, &store()?))
+}
+
+/// Connect now (a reconnect attempt); `computer-conn` follows. Fails with the reason.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_connect(id: String) -> AppResult<()> {
+    client()?.session(&id).await.map(|_| ()).map_err(AppError::msg)
+}
+
+/// Run an allowed call on a computer (`CALLS`). The error is what the computer said, or why it
+/// couldn't be reached.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_call(id: String, cmd: String, args: Option<Value>) -> Result<Value, Value> {
+    if !CALLS.contains(&cmd.as_str()) {
+        return Err(json!(format!("'{cmd}' isn't something a computer can be asked to do from here")));
+    }
+    let c = client().map_err(|e| json!(e.to_string()))?;
+    c.call(&id, &cmd, args.unwrap_or(Value::Null)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::server::tests::{TestBackend, free_port, tmp_store};
+    use crate::remote::server::Host;
+    use devcat_remote_proto::PairLink;
+    use std::time::Duration;
+
+    #[test]
+    fn allowlist_and_events() {
+        for c in ["pty_open", "pty_write", "agents", "fs_list"] {
+            assert!(CALLS.contains(&c), "{c}");
+        }
+        // nothing that reaches past a terminal and the pickers
+        for c in ["fs_download", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "net_connect"] {
+            assert!(!CALLS.contains(&c), "{c} must stay refused");
+        }
+        let (name, p) = translate("m-event", json!({ "id": "abc", "event": "pty-output", "payload": { "id": "T1" } })).unwrap();
+        assert_eq!((name, p["computer"].as_str(), p["event"].as_str()), ("computer-event", Some("abc"), Some("pty-output")));
+        assert_eq!(translate("m-conn", json!({ "id": "abc", "state": "online" })).unwrap().0, "computer-conn");
+        assert!(translate("m-other", json!({})).is_none());
+    }
+
+    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+
+    fn test_client() -> (Arc<Client>, Seen, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("devcat-computers-{}", uuid::Uuid::new_v4()));
+        let seen: Seen = Arc::default();
+        let s = seen.clone();
+        let sink: Sink = Arc::new(move |k, v| s.lock().push((k.to_string(), v)));
+        let c = Client::new(Arc::new(Store::with_key_file(dir.clone(), "key")), sink, Hello { name: "Test PC".into(), platform: "windows".into(), app_version: "1".into() }).unwrap();
+        (c, seen, dir)
+    }
+
+    async fn until(what: &str, mut f: impl FnMut() -> bool) {
+        for _ in 0..100 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("timed out: {what}");
+    }
+
+    /// The desktop client against the real host with its test backend: pair (code + Allow), call,
+    /// events, and the revoke (the tabs' "Removed by …" path).
+    #[tokio::test]
+    async fn pair_call_event_revoke() {
+        let backend = Arc::new(TestBackend { allow: true, events: Mutex::new(vec![]) });
+        let host = Host::new(tmp_store(), backend.clone());
+        let port = free_port();
+        host.start(port, false, None).await.unwrap();
+        let (code, _, _) = host.pair_start();
+        let link = PairLink { id: host.endpoint_id().unwrap(), code, name: "Test Mac".into(), addrs: vec![format!("127.0.0.1:{port}")], relay: None, home: None };
+        let (c, seen, dir) = test_client();
+
+        // pair: the host asked its user (TestBackend allows, read-only) and lists this as a device
+        let m = c.pair(&link.to_url(), None).await.unwrap();
+        assert_eq!((m.name.as_str(), m.access.as_str()), ("Test Mac", "readonly"));
+        assert_eq!(host.store.devices().len(), 1);
+        assert_eq!(host.store.devices()[0].platform, "windows");
+        assert_eq!(c.online(), vec![m.id.clone()]);
+        assert!(backend.events.lock().iter().any(|e| e == "approve Test PC"));
+        assert!(dir.join("key").exists(), "its own key file");
+
+        // call
+        let r = c.call(&m.id, "echo", json!({ "x": 1 })).await.unwrap();
+        assert_eq!(r, json!({ "args": { "x": 1 }, "readonly": true }));
+        assert_eq!(c.call(&m.id, "nope", Value::Null).await.unwrap_err(), json!("unknown"));
+
+        // events: only what the computer sends to this device, as `m-event`
+        c.call(&m.id, "attach", json!({ "id": "T1" })).await.unwrap();
+        host.broadcast("pty-output", &json!({ "id": "T2", "data": "eA==" }));
+        host.broadcast("pty-output", &json!({ "id": "T1", "data": "aGk=", "end": 2 }));
+        until("pty-output", || seen.lock().iter().any(|(k, v)| k == "m-event" && v["payload"]["id"] == "T1")).await;
+        assert!(!seen.lock().iter().any(|(k, v)| k == "m-event" && v["payload"]["id"] == "T2"));
+        let ev = seen.lock().iter().find(|(k, _)| k == "m-event").cloned().unwrap();
+        let (name, p) = translate(&ev.0, ev.1).unwrap();
+        assert_eq!((name, p["computer"].as_str(), p["payload"]["end"].as_u64()), ("computer-event", Some(m.id.as_str()), Some(2)));
+
+        // revoke: the connection drops; the next connect is refused as "denied" (not just offline)
+        assert!(host.revoke(&c.device_id()));
+        until("offline", || c.online().is_empty()).await;
+        let err = c.session(&m.id).await.err().unwrap();
+        assert!(err.contains("isn't paired"), "{err}");
+        assert!(seen.lock().iter().any(|(k, v)| k == "m-conn" && v["state"] == "offline" && v["denied"] == true), "{:?}", seen.lock());
+
+        // pairing again with a new code works, and a name given here survives it
+        c.store().update(&m.id, |x| x.alias = Some("Work Mac".into())).unwrap();
+        let (code, _, _) = host.pair_start();
+        let again = PairLink { code, ..link };
+        let m2 = c.pair(&again.to_url(), None).await.unwrap();
+        assert_eq!(m2.alias.as_deref(), Some("Work Mac"));
+        assert_eq!(c.online(), vec![m.id.clone()]);
+        c.forget(&m.id).unwrap();
+        assert!(c.online().is_empty());
+        host.stop().await;
+    }
+}

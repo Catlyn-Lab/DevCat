@@ -3,7 +3,8 @@
 // Everything here is local to this computer: no DevCat server, no account.
 import { openUrl } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
-import { Bell, Copy, ExternalLink, Globe, History, LifeBuoy, RefreshCw, Smartphone, Trash2 } from "lucide-react";
+import { Bell, Copy, ExternalLink, Globe, History, LifeBuoy, Monitor, RefreshCw, Smartphone, Trash2 } from "lucide-react";
+import { isComputer } from "./PairPrompt";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button, Checkbox, Dialog, Field, Input, Select, Spinner } from "../../components/ui";
@@ -207,20 +208,20 @@ function RemoteTab() {
         </Section>
       )}
 
-      <Section title="Paired phones">
+      <Section title="Paired devices">
         {devices.length === 0 ? (
-          <div className="text-[12px] text-faint">No phone paired yet.</div>
+          <div className="text-[12px] text-faint">No phone or computer paired yet.</div>
         ) : (
           <div className="space-y-1.5">
             {devices.map((d) => (
               <div key={d.id} className="flex items-center gap-3 rounded-md border border-line bg-raised px-3 py-2">
-                {d.kind !== "app" ? <Globe className="size-4 shrink-0 text-muted" /> : <Smartphone className="size-4 shrink-0 text-muted" />}
+                {d.kind !== "app" ? <Globe className="size-4 shrink-0 text-muted" /> : isComputer(d.platform) ? <Monitor className="size-4 shrink-0 text-muted" /> : <Smartphone className="size-4 shrink-0 text-muted" />}
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium">{d.name}</div>
                   <div className="truncate text-[11px] text-muted">
-                    {d.kind !== "app" ? "browser" : "app"} · {d.platform || "phone"} · paired {new Date(d.pairedAt).toLocaleDateString()} ·{" "}
+                    {d.kind !== "app" ? "browser" : "app"} · {d.platform || "device"} · paired {new Date(d.pairedAt).toLocaleDateString()} ·{" "}
                     {connected(d.id) ? (
-                      <span className="text-ok" title={pathOf(d.id)?.direct === false ? "The phone and this computer couldn't reach each other directly, so the traffic (end-to-end encrypted) goes through the relay. DevCat keeps trying to switch to direct." : undefined}>
+                      <span className="text-ok" title={pathOf(d.id)?.direct === false ? "The device and this computer couldn't reach each other directly, so the traffic (end-to-end encrypted) goes through the relay. DevCat keeps trying to switch to direct." : undefined}>
                         ● connected now{pathOf(d.id) ? ` · ${pathLabel(pathOf(d.id)!)}` : ""}
                       </span>
                     ) : d.lastSeen ? `last seen ${ago(d.lastSeen)}` : "never connected"}
@@ -230,7 +231,7 @@ function RemoteTab() {
                   className="w-32"
                   value={d.access}
                   onChange={(e) => void mobileApi.deviceUpdate(d.id, { access: e.target.value as Access }).then(setDevices).catch((er) => toast.error(errMsg(er)))}
-                  title="Read-only phones can browse and run SELECT-style queries, but can't change data, VPNs, clusters or terminals."
+                  title="Read-only devices can browse and run SELECT-style queries, but can't change data, VPNs, clusters or terminals."
                 >
                   <option value="full">Full access</option>
                   <option value="readonly">Read-only</option>
@@ -487,7 +488,7 @@ function HelpTab() {
         <p><b>Android</b>: download the APK from the GitHub release and open it (allow "install unknown apps" once). <b>iPhone</b>: install from TestFlight when available, or build it from the repository with Xcode (see <span className="font-mono">mobile/README.md</span>).</p>
       </Item>
       <Item q="What can a phone do?">
-        <p><b>Full access</b>: everything in the app: agents and terminals, queries and edits, Redis keys, VPNs, Kubernetes actions. <b>Read-only</b>: browse, read rows and keys, and run queries that only read. Change it any time under Paired phones; <b>Revoke</b> cuts a phone off immediately.</p>
+        <p><b>Full access</b>: everything in the app: agents and terminals, queries and edits, Redis keys, VPNs, Kubernetes actions. <b>Read-only</b>: browse, read rows and keys, and run queries that only read. Change it any time under Paired devices; <b>Revoke</b> cuts a device off immediately. Another computer's DevCat (Sidebar → Computers) pairs the same way and counts as a full-access phone.</p>
       </Item>
       <Item q="Lost a phone?">
         <p>Click <b>Revoke</b> next to it. To be extra safe, use <b>Reset and unpair all</b>: this computer gets a new key and every phone must pair again.</p>

@@ -413,7 +413,7 @@ impl Host {
     pub fn revoke(&self, device_id: &str) -> bool {
         let removed = self.store.remove_device(device_id).unwrap_or(false);
         for c in self.clients().into_iter().filter(|c| c.device.id == device_id) {
-            c.close("This phone was unpaired on the computer");
+            c.close("This device was unpaired on the computer");
         }
         self.backend.changed();
         removed
@@ -468,7 +468,7 @@ impl Host {
         let admitted: Result<Device, String> = match self.store.devices().into_iter().find(|d| d.id == device_id) {
             Some(d) => Ok(d),
             None => match pair_code {
-                None => Err(format!("This phone isn't paired with {}. On the computer open DevCat → Mobile and scan the QR code.", self.backend.host_info().name)),
+                None => Err(format!("This device isn't paired with {}. On the computer open DevCat → Mobile and pair it again with a new code.", self.backend.host_info().name)),
                 Some(code) if !self.take_code(&code) => Err("The pairing code is wrong or expired. On the computer click New code and scan again.".into()),
                 Some(_) => {
                     let host_name = self.backend.host_info().name;

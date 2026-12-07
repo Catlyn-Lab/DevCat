@@ -1,6 +1,6 @@
 # Remote computers: a terminal on another computer, as a desktop tab (design)
 
-Status: design, nothing built. Scope: a **remote terminal mirror** only, in two PRs.
+Status: PR 1 built (pair, open a terminal or Claude Code there, reconnect, revoke); PR 2 (running-terminals list, attach UI, resize-follow, path badge) not yet. Scope: a **remote terminal mirror** only, in two PRs.
 
 ## Why
 
@@ -199,9 +199,9 @@ tabs after a restart.
 ## Open questions
 
 1. Closing a remote tab the PC opened: stop the program on the Mac (as a local tab does) or leave it running
-   to attach later? This design stops it, with "Detach" in the tab menu to leave it running.
+   to attach later? **Decided:** it stops it, with "Detach" in the tab menu to leave it running.
 2. Should the Mac open a background tab for each terminal the PC starts (today's behaviour for phones), or
-   not for computers?
+   not for computers? **Decided:** yes, as for phones (#268).
 
 ## Appendix: issue drafts (not filed)
 

@@ -1034,12 +1034,10 @@ name = "devcat-mobile"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "devcat-remote-client",
  "devcat-remote-proto",
- "getrandom 0.3.4",
- "hex",
  "iroh",
  "libc",
- "n0-future",
  "parking_lot",
  "serde",
  "serde_json",
@@ -1054,6 +1052,21 @@ dependencies = [
  "tauri-plugin-opener",
  "tokio",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "devcat-remote-client"
+version = "0.1.0"
+dependencies = [
+ "devcat-remote-proto",
+ "getrandom 0.3.4",
+ "hex",
+ "iroh",
+ "n0-future",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -45,7 +45,7 @@ pub(super) fn check_mode(mode: &str, readonly: bool) -> Result<&'static str, Str
         return Err(format!("Unknown permission mode: {mode}"));
     };
     if *m == "bypassPermissions" && readonly {
-        return Err("This phone has read-only access.".into());
+        return Err("This device has read-only access.".into());
     }
     Ok(m)
 }
@@ -139,7 +139,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
     match cmd {
         "claude_start" => {
             if client.readonly() {
-                return Err(json!("This phone has read-only access: it can watch Claude Code chats but not start one."));
+                return Err(json!("This device has read-only access: it can watch Claude Code chats but not start one."));
             }
             let cwd = local_folder(expand_home(&arg::<String>(args, "cwd")?))?;
             let o: Value = arg::<Option<Value>>(args, "opts")?.unwrap_or_else(|| json!({}));
@@ -234,7 +234,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                     }
                     None => Some(json!({})), // back to the default model
                 },
-                _ => return Err(json!(format!("'{subtype}' isn't available from the phone"))),
+                _ => return Err(json!(format!("'{subtype}' isn't available from a paired device"))),
             };
             out(runner::claude_control(run, subtype, payload).await)
         }
@@ -243,7 +243,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             client.detach(&run);
             out(runner::claude_stop(run).await)
         }
-        _ => Err(json!(format!("'{cmd}' isn't available from the phone"))),
+        _ => Err(json!(format!("'{cmd}' isn't available from a paired device"))),
     }
 }
 

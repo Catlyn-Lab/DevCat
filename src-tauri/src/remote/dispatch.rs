@@ -117,9 +117,9 @@ pub fn audit_skip(cmd: &str, args: &Value) -> bool {
 pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
     if client.readonly() && WRITES.contains(&cmd) {
         return Err(json!(if crate::events::headless() {
-            "This phone has read-only access. Change it on the computer: type `devices`, then `access <n> full` where `devcat serve` runs."
+            "This device has read-only access. Change it on the computer: type `devices`, then `access <n> full` where `devcat serve` runs."
         } else {
-            "This phone has read-only access. Change it on the computer: DevCat → Mobile → Paired phones."
+            "This device has read-only access. Change it on the computer: DevCat → Mobile → Paired devices."
         }));
     }
     let st = St::get;
@@ -182,11 +182,12 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         "pty_attach" => {
             let id: String = a!("id");
             // a terminal only: the attach list also routes Claude Code chat events (by run id)
-            let info = crate::claude::pty::info(&id).map_err(|e| json!(e.to_string()))?;
+            crate::claude::pty::info(&id).map_err(|e| json!(e.to_string()))?;
             client.attach(&id);
-            let data = crate::claude::pty::scrollback(&id).map_err(|e| json!(e.to_string()))?;
-            use base64::Engine;
-            Ok(json!({ "info": info, "data": base64::engine::general_purpose::STANDARD.encode(data), "agent": crate::notify::hooks::get(&id) }))
+            // the screen and `end` (what output it is) in one go: a client skips events at or below
+            // `end`, so a re-attach after a lost connection doesn't repeat output
+            let snap = crate::claude::pty::attach_snapshot(&id).map_err(|e| json!(e.to_string()))?;
+            Ok(json!({ "info": snap.info, "data": snap.data, "end": snap.end, "agent": crate::notify::hooks::get(&id) }))
         }
         "pty_detach" => {
             let id: String = a!("id");
@@ -284,7 +285,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             // this phone's ghost chat: nothing kept, ends when the phone leaves it (agent.rs)
             let ghost = arg::<bool>(args, "ghost").unwrap_or(false).then(|| crate::agent::phone_ghost(&client.device.id));
             if client.readonly() && (ghost.is_some() || !session_id.as_deref().is_some_and(crate::agent::exists)) {
-                return Err(json!("This phone has read-only access: it can watch chats but not start one."));
+                return Err(json!("This device has read-only access: it can watch chats but not start one."));
             }
             let origin = format!("phone:{}", client.device.name);
             // Attach first: events sent while the chat opens reach the phone (it skips the ones
@@ -352,7 +353,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 Some(o) if o == client.device.id => {}
                 Some(o) if o == "desktop" => return Err(json!("This chat is open on the computer; close its tab there.")),
                 Some(o) if o == crate::agent::SCHEDULE => return Err(json!("This is a scheduled job's chat; it closes by itself.")),
-                Some(_) => return Err(json!("Another phone started this chat; it can end it there.")),
+                Some(_) => return Err(json!("Another device started this chat; it can end it there.")),
                 None => {}
             }
             client.detach(&id);
@@ -385,7 +386,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             let req: crate::db::TableDataRequest = a!("req");
             if client.readonly() {
                 if req.filter.as_deref().is_some_and(|f| f.contains(';')) {
-                    return Err(json!("A filter can't contain ';' on a read-only phone"));
+                    return Err(json!("A filter can't contain ';' on a read-only device"));
                 }
                 // the filter is the phone's own SQL: a read-only session refuses what it might write
                 return out(commands::db::db_table_data_read_only(st(), a!("connId"), req).await);
@@ -401,7 +402,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             if client.readonly() {
                 let kind = st().store.load_all().ok().and_then(|all| all.into_iter().find(|c| c.id == conn_id)).map(|c| c.kind);
                 if !super::readonly::allowed(kind, &script) {
-                    return Err(json!("This phone has read-only access: only queries that read data can run."));
+                    return Err(json!("This device has read-only access: only queries that read data can run."));
                 }
                 // judged by its words; a read-only session makes sure
                 return out(commands::db::db_execute_read_only(st(), conn_id, script, opts).await);
@@ -475,13 +476,13 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         "k8s_stream_stop" => {
             let id: String = a!("streamId");
             if !client.owns_stream(&id) {
-                return Err(json!("Not a stream this phone started"));
+                return Err(json!("Not a stream this device started"));
             }
             client.drop_stream(&id);
             out(crate::infra::k8s::streams::k8s_stream_stop(id).await)
         }
 
-        _ => Err(json!(format!("'{cmd}' isn't available from the phone"))),
+        _ => Err(json!(format!("'{cmd}' isn't available from a paired device"))),
     }
 }
 

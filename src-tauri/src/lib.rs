@@ -12,6 +12,7 @@ mod bookmarks;
 mod claude;
 mod cli;
 mod commands;
+mod computers;
 mod crashlog;
 mod db;
 mod devdata;
@@ -118,6 +119,7 @@ fn init_backend(dir: std::path::PathBuf) {
     focus_folders::init(dir.clone());
     todos::init(dir.clone());
     remote::init(dir.clone());
+    computers::init(dir.clone());
     // after remote access: sync uses its relay choice
     memory::sync::init(dir.clone());
     tickets::init(dir.clone());
@@ -438,6 +440,12 @@ pub fn run() {
             remote::remote_device_revoke,
             remote::remote_audit,
             remote::remote_reset_identity,
+            computers::computers_list,
+            computers::computers_pair,
+            computers::computers_rename,
+            computers::computers_forget,
+            computers::computers_connect,
+            computers::computers_call,
             rooms::rooms_info,
             rooms::room_create,
             rooms::room_invite,

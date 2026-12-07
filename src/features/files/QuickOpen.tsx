@@ -24,7 +24,7 @@ const close = () => useQuickOpen.setState({ open: false });
 function currentRoot(): string | null {
   const { tabs, activeId } = useTabs.getState();
   const t = tabs.find((x) => x.id === activeId);
-  const fromTab = t && (t.type === "claude" || t.type === "terminal" ? t.cwd : t.type === "file" ? t.root : t.type === "git" ? t.repo : null);
+  const fromTab = t && (t.type === "claude" || (t.type === "terminal" && !t.computer) ? t.cwd : t.type === "file" ? t.root : t.type === "git" ? t.repo : null);
   const root = fromTab || useWorkspace.getState().cwd;
   return root && !isRemote(root) ? root : null;
 }
