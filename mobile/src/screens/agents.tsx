@@ -412,8 +412,9 @@ export function NewChat({ cwd: initial }: { cwd?: string }) {
       nav.replace({ s: "agentchat", cwd: folder, providerId: provider, sessionId: null, first: msg.trim() || undefined });
       return;
     }
-    if (!provider || kind === "claude") {
-      // Claude Code (its own login, for a connection): a chat too; "Open as terminal" is in its menu
+    if ((!provider || kind === "claude") && !claudeAsTerminal()) {
+      // Claude Code (its own login, for a connection): a chat too, unless the phone prefers the
+      // terminal (the agent picker's setting); "Open as terminal" is in its menu
       nav.replace({ s: "claudechat", cwd: folder, providerId: provider, sessionId: null, first: msg.trim() || undefined });
       return;
     }
