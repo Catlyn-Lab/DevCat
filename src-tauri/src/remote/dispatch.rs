@@ -15,9 +15,9 @@ fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, Value> {
     serde_json::from_value(args.get(name).cloned().unwrap_or(Value::Null)).map_err(|e| json!(format!("bad argument {name}: {e}")))
 }
 
-/// Desktop terminals a phone resized to its screen: pty id → (phone, own columns, own rows).
 /// Chats a phone started and the computer already got `remote-chat-opened` for.
 static ANNOUNCED_CHATS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
+/// Desktop terminals a phone resized to its screen: pty id → (phone, own columns, own rows).
 static PHONE_SIZED: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, (String, u16, u16)>>> = std::sync::LazyLock::new(Default::default);
 
 /// A desktop terminal this phone resized: its own size back.
@@ -317,7 +317,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             // the phone really using it: the computer shows it as a tab (`remote-chat-opened`), once.
             // Opening or reading a chat never does.
             if sent.is_ok() && crate::agent::owner(&session_id).is_some_and(|o| o == client.device.id) {
-                if let Some(c) = crate::agent::info_of(&session_id).filter(|c| !c.cwd.is_empty()) {
+                if let Some(c) = crate::agent::info_of(&session_id).filter(|_| !crate::agent::is_ghost(&session_id)) {
                     if ANNOUNCED_CHATS.lock().insert(session_id.clone()) {
                         crate::events::emit("remote-chat-opened", &c);
                     }
