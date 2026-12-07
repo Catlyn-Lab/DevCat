@@ -1,6 +1,6 @@
 # DevCat Mobile
 
-A remote control for DevCat on your computer: watch AI agents (and get told when they finish or need you), start new chats, follow and answer DevCat Agent chats (the same conversation view as the desktop: steps, approvals, questions), browse, preview and edit project files, browse and edit databases and Redis, switch VPNs and tunnels, and look after Kubernetes, from your phone.
+A remote control for DevCat on your computer: watch AI agents (and get told when they finish or need you), start new chats, follow and answer DevCat Agent chats (the same conversation view as the desktop: steps, approvals, questions) and Claude Code as a chat too (with any of its accounts; a terminal is still an option), browse, preview and edit project files, browse and edit databases and Redis, switch VPNs and tunnels, and look after Kubernetes, from your phone.
 
 Files (the **Files** tab, or **Browse files** in an agent's menu) uploads and downloads files, and copies a file's path relative to the project (⋯ menu) to paste into an agent's chat. It can't open folders with keys or credentials (`~/.ssh`, `~/.aws`, `~/.kube`, …) or DevCat's own data.
 

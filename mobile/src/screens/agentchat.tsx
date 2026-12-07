@@ -314,7 +314,7 @@ function Conversation({ chat, cwd, ghost, readonly, policy, onSend, onDecide, on
   );
 }
 
-type ItemCtx = { cwd: string; readonly: boolean; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void };
+export type ItemCtx = { cwd: string; readonly: boolean; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void };
 
 function Welcome({ chat, cwd, ghost, policy, onSend }: { chat: Chat; cwd: string; ghost: boolean; policy: AgentPolicy; onSend?: (t: string) => void }) {
   const p = POLICIES.find((x) => x.id === policy)!;
@@ -367,7 +367,7 @@ function ContextLine({ chat }: { chat: Chat }) {
 }
 
 /** A run of steps folded into one line; the step in progress shows under it while it runs. */
-function Steps({ items, ctx, live, working }: { items: Item[]; ctx: ItemCtx; live: boolean; working: boolean }) {
+export function Steps({ items, ctx, live, working }: { items: Item[]; ctx: ItemCtx; live: boolean; working: boolean }) {
   const [open, setOpen] = useState(false);
   const s = summarize(items);
   const current = live ? items[items.length - 1] : null;
@@ -391,14 +391,14 @@ function Steps({ items, ctx, live, working }: { items: Item[]; ctx: ItemCtx; liv
   );
 }
 
-function Working({ items }: { items: Item[] }) {
+export function Working({ items }: { items: Item[] }) {
   const last = items[items.length - 1];
   const quiet = !last || last.kind === "user" || (last.kind === "tool" && (last.status === "done" || last.status === "error" || last.status === "denied"));
   if (!quiet) return null;
   return <div className="flex items-center gap-2 text-[12.5px] text-muted"><Spinner className="size-3.5" />Working…</div>;
 }
 
-const ItemView = memo(function ItemView({ item, ctx, working }: { item: Item; ctx: ItemCtx; working: boolean }) {
+export const ItemView = memo(function ItemView({ item, ctx, working }: { item: Item; ctx: ItemCtx; working: boolean }) {
   switch (item.kind) {
     case "user":
       return (
@@ -442,7 +442,7 @@ const ItemView = memo(function ItemView({ item, ctx, working }: { item: Item; ct
   }
 });
 
-function Chip({ path, onRemove }: { path: string; onRemove?: () => void }) {
+export function Chip({ path, onRemove }: { path: string; onRemove?: () => void }) {
   return (
     <span className="flex h-7 max-w-[220px] items-center gap-1.5 rounded-lg border border-line bg-panel px-2 text-[12px] text-muted">
       <FileIcon className="size-3.5 shrink-0" /><span className="truncate">{basename(path)}</span>
@@ -548,14 +548,14 @@ function HelperDetails({ item, cwd }: { item: ToolItem; cwd: string }) {
   );
 }
 
-function Code({ children, tone }: { children: ReactNode; tone?: "muted" | "danger" }) {
+export function Code({ children, tone }: { children: ReactNode; tone?: "muted" | "danger" }) {
   return (
     <pre className={clsx("selectable max-h-72 overflow-auto rounded-lg border border-line bg-panel px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed break-words whitespace-pre-wrap",
       tone === "danger" ? "text-danger" : tone === "muted" ? "text-muted" : "text-fg")}>{children}</pre>
   );
 }
 
-function Diff({ before, after, max = 200 }: { before: string; after: string; max?: number }) {
+export function Diff({ before, after, max = 200 }: { before: string; after: string; max?: number }) {
   const rows = useMemo(() => diffRows(before, after), [before, after]);
   return (
     <div className="selectable max-h-80 overflow-auto rounded-lg border border-line bg-panel py-1 font-mono text-[11.5px] leading-relaxed">
@@ -655,7 +655,7 @@ function TurnEnd({ item }: { item: Extract<Item, { kind: "end" }> }) {
 }
 
 /** Files this chat changed; tap to browse the project. */
-function EditedFiles({ items, cwd }: { items: Item[]; cwd: string }) {
+export function EditedFiles({ items, cwd }: { items: Item[]; cwd: string }) {
   const files = useMemo(() => editedFiles(items), [items]);
   if (!files.length) return null;
   const plus = files.reduce((n, [, f]) => n + f.plus, 0);

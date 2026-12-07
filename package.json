@@ -18,6 +18,7 @@
     "mobile:web": "tsc -p mobile && vite build --config mobile/vite.config.ts --mode web",
     "mobile:hosted": "tsc -p mobile && vite build --config mobile/vite.config.ts --mode hosted",
     "mobile:check-crypto": "node --experimental-strip-types mobile/src/web/crypto.check.ts",
+    "mobile:check-claude": "node --experimental-strip-types mobile/src/lib/claudechat.check.ts",
     "check:tree": "node --experimental-strip-types src/features/connections/tree/rows.check.ts",
     "check:osc52": "node --experimental-strip-types src/lib/osc52.check.ts",
     "check:panes": "node --experimental-strip-types src/store/panes.check.ts",

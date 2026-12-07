@@ -1,0 +1,91 @@
+// `pnpm mobile:check-claude`: Claude Code's stream-json and transcript entries become chat items.
+import { applyClaude, emptyChat, fromTranscript, withRunInfo, type ClaudeChatState } from "./claudechat.ts";
+
+function eq(a: unknown, b: unknown, what: string) {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
+}
+const run = (msgs: Record<string, unknown>[], c: ClaudeChatState = emptyChat()) => msgs.reduce(applyClaude, c);
+
+// streamed text, then the full message: one answer, the full text
+let c = run([
+  { type: "system", subtype: "init", session_id: "S1", model: "claude-sonnet", permissionMode: "default" },
+  { type: "stream_event", event: { type: "message_start", message: { id: "M1" } } },
+  { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text" } } },
+  { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hel" } } },
+  { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "lo" } } },
+]);
+eq([c.sessionId, c.model, c.mode], ["S1", "claude-sonnet", "default"], "init");
+eq(c.items.map((i) => i.kind === "answer" && [i.text, i.streaming]), [["Hello", true]], "streaming");
+c = run([
+  { type: "stream_event", event: { type: "content_block_stop", index: 0 } },
+  { type: "assistant", message: { id: "M1", content: [{ type: "text", text: "Hello there" }], usage: { input_tokens: 10, cache_read_input_tokens: 90, output_tokens: 5 } } },
+  { type: "assistant", message: { id: "M1", content: [{ type: "tool_use", id: "T1", name: "Bash", input: { command: "ls" } }] } },
+], c);
+eq(c.items.map((i) => i.kind), ["answer", "tool"], "one answer, one tool");
+eq(c.items[0].kind === "answer" && c.items[0].text, "Hello there", "the full message wins");
+eq(c.contextTokens, 105, "context");
+const t = c.items[1];
+eq(t.kind === "tool" && [t.name, t.input?.command, t.status], ["shell", "ls", "running"], "Bash reads as shell");
+
+// a permission prompt, answered: the run goes on, the tool finishes
+c = run([{ type: "control_request", request_id: "R1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" }, tool_use_id: "T1", permission_suggestions: [{ type: "addRules" }] } }], c);
+eq(c.asks.map((a) => [a.requestId, a.tool, a.toolUseId, a.suggestions.length]), [["R1", "Bash", "T1", 1]], "ask");
+c = run([{ type: "control_cancel_request", request_id: "R1" }], c);
+eq(c.asks.length, 0, "cancelled");
+c = run([{ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "T1", content: [{ type: "text", text: "a\nb" }] }] } }], c);
+eq(c.items[1].kind === "tool" && [c.items[1].status, c.items[1].output], ["done", "a\nb"], "tool result");
+
+// a helper's steps go under its card, its text doesn't show
+c = run([
+  { type: "assistant", message: { id: "M2", content: [{ type: "tool_use", id: "T2", name: "Task", input: { description: "look", prompt: "find x" } }] } },
+  { type: "assistant", parent_tool_use_id: "T2", message: { id: "M3", content: [{ type: "text", text: "inner" }, { type: "tool_use", id: "T3", name: "Read", input: { file_path: "/a.ts" } }] } },
+], c);
+const helper = c.items[c.items.length - 1];
+eq(helper.kind === "tool" && [helper.name, helper.helper], ["subagent", [{ name: "read", input: { path: "/a.ts" } }]], "helper steps");
+
+// the turn ends: not busy, an end row; an interrupted one reads "stopped"
+c = run([{ type: "result", subtype: "success", is_error: false, duration_ms: 1200, usage: { input_tokens: 3, output_tokens: 4 }, total_cost_usd: 0.01 }], c);
+const end = c.items[c.items.length - 1];
+eq([c.busy, end.kind === "end" && end.end, end.kind === "end" && end.tokens], [false, "answered", 7], "result");
+c = run([{ type: "result", subtype: "error_during_execution", is_error: true }], { ...c, interrupted: true });
+const stopped = c.items[c.items.length - 1];
+eq(stopped.kind === "end" && [stopped.end, stopped.error], ["stopped", null], "interrupted");
+
+// a resumed session: the user's own words (not Claude Code's wrappers), answers, tools
+const h = fromTranscript([
+  { type: "user", sessionId: "S9", message: { role: "user", content: "<command-name>/clear</command-name>" } },
+  { type: "user", message: { role: "user", content: [{ type: "text", text: "fix it" }, { type: "image", source: {} }] } },
+  { type: "assistant", message: { id: "A1", role: "assistant", content: [{ type: "text", text: "On it" }, { type: "tool_use", id: "X", name: "Edit", input: { file_path: "/p/a.ts", old_string: "a", new_string: "b" } }] } },
+  { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "X", content: "" }] } },
+  { type: "user", isMeta: true, message: { role: "user", content: "meta" } },
+]);
+eq(h.items.map((i) => i.kind), ["user", "answer", "tool"], "transcript items");
+eq(h.items[0].kind === "user" && [h.items[0].text, h.items[0].attachments.length], ["fix it", 1], "user text and image");
+eq(h.items[2].kind === "tool" && [h.items[2].name, h.items[2].input?.path, h.items[2].status], ["edit", "/p/a.ts", "done"], "Edit reads as edit");
+eq(h.sessionId, "S9", "session id");
+
+// an empty thinking block (only its signature streams): the answer shows once, not twice
+let e = run([
+  { type: "stream_event", event: { type: "message_start", message: { id: "M7" } } },
+  { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } } },
+  { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig" } } },
+  { type: "stream_event", event: { type: "content_block_stop", index: 0 } },
+  { type: "assistant", message: { id: "M7", content: [{ type: "thinking", thinking: "", signature: "sig" }] } },
+  { type: "stream_event", event: { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } } },
+  { type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Fi" } } },
+  { type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "xed" } } },
+  { type: "stream_event", event: { type: "content_block_stop", index: 1 } },
+  { type: "assistant", message: { id: "M7", content: [{ type: "text", text: "Fixed" }] } },
+]);
+eq(e.items.map((i) => i.kind === "answer" && [i.text, i.streaming]), [["Fixed", false]], "empty thinking block");
+// the same when the empty thinking block comes with the final message (nothing streamed for it)
+e = run([
+  { type: "assistant", message: { id: "M8", content: [{ type: "thinking", thinking: "" }, { type: "text", text: "Done" }] } },
+]);
+eq(e.items.map((i) => i.kind === "answer" && i.text), ["Done"], "empty thinking block, not streamed");
+
+// reconnecting: the run's own state, with the prompts still waiting
+const r = withRunInfo(h, { sessionId: "S9", model: "opus", permissionMode: "plan", busy: true, pendingPermissions: { R2: { subtype: "can_use_tool", tool_name: "Write", input: { file_path: "/x" } } } });
+eq([r.model, r.mode, r.busy, r.asks.map((a) => a.tool)], ["opus", "plan", true, ["Write"]], "run info");
+
+console.log("Claude Code chat items OK");

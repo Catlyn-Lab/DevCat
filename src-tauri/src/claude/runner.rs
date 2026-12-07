@@ -41,6 +41,9 @@ pub(super) struct Spawn {
     /// stops the commands it started, and so it's stopped when DevCat quits or crashes
     /// (`watchdog`) instead of working on, unseen, until its turn ends.
     pub own_group: bool,
+    /// Runs with an AI connection's login (`StartOptions::provider_id`): its `initialize` answer
+    /// is that account's, so it doesn't feed `claude_info` (the main login's).
+    pub other_login: bool,
 }
 
 /// Command line flags for a run (without the binary).
@@ -322,6 +325,9 @@ pub(super) async fn spawn_run(sink: Sink, cwd: &str, spec: Spawn) -> AppResult<S
             model: spec.opts.model.clone(),
             permission_mode: spec.opts.permission_mode.clone(),
             close_after_result: spec.close_after_result,
+            // a resumed session keeps its id (no `init` comes before the first message), so "one process per
+            // session" can find it; a fork gets a new one
+            session_id: spec.opts.resume.clone().filter(|_| !spec.opts.fork),
             ..Default::default()
         }),
         stdin: tokio::sync::Mutex::new(child.stdin.take()),
@@ -412,9 +418,11 @@ pub(super) async fn spawn_run(sink: Sink, cwd: &str, spec: Spawn) -> AppResult<S
     });
 
     // initialize handshake; its response also feeds the claude_info cache
-    let r = run.clone();
+    let (r, other_login) = (run.clone(), spec.other_login);
     tokio::spawn(async move {
-        if let Ok(v) = r.control("initialize", None, Duration::from_secs(60)).await {
+        if let Ok(v) = r.control("initialize", None, Duration::from_secs(60)).await
+            && !other_login
+        {
             cache_account(&v);
         }
     });
@@ -547,9 +555,89 @@ pub async fn claude_info() -> AppResult<ClaudeInfo> {
 /// Start a session in `cwd`; returns a run id. Messages arrive as `claude-msg` events.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn claude_start(window: crate::events::Owner, cwd: String, opts: StartOptions) -> AppResult<String> {
-    let id = spawn_run(crate::events::sink(), &cwd, Spawn { opts, prompt_tool: true, ..Default::default() }).await?;
-    set_owner(&id, window.label());
+    start(&cwd, opts, window.label()).await
+}
+
+/// Start a chat run owned by `owner` (a window's label, or `phone_owner` for a phone).
+pub async fn start(cwd: &str, opts: StartOptions, owner: &str) -> AppResult<String> {
+    let mut spec = Spawn { opts, prompt_tool: true, ..Default::default() };
+    if let Some(l) = crate::ai::claude_launch(spec.opts.provider_id.as_deref().unwrap_or("")).await? {
+        spec.program = Some(l.program.into());
+        spec.env = l.env;
+        spec.extra_args = without_permission_args(l.args);
+        spec.other_login = true;
+    }
+    let id = spawn_run(crate::events::sink(), cwd, spec).await?;
+    set_owner(&id, owner);
     Ok(id)
+}
+
+/// A connection's own arguments without the ones that choose permissions: a chat's permission
+/// mode is the one it's started with (`StartOptions::permission_mode`, which a phone may only
+/// pick as the dispatcher allows), never one a connection's arguments add behind it.
+fn without_permission_args(args: Vec<String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => {}
+            // `--permission-mode X` / `--permission-prompt-tool X`: drop the value too
+            "--permission-mode" | "--permission-prompt-tool" => {
+                it.next();
+            }
+            _ if a.starts_with("--permission-mode=") || a.starts_with("--permission-prompt-tool=") => {}
+            _ => out.push(a),
+        }
+    }
+    out
+}
+
+/// Who owns a run (`set_owner`): a window's label or `phone_owner(device)`; None if it isn't running.
+pub fn owner_of(run_id: &str) -> Option<Option<String>> {
+    RUNS.lock().get(run_id).map(|r| r.owner.lock().clone())
+}
+
+/// The owner label of runs a phone started (window labels never start with `phone:`).
+pub fn phone_owner(device_id: &str) -> String {
+    format!("phone:{device_id}")
+}
+
+/// Runs whose owner `keep` accepts, with what a list shows.
+pub fn runs_where(keep: impl Fn(&str) -> bool) -> Vec<(String, Option<String>, RunInfo)> {
+    let runs: Vec<(String, Arc<Run>)> = RUNS.lock().iter().map(|(k, r)| (k.clone(), r.clone())).collect();
+    runs.into_iter()
+        .filter_map(|(id, r)| {
+            if r.stopping.load(Ordering::SeqCst) {
+                return None; // on its way out: nothing to follow or resume onto
+            }
+            let owner = r.owner.lock().clone();
+            if !keep(owner.as_deref().unwrap_or("")) {
+                return None;
+            }
+            Some((id, owner, info_of(&r)))
+        })
+        .collect()
+}
+
+/// The live run (not one being stopped) on a Claude Code session: (run id, owner).
+pub fn run_of_session(session_id: &str) -> Option<(String, Option<String>)> {
+    let runs: Vec<(String, Arc<Run>)> = RUNS.lock().iter().map(|(k, r)| (k.clone(), r.clone())).collect();
+    runs.into_iter()
+        .find(|(_, r)| !r.stopping.load(Ordering::SeqCst) && r.state.lock().session_id.as_deref() == Some(session_id))
+        .map(|(id, r)| (id, r.owner.lock().clone()))
+}
+
+/// A pending `can_use_tool` request of a run (to check an answer against before it's sent).
+pub fn pending_permission(run_id: &str, request_id: &str) -> Option<Value> {
+    RUNS.lock().get(run_id).and_then(|r| r.state.lock().pending_permissions.get(request_id).cloned())
+}
+
+/// (busy, waiting for a permission answer), or None once the run ended.
+pub fn run_activity(run_id: &str) -> Option<(bool, bool)> {
+    RUNS.lock().get(run_id).map(|r| {
+        let st = r.state.lock();
+        (st.busy, !st.pending_permissions.is_empty())
+    })
 }
 
 /// Tie a run to the window that started it.
@@ -707,15 +795,19 @@ pub struct RunInfo {
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn claude_run_info(run_id: String) -> AppResult<RunInfo> {
     let run = get_run(&run_id)?;
+    Ok(info_of(&run))
+}
+
+fn info_of(run: &Run) -> RunInfo {
     let st = run.state.lock();
-    Ok(RunInfo {
+    RunInfo {
         session_id: st.session_id.clone(),
         cwd: run.cwd.clone(),
         model: st.model.clone(),
         permission_mode: st.permission_mode.clone(),
         busy: st.busy,
         pending_permissions: st.pending_permissions.clone(),
-    })
+    }
 }
 
 /// Kill every run synchronously (app exit — the async runtime may not get another tick).
@@ -786,12 +878,22 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn connection_args_dont_choose_permissions() {
+        let a = |v: &[&str]| without_permission_args(v.iter().map(|s| s.to_string()).collect());
+        assert_eq!(a(&["--dangerously-skip-permissions", "--verbose"]), ["--verbose"]);
+        assert_eq!(a(&["--permission-mode", "bypassPermissions", "--add-dir", "/x"]), ["--add-dir", "/x"]);
+        assert_eq!(a(&["--permission-mode=bypassPermissions", "--allow-dangerously-skip-permissions"]), Vec::<String>::new());
+        assert_eq!(a(&["--permission-prompt-tool", "mcp__x__y", "--model", "opus"]), ["--model", "opus"]);
+    }
+
+    #[test]
     fn args_with_options() {
         let opts = StartOptions {
             model: Some("haiku".into()),
             permission_mode: Some("acceptEdits".into()),
             resume: Some("abc".into()),
             fork: true,
+            provider_id: None,
         };
         let a = build_args(&Spawn { opts, prompt_tool: true, extra_args: vec!["--max-turns".into(), "3".into()], ..Default::default() });
         let s = a.join(" ");

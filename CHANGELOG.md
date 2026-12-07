@@ -17,6 +17,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **DevCat Mobile: pick the account and the agent**: Resume on a past session asks which Claude Code connection
   (account) resumes it, and the Terminal tab's **New agent** starts any agent connection (Antigravity, Command
   Code, Codex, a Claude Code account…) in a terminal, not only the default Claude Code.
+- **DevCat Mobile: Claude Code as a chat**: the phone starts or resumes a Claude Code session as a chat (messages,
+  tool steps, permission questions as buttons, plan and bypass modes, images) with the account you pick, instead of a
+  terminal. The terminal is still there: Terminal tab, "Open as terminal" on Resume, or the checkbox in the agent
+  list.
 
 ## 0.36.0 - 2026-11-30
 

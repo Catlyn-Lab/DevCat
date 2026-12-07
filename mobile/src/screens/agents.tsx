@@ -12,8 +12,9 @@ import { uploadPasteImage } from "../lib/transfer";
 import type { AgentStatus, AiProvider, ClaudeProject, PtyInfo, SessionMeta } from "../lib/types";
 import { Btn, Confirm, Empty, ErrorBox, Field, Input, Item, Loading, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad } from "../ui";
 import { useFocus, useInFocus } from "../lib/focus";
-import { AgentRows, type AgentChoice } from "./chats";
+import { claudeAsTerminal, type AgentChoice } from "./chats";
 import { termTheme, useTheme } from "../lib/theme";
+import { ResumeSheet } from "./claudechat";
 
 
 function b64ToBytes(s: string): Uint8Array {
@@ -402,12 +403,19 @@ export function NewChat({ cwd: initial }: { cwd?: string }) {
   useEffect(() => { if (!cwd && recent[0]) setCwd(recent[0].cwd); }, [recent, cwd]);
   const folder = other.trim() || cwd;
 
-  const agent = (providers.data ?? []).find((p) => p.id === provider)?.kind === "agent";
+  const kind = (providers.data ?? []).find((p) => p.id === provider)?.kind;
+  const agent = kind === "agent";
 
   const start = async () => {
     if (agent) {
       // DevCat Agent: a chat, not a terminal
       nav.replace({ s: "agentchat", cwd: folder, providerId: provider, sessionId: null, first: msg.trim() || undefined });
+      return;
+    }
+    if ((!provider || kind === "claude") && !claudeAsTerminal()) {
+      // Claude Code (its own login, for a connection): a chat too, unless the phone prefers the
+      // terminal (the agent picker's setting); "Open as terminal" is in its menu
+      nav.replace({ s: "claudechat", cwd: folder, providerId: provider, sessionId: null, first: msg.trim() || undefined });
       return;
     }
     setBusy(true);
@@ -544,6 +552,9 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
     ];
   }, [prov.data]);
   const [pickAccount, setPickAccount] = useState(false);
+  /** Resume as a chat with the account picked. */
+  const go = (a: AgentChoice) => nav.replace({ s: "claudechat", cwd, providerId: a.id, sessionId });
+  /** Resume in a terminal with the account picked. */
   const resume = async (providerId = "") => {
     setPickAccount(false);
     setBusy(true);
@@ -559,7 +570,8 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
     }
   };
   return (
-    <Screen title={title} sub={folderName(cwd)} right={<Btn size="sm" variant="primary" loading={busy || prov.loading} onClick={() => (prov.error ? toastErr(prov.error) : accounts.length > 1 ? setPickAccount(true) : void resume())}>Resume</Btn>}>
+    <Screen title={title} sub={folderName(cwd)} right={<Btn size="sm" variant="primary" loading={busy || prov.loading} onClick={() => (prov.error ? toastErr(prov.error) : accounts.length > 1 ? setPickAccount(true) : claudeAsTerminal() ? void resume() : go(accounts[0]))}>Resume</Btn>}>
+      <ResumeSheet open={pickAccount} onClose={() => setPickAccount(false)} accounts={accounts} cwd={cwd} sessionId={sessionId} onTerminal={(id) => void resume(id)} />
       <Seg value={mode} onChange={setMode} options={[{ value: "all", label: "Everything" }, { value: "chat", label: "Messages only" }]} />
       {t.loading ? <Loading /> : t.error ? <ErrorBox error={t.error} /> : list.length === 0 ? <Empty title="Nothing to show" /> : (
         <div className="flex flex-col gap-2">
@@ -572,9 +584,6 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
           ))}
         </div>
       )}
-      <Sheet open={pickAccount} onClose={() => setPickAccount(false)} title="Resume with">
-        <AgentRows choices={accounts} onPick={(c) => void resume(c.id)} />
-      </Sheet>
       <div className="h-2" />
       {busy && <Spinner />}
     </Screen>

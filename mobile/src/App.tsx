@@ -9,6 +9,7 @@ import { NewChat, Sessions, Terminal, Transcript } from "./screens/agents";
 import { Chats } from "./screens/chats";
 import { Terminals } from "./screens/terminals";
 import { AgentChat } from "./screens/agentchat";
+import { ClaudeChat } from "./screens/claudechat";
 import { Browse, Data, Query, RedisKey, Row, Rows } from "./screens/data";
 import { Activity, Help, MachineSettings, More, Notify, Tools } from "./screens/more";
 import { FileView, Files, FilesHome } from "./screens/files";
@@ -34,6 +35,7 @@ function screen(r: Route) {
     case "sessions": return <Sessions cwd={r.cwd} />;
     case "transcript": return <Transcript cwd={r.cwd} sessionId={r.sessionId} title={r.title} />;
     case "agentchat": return <AgentChat cwd={r.cwd} providerId={r.providerId} sessionId={r.sessionId} first={r.first} firstFiles={r.firstFiles} ghost={r.ghost} />;
+    case "claudechat": return <ClaudeChat cwd={r.cwd} providerId={r.providerId} sessionId={r.sessionId} first={r.first} firstFiles={r.firstFiles} />;
     case "data": return <Data />;
     case "browse": return <Browse key={r.path.join("\u0000")} connId={r.connId} path={r.path} title={r.title} />;
     case "rows": return <Rows connId={r.connId} table={r.table} />;

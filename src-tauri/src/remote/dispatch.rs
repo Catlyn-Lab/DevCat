@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 pub type CallResult = Result<Value, Value>;
 
-fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, Value> {
+pub(super) fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, Value> {
     serde_json::from_value(args.get(name).cloned().unwrap_or(Value::Null)).map_err(|e| json!(format!("bad argument {name}: {e}")))
 }
 
@@ -90,13 +90,19 @@ pub const WRITES: &[&str] = &[
     "agent_approve",
     "agent_answer",
     "agent_close",
+    // Claude Code chats (claude_chat.rs)
+    "claude_start",
+    "claude_send",
+    "claude_permission",
+    "claude_control",
+    "claude_stop",
 ];
 
 /// Images / PDFs bigger than this aren't sent to phones (base64 over a phone connection).
 const PHONE_MEDIA_CAP: usize = 12 * 1024 * 1024;
 
 /// Calls too frequent or too private for the audit log (keystrokes, live views).
-pub const NOT_AUDITED: &[&str] = &["pty_write", "pty_resize", "pty_attach", "pty_detach", "net_traffic", "k8s_stream_stop", "agents", "home_dir", "agent_detach", "agent_models", "notify_recent", "focus_folders"];
+pub const NOT_AUDITED: &[&str] = &["pty_write", "pty_resize", "pty_attach", "pty_detach", "net_traffic", "k8s_stream_stop", "agents", "home_dir", "agent_detach", "agent_models", "notify_recent", "focus_folders", "claude_attach", "claude_detach", "claude_runs", "claude_run_info"];
 
 /// A file transfer is many calls: log a download once (first piece) and an upload once (last piece).
 pub fn audit_skip(cmd: &str, args: &Value) -> bool {
@@ -175,8 +181,9 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         }
         "pty_attach" => {
             let id: String = a!("id");
-            client.attach(&id);
+            // a terminal only: the attach list also routes Claude Code chat events (by run id)
             let info = crate::claude::pty::info(&id).map_err(|e| json!(e.to_string()))?;
+            client.attach(&id);
             let data = crate::claude::pty::scrollback(&id).map_err(|e| json!(e.to_string()))?;
             use base64::Engine;
             Ok(json!({ "info": info, "data": base64::engine::general_purpose::STANDARD.encode(data), "agent": crate::notify::hooks::get(&id) }))
@@ -263,6 +270,8 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 }
             }
         }
+        // Claude Code as a chat (the stream-json runner): who may do what is in claude_chat.rs
+        c if super::claude_chat::COMMANDS.contains(&c) => super::claude_chat::call(client, cmd, args).await,
         "ai_providers_list" => out(crate::ai::ai_providers_list().await),
         // how much of each Claude Code / Antigravity plan is used (a read: percentages only)
         "ai_usage" => out(crate::ai::usage::ai_usage(arg(args, "providerId").unwrap_or(None), arg(args, "refresh").unwrap_or(None)).await),
@@ -477,7 +486,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
 }
 
 /// `~/x` → the home folder (paths typed on the phone).
-fn expand_home(p: &str) -> String {
+pub(super) fn expand_home(p: &str) -> String {
     match (p.strip_prefix("~/").or(if p == "~" { Some("") } else { None }), dirs::home_dir()) {
         (Some(rest), Some(h)) => h.join(rest).to_string_lossy().into_owned(),
         _ => p.to_string(),
@@ -489,7 +498,7 @@ fn expand_home(p: &str) -> String {
 const SSH_CHAT: &str = "This chat works on an SSH host: use it in DevCat on your computer.";
 
 /// `cwd`, unless it's a folder on an SSH host (`ssh://…`): those stay on the computer.
-fn local_folder(cwd: String) -> Result<String, Value> {
+pub(super) fn local_folder(cwd: String) -> Result<String, Value> {
     if cwd.starts_with(crate::claude::remote::SCHEME) {
         return Err(json!("Folders on SSH hosts open from DevCat on your computer only."));
     }
@@ -512,6 +521,10 @@ pub fn audit_detail(cmd: &str, args: &Value) -> Option<String> {
         "db_delete_key" | "db_get_key" => s("key"),
         "pty_open" => s("cwd").map(|c| format!("{c} ({})", s("program").unwrap_or_else(|| "shell".into()))),
         "pty_close" => s("id"),
+        "claude_start" => s("cwd").map(|c| match args.pointer("/opts/resume").and_then(Value::as_str) {
+            Some(r) => format!("{c} (Claude Code, resume {r})"),
+            None => format!("{c} (Claude Code)"),
+        }),
         "fs_preview" | "fs_write_text" | "fs_download" => s("path"),
         "fs_upload" | "fs_upload_cancel" => Some(format!("{}/{}", s("dir").unwrap_or_default(), s("name").unwrap_or_default())),
         "net_connect" | "net_disconnect" | "net_logs" => s("id"),
