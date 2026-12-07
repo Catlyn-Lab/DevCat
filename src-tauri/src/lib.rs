@@ -136,6 +136,7 @@ fn shutdown_backend() {
     network::shutdown();
     claude::ssh_forward::stop_all();
     crate::rt::block_on(remote::shutdown());
+    crate::rt::block_on(computers::shutdown());
     crate::rt::block_on(rooms::shutdown());
     crate::rt::block_on(memory::sync::shutdown());
     claude::runner::shutdown_all();
@@ -205,6 +206,8 @@ pub fn run() {
             windows::install_menu(app.handle())?;
             // Windows / Linux: files DevCat was launched with.
             opened::accept(app.handle(), opened::from_args(&std::env::args().collect::<Vec<_>>(), None));
+            // paired computers connect in the background, so their status is right without a call
+            computers::connect_all();
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -18,7 +18,9 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   Claude Code connections), and opens it as a tab that runs there, so this computer stays free. Keys, paste,
   resize and output work as in a local tab; if the connection drops the tab says so, reconnects and shows only
   what it missed; if the other computer removes this one, its tabs say so and stop retrying. Closing the tab
-  ends the program there; **Detach** in the tab menu leaves it running. The other computer shows the terminal
+  (or the window, or quitting DevCat) ends the program there; **Detach** in the tab menu leaves it running.
+  If DevCat crashes or the network is gone for good, the program keeps running there and can't be re-attached
+  from this computer yet. Paired computers connect in the background when DevCat starts. The other computer shows the terminal
   as a background tab. Pasting or dropping images and files, and opening printed paths, are off in these tabs.
   DevCat → Mobile lists paired computers next to phones ("Paired devices"). Design: `docs/remote-computers.md`.
 - **Page review on Linux** (#264): the reviewed page now shows in the Review tab, next to the notes, instead of

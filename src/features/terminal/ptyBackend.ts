@@ -80,11 +80,18 @@ const tabs = new Map<string, { computer: string; pty: string | null }>();
 
 const EARLY_MS = 10_000;
 const EARLY_MAX = 2000;
+const EARLY_KEYS = 50;
 
 function link(computer: string): Link {
   let l = links.get(computer);
   if (!l) links.set(computer, (l = { subs: new Map(), up: true, removed: false, attempts: 0, timer: null, early: new Map() }));
   return l;
+}
+
+/** Drop what no tab claimed within EARLY_MS (a terminal with no tab here) and keep the map small. */
+function pruneEarly(l: Link, now: number) {
+  for (const [k, v] of l.early) if (now - v.at > EARLY_MS) l.early.delete(k);
+  while (l.early.size > EARLY_KEYS) l.early.delete(l.early.keys().next().value as string);
 }
 
 function notify(l: Link, e: LinkEvent, detail?: string) {
@@ -106,27 +113,44 @@ function scheduleRetry(computer: string) {
     l.attempts++;
     // the answer arrives as a "computer-conn" event; a failure with no event (the call never got
     // that far) schedules the next try here
-    computersApi.connect(computer).catch(() => scheduleRetry(computer));
+    computersApi.connect(computer).catch((e) => {
+      const msg = callError(e);
+      // not paired any more (forgotten here) or no client at all: retrying can't help
+      if (/isn't paired|isn't initialized/i.test(msg)) markRemoved(computer, msg);
+      else scheduleRetry(computer);
+    });
   }, backoffMs(l.attempts));
+}
+
+/** The computer can't be reached any more (removed there, or forgotten here): its tabs say so, nothing is retried. */
+function markRemoved(computer: string, detail?: string) {
+  const l = link(computer);
+  l.removed = true;
+  l.up = false;
+  stopRetry(l);
+  notify(l, "removed", detail);
+}
+
+/** `removed`'s detail when the user forgot the computer here (not the computer removing this one). */
+export const FORGOTTEN = "forgotten";
+
+/** Forget in the Computers panel: this computer's open tabs stop reconnecting and say so. */
+export function computerForgotten(computer: string) {
+  markRemoved(computer, FORGOTTEN);
 }
 
 function onConn(c: ConnEvent) {
   const l = link(c.computer);
   if (c.state === "online") {
-    const wasDown = !l.up || l.removed;
     l.up = true;
     l.removed = false;
     l.attempts = 0;
     stopRetry(l);
-    if (wasDown) notify(l, "back");
+    // every "online" is a connection the host has not seen this client's attaches on (also pairing
+    // again while online replaces the session without an "offline"): the tabs attach again
+    notify(l, "back");
   } else if (c.state === "offline") {
-    if (c.denied) {
-      l.removed = true;
-      l.up = false;
-      stopRetry(l);
-      notify(l, "removed", c.error ?? undefined);
-      return;
-    }
+    if (c.denied) return markRemoved(c.computer, c.error ?? undefined);
     const wasUp = l.up;
     l.up = false;
     if (wasUp) notify(l, "lost", c.error ?? undefined);
@@ -144,7 +168,7 @@ function onEvent(computer: string, event: string, p: Record<string, unknown>) {
     if (sub) return sub.out(bytes, end);
     // before the tab subscribes (the open call is still answering): keep a little, drop the rest
     const now = Date.now();
-    for (const [k, v] of l.early) if (now - v.at > EARLY_MS) l.early.delete(k);
+    pruneEarly(l, now);
     const e = l.early.get(id) ?? { chunks: [], at: now };
     if (e.chunks.length < EARLY_MAX) e.chunks.push([bytes, end]);
     l.early.set(id, e);
@@ -152,6 +176,7 @@ function onEvent(computer: string, event: string, p: Record<string, unknown>) {
     const code = typeof p.code === "number" ? p.code : null;
     if (sub) sub.exit(code);
     else {
+      pruneEarly(l, Date.now());
       const e = l.early.get(id) ?? { chunks: [], at: Date.now() };
       e.exit = code;
       l.early.set(id, e);
@@ -220,6 +245,15 @@ export function noteRemoteTab(tabId: string, computer: string, pty: string | nul
 
 export function forgetRemoteTab(tabId: string) {
   tabs.delete(tabId);
+}
+
+/** The window is closing: end this window's remote programs (best effort; a tab set to Detach stays).
+ *  Tabs closed one by one already did this; what a crash or a lost network leaves keeps running there. */
+export function closeRemoteTerminals(): void {
+  for (const t of tabs.values()) {
+    if (!t.pty || detaching.has(`${t.computer}/${t.pty}`)) continue;
+    void computersApi.call(t.computer, "pty_close", { id: t.pty }).catch(() => {});
+  }
 }
 
 /** Mark the tab's terminal to be left running when its tab closes (the caller closes the tab). */

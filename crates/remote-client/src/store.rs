@@ -51,10 +51,15 @@ pub struct Prefs {
 pub struct Store {
     dir: PathBuf,
     key_file: &'static str,
+    /// Held over a read-modify-write of `machines.json`, so two saves don't lose each other's change.
+    write: std::sync::Mutex<()>,
 }
 
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // a name of its own per write: two writers never share (and truncate) one temp file
+    let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     {
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
@@ -82,7 +87,7 @@ impl Store {
     /// The same, with the identity in another file of `dir` (the desktop's is `key`).
     pub fn with_key_file(dir: PathBuf, key_file: &'static str) -> Self {
         let _ = std::fs::create_dir_all(&dir);
-        Self { dir, key_file }
+        Self { dir, key_file, write: std::sync::Mutex::new(()) }
     }
 
     /// This device's identity (32 secret bytes), created on first launch (0600 on Unix).
@@ -111,6 +116,7 @@ impl Store {
     }
 
     pub fn upsert(&self, m: Machine) -> Result<(), String> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.machines();
         match all.iter_mut().find(|x| x.id == m.id) {
             Some(x) => *x = m,
@@ -120,6 +126,7 @@ impl Store {
     }
 
     pub fn update(&self, id: &str, f: impl FnOnce(&mut Machine)) -> Result<Option<Machine>, String> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.machines();
         let found = all.iter_mut().find(|m| m.id == id).map(|m| {
             f(m);
@@ -132,6 +139,7 @@ impl Store {
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.machines();
         all.retain(|m| m.id != id);
         self.save_machines(&all)

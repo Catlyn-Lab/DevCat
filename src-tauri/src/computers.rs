@@ -22,6 +22,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// What this computer may ask another one to run. Terminals, the folder picker's lists and the
 /// Claude Code connections to pick from: a bug or a bad page in this window can't drive anything
@@ -32,6 +33,9 @@ pub const CALLS: &[&str] = &[
 
 static DIR: OnceCell<PathBuf> = OnceCell::new();
 static CLIENT: Mutex<Option<Arc<Client>>> = Mutex::new(None);
+/// Terminals this app started on other computers and hasn't closed or detached: (computer, pty id).
+/// Closed when the app quits, so a program doesn't outlive the window that showed it.
+static OPEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 pub fn init(data_dir: PathBuf) {
     let _ = DIR.set(data_dir.join("computers"));
@@ -113,19 +117,72 @@ fn list(c: &Client, store: &Store) -> Vec<ComputerInfo> {
     store.machines().iter().map(|m| info(m, &online)).collect()
 }
 
-fn store() -> AppResult<Store> {
+/// Whether anything is paired (read without making the client, so no key file is created before).
+fn any_paired() -> AppResult<bool> {
     let dir = DIR.get().ok_or_else(|| AppError::msg("Computers isn't initialized"))?.clone();
-    Ok(Store::with_key_file(dir, "key"))
+    Ok(!Store::with_key_file(dir, "key").machines().is_empty())
+}
+
+/// Closes (best effort, two seconds at most) the terminals this app left open on other computers.
+/// Called when the app quits; what a crash or a lost network leaves there keeps running.
+pub async fn shutdown() {
+    let open: Vec<(String, String)> = std::mem::take(&mut *OPEN.lock());
+    let Some(c) = CLIENT.lock().clone() else { return };
+    let close = async {
+        let mut set = tokio::task::JoinSet::new();
+        for (computer, id) in open {
+            let c = c.clone();
+            set.spawn(async move {
+                let _ = c.call(&computer, "pty_close", json!({ "id": id })).await;
+            });
+        }
+        while set.join_next().await.is_some() {}
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(2), close).await;
+}
+
+fn track(computer: &str, cmd: &str, args: &Value, result: &Value) {
+    let mut open = OPEN.lock();
+    match cmd {
+        "pty_open" => {
+            if let Some(id) = result["id"].as_str() {
+                open.push((computer.to_string(), id.to_string()));
+            }
+        }
+        "pty_close" | "pty_detach" => {
+            if let Some(id) = args["id"].as_str() {
+                open.retain(|(c, i)| !(c == computer && i == id));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Connect every paired computer in the background (app start), so the status dots are right
+/// before anyone calls. Failures are quiet: the dot shows them.
+pub fn connect_all() {
+    crate::rt::spawn(async {
+        if !any_paired().unwrap_or(false) {
+            return;
+        }
+        let Ok(c) = client() else { return };
+        for m in c.store().machines() {
+            let c = c.clone();
+            crate::rt::spawn(async move {
+                let _ = c.session(&m.id).await;
+            });
+        }
+    });
 }
 
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn computers_list() -> AppResult<Vec<ComputerInfo>> {
     // no client (and no key file) until something is paired
-    let store = store()?;
-    if store.machines().is_empty() {
+    if !any_paired()? {
         return Ok(vec![]);
     }
-    Ok(list(&*client()?, &store))
+    let c = client()?;
+    Ok(list(&c, c.store()))
 }
 
 /// Pair with the computer in a pairing link (DevCat → Mobile → Copy link there). It asks its user
@@ -141,9 +198,9 @@ pub async fn computers_pair(link: String) -> AppResult<ComputerInfo> {
 pub async fn computers_rename(id: String, name: String) -> AppResult<Vec<ComputerInfo>> {
     let name: String = name.trim().chars().take(60).collect();
     let c = client()?;
-    let store = store()?;
-    store.update(&id, |m| m.alias = Some(name).filter(|n| !n.is_empty())).map_err(AppError::msg)?;
-    Ok(list(&c, &store))
+    // through the client's own store: one writer of machines.json
+    c.store().update(&id, |m| m.alias = Some(name).filter(|n| !n.is_empty())).map_err(AppError::msg)?;
+    Ok(list(&c, c.store()))
 }
 
 /// Delete this computer's side of the pairing. The other computer still lists it: remove it there too.
@@ -151,7 +208,8 @@ pub async fn computers_rename(id: String, name: String) -> AppResult<Vec<Compute
 pub async fn computers_forget(id: String) -> AppResult<Vec<ComputerInfo>> {
     let c = client()?;
     c.forget(&id).map_err(AppError::msg)?;
-    Ok(list(&c, &store()?))
+    OPEN.lock().retain(|(computer, _)| computer != &id);
+    Ok(list(&c, c.store()))
 }
 
 /// Connect now (a reconnect attempt); `computer-conn` follows. Fails with the reason.
@@ -168,7 +226,10 @@ pub async fn computers_call(id: String, cmd: String, args: Option<Value>) -> Res
         return Err(json!(format!("'{cmd}' isn't something a computer can be asked to do from here")));
     }
     let c = client().map_err(|e| json!(e.to_string()))?;
-    c.call(&id, &cmd, args.unwrap_or(Value::Null)).await
+    let args = args.unwrap_or(Value::Null);
+    let r = c.call(&id, &cmd, args.clone()).await?;
+    track(&id, &cmd, &args, &r);
+    Ok(r)
 }
 
 #[cfg(test)]

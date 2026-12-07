@@ -166,7 +166,12 @@ Full, and a Read-only pairing can only watch.
   files, and opening a path printed in the output. Text paste and OSC 52 copy stay (the clipboard
   should be this computer's). A remote tab's `cwd` is a path on the other computer: never match it to a
   local project, recent folder or Quick open (`tabFolder` is null for it).
-- Closing a remote tab ends its program there; the tab menu's **Detach** leaves it running.
+- Closing a remote tab ends its program there; the tab menu's **Detach** leaves it running. Closing the window
+  (`pagehide` → `closeRemoteTerminals`) and quitting (`computers::shutdown`, from `OPEN`: the ptys this app opened)
+  close them too, best effort. After a crash or a network that never comes back the program keeps running there
+  and can't be re-attached from this computer yet. Every `online` event makes the tabs attach again (re-pairing
+  replaces the session without an `offline`); a failed retry that is "not paired" or Forget marks the tabs removed.
+  `machines.json` has one writer: the client's `Store` (rename goes through it, not a second `Store`).
   `cargo test --no-default-features --lib computers` pairs, calls, gets events and is revoked against the host's
   `TestBackend`; `node --experimental-strip-types --test scripts/remote-queue.test.mjs` checks the write queue.
 

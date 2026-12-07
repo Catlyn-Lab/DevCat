@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityDetector } from "./activity";
 import { api, errMsg } from "../../lib/api";
 import { b64ToBytes } from "./pty";
-import { localPty, remotePty } from "../terminal/ptyBackend";
+import { FORGOTTEN, localPty, remotePty } from "../terminal/ptyBackend";
 import { missedTail } from "../terminal/remoteQueue";
 import { listen } from "@tauri-apps/api/event";
 import { openFile, resolvePath } from "./util";
@@ -202,6 +202,13 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       if (!remoteTab && isRemote(cb.current.cwd) && e.code === "KeyV" && !e.metaKey && !e.shiftKey && e.ctrlKey !== e.altKey) {
         e.preventDefault();
         void pasteRemoteImage(null, e.ctrlKey ? "\x16" : "\x1bv");
+        return false;
+      }
+      // Ctrl+V / Alt+V in a terminal on another computer: Claude Code there would read *its* clipboard
+      // for an image (not this one's), so the key isn't sent; text paste (Ctrl+Shift+V, ⌘V, the menu) is.
+      if (remoteTab && e.code === "KeyV" && !e.metaKey && !e.shiftKey && e.ctrlKey !== e.altKey) {
+        e.preventDefault();
+        toast.info(`Images can't be pasted into a terminal on ${where} yet`);
         return false;
       }
       // Shift+Enter → newline in claude's prompt (same as iTerm2 after /terminal-setup).
@@ -500,7 +507,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
               ptyRef.current = null;
               exitedRef.current = true;
               cb.current.onPty?.(null);
-              t.term.write(`\r\n\x1b[2m[${where} removed this computer${detail ? `: ${detail.replace(/\n/g, " ")}` : ""}. Pair it again under Computers.]\x1b[0m\r\n`);
+              t.term.write(`\r\n\x1b[2m[${detail === FORGOTTEN ? `this computer forgot ${where}` : `${where} removed this computer${detail ? `: ${detail.replace(/\n/g, " ")}` : ""}`}. Pair it again under Computers.]\x1b[0m\r\n`);
             }
           } : undefined,
         );

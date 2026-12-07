@@ -8,6 +8,7 @@ import { Button, Dialog, Input } from "../../components/ui";
 import { errMsg } from "../../lib/api";
 import { useContextMenu } from "../connections/ContextMenu";
 import { callError, computersApi, type Computer } from "./api";
+import { computerForgotten } from "../terminal/ptyBackend";
 import { shownState, useComputers, type Shown } from "./store";
 
 const DOT: Record<Shown, string> = {
@@ -85,7 +86,7 @@ export default function ComputersPanel() {
           footer={<><Button variant="ghost" onClick={() => setForgetting(null)}>Cancel</Button><Button variant="danger" onClick={() => {
             const c = forgetting;
             setForgetting(null);
-            computersApi.forget(c.id).then((l) => store.set(l)).catch((e) => toast.error(errMsg(e)));
+            computersApi.forget(c.id).then((l) => { store.set(l); computerForgotten(c.id); }).catch((e) => toast.error(errMsg(e)));
           }}>Forget</Button></>}>
           <p className="text-[13px]">This only deletes this computer's side. {forgetting.hostName} still lists it: also remove it there, under DevCat → Mobile → Paired devices → Revoke. Terminals already open on it keep running there.</p>
         </Dialog>
