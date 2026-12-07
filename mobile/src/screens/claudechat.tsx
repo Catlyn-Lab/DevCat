@@ -32,7 +32,7 @@ function savedMode(): string {
 }
 
 type RunRow = { runId: string; mine: boolean; info: ClaudeRunInfo };
-type Started = { runId: string; info: ClaudeRunInfo };
+type Started = { runId: string; info: ClaudeRunInfo; /** The session was already running: that run was attached. */ reused?: boolean; /** ...and the account, model or mode picked here were not applied. */ optionsIgnored?: boolean };
 
 /** Open the run (one already running on the session, else a new one) and follow it. */
 function useClaudeRun(cwd: string, providerId: string, initialSession: string | null, readonly: boolean) {
@@ -40,6 +40,8 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
   const [error, setError] = useState<string | null>(null);
   /** The run is another phone's: watch only. */
   const [theirs, setTheirs] = useState(false);
+  /** A note under the conversation (not an error). */
+  const [note, setNote] = useState<string | null>(null);
   const run = useRef<string | null>(null);
   const session = useRef<string | null>(initialSession);
   const mode = useRef(savedMode());
@@ -57,7 +59,7 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
   };
 
   /** Attach to the run on this session, or start one (`start`), on the computer. */
-  const connect = async (start: boolean): Promise<ClaudeRunInfo | null> => {
+  const connect = async (start: boolean, permissionMode: string = mode.current): Promise<ClaudeRunInfo | null> => {
     let id = run.current;
     let mine = true;
     if (!id && session.current) {
@@ -75,9 +77,10 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
       }
     }
     if (!start || readonly) return null;
-    const r = await host<Started>("claude_start", { cwd, opts: { resume: session.current, permissionMode: mode.current, providerId: providerId || null } });
+    const r = await host<Started>("claude_start", { cwd, opts: { resume: session.current, permissionMode, providerId: providerId || null } });
     run.current = r.runId;
     setTheirs(false);
+    if (r.reused && r.optionsIgnored) setNote("This session was already running, so it keeps the account, model and mode it started with.");
     return r.info;
   };
 
@@ -110,14 +113,19 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
       run.current = null;
       setChat((c) => c && { ...c, busy: false, asks: [], ended: { error: p.error ?? null } });
     });
-    const open = async () => {
+    // one open at a time: a visibility change or reconnect during one that's in flight shares it
+    // (two would each start a run, leaving one attached to nothing)
+    let opening: Promise<void> | null = null;
+    const doOpen = async () => {
       ready = false;
       try {
         const base = await history();
-        const info = await connect(true);
+        // follow a run that's alive; never start Claude Code just to show the history (the first
+        // message after it does, `live()`)
+        const info = await connect(false);
         if (disposed) return;
         if (info?.sessionId) session.current = info.sessionId;
-        const c = info ? withRunInfo(base, info) : { ...base, ended: { error: null } };
+        const c = info ? withRunInfo(base, info) : { ...base, mode: mode.current, ended: { error: null } };
         ready = true;
         // what came since it attached (after the transcript was read)
         setChat(queued.reduce(applyClaude, c));
@@ -127,6 +135,7 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
         if (!disposed) setError(errMsg(e));
       }
     };
+    const open = () => (opening ??= doOpen().finally(() => { opening = null; }));
     void open();
     const onVis = () => { if (!document.hidden) void open(); };
     document.addEventListener("visibilitychange", onVis);
@@ -142,12 +151,12 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd, providerId, online]);
 
-  return { chat, setChat, error, setError, run, session, mode, theirs, connect };
+  return { chat, setChat, error, setError, run, session, mode, theirs, connect, note, setNote };
 }
 
 export function ClaudeChat({ cwd, providerId, sessionId, first, firstFiles }: { cwd: string; providerId: string; sessionId: string | null; first?: string; firstFiles?: File[] }) {
   const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
-  const { chat, setChat, error, setError, run, session, mode, theirs, connect } = useClaudeRun(cwd, providerId, sessionId, readonly);
+  const { chat, setChat, error, setError, run, session, mode, theirs, connect, note, setNote } = useClaudeRun(cwd, providerId, sessionId, readonly);
   const providers = useLoad(() => host<AiProvider[]>("ai_providers_list"), []);
   const account = (providers.data ?? []).find((p) => p.id === providerId);
   const accountName = account ? (account.login ? `${account.name} · ${account.login}` : account.name) : "Claude Code";
@@ -227,11 +236,29 @@ export function ClaudeChat({ cwd, providerId, sessionId, first, firstFiles }: { 
   const setMode = async (m: string) => {
     if (m === "bypassPermissions" && !bypass) return setBypass(true);
     setBypass(false);
+    const prev = mode.current;
+    const back = () => { mode.current = prev; setChat((c) => c && { ...c, mode: prev }); };
     mode.current = m;
     if (m !== "bypassPermissions") try { localStorage.setItem(KEY_MODE, m); } catch { /* private mode */ }
     setChat((c) => c && { ...c, mode: m });
-    if (run.current && !chat?.ended) {
-      await host("claude_control", { runId: run.current, subtype: "set_permission_mode", payload: { mode: m } }).catch((e) => setError(errMsg(e)));
+    if (!run.current || chat?.ended) return; // the next start uses it
+    try {
+      if (m === "bypassPermissions") {
+        // Claude Code only enters bypass if it was launched in it, so the (idle) run restarts on the
+        // same session; the computer still allows it only for a phone with full access
+        if (chat?.busy || chat?.asks.length) throw "Wait until Claude Code is done (or stop the answer), then switch to Bypass.";
+        const old = run.current;
+        await host("claude_stop", { runId: old });
+        if (run.current === old) run.current = null;
+        const info = await connect(true, m);
+        if (!info) throw "Couldn't restart Claude Code.";
+        setChat((c) => c && withRunInfo(c, info));
+      } else {
+        await host("claude_control", { runId: run.current, subtype: "set_permission_mode", payload: { mode: m } });
+      }
+    } catch (e) {
+      back();
+      setError(errMsg(e));
     }
   };
   const stopRun = async () => {
@@ -270,6 +297,14 @@ export function ClaudeChat({ cwd, providerId, sessionId, first, firstFiles }: { 
               <div className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] text-danger">
                 <span className="selectable min-w-0 flex-1 break-words">{error}</span>
                 <button aria-label="Dismiss" onClick={() => setError(null)}><X className="size-4" /></button>
+              </div>
+            </div>
+          )}
+          {note && (
+            <div className="px-3 pb-1">
+              <div className="flex items-start gap-2 rounded-xl bg-hover px-3 py-2 text-[12.5px] text-muted">
+                <span className="min-w-0 flex-1 break-words">{note}</span>
+                <button aria-label="Dismiss" onClick={() => setNote(null)}><X className="size-4" /></button>
               </div>
             </div>
           )}

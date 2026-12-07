@@ -344,8 +344,11 @@ impl Backend for AppBackend {
         // leave one running).
         // Its Claude Code chats stop once they're idle, if it doesn't come back (same wait): an idle
         // run is a process waiting for a message, and the conversation stays resumable.
-        for (run, ..) in crate::claude::runner::runs_where(|o| o == crate::claude::runner::phone_owner(&client.device.id)) {
-            reap_claude_run(run, PHONE_GHOST_GRACE);
+        for (run, owner, _) in crate::claude::runner::runs_where(|o| o.starts_with("phone:")) {
+            // its own, or another phone's it was following (that phone may be gone already)
+            if owner.as_deref() == Some(crate::claude::runner::phone_owner(&client.device.id).as_str()) || client.is_attached(&run) {
+                reap_claude_run(run, PHONE_GHOST_GRACE);
+            }
         }
         let device = client.device.id.clone();
         crate::rt::spawn(async move {

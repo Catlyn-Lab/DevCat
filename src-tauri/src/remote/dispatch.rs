@@ -181,8 +181,9 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         }
         "pty_attach" => {
             let id: String = a!("id");
-            client.attach(&id);
+            // a terminal only: the attach list also routes Claude Code chat events (by run id)
             let info = crate::claude::pty::info(&id).map_err(|e| json!(e.to_string()))?;
+            client.attach(&id);
             let data = crate::claude::pty::scrollback(&id).map_err(|e| json!(e.to_string()))?;
             use base64::Engine;
             Ok(json!({ "info": info, "data": base64::engine::general_purpose::STANDARD.encode(data), "agent": crate::notify::hooks::get(&id) }))

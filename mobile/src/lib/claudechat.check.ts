@@ -64,6 +64,26 @@ eq(h.items[0].kind === "user" && [h.items[0].text, h.items[0].attachments.length
 eq(h.items[2].kind === "tool" && [h.items[2].name, h.items[2].input?.path, h.items[2].status], ["edit", "/p/a.ts", "done"], "Edit reads as edit");
 eq(h.sessionId, "S9", "session id");
 
+// an empty thinking block (only its signature streams): the answer shows once, not twice
+let e = run([
+  { type: "stream_event", event: { type: "message_start", message: { id: "M7" } } },
+  { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "" } } },
+  { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig" } } },
+  { type: "stream_event", event: { type: "content_block_stop", index: 0 } },
+  { type: "assistant", message: { id: "M7", content: [{ type: "thinking", thinking: "", signature: "sig" }] } },
+  { type: "stream_event", event: { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } } },
+  { type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "Fi" } } },
+  { type: "stream_event", event: { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "xed" } } },
+  { type: "stream_event", event: { type: "content_block_stop", index: 1 } },
+  { type: "assistant", message: { id: "M7", content: [{ type: "text", text: "Fixed" }] } },
+]);
+eq(e.items.map((i) => i.kind === "answer" && [i.text, i.streaming]), [["Fixed", false]], "empty thinking block");
+// the same when the empty thinking block comes with the final message (nothing streamed for it)
+e = run([
+  { type: "assistant", message: { id: "M8", content: [{ type: "thinking", thinking: "" }, { type: "text", text: "Done" }] } },
+]);
+eq(e.items.map((i) => i.kind === "answer" && i.text), ["Done"], "empty thinking block, not streamed");
+
 // reconnecting: the run's own state, with the prompts still waiting
 const r = withRunInfo(h, { sessionId: "S9", model: "opus", permissionMode: "plan", busy: true, pendingPermissions: { R2: { subtype: "can_use_tool", tool_name: "Write", input: { file_path: "/x" } } } });
 eq([r.model, r.mode, r.busy, r.asks.map((a) => a.tool)], ["opus", "plan", true, ["Write"]], "run info");

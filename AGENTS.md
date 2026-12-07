@@ -171,8 +171,11 @@ DevCat Mobile drives Claude Code through the same stream-json runner as the desk
 - No `ssh://` folders, as everywhere on the phone. Images come from the phone's paste folder (`paste_dir`) or files a
   phone may read (`paths::check_within`).
 - A phone's run stops once it's idle and no phone follows it (`remote::reap_claude_run`): a minute after the phone
-  leaves the chat, `PHONE_GHOST_GRACE` after it disconnects. One process per session: `claude_start` with a session
-  that's already running attaches to that run instead.
+  leaves the chat (any phone's detach re-arms it, so a watcher that leaves last doesn't strand it), `PHONE_GHOST_GRACE` after it
+  disconnects. One process per session: a run's `session_id` is known from `--resume` at spawn, and `claude_start` with a
+  session that's already running (not a fork) attaches to that run instead, saying so (`reused`, `optionsIgnored`). The chat
+  screen only attaches when it opens; a process starts with the first message. Bypass can't be switched on mid-run (Claude
+  Code refuses it unless launched in it): the phone stops the idle run and starts it again on the session with the mode.
 
 ## JDBC connections
 

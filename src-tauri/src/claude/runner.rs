@@ -325,6 +325,9 @@ pub(super) async fn spawn_run(sink: Sink, cwd: &str, spec: Spawn) -> AppResult<S
             model: spec.opts.model.clone(),
             permission_mode: spec.opts.permission_mode.clone(),
             close_after_result: spec.close_after_result,
+            // a resumed session keeps its id (no `init` comes before the first message), so "one process per
+            // session" can find it; a fork gets a new one
+            session_id: spec.opts.resume.clone().filter(|_| !spec.opts.fork),
             ..Default::default()
         }),
         stdin: tokio::sync::Mutex::new(child.stdin.take()),
@@ -604,6 +607,9 @@ pub fn runs_where(keep: impl Fn(&str) -> bool) -> Vec<(String, Option<String>, R
     let runs: Vec<(String, Arc<Run>)> = RUNS.lock().iter().map(|(k, r)| (k.clone(), r.clone())).collect();
     runs.into_iter()
         .filter_map(|(id, r)| {
+            if r.stopping.load(Ordering::SeqCst) {
+                return None; // on its way out: nothing to follow or resume onto
+            }
             let owner = r.owner.lock().clone();
             if !keep(owner.as_deref().unwrap_or("")) {
                 return None;
@@ -611,6 +617,14 @@ pub fn runs_where(keep: impl Fn(&str) -> bool) -> Vec<(String, Option<String>, R
             Some((id, owner, info_of(&r)))
         })
         .collect()
+}
+
+/// The live run (not one being stopped) on a Claude Code session: (run id, owner).
+pub fn run_of_session(session_id: &str) -> Option<(String, Option<String>)> {
+    let runs: Vec<(String, Arc<Run>)> = RUNS.lock().iter().map(|(k, r)| (k.clone(), r.clone())).collect();
+    runs.into_iter()
+        .find(|(_, r)| !r.stopping.load(Ordering::SeqCst) && r.state.lock().session_id.as_deref() == Some(session_id))
+        .map(|(id, r)| (id, r.owner.lock().clone()))
 }
 
 /// A pending `can_use_tool` request of a run (to check an answer against before it's sent).

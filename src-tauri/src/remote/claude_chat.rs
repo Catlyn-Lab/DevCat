@@ -153,16 +153,20 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 None => None,
             };
             let resume = s("resume");
+            let fork = o.get("fork").and_then(Value::as_bool).unwrap_or(false);
             if let Some(r) = &resume {
                 check_session(r).map_err(|e| json!(e))?;
                 // one process per session: a second one resuming it would write the same transcript
-                if let Some((id, owner, _)) = runner::runs_where(|_| true).into_iter().find(|(_, _, i)| i.session_id.as_deref() == Some(r)) {
+                // (a fork writes a new one)
+                if !fork && let Some((id, owner)) = runner::run_of_session(r) {
                     check_owner(Some(owner), &client.device.id, Access::Control).map_err(|_| json!("This session is already open in another Claude Code chat."))?;
                     client.attach(&id);
-                    return out(runner::claude_run_info(id.clone()).await.map(|info| json!({ "runId": id, "info": info })));
+                    // it keeps the account, model and mode it was started with: say so
+                    let ignored = s("providerId").is_some() || model.is_some() || permission_mode.is_some();
+                    return out(runner::claude_run_info(id.clone()).await.map(|info| json!({ "runId": id, "info": info, "reused": true, "optionsIgnored": ignored })));
                 }
             }
-            let opts = StartOptions { model, permission_mode, resume, fork: o.get("fork").and_then(Value::as_bool).unwrap_or(false), provider_id: s("providerId") };
+            let opts = StartOptions { model, permission_mode, resume, fork, provider_id: s("providerId") };
             let id = runner::start(&cwd, opts, &me).await.map_err(|e| json!(e.to_string()))?;
             client.attach(&id);
             out(runner::claude_run_info(id.clone()).await.map(|info| json!({ "runId": id, "info": info })))
@@ -175,7 +179,9 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         "claude_detach" => {
             let run: String = arg(args, "runId")?;
             client.detach(&run);
-            if runner::owner_of(&run).flatten().as_deref() == Some(me.as_str()) {
+            // the last phone to leave a phone's run arms the idle stop (the owner may have left
+            // earlier while a watcher still followed it: that timer ended without stopping it)
+            if runner::owner_of(&run).flatten().is_some_and(|o| o.starts_with("phone:")) {
                 super::reap_claude_run(run, DETACH_GRACE);
             }
             Ok(Value::Null)

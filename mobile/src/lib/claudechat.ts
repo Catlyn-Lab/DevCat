@@ -123,11 +123,20 @@ function addAssistant(c: ClaudeChatState, m: Obj, parent: string | null) {
     if (b.type === "text" || b.type === "thinking") {
       const text = b.type === "text" ? str(b.text) : "";
       const thinking = b.type === "thinking" ? str(b.thinking) : "";
-      if (!text.trim() && !thinking.trim()) continue;
       // fill in what streamed (it may have missed the start), else add it
       const keys = c.answers[msgId] ?? [];
       const used = c.filled[msgId] ?? 0;
       const n = used < keys.length ? c.items.findIndex((i) => i.key === keys[used]) : -1;
+      if (!text.trim() && !thinking.trim()) {
+        // An empty block (a thinking block with only its signature) still took its place in the
+        // stream: count it, or the next block would fill it and its own item would show twice.
+        if (n >= 0) {
+          c.filled = { ...c.filled, [msgId]: used + 1 };
+          const a = c.items[n] as Extract<Item, { kind: "answer" }>;
+          if (!a.text.trim() && !(a.thinking ?? "").trim()) c.items = c.items.filter((_, i) => i !== n);
+        }
+        continue;
+      }
       c.filled = { ...c.filled, [msgId]: used + 1 };
       if (n >= 0) {
         const a = c.items[n] as Extract<Item, { kind: "answer" }>;
