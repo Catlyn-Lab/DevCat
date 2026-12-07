@@ -79,19 +79,37 @@ export function FolderSheet({ open, value, onClose, onPick, title = "Project fol
 }
 
 /** "" = Claude Code in a terminal; otherwise an AI provider of the computer. */
-type AgentChoice = { id: string; name: string; chat: boolean; usage?: AiUsage };
+export type AgentChoice = { id: string; name: string; chat: boolean; kind?: AiProvider["kind"]; /** Claude Code: the account's email. */ login?: string | null; usage?: AiUsage };
 
-function useAgentChoices(): AgentChoice[] {
+/** Every agent connection of the computer: DevCat Agent chats, Claude Code (the built-in login, then the
+ *  connections with another account) and every other CLI agent (Antigravity, Codex, Command Code…). */
+export function useAgentChoices(): AgentChoice[] {
   const providers = useLoad(() => host<AiProvider[]>("ai_providers_list"), []);
   // plan usage of Claude Code / Antigravity logins (a computer without `ai_usage` leaves it out)
   const usage = useLoad(() => host<AiUsage[]>("ai_usage", {}).catch(() => [] as AiUsage[]), []);
   return useMemo(() => {
     const list = providers.data ?? [];
     const of = (id: string) => (usage.data ?? []).find((u) => u.providerId === id);
-    const agent = list.filter((p) => p.kind === "agent").map((p) => ({ id: p.id, name: p.name, chat: true }));
-    const others = list.filter((p) => p.kind !== "agent" && p.id !== "claude").map((p) => ({ id: p.id, name: p.name, chat: false, usage: of(p.id) }));
-    return [...agent, { id: "", name: "Claude Code", chat: false, usage: of("claude") }, ...others];
+    const agent = list.filter((p) => p.kind === "agent").map((p) => ({ id: p.id, name: p.name, chat: true, kind: p.kind }));
+    const builtin = list.find((p) => p.id === "claude");
+    const others = list.filter((p) => p.kind !== "agent" && p.id !== "claude").map((p) => ({ id: p.id, name: p.name, chat: false, kind: p.kind, login: p.login, usage: of(p.id) }));
+    return [...agent, { id: "", name: "Claude Code", chat: false, kind: "claude" as const, login: builtin?.login, usage: of("claude") }, ...others];
   }, [providers.data, usage.data]);
+}
+
+/** The agent rows of a sheet: what each one is (account email, or how it runs) and its plan usage. */
+export function AgentRows({ choices, selected, onPick }: { choices: AgentChoice[]; selected?: string; onPick: (c: AgentChoice) => void }) {
+  return (
+    <>
+      {choices.map((c) => (
+        <button key={c.id || "claude"} onClick={() => onPick(c)} className={clsx("flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left active:bg-hover", selected === c.id ? "bg-accent/10 ring-1 ring-accent/60" : "bg-raised")}>
+          {c.chat ? <Sparkles className="size-5 shrink-0 text-accent" /> : <TerminalSquare className="size-5 shrink-0 text-muted" />}
+          <span className="min-w-0 flex-1"><span className="block font-semibold">{c.name}</span><span className="block text-[11.5px] text-muted">{c.chat ? "A chat with approvals as buttons" : c.login ? `Terminal · ${c.login}` : "Runs in a terminal on the computer"}</span>{usageLine(c.usage) && <span className={clsx("block text-[11.5px] tabular-nums", usageClass(c.usage))}>{usageLine(c.usage)}</span>}</span>
+          {selected === c.id && <Check className="size-4 text-accent" />}
+        </button>
+      ))}
+    </>
+  );
 }
 
 /** "58% used · Weekly", the most used limit of a connection's plan. */
@@ -226,13 +244,7 @@ function Composer({ readonly, offline }: { readonly: boolean; offline: boolean }
       </div>
       <FolderSheet open={sheet === "folder"} value={cwd} onClose={() => setSheet(null)} onPick={pickFolder} />
       <Sheet open={sheet === "agent"} onClose={() => setSheet(null)} title="Agent">
-        {choices.map((c) => (
-          <button key={c.id || "claude"} onClick={() => pickAgent(c)} className={clsx("flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left active:bg-hover", agent?.id === c.id ? "bg-accent/10 ring-1 ring-accent/60" : "bg-raised")}>
-            {c.chat ? <Sparkles className="size-5 shrink-0 text-accent" /> : <TerminalSquare className="size-5 shrink-0 text-muted" />}
-            <span className="min-w-0 flex-1"><span className="block font-semibold">{c.name}</span><span className="block text-[11.5px] text-muted">{c.chat ? "A chat with approvals as buttons" : "Runs in a terminal on the computer"}</span>{usageLine(c.usage) && <span className={clsx("block text-[11.5px] tabular-nums", usageClass(c.usage))}>{usageLine(c.usage)}</span>}</span>
-            {agent?.id === c.id && <Check className="size-4 text-accent" />}
-          </button>
-        ))}
+        <AgentRows choices={choices} selected={agent?.id} onPick={pickAgent} />
       </Sheet>
     </div>
   );

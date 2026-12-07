@@ -12,6 +12,7 @@ import { uploadPasteImage } from "../lib/transfer";
 import type { AgentStatus, AiProvider, ClaudeProject, PtyInfo, SessionMeta } from "../lib/types";
 import { Btn, Confirm, Empty, ErrorBox, Field, Input, Item, Loading, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad } from "../ui";
 import { useFocus, useInFocus } from "../lib/focus";
+import { AgentRows, type AgentChoice } from "./chats";
 import { termTheme, useTheme } from "../lib/theme";
 
 
@@ -438,7 +439,7 @@ export function NewChat({ cwd: initial }: { cwd?: string }) {
       <Field label="Agent">
         <select className="h-11 w-full rounded-xl border border-line bg-panel px-3 text-[14px]" value={provider} onChange={(e) => setProvider(e.target.value)}>
           <option value="">Claude Code</option>
-          {(providers.data ?? []).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {(providers.data ?? []).filter((p) => p.id !== "claude").map((p) => <option key={p.id} value={p.id}>{p.login ? `${p.name} · ${p.login}` : p.name}</option>)}
         </select>
       </Field>
       <Field label="First message (optional)">
@@ -530,11 +531,25 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
   const list = useMemo(() => blocks(t.data ?? []), [t.data]);
   const [mode, setMode] = useState<"all" | "chat">("all");
   const [busy, setBusy] = useState(false);
-  const resume = async () => {
+  // Claude Code connections (the built-in login and the ones with another account): which one resumes it
+  // Loaded here (no plan usage needed); Resume waits for it, so a quick tap or a failed load never
+  // falls back to the default account without asking.
+  const prov = useLoad(() => host<AiProvider[]>("ai_providers_list"), []);
+  const accounts = useMemo<AgentChoice[]>(() => {
+    const l = prov.data ?? [];
+    const builtin = l.find((p) => p.id === "claude");
+    return [
+      { id: "", name: "Claude Code", chat: false, kind: "claude", login: builtin?.login },
+      ...l.filter((p) => p.kind === "claude" && p.id !== "claude").map((p) => ({ id: p.id, name: p.name, chat: false, kind: p.kind, login: p.login })),
+    ];
+  }, [prov.data]);
+  const [pickAccount, setPickAccount] = useState(false);
+  const resume = async (providerId = "") => {
+    setPickAccount(false);
     setBusy(true);
     try {
       const { cols, rows } = termSize();
-      const info = await host<PtyInfo>("pty_open", { cwd, program: "claude", args: ["--resume", sessionId], cols, rows });
+      const info = await host<PtyInfo>("pty_open", { cwd, program: providerId ? null : "claude", args: ["--resume", sessionId], cols, rows, providerId: providerId || null });
       useApp.setState({ terms: [...useApp.getState().terms, info] });
       nav.push({ s: "terminal", id: info.id });
     } catch (e) {
@@ -544,7 +559,7 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
     }
   };
   return (
-    <Screen title={title} sub={folderName(cwd)} right={<Btn size="sm" variant="primary" loading={busy} onClick={() => void resume()}>Resume</Btn>}>
+    <Screen title={title} sub={folderName(cwd)} right={<Btn size="sm" variant="primary" loading={busy || prov.loading} onClick={() => (prov.error ? toastErr(prov.error) : accounts.length > 1 ? setPickAccount(true) : void resume())}>Resume</Btn>}>
       <Seg value={mode} onChange={setMode} options={[{ value: "all", label: "Everything" }, { value: "chat", label: "Messages only" }]} />
       {t.loading ? <Loading /> : t.error ? <ErrorBox error={t.error} /> : list.length === 0 ? <Empty title="Nothing to show" /> : (
         <div className="flex flex-col gap-2">
@@ -557,6 +572,9 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
           ))}
         </div>
       )}
+      <Sheet open={pickAccount} onClose={() => setPickAccount(false)} title="Resume with">
+        <AgentRows choices={accounts} onPick={(c) => void resume(c.id)} />
+      </Sheet>
       <div className="h-2" />
       {busy && <Spinner />}
     </Screen>
