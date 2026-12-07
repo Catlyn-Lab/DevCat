@@ -41,6 +41,7 @@ pub fn builtin_claude() -> AiProvider {
         builtin: true,
         agent: None,
         hermes: None,
+        antigravity: None,
         own_login: false,
         login: None,
     }
@@ -143,6 +144,10 @@ impl AiStore {
         }
         p.hermes = match (p.kind, p.hermes.take()) {
             (AiKind::Hermes, h) => Some(h.unwrap_or_default().cleaned()?),
+            _ => None,
+        };
+        p.antigravity = match (p.kind, p.antigravity.take()) {
+            (AiKind::Antigravity, ag) => Some(ag.unwrap_or_default().cleaned()?),
             _ => None,
         };
         // the built-in profile is the main login; other types log in their own way
@@ -331,6 +336,33 @@ mod tests {
         assert!(saved.api_key_env.is_none() && saved.env.is_empty());
         assert_eq!(store.api_key(&saved.id).as_deref(), Some("sk-ant"));
         assert_eq!(saved.agent.unwrap().base_url, "https://api.anthropic.com");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn antigravity_settings_are_cleaned_and_stripped_for_other_kinds() {
+        let dir = tmp();
+        let store = AiStore::new(dir.clone(), Box::new(MemSecrets::default()));
+        let mut ag = provider(AiKind::Antigravity);
+        ag.antigravity = Some(crate::ai::AntigravitySettings {
+            auth: crate::ai::AntigravityAuth::Adc,
+            credentials_file: " /tmp/adc.json ".into(),
+            project: " my-proj ".into(),
+            location: " global ".into(),
+            base_url: "https://ignored".into(),
+        });
+        let saved = store.save(ag).unwrap();
+        let got = saved.antigravity.as_ref().unwrap();
+        assert_eq!(got.auth, crate::ai::AntigravityAuth::Adc);
+        assert_eq!(got.credentials_file, "/tmp/adc.json");
+        assert_eq!(got.project, "my-proj");
+        assert_eq!(got.location, "global");
+        assert!(got.base_url.is_empty());
+
+        let mut other = provider(AiKind::Codex);
+        other.antigravity = saved.antigravity;
+        let saved_other = store.save(other).unwrap();
+        assert!(saved_other.antigravity.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
