@@ -62,8 +62,8 @@ pub struct AiUsage {
 enum Account {
     /// A Claude Code config folder (None: the main one, as Claude Code in a terminal finds it).
     Claude(Option<PathBuf>),
-    /// The `agy` program a connection runs.
-    Antigravity(String),
+    /// The `agy` program and ADC env vars a connection runs with.
+    Antigravity { program: String, env: Vec<(String, String)> },
 }
 
 #[derive(Debug, Clone)]
@@ -78,13 +78,40 @@ static CACHE: Lazy<Mutex<HashMap<Account, (Instant, Read)>>> = Lazy::new(Default
 
 /// Whether a connection has plan usage to show (a login, not an API key).
 pub fn shows_usage(p: &AiProvider) -> bool {
-    matches!(p.kind, AiKind::Claude | AiKind::Antigravity) && !p.has_api_key && !p.env.iter().any(|e| p.key_env().as_deref() == Some(e.key.as_str()))
+    match p.kind {
+        AiKind::Claude => !p.has_api_key && !p.env.iter().any(|e| p.key_env().as_deref() == Some(e.key.as_str())),
+        AiKind::Antigravity => p.effective_antigravity_auth(p.has_api_key) != super::AntigravityAuth::ApiKey,
+        _ => false,
+    }
 }
 
 fn account_of(p: &AiProvider, dir: Option<PathBuf>) -> Option<Account> {
     match p.kind {
         AiKind::Claude => Some(Account::Claude(dir)),
-        AiKind::Antigravity => Some(Account::Antigravity(p.command.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| "agy".into()))),
+        AiKind::Antigravity => {
+            let program = p.command.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| "agy".into());
+            let env = if let Some(ag) = &p.antigravity {
+                ag.adc_env()
+            } else if p.effective_antigravity_auth(p.has_api_key) == super::AntigravityAuth::Adc {
+                const ADC_KEYS: [&str; 4] = [
+                    "AGY_ADC_AUTH",
+                    "GOOGLE_APPLICATION_CREDENTIALS",
+                    "GOOGLE_CLOUD_QUOTA_PROJECT",
+                    "GOOGLE_CLOUD_LOCATION",
+                ];
+                let mut pairs: Vec<(String, String)> = p
+                    .env
+                    .iter()
+                    .filter(|e| ADC_KEYS.contains(&e.key.as_str()))
+                    .map(|e| (e.key.clone(), e.value.clone()))
+                    .collect();
+                pairs.sort_by(|a, b| a.0.cmp(&b.0));
+                pairs
+            } else {
+                vec![]
+            };
+            Some(Account::Antigravity { program, env })
+        }
         _ => None,
     }
 }
@@ -117,7 +144,7 @@ async fn read(account: &Account, max_age: Duration) -> Read {
             Ok((plan, windows)) => Read { plan, windows, error: None, at },
             Err(e) => Read { plan: None, windows: vec![], error: Some(e.to_string()), at },
         },
-        Account::Antigravity(program) => match antigravity(program).await {
+        Account::Antigravity { program, env } => match antigravity(program, env).await {
             Ok(windows) => Read { plan: None, windows, error: None, at },
             Err(e) => Read { plan: None, windows: vec![], error: Some(e.to_string()), at },
         },
@@ -220,7 +247,7 @@ fn claude_windows(v: &serde_json::Value) -> Vec<UsageWindow> {
 
 // ---------------------------------------------------------------- Antigravity
 
-async fn antigravity(program: &str) -> AppResult<Vec<UsageWindow>> {
+async fn antigravity(program: &str, env: &[(String, String)]) -> AppResult<Vec<UsageWindow>> {
     let bin = crate::claude::locate::find_program(program).await.ok_or_else(|| AppError::msg(format!("{program} not found. Install it with: {}", AiKind::Antigravity.install_hint().unwrap_or_default())))?;
     let mut cmd = crate::claude::locate::tool_command(&bin.to_string_lossy()).await;
     cmd.args(["--print", "/usage"])
@@ -229,6 +256,9 @@ async fn antigravity(program: &str) -> AppResult<Vec<UsageWindow>> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
     if let Some(home) = dirs::home_dir() {
         cmd.current_dir(home);
     }
@@ -336,5 +366,42 @@ mod tests {
         let w = agy_windows("Argon    Weekly Limit Remaining    75%    2026-01-09T00:00:00Z");
         assert_eq!((w[0].label.as_str(), w[0].percent), ("Argon · Weekly", 25.0));
         assert!(agy_windows("Usage: 50% of nothing").is_empty());
+    }
+
+    #[test]
+    fn antigravity_usage_eligibility_and_account_keys() {
+        use crate::ai::{AntigravityAuth, AntigravitySettings};
+        let mut oauth = crate::ai::store::builtin_claude();
+        oauth.kind = AiKind::Antigravity;
+        oauth.antigravity = Some(AntigravitySettings { auth: AntigravityAuth::Oauth, ..Default::default() });
+        assert!(shows_usage(&oauth));
+
+        let mut adc1 = oauth.clone();
+        adc1.antigravity = Some(AntigravitySettings {
+            auth: AntigravityAuth::Adc,
+            credentials_file: "/tmp/a.json".into(),
+            project: "proj-a".into(),
+            location: "global".into(),
+            base_url: String::new(),
+        });
+        assert!(shows_usage(&adc1));
+
+        let mut adc2 = adc1.clone();
+        adc2.antigravity.as_mut().unwrap().project = "proj-b".into();
+
+        let mut api = oauth.clone();
+        api.antigravity = Some(AntigravitySettings { auth: AntigravityAuth::ApiKey, ..Default::default() });
+        assert!(!shows_usage(&api));
+
+        let mut legacy_api = crate::ai::store::builtin_claude();
+        legacy_api.kind = AiKind::Antigravity;
+        legacy_api.has_api_key = true;
+        assert!(!shows_usage(&legacy_api));
+
+        let k_oauth = account_of(&oauth, None).unwrap();
+        let k_adc1 = account_of(&adc1, None).unwrap();
+        let k_adc2 = account_of(&adc2, None).unwrap();
+        assert_ne!(k_oauth, k_adc1);
+        assert_ne!(k_adc1, k_adc2);
     }
 }

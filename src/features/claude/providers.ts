@@ -46,6 +46,7 @@ export const builtinClaude = (): AiProvider => ({ id: CLAUDE_PROVIDER_ID, name: 
 export const blankProvider = (kind: AiKind): AiProvider => ({
   id: "", name: KINDS[kind].label, kind, command: null, args: [], env: [],
   ...(kind === "agent" ? { agent: { ...AGENT_PRESETS[0].settings } } : {}),
+  ...(kind === "antigravity" ? { antigravity: { auth: "oauth", credentialsFile: "", project: "", location: "", baseUrl: "" } } : {}),
   // another Claude Code connection is nearly always for another account
   ...(kind === "claude" ? { name: "Claude Code (another account)", ownLogin: true } : {}),
 });

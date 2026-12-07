@@ -1,12 +1,13 @@
 // AI connections UI: the provider picker (sidebar header / tab toolbar) and the
 // "Manage AI connections" dialog (add / edit / delete profiles, API key, test).
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import clsx from "clsx";
 import { Bot, Check, ChevronDown, Copy, Eye, EyeOff, KeyRound, Plus, Settings2, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Checkbox, Dialog, Field, IconButton, Input, Select, Spinner } from "../../components/ui";
 import { api, errMsg } from "../../lib/api";
-import type { AgentSettings, AiDetect, AiEnvVar, AiKind, AiProvider, HermesSettings } from "../../lib/types";
+import type { AgentSettings, AiDetect, AiEnvVar, AiKind, AiProvider, AntigravityAuth, AntigravitySettings, HermesSettings } from "../../lib/types";
 import { useContextMenu, type MenuItem } from "../connections/ContextMenu";
 import { confirmDialog } from "../connections/dialogs";
 import { copyText } from "../files/format";
@@ -113,10 +114,30 @@ interface Form {
   agent: AgentSettings;
   /** Hermes Agent: its model and provider. */
   hermes: HermesSettings;
+  /** Antigravity: authentication mode and settings. */
+  antigravity: AntigravitySettings;
   /** Claude Code: a login of its own (another account). */
   ownLogin: boolean;
   /** Read-only: the account it's logged in with. */
   login: string | null;
+}
+
+function inferAntigravity(p: AiProvider): AntigravitySettings {
+  if (p.antigravity) {
+    return {
+      auth: p.antigravity.auth ?? "oauth",
+      credentialsFile: p.antigravity.credentialsFile ?? "",
+      project: p.antigravity.project ?? "",
+      location: p.antigravity.location ?? "",
+      baseUrl: p.antigravity.baseUrl ?? "",
+    };
+  }
+  const auth: AntigravityAuth = p.hasApiKey || p.env.some((e) => e.key === "GEMINI_API_KEY" && e.value.trim())
+    ? "api-key"
+    : p.env.some((e) => e.key === "AGY_ADC_AUTH" && e.value.trim().toLowerCase() === "true")
+      ? "adc"
+      : "oauth";
+  return { auth, credentialsFile: "", project: "", location: "", baseUrl: "" };
 }
 
 const toForm = (p: AiProvider): Form => ({
@@ -124,6 +145,7 @@ const toForm = (p: AiProvider): Form => ({
   apiKeyEnv: p.apiKeyEnv ?? "", apiKey: "", hasApiKey: !!p.hasApiKey, replaceKey: false, clearKey: false, builtin: !!p.builtin,
   agent: { ...(p.agent ?? AGENT_PRESETS[0].settings) },
   hermes: { model: "", provider: "", baseUrl: "", ...p.hermes },
+  antigravity: inferAntigravity(p),
   ownLogin: !!p.ownLogin, login: p.login ?? null,
 });
 
@@ -136,6 +158,13 @@ const fromForm = (f: Form): AiProvider => ({
   apiKey: f.clearKey ? "" : f.apiKey.trim() ? f.apiKey.trim() : undefined,
   agent: f.kind === "agent" ? { ...f.agent, baseUrl: f.agent.baseUrl.trim(), model: f.agent.model.trim() } : null,
   hermes: f.kind === "hermes" ? { model: f.hermes.model.trim(), provider: f.hermes.provider.trim(), baseUrl: f.hermes.provider.trim() === "custom" ? f.hermes.baseUrl.trim() : "" } : null,
+  antigravity: f.kind === "antigravity" ? {
+    auth: f.antigravity.auth,
+    credentialsFile: f.antigravity.auth === "adc" ? f.antigravity.credentialsFile.trim() : "",
+    project: f.antigravity.auth === "adc" ? f.antigravity.project.trim() : "",
+    location: f.antigravity.auth === "adc" ? f.antigravity.location.trim() : "",
+    baseUrl: f.antigravity.auth === "api-key" ? f.antigravity.baseUrl.trim() : "",
+  } : null,
   ownLogin: f.kind === "claude" && !f.builtin && f.ownLogin,
 });
 
@@ -408,7 +437,18 @@ export function AiConnectionsDialog() {
               <StatusDot state={installState(p, detect)} />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[13px]">{p.name}</div>
-                <div className="truncate text-[11px] text-faint" title={p.login ?? undefined}>{p.kind === "claude" && p.login ? p.login : KINDS[p.kind].label}{p.id === selectedId ? " · default" : ""}<UsagePercent providerId={p.id} /></div>
+                <div className="truncate text-[11px] text-faint" title={p.login ?? undefined}>
+                  {p.kind === "claude" && p.login
+                    ? p.login
+                    : p.kind === "antigravity"
+                      ? p.antigravity?.auth === "adc"
+                        ? (p.antigravity.project ? `ADC · ${p.antigravity.project}` : "ADC")
+                        : p.antigravity?.auth === "api-key"
+                          ? "API key"
+                          : KINDS[p.kind].label
+                      : KINDS[p.kind].label}
+                  {p.id === selectedId ? " · default" : ""}<UsagePercent providerId={p.id} />
+                </div>
               </div>
               {p.hasApiKey && <KeyRound className="size-3 shrink-0 text-faint" aria-label="API key stored" />}
             </button>
@@ -449,15 +489,10 @@ export function AiConnectionsDialog() {
             </>}
             {form.kind === "hermes" && <HermesFields key={form.id || "new"} value={form.hermes} onChange={(hermes) => set({ hermes })} />}
             {form.kind === "claude" && <ClaudeLogin form={form} onOwnLogin={(ownLogin) => set({ ownLogin })} />}
-            {form.kind === "antigravity" && (
-              <div className="flex flex-col gap-1">
-                <span className="text-xs text-muted">Antigravity account</span>
-                <span className="text-[11px] text-faint">Uses the Google account agy is signed in with on this computer (run <code>agy</code> once to sign in, <code>/logout</code> in it to switch). Its 5-hour and weekly limits show below and in the title bar.</span>
-              </div>
-            )}
-            {form.id && <ConnectionUsage providerId={form.id} />}
+            {form.kind === "antigravity" && <AntigravityFields value={form.antigravity} onChange={(antigravity) => set({ antigravity })} />}
+            {form.id && !(form.kind === "antigravity" && form.antigravity.auth === "api-key") && <ConnectionUsage providerId={form.id} />}
 
-            <div className="flex flex-col gap-1">
+            {!(form.kind === "antigravity" && form.antigravity.auth !== "api-key") && <div className="flex flex-col gap-1">
               <span className="text-xs text-muted">API key</span>
               <div className="flex items-center gap-2">
                 {form.hasApiKey && !form.clearKey && !form.replaceKey ? (
@@ -499,7 +534,7 @@ export function AiConnectionsDialog() {
                 )}
                 <span className="min-w-0 truncate">· Without a key: {kind.login}</span>
               </div>}
-            </div>
+            </div>}
 
             {form.kind !== "agent" && <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between">
@@ -559,6 +594,63 @@ function ClaudeLogin({ form, onOwnLogin }: { form: Form; onOwnLogin: (v: boolean
         <span className="text-[11px] text-faint">
           Sessions, settings, CLAUDE.md, skills and plugins are shared with your other Claude Code accounts, so a chat can go on with another account. Folders on SSH hosts use the host's own login.
         </span>
+      )}
+    </div>
+  );
+}
+
+/** Antigravity (`agy`) authentication mode: shared Google OAuth, Google Cloud ADC, or Gemini API key. */
+function AntigravityFields({ value, onChange }: { value: AntigravitySettings; onChange: (v: AntigravitySettings) => void }) {
+  const pickCredentials = async () => {
+    const selected = await openDialog({ multiple: false, filters: [{ name: "JSON", extensions: ["json"] }] });
+    if (typeof selected === "string" && selected) {
+      onChange({ ...value, credentialsFile: selected });
+    }
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <Field label="Authentication">
+        <Select value={value.auth} onChange={(e) => onChange({ ...value, auth: e.target.value as AntigravityAuth })}>
+          <option value="oauth">Google account (OAuth)</option>
+          <option value="adc">Google Cloud ADC (Enterprise / separate account)</option>
+          <option value="api-key">Gemini API key</option>
+        </Select>
+      </Field>
+      {value.auth === "oauth" && (
+        <span className="text-[11px] text-faint">
+          Uses the shared Google account <code>agy</code> is signed in with on this computer (OS keyring; run <code>agy</code> once to sign in, <code>/logout</code> in it to switch). Its 5-hour and weekly limits show below and in the title bar.
+        </span>
+      )}
+      {value.auth === "adc" && (
+        <>
+          <Field label="Credentials file" hint="Path to a Google Cloud ADC or service-account JSON file (GOOGLE_APPLICATION_CREDENTIALS). Leave empty to use gcloud's default ADC.">
+            <div className="flex items-center gap-1.5">
+              <Input className="flex-1 font-mono text-xs" value={value.credentialsFile} placeholder="Optional (e.g. ~/.config/gcloud/application_default_credentials.json)" onChange={(e) => onChange({ ...value, credentialsFile: e.target.value })} />
+              <Button size="sm" onClick={() => void pickCredentials()}>Browse…</Button>
+            </div>
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="GCP project" hint="GOOGLE_CLOUD_QUOTA_PROJECT (optional).">
+              <Input className="font-mono text-xs" value={value.project} placeholder="my-gcp-project" onChange={(e) => onChange({ ...value, project: e.target.value })} />
+            </Field>
+            <Field label="Location" hint="GOOGLE_CLOUD_LOCATION (e.g. global, us-central1).">
+              <Input className="font-mono text-xs" value={value.location} placeholder="global" onChange={(e) => onChange({ ...value, location: e.target.value })} />
+            </Field>
+          </div>
+          <span className="text-[11px] text-faint">
+            Sets <code>AGY_ADC_AUTH=true</code> so this connection runs with its own Google Cloud / Gemini Enterprise account alongside your personal <code>agy</code> login.
+          </span>
+        </>
+      )}
+      {value.auth === "api-key" && (
+        <>
+          <Field label="Custom endpoint" hint="Optional Gemini-compatible base URL (GOOGLE_GEMINI_BASE_URL).">
+            <Input className="font-mono text-xs" value={value.baseUrl} placeholder="https://generativelanguage.googleapis.com" onChange={(e) => onChange({ ...value, baseUrl: e.target.value })} />
+          </Field>
+          <span className="text-[11px] text-faint">
+            Passes <code>--settings &#39;&#123;&quot;modelProvider&quot;:&quot;gemini&quot;&#125;&#39;</code> and <code>GEMINI_API_KEY</code> so this connection runs independently of your signed-in Google account.
+          </span>
+        </>
       )}
     </div>
   );

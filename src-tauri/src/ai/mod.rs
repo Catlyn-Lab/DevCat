@@ -154,6 +154,9 @@ pub struct AiProvider {
     /// Hermes Agent only: the model and provider it runs with (none: what Hermes has set up).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hermes: Option<HermesSettings>,
+    /// Antigravity only: authentication mode (Google OAuth, Google Cloud ADC, or Gemini API key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity: Option<AntigravitySettings>,
     /// Claude Code only (not the built-in one): a login of its own, kept in its own config folder
     /// ([`claude_account`]), so several Claude accounts can be used side by side.
     #[serde(default)]
@@ -243,6 +246,96 @@ impl HermesSettings {
     }
 }
 
+/// How an Antigravity (`agy`) connection authenticates.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "kebab-case")]
+pub enum AntigravityAuth {
+    /// Shared Google account signed in on this computer (OS keyring).
+    #[default]
+    Oauth,
+    /// Google Cloud / Gemini Enterprise Application Default Credentials (`AGY_ADC_AUTH=true`).
+    Adc,
+    /// Gemini Developer API key (`GEMINI_API_KEY` + `--settings '{"modelProvider":"gemini"}'`).
+    ApiKey,
+}
+
+/// Authentication settings for an Antigravity (`agy`) connection.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravitySettings {
+    #[serde(default)]
+    pub auth: AntigravityAuth,
+    /// Path to a Google Cloud ADC / service-account JSON file (`GOOGLE_APPLICATION_CREDENTIALS`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub credentials_file: String,
+    /// Google Cloud quota project (`GOOGLE_CLOUD_QUOTA_PROJECT`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
+    /// Google Cloud location (`GOOGLE_CLOUD_LOCATION`, e.g. `global`, `us-central1`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub location: String,
+    /// Optional Gemini-compatible base URL (`GOOGLE_GEMINI_BASE_URL`) for API key mode.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_url: String,
+}
+
+impl AntigravitySettings {
+    /// Trimmed and validated for saving; clears fields belonging to other auth modes.
+    pub fn cleaned(mut self) -> AppResult<Self> {
+        self.credentials_file = self.credentials_file.trim().to_string();
+        self.project = self.project.trim().to_string();
+        self.location = self.location.trim().to_string();
+        self.base_url = self.base_url.trim().trim_end_matches('/').to_string();
+        match self.auth {
+            AntigravityAuth::Oauth => {
+                self.credentials_file.clear();
+                self.project.clear();
+                self.location.clear();
+                self.base_url.clear();
+            }
+            AntigravityAuth::Adc => {
+                self.base_url.clear();
+                if self.credentials_file.chars().any(char::is_control) {
+                    return Err(AppError::msg("Invalid credentials file path"));
+                }
+                if self.project.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err(AppError::msg("The GCP project ID can't contain spaces"));
+                }
+                if self.location.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err(AppError::msg("The GCP location can't contain spaces"));
+                }
+            }
+            AntigravityAuth::ApiKey => {
+                self.credentials_file.clear();
+                self.project.clear();
+                self.location.clear();
+                if !self.base_url.is_empty() && !(self.base_url.starts_with("https://") || self.base_url.starts_with("http://")) {
+                    return Err(AppError::msg("The API address must start with https:// or http://"));
+                }
+            }
+        }
+        Ok(self)
+    }
+
+    /// Environment variables to run `agy` in ADC mode (`AGY_ADC_AUTH=true` + optional overrides).
+    pub fn adc_env(&self) -> Vec<(String, String)> {
+        if self.auth != AntigravityAuth::Adc {
+            return vec![];
+        }
+        let mut env = vec![("AGY_ADC_AUTH".into(), "true".into())];
+        if !self.credentials_file.is_empty() {
+            env.push(("GOOGLE_APPLICATION_CREDENTIALS".into(), self.credentials_file.clone()));
+        }
+        if !self.project.is_empty() {
+            env.push(("GOOGLE_CLOUD_QUOTA_PROJECT".into(), self.project.clone()));
+        }
+        if !self.location.is_empty() {
+            env.push(("GOOGLE_CLOUD_LOCATION".into(), self.location.clone()));
+        }
+        env
+    }
+}
+
 impl AiProvider {
     /// Env var name the API key goes into.
     pub fn key_env(&self) -> Option<String> {
@@ -257,6 +350,20 @@ impl AiProvider {
             .or_else(|| self.kind.program().map(str::to_string))
             .ok_or_else(|| AppError::msg(format!("{} has no command configured", self.name)))
     }
+
+    /// Effective Antigravity auth mode (explicit settings, or inferred for legacy saved profiles).
+    pub fn effective_antigravity_auth(&self, has_key: bool) -> AntigravityAuth {
+        if let Some(ag) = &self.antigravity {
+            return ag.auth;
+        }
+        if has_key || self.env.iter().any(|e| e.key == "GEMINI_API_KEY" && !e.value.trim().is_empty()) {
+            AntigravityAuth::ApiKey
+        } else if self.env.iter().any(|e| e.key == "AGY_ADC_AUTH" && e.value.eq_ignore_ascii_case("true")) {
+            AntigravityAuth::Adc
+        } else {
+            AntigravityAuth::Oauth
+        }
+    }
 }
 
 /// What the terminal runs for a profile.
@@ -267,20 +374,54 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
 }
 
+fn set_env(env: &mut Vec<(String, String)>, key: String, value: String) {
+    env.retain(|(k, _)| *k != key);
+    env.push((key, value));
+}
+
 /// Program / args / env for a profile (program not resolved on PATH yet).
 pub fn plan(p: &AiProvider, api_key: Option<String>, extra_args: Vec<String>) -> AppResult<Launch> {
     let program = p.program()?;
-    // Hermes: `chat` and the connection's model / provider first, then the user's own arguments
-    let lead = match (p.kind, &p.hermes) {
-        (AiKind::Hermes, Some(h)) => h.args(),
-        (AiKind::Hermes, None) => vec!["chat".to_string()],
+    let has_key = api_key.as_deref().is_some_and(|k| !k.is_empty());
+    let ag_auth = (p.kind == AiKind::Antigravity).then(|| p.effective_antigravity_auth(has_key));
+    // Hermes: `chat` and the connection's model / provider first, then the user's own arguments.
+    // Antigravity API key mode: pass `--settings {"modelProvider":"gemini"}` unless already set.
+    let lead = match (p.kind, &p.hermes, ag_auth) {
+        (AiKind::Hermes, Some(h), _) => h.args(),
+        (AiKind::Hermes, None, _) => vec!["chat".to_string()],
+        (AiKind::Antigravity, _, Some(AntigravityAuth::ApiKey))
+            if !p.args.iter().any(|a| a == "--settings" || a.starts_with("--settings=")) =>
+        {
+            vec!["--settings".to_string(), r#"{"modelProvider":"gemini"}"#.to_string()]
+        }
         _ => vec![],
     };
     let args = lead.into_iter().chain(p.args.iter().cloned()).chain(extra_args).collect();
     let mut env: Vec<(String, String)> = p.env.iter().map(|e| (e.key.clone(), e.value.clone())).collect();
-    if let (Some(key), Some(var)) = (api_key.filter(|k| !k.is_empty()), p.key_env()) {
-        env.retain(|(k, _)| *k != var);
-        env.push((var, key));
+    if let Some(auth) = ag_auth {
+        match auth {
+            AntigravityAuth::ApiKey => {
+                if let Some(ag) = &p.antigravity
+                    && !ag.base_url.is_empty()
+                {
+                    set_env(&mut env, "GOOGLE_GEMINI_BASE_URL".into(), ag.base_url.clone());
+                }
+            }
+            AntigravityAuth::Adc => {
+                if let Some(ag) = &p.antigravity {
+                    for (k, v) in ag.adc_env() {
+                        set_env(&mut env, k, v);
+                    }
+                }
+            }
+            AntigravityAuth::Oauth => {}
+        }
+    }
+    let inject_key = ag_auth.is_none_or(|a| a == AntigravityAuth::ApiKey);
+    if inject_key
+        && let (Some(key), Some(var)) = (api_key.filter(|k| !k.is_empty()), p.key_env())
+    {
+        set_env(&mut env, var, key);
     }
     Ok(Launch { program, args, env })
 }
@@ -690,6 +831,118 @@ mod tests {
         assert!(HermesSettings { model: "a b".into(), ..Default::default() }.cleaned().is_err());
         assert!(HermesSettings { provider: "nous --yolo".into(), ..Default::default() }.cleaned().is_err());
         assert!(HermesSettings { provider: "custom".into(), base_url: "file:///etc".into(), ..Default::default() }.cleaned().is_err());
+    }
+
+    #[test]
+    fn antigravity_oauth_plan() {
+        let mut p = provider(AiKind::Antigravity);
+        p.antigravity = Some(AntigravitySettings { auth: AntigravityAuth::Oauth, ..Default::default() });
+        // Stale stored API key is ignored in OAuth mode.
+        let l = plan(&p, Some("sk-stale".into()), vec![]).unwrap();
+        assert_eq!(l.program, "agy");
+        assert!(l.args.is_empty());
+        assert!(l.env.is_empty());
+    }
+
+    #[test]
+    fn antigravity_adc_plan() {
+        let mut p = provider(AiKind::Antigravity);
+        p.antigravity = Some(AntigravitySettings {
+            auth: AntigravityAuth::Adc,
+            credentials_file: r"C:\Users\My Name\adc.json".into(),
+            project: "my-gcp-project".into(),
+            location: "global".into(),
+            base_url: String::new(),
+        });
+        let l = plan(&p, Some("sk-stale".into()), vec![]).unwrap();
+        assert!(l.args.is_empty());
+        assert_eq!(
+            l.env,
+            vec![
+                ("AGY_ADC_AUTH".into(), "true".into()),
+                ("GOOGLE_APPLICATION_CREDENTIALS".into(), r"C:\Users\My Name\adc.json".into()),
+                ("GOOGLE_CLOUD_QUOTA_PROJECT".into(), "my-gcp-project".into()),
+                ("GOOGLE_CLOUD_LOCATION".into(), "global".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn antigravity_api_key_plan() {
+        let mut p = provider(AiKind::Antigravity);
+        p.antigravity = Some(AntigravitySettings {
+            auth: AntigravityAuth::ApiKey,
+            base_url: "https://gemini-proxy.example.com".into(),
+            ..Default::default()
+        });
+        p.args = vec!["--model".into(), "gemini-4-neon".into()];
+        let l = plan(&p, Some("sk-gem".into()), vec![]).unwrap();
+        assert_eq!(
+            l.args,
+            vec!["--settings", r#"{"modelProvider":"gemini"}"#, "--model", "gemini-4-neon"]
+        );
+        assert_eq!(
+            l.env,
+            vec![("GOOGLE_GEMINI_BASE_URL".into(), "https://gemini-proxy.example.com".into()), ("GEMINI_API_KEY".into(), "sk-gem".into())]
+        );
+
+        // Does not duplicate --settings when already provided by the user.
+        p.args = vec!["--settings".into(), r#"{"modelProvider":"gemini","verbosity":"low"}"#.into()];
+        let l2 = plan(&p, Some("sk-gem".into()), vec![]).unwrap();
+        assert_eq!(l2.args, p.args);
+    }
+
+    #[test]
+    fn antigravity_legacy_api_key_plan() {
+        let p = provider(AiKind::Antigravity);
+        let l = plan(&p, Some("sk-legacy".into()), vec![]).unwrap();
+        assert_eq!(l.args, vec!["--settings", r#"{"modelProvider":"gemini"}"#]);
+        assert_eq!(l.env, vec![("GEMINI_API_KEY".into(), "sk-legacy".into())]);
+    }
+
+    #[test]
+    fn antigravity_settings_are_checked() {
+        let oauth = AntigravitySettings {
+            auth: AntigravityAuth::Oauth,
+            credentials_file: "/tmp/x.json".into(),
+            project: "p".into(),
+            location: "global".into(),
+            base_url: "https://x".into(),
+        }
+        .cleaned()
+        .unwrap();
+        assert_eq!(oauth, AntigravitySettings::default());
+
+        let adc = AntigravitySettings {
+            auth: AntigravityAuth::Adc,
+            credentials_file: r" C:\Users\My Name\adc.json ".into(),
+            project: " proj-1 ".into(),
+            location: " us-central1 ".into(),
+            base_url: "https://ignored".into(),
+        }
+        .cleaned()
+        .unwrap();
+        assert_eq!(adc.credentials_file, r"C:\Users\My Name\adc.json");
+        assert_eq!(adc.project, "proj-1");
+        assert_eq!(adc.location, "us-central1");
+        assert!(adc.base_url.is_empty());
+
+        let api = AntigravitySettings {
+            auth: AntigravityAuth::ApiKey,
+            credentials_file: "ignored".into(),
+            project: "ignored".into(),
+            location: "ignored".into(),
+            base_url: " https://example.com/ ".into(),
+        }
+        .cleaned()
+        .unwrap();
+        assert_eq!(api.base_url, "https://example.com");
+        assert!(api.credentials_file.is_empty() && api.project.is_empty() && api.location.is_empty());
+
+        assert!(AntigravitySettings { auth: AntigravityAuth::Adc, project: "bad project".into(), ..Default::default() }.cleaned().is_err());
+        assert!(AntigravitySettings { auth: AntigravityAuth::Adc, location: "bad loc".into(), ..Default::default() }.cleaned().is_err());
+        assert!(AntigravitySettings { auth: AntigravityAuth::Adc, credentials_file: "bad\npath".into(), ..Default::default() }.cleaned().is_err());
+        assert!(AntigravitySettings { auth: AntigravityAuth::ApiKey, base_url: "file:///etc".into(), ..Default::default() }.cleaned().is_err());
     }
 
     #[test]
