@@ -12,7 +12,7 @@ import { uploadPasteImage } from "../lib/transfer";
 import type { AgentStatus, AiProvider, ClaudeProject, PtyInfo, SessionMeta } from "../lib/types";
 import { Btn, Confirm, Empty, ErrorBox, Field, Input, Item, Loading, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad } from "../ui";
 import { useFocus, useInFocus } from "../lib/focus";
-import { AgentRows, useAgentChoices } from "./chats";
+import { AgentRows, type AgentChoice } from "./chats";
 import { termTheme, useTheme } from "../lib/theme";
 
 
@@ -532,7 +532,17 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
   const [mode, setMode] = useState<"all" | "chat">("all");
   const [busy, setBusy] = useState(false);
   // Claude Code connections (the built-in login and the ones with another account): which one resumes it
-  const accounts = useAgentChoices().filter((c) => c.kind === "claude");
+  // Loaded here (no plan usage needed); Resume waits for it, so a quick tap or a failed load never
+  // falls back to the default account without asking.
+  const prov = useLoad(() => host<AiProvider[]>("ai_providers_list"), []);
+  const accounts = useMemo<AgentChoice[]>(() => {
+    const l = prov.data ?? [];
+    const builtin = l.find((p) => p.id === "claude");
+    return [
+      { id: "", name: "Claude Code", chat: false, kind: "claude", login: builtin?.login },
+      ...l.filter((p) => p.kind === "claude" && p.id !== "claude").map((p) => ({ id: p.id, name: p.name, chat: false, kind: p.kind, login: p.login })),
+    ];
+  }, [prov.data]);
   const [pickAccount, setPickAccount] = useState(false);
   const resume = async (providerId = "") => {
     setPickAccount(false);
@@ -549,7 +559,7 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
     }
   };
   return (
-    <Screen title={title} sub={folderName(cwd)} right={<Btn size="sm" variant="primary" loading={busy} onClick={() => (accounts.length > 1 ? setPickAccount(true) : void resume())}>Resume</Btn>}>
+    <Screen title={title} sub={folderName(cwd)} right={<Btn size="sm" variant="primary" loading={busy || prov.loading} onClick={() => (prov.error ? toastErr(prov.error) : accounts.length > 1 ? setPickAccount(true) : void resume())}>Resume</Btn>}>
       <Seg value={mode} onChange={setMode} options={[{ value: "all", label: "Everything" }, { value: "chat", label: "Messages only" }]} />
       {t.loading ? <Loading /> : t.error ? <ErrorBox error={t.error} /> : list.length === 0 ? <Empty title="Nothing to show" /> : (
         <div className="flex flex-col gap-2">
