@@ -14,6 +14,9 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 - **Page review on Linux** (#264): the reviewed page now shows in the Review tab, next to the notes, instead of
   below the DevCat window.
+- **DevCat Mobile: pick the account and the agent**: Resume on a past session asks which Claude Code connection
+  (account) resumes it, and the Terminal tab's **New agent** starts any agent connection (Antigravity, Command
+  Code, Codex, a Claude Code account…) in a terminal, not only the default Claude Code.
 
 ## 0.36.0 - 2026-11-30
 

@@ -1,12 +1,12 @@
 // Terminal (the second tab): every terminal on the computer, agents and plain shells, and new
-// ones: a shell or Claude Code in a project folder. Opening one shows it live (agents.tsx Terminal).
+// ones: a shell or an agent (Claude Code, Antigravity…) in a project folder. Opening one shows it live (agents.tsx Terminal).
 import { CheckCircle2, ChevronRight, Laptop, Plus, Smartphone, Sparkles, TerminalSquare } from "lucide-react";
 import { useEffect, useState } from "react";
 import { host, nav, refreshAgents, toastErr, useApp } from "../lib/store";
 import type { PtyInfo } from "../lib/types";
-import { Empty, Screen, Section, Spinner, ago, duration, folderName } from "../ui";
+import { Empty, Screen, Section, Sheet, Spinner, ago, duration, folderName } from "../ui";
 import { termSize } from "./agents";
-import { FolderSheet, cwdOf, useProjects } from "./chats";
+import { AgentRows, FolderSheet, cwdOf, startAgent, useAgentChoices, useProjects, type AgentChoice } from "./chats";
 import { ProjectBar } from "./focus";
 import { claim, focusFolders, focusedProject, useFocus, useInFocus } from "../lib/focus";
 
@@ -18,7 +18,10 @@ export function Terminals() {
   const projects = useProjects();
   const shown = useInFocus();
   const focusName = focusedProject(useFocus())?.name;
-  const [pick, setPick] = useState<"shell" | "claude" | null>(null);
+  const [pick, setPick] = useState<"shell" | "agent" | null>(null);
+  // the folder chosen for a new agent, until the agent is chosen too
+  const [agentIn, setAgentIn] = useState<string | null>(null);
+  const choices = useAgentChoices();
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     void refreshAgents();
@@ -27,14 +30,27 @@ export function Terminals() {
   }, []);
   const online = conn?.state === "online";
 
-  const open = async (cwd: string, claude: boolean) => {
+  const open = async (cwd: string) => {
     claim(cwd);
     setBusy(true);
     try {
       const { cols, rows } = termSize();
-      const info = await host<PtyInfo>("pty_open", { cwd, program: claude ? "claude" : null, args: [], cols, rows, providerId: null });
+      const info = await host<PtyInfo>("pty_open", { cwd, program: null, args: [], cols, rows, providerId: null });
       useApp.setState({ terms: [...useApp.getState().terms.filter((t) => t.id !== info.id), info] });
       nav.push({ s: "terminal", id: info.id });
+    } catch (e) {
+      toastErr(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // any agent connection (Claude Code accounts, Antigravity, Codex…), in a terminal or as a chat
+  const startIn = async (cwd: string, c: AgentChoice) => {
+    setAgentIn(null);
+    setBusy(true);
+    try {
+      await startAgent(cwd, c, "");
     } catch (e) {
       toastErr(e);
     } finally {
@@ -52,7 +68,7 @@ export function Terminals() {
       {!readonly && (
         <div className="grid grid-cols-2 gap-2">
           <NewButton icon={<TerminalSquare className="size-5" />} title="New terminal" meta="A shell in a folder" disabled={!online || busy} onClick={() => setPick("shell")} />
-          <NewButton icon={<Sparkles className="size-5 text-accent" />} title="New Claude Code" meta="In a terminal" disabled={!online || busy} onClick={() => setPick("claude")} />
+          <NewButton icon={<Sparkles className="size-5 text-accent" />} title="New agent" meta="Claude Code, Antigravity…" disabled={!online || busy} onClick={() => setPick("agent")} />
         </div>
       )}
       {busy && <div className="flex items-center gap-2 text-[13px] text-muted"><Spinner />Opening…</div>}
@@ -70,12 +86,15 @@ export function Terminals() {
       })}
 
       {online && shells.length + agentTerms.length === 0 && (
-        <Empty icon={<TerminalSquare className="size-8" />} title={focusName ? `No terminals in ${focusName}` : "No terminals open"}>{focusName ? `Terminals in its folders show here. The folder you open one in becomes part of ${focusName}.` : "Open a shell or Claude Code in one of your projects. It keeps running on the computer when you close this app."}</Empty>
+        <Empty icon={<TerminalSquare className="size-8" />} title={focusName ? `No terminals in ${focusName}` : "No terminals open"}>{focusName ? `Terminals in its folders show here. The folder you open one in becomes part of ${focusName}.` : "Open a shell or an agent in one of your projects. It keeps running on the computer when you close this app."}</Empty>
       )}
       {readonly && <div className="rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted">Read-only access: you can watch terminals but not open or type in them.</div>}
 
-      <FolderSheet open={pick !== null} value={focusFolders()[0] ?? projects.sorted[0]?.cwd ?? ""} title={pick === "claude" ? "Open Claude Code in" : "Open a terminal in"}
-        onClose={() => setPick(null)} onPick={(cwd) => void open(cwd, pick === "claude")} />
+      <FolderSheet open={pick !== null} value={focusFolders()[0] ?? projects.sorted[0]?.cwd ?? ""} title={pick === "agent" ? "Start an agent in" : "Open a terminal in"}
+        onClose={() => setPick(null)} onPick={(cwd) => { if (pick === "agent") setAgentIn(cwd); else void open(cwd); }} />
+      <Sheet open={agentIn !== null} onClose={() => setAgentIn(null)} title="Agent">
+        <AgentRows choices={choices} onPick={(c) => void startIn(agentIn ?? "", c)} />
+      </Sheet>
     </Screen>
   );
 }
