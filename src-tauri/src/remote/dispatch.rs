@@ -16,6 +16,8 @@ fn arg<T: DeserializeOwned>(args: &Value, name: &str) -> Result<T, Value> {
 }
 
 /// Desktop terminals a phone resized to its screen: pty id → (phone, own columns, own rows).
+/// Chats a phone started and the computer already got `remote-chat-opened` for.
+static ANNOUNCED_CHATS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashSet<String>>> = std::sync::LazyLock::new(Default::default);
 static PHONE_SIZED: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, (String, u16, u16)>>> = std::sync::LazyLock::new(Default::default);
 
 /// A desktop terminal this phone resized: its own size back.
@@ -276,9 +278,6 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 return Err(json!("This phone has read-only access: it can watch chats but not start one."));
             }
             let origin = format!("phone:{}", client.device.name);
-            // a chat that wasn't running yet is the phone starting (or resuming) it: the computer
-            // shows it as a tab (`remote-chat-opened`)
-            let started = ghost.is_none() && !session_id.as_deref().is_some_and(crate::agent::is_running);
             // Attach first: events sent while the chat opens reach the phone (it skips the ones
             // `open` returns, by `seq`).
             if let Some(id) = &session_id {
@@ -295,11 +294,6 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 }
             };
             client.attach(&opened.session_id);
-            if started {
-                if let Some(c) = crate::agent::info_of(&opened.session_id) {
-                    crate::events::emit("remote-chat-opened", &c);
-                }
-            }
             out(Ok(opened))
         }
         "agent_detach" => {
@@ -318,7 +312,18 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 }
             }
             // the sandbox is chosen on the computer: the chat keeps it
-            out(crate::agent::agent_send(session_id, a!("text"), a!("policy"), arg(args, "model").unwrap_or(None), Some(attachments), arg(args, "contextWindow").unwrap_or(None), None, arg(args, "effort").unwrap_or(None)).await)
+            let sent = crate::agent::agent_send(session_id.clone(), a!("text"), a!("policy"), arg(args, "model").unwrap_or(None), Some(attachments), arg(args, "contextWindow").unwrap_or(None), None, arg(args, "effort").unwrap_or(None)).await;
+            // the phone's first message in a chat it started (not a desktop's, not a ghost chat) is
+            // the phone really using it: the computer shows it as a tab (`remote-chat-opened`), once.
+            // Opening or reading a chat never does.
+            if sent.is_ok() && crate::agent::owner(&session_id).is_some_and(|o| o == client.device.id) {
+                if let Some(c) = crate::agent::info_of(&session_id).filter(|c| !c.cwd.is_empty()) {
+                    if ANNOUNCED_CHATS.lock().insert(session_id.clone()) {
+                        crate::events::emit("remote-chat-opened", &c);
+                    }
+                }
+            }
+            out(sent)
         }
         "agent_attach" => out(crate::agent::agent_attach(a!("sessionId"), a!("name"), a!("data")).await),
         "agent_stop" => out(crate::agent::agent_stop(a!("sessionId")).await),

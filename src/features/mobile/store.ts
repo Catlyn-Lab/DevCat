@@ -1,6 +1,7 @@
 // Remote access status shared by the title-bar button, the Mobile dialog and the pairing prompt.
 // The backend broadcasts "remote-status" on every change; we read it once and then follow it.
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { useTabs } from "../../store/tabs";
@@ -57,7 +58,10 @@ export function startMobileStatus() {
   started = true;
   mobileApi.status().then((s) => useMobile.getState().setStatus(s)).catch(() => {});
   void listen<RemoteStatus>("remote-status", (e) => useMobile.getState().setStatus(e.payload));
+  // only the main window opens the tab and toast (every window gets the event)
+  const main = getCurrentWindow().label === "main";
   void listen<PtyInfo>("remote-pty-opened", (e) => {
+    if (!main) return;
     const p = e.payload;
     const who = p.origin.replace(/^phone:/, "");
     const folder = p.cwd.split(/[\\/]/).filter(Boolean).pop() ?? p.cwd;
@@ -65,6 +69,7 @@ export function startMobileStatus() {
     toast.info(`${who} started ${p.agent ? "an agent" : p.program} in ${folder}`, { description: "It's open in a tab here too. It runs on this computer and keeps running if the phone disconnects or you close the tab." });
   });
   void listen<{ sessionId: string; cwd: string; title: string; providerId: string; providerName: string; origin: string }>("remote-chat-opened", (e) => {
+    if (!main) return;
     const c = e.payload;
     showPhoneChat(c);
     toast.info(`${c.origin.replace(/^phone:/, "")} started a chat in ${basename(c.cwd)}`, { description: "It's open in a tab here too. It keeps running if you close the tab." });

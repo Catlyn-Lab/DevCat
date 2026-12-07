@@ -137,7 +137,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
   useEffect(() => onFontsChange((f) => {
     if (!termRef.current) return;
     Object.assign(termRef.current.term.options, terminalFont(f));
-    try { termRef.current.fit.fit(); } catch { /* not attached yet */ }
+    try { if (!attachRef.current) termRef.current.fit.fit(); } catch { /* not attached yet */ }
   }), []);
 
   // Terminal instance lives for the component's lifetime.
@@ -345,17 +345,24 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         await ptyEventsReady();
         if (cancelled) return;
         let held: [Uint8Array, number | undefined][] | null = [];
+        // the snapshot's end offset: a chunk that ends at or before it is already in the snapshot
+        let last = -1;
         const show = (bytes: Uint8Array) => { t.term.write(bytes); activity.current?.output(bytes.length); };
+        const endLine = () => t.term.write(`${RESET_MODES}\r\n\x1b[2m[${name} ended]\x1b[0m\r\n`);
         off = subscribePty(
           attachId,
-          (bytes, end) => (held ? held.push([bytes, end]) : show(bytes)),
+          (bytes, end) => {
+            if (held) held.push([bytes, end]);
+            else if (end === undefined || end > last) show(bytes);
+          },
           () => {
             activity.current?.exit();
             ptyRef.current = null;
             exitedRef.current = true;
             cb.current.onPty?.(null);
             cb.current.onTitle?.("");
-            t.term.write(`${RESET_MODES}\r\n\x1b[2m[${name} ended]\x1b[0m\r\n`);
+            // while the snapshot is still pending, the line is printed after it
+            if (!held) endLine();
           },
         );
         try {
@@ -363,8 +370,11 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
           if (cancelled) return;
           t.term.resize(Math.max(a.info.cols, 2), Math.max(a.info.rows, 2));
           t.term.write(b64ToBytes(a.data));
-          for (const [bytes, end] of held ?? []) if (end === undefined || end > a.end) show(bytes);
+          last = a.end;
+          for (const [bytes, end] of held ?? []) if (end === undefined || end > last) show(bytes);
           held = null;
+          // it ended while the snapshot was on its way: show the end, don't claim a live pty
+          if (exitedRef.current) { endLine(); return; }
           ptyRef.current = attachId;
           cb.current.onPty?.(attachId);
           offSize = await listen<{ id: string; cols: number; rows: number }>("pty-resize", (e) => {

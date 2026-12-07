@@ -84,12 +84,11 @@ export const useTabs = create<TabsState>((set, get) => ({
     if (get().tabs.some((t) => t.id === key)) return key;
     set((s) => {
       const pane = s.focusedPane;
-      return {
-        tabs: [...s.tabs, { ...spec, id: key, title } as Tab],
-        paneOf: { ...s.paneOf, [key]: pane },
-        // a pane left empty gets it as its active tab; otherwise the user's tab stays on screen
-        paneActive: s.paneActive[pane] ? s.paneActive : { ...s.paneActive, [pane]: key },
-      };
+      const tabs = [...s.tabs, { ...spec, id: key, title } as Tab];
+      const paneOf = { ...s.paneOf, [key]: pane };
+      // a pane left empty gets it as its active tab (and `activeId` follows); otherwise the user's tab stays on screen
+      if (s.paneActive[pane]) return { tabs, paneOf };
+      return { tabs, ...withPanes({ ...panesOf(s), paneOf, paneActive: { ...s.paneActive, [pane]: key } }) };
     });
     return key;
   },
