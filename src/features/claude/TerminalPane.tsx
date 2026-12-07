@@ -10,7 +10,8 @@ import clsx from "clsx";
 import { useEffect, useRef, useState } from "react";
 import { ActivityDetector } from "./activity";
 import { api, errMsg } from "../../lib/api";
-import { ptyEventsReady, subscribePty } from "./pty";
+import { b64ToBytes, ptyEventsReady, subscribePty } from "./pty";
+import { listen } from "@tauri-apps/api/event";
 import { openFile, resolvePath } from "./util";
 import { openExternally } from "../files/format";
 import { paneKey } from "../../lib/paneKeys";
@@ -100,9 +101,14 @@ export interface TerminalPaneProps {
   shiftEnterNewline?: boolean;
   /** Track whether the program is working (AI agent tabs): key in the activity store. */
   activityId?: string;
+  /** Show a terminal that's already running (a phone started it) instead of starting one. It keeps
+   *  the size it has (the phone's, which the phone shows it at): this view neither fits to its
+   *  pane nor resizes it, it follows the size. Closing it leaves the program running; when the
+   *  program exits there's nothing to restart. */
+  attachId?: string;
 }
 
-export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onTitle, beforeRestart, shiftEnterNewline, activityId }: TerminalPaneProps) {
+export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onTitle, beforeRestart, shiftEnterNewline, activityId, attachId }: TerminalPaneProps) {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
   const ptyRef = useRef<string | null>(null);
@@ -115,6 +121,8 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
   /** Keys typed while a paste on an SSH host is being decided: sent after it, in order. */
   const heldInput = useRef<string[] | null>(null);
   const [restartNonce, setRestartNonce] = useNonce();
+  const attachRef = useRef(attachId);
+  attachRef.current = attachId;
   const focusRef = useRef(focus);
   focusRef.current = focus;
   // Latest callbacks without re-running effects.
@@ -129,7 +137,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
   useEffect(() => onFontsChange((f) => {
     if (!termRef.current) return;
     Object.assign(termRef.current.term.options, terminalFont(f));
-    try { termRef.current.fit.fit(); } catch { /* not attached yet */ }
+    try { if (!attachRef.current) termRef.current.fit.fit(); } catch { /* not attached yet */ }
   }), []);
 
   // Terminal instance lives for the component's lifetime.
@@ -280,7 +288,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     const input = term.onData((d) => {
       activity.current?.input();
       if (exitedRef.current) {
-        if (d === "\r") {
+        if (d === "\r" && !attachRef.current) {
           enterRestart.current = true;
           setRestartNonce();
         }
@@ -291,10 +299,11 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     });
     const resize = term.onResize(({ cols, rows }) => {
       activity.current?.resize();
-      if (ptyRef.current) void api.ptyResize(ptyRef.current, cols, rows).catch(() => {});
+      // an attached terminal has the size of whoever opened it: it follows it, never sets it
+      if (ptyRef.current && !attachRef.current) void api.ptyResize(ptyRef.current, cols, rows).catch(() => {});
     });
     const ro = new ResizeObserver(() => {
-      if (host.current && host.current.offsetWidth > 0 && host.current.offsetHeight > 0) {
+      if (!attachRef.current && host.current && host.current.offsetWidth > 0 && host.current.offsetHeight > 0) {
         try { fit.fit(); } catch { /* not attached yet */ }
       }
     });
@@ -328,6 +337,67 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     const isRestart = enterRestart.current;
     enterRestart.current = false;
     exitedRef.current = false;
+    if (attachId) {
+      // Show a running terminal: subscribe first (output is held), then take its screen so far and
+      // play what came after it, so nothing is lost or doubled.
+      let offSize: (() => void) | null = null;
+      (async () => {
+        await ptyEventsReady();
+        if (cancelled) return;
+        let held: [Uint8Array, number | undefined][] | null = [];
+        // the snapshot's end offset: a chunk that ends at or before it is already in the snapshot
+        let last = -1;
+        const show = (bytes: Uint8Array) => { t.term.write(bytes); activity.current?.output(bytes.length); };
+        const endLine = () => t.term.write(`${RESET_MODES}\r\n\x1b[2m[${name} ended]\x1b[0m\r\n`);
+        off = subscribePty(
+          attachId,
+          (bytes, end) => {
+            if (held) held.push([bytes, end]);
+            else if (end === undefined || end > last) show(bytes);
+          },
+          () => {
+            activity.current?.exit();
+            ptyRef.current = null;
+            exitedRef.current = true;
+            cb.current.onPty?.(null);
+            cb.current.onTitle?.("");
+            // while the snapshot is still pending, the line is printed after it
+            if (!held) endLine();
+          },
+        );
+        try {
+          const a = await api.ptyAttach(attachId);
+          if (cancelled) return;
+          t.term.resize(Math.max(a.info.cols, 2), Math.max(a.info.rows, 2));
+          t.term.write(b64ToBytes(a.data));
+          last = a.end;
+          for (const [bytes, end] of held ?? []) if (end === undefined || end > last) show(bytes);
+          held = null;
+          // it ended while the snapshot was on its way: show the end, don't claim a live pty
+          if (exitedRef.current) { endLine(); return; }
+          ptyRef.current = attachId;
+          cb.current.onPty?.(attachId);
+          offSize = await listen<{ id: string; cols: number; rows: number }>("pty-resize", (e) => {
+            if (e.payload.id === attachId) t.term.resize(Math.max(e.payload.cols, 2), Math.max(e.payload.rows, 2));
+          }).catch(() => null);
+          if (cancelled) offSize?.();
+        } catch (e) {
+          if (cancelled) return;
+          exitedRef.current = true;
+          t.term.write(`\r\n\x1b[2m[${name} already ended: ${errMsg(e).replace(/\n/g, "\r\n")}]\x1b[0m\r\n`);
+        }
+      })();
+      // Leaving only stops showing it: the program belongs to the phone's session.
+      return () => {
+        cancelled = true;
+        off?.();
+        offSize?.();
+        if (ptyRef.current === attachId) {
+          ptyRef.current = null;
+          cb.current.onPty?.(null);
+        }
+      };
+    }
     (async () => {
       if (isRestart) await cb.current.beforeRestart?.();
       await ptyEventsReady();
@@ -378,7 +448,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       if (termRef.current) termRef.current.term.write("\r\n");
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startKey, restartNonce, program, providerId]);
+  }, [startKey, restartNonce, program, providerId, attachId]);
 
   // Fit when shown; focus when it's where the user is.
   useEffect(() => {
@@ -387,7 +457,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     if (!visible || !focus) t?.term.blur();
     if (!visible) return;
     requestAnimationFrame(() => {
-      try { t?.fit.fit(); } catch { /* ignore */ }
+      try { if (!attachRef.current) t?.fit.fit(); } catch { /* ignore */ }
       if (focus) t?.term.focus();
     });
   }, [visible, focus]);

@@ -361,6 +361,9 @@ export const api = {
   dockerContexts: () => invoke<{ name: string; endpoint: string; current: boolean }[]>("docker_contexts"),
   ptyOpen: (cwd: string, program: string | null, args: string[], cols: number, rows: number, providerId?: string | null) =>
     invoke<string>("pty_open", { cwd, program, args, cols, rows, providerId: providerId ?? null }),
+  /** A terminal that's already running (a phone's): its info, screen so far (base64) and `end`, the byte count
+   *  that screen is (skip `pty-output` events whose `end` is at or below it). */
+  ptyAttach: (id: string) => invoke<{ info: { id: string; cwd: string; program: string; agent: boolean; origin: string; cols: number; rows: number }; data: string; end: number }>("pty_attach", { id }),
   ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),
   ptyResize: (id: string, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
   ptyClose: (id: string) => invoke<void>("pty_close", { id }),

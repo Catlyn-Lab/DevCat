@@ -26,7 +26,7 @@ export default function TerminalTab({ tab }: { tab: TerminalTabT }) {
     // no background: the terminal draws on the work area's (Appearance → Terminal)
     <div className="flex h-full flex-col">
       <div className="min-h-0 flex-1">
-        <TerminalPane cwd={tab.cwd} program={tab.program ?? null} getArgs={tab.args ? async () => tab.args! : undefined} name={tab.program ? "docker" : tab.connId ? "ssh" : "shell"} visible={visible} focus={focused} onPty={setPty} onTitle={onTitle} />
+        <TerminalPane cwd={tab.cwd} program={tab.program ?? null} getArgs={tab.args ? async () => tab.args! : undefined} name={tab.attach ? (tab.program?.split(/[\\/]/).pop()?.replace(/\.exe$/i, "") || "shell") : tab.program ? "docker" : tab.connId ? "ssh" : "shell"} visible={visible} focus={focused} attachId={tab.attach} onPty={setPty} onTitle={onTitle} />
       </div>
       <QuickBar ptyId={pty} cwd={tab.cwd} />
     </div>

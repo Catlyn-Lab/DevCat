@@ -378,6 +378,7 @@ pub fn run() {
             claude::runner::claude_stop,
             claude::runner::claude_run_info,
             claude::pty::pty_open,
+            claude::pty::pty_attach,
             claude::pty::pty_write,
             claude::pty::pty_resize,
             claude::pty::pty_close,

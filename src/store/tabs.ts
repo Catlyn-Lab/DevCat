@@ -15,6 +15,9 @@ interface TabsState extends Panes {
   hidden: Record<string, true>;
   /** Open a tab in the focused pane. If `key` matches an existing tab, that one is shown (in its pane) instead. */
   open: (spec: TabSpec, title: string, key?: string) => string;
+  /** Add a tab (if `key` isn't open yet) without showing it: the pane's active tab, the focus and
+   *  `opened` stay as they are. For what the computer opens by itself, e.g. a phone's session. */
+  openBackground: (spec: TabSpec, title: string, key: string) => string;
   /** Open a new tab in a new pane on `side` of `besideId`'s pane. */
   openSplit: (spec: TabSpec, title: string, besideId: string, side: Side) => string;
   /** Close a tab; a registered close guard (see setCloseGuard) may veto it unless `force`. */
@@ -76,6 +79,18 @@ export const useTabs = create<TabsState>((set, get) => ({
     }
     set((s) => ({ tabs: [...s.tabs, { ...spec, id, title } as Tab], ...withPanes(placeTab(panesOf(s), id)), opened }));
     return id;
+  },
+  openBackground: (spec, title, key) => {
+    if (get().tabs.some((t) => t.id === key)) return key;
+    set((s) => {
+      const pane = s.focusedPane;
+      const tabs = [...s.tabs, { ...spec, id: key, title } as Tab];
+      const paneOf = { ...s.paneOf, [key]: pane };
+      // a pane left empty gets it as its active tab (and `activeId` follows); otherwise the user's tab stays on screen
+      if (s.paneActive[pane]) return { tabs, paneOf };
+      return { tabs, ...withPanes({ ...panesOf(s), paneOf, paneActive: { ...s.paneActive, [pane]: key } }) };
+    });
+    return key;
   },
   openSplit: (spec, title, besideId, side) => {
     const id = `${spec.type}-${++seq}`;
