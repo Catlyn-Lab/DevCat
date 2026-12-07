@@ -78,6 +78,10 @@ impl Client {
     pub fn detach(&self, pty: &str) {
         self.attached.lock().remove(pty);
     }
+    /// Is this phone following that terminal, chat or Claude Code run?
+    pub fn is_attached(&self, id: &str) -> bool {
+        self.attached.lock().contains(id)
+    }
     pub fn own_stream(&self, id: &str) {
         self.streams.lock().insert(id.to_string());
     }
@@ -102,6 +106,9 @@ impl Client {
         } else if event == "agent-event" {
             // DevCat Agent chats the phone has open (attached by session id)
             self.attached.lock().contains(field("sessionId"))
+        } else if event == "claude-msg" || event == "claude-exit" {
+            // Claude Code chat runs the phone follows (attached by run id, dispatch.rs `claude_*`)
+            self.attached.lock().contains(field("runId"))
         } else if STREAM_EVENTS.contains(&event) {
             self.streams.lock().contains(field("streamId"))
         } else {
@@ -726,6 +733,18 @@ pub(crate) mod tests {
         assert!(matches!(e3, HostMsg::Event { ref event, ref payload } if event == "agent-event" && payload["sessionId"] == "S1"), "{e3:?}");
         let e4: HostMsg = read_frame(&mut p.recv).await.unwrap().unwrap();
         assert!(matches!(e4, HostMsg::Event { ref event, .. } if event == "agent-chat"), "{e4:?}");
+
+        // Claude Code chat runs: events only for the runs the phone follows (by run id).
+        write_frame(&mut p.send, &ClientMsg::Call { id: 10, cmd: "attach".into(), args: json!({ "id": "R1" }) }).await.unwrap();
+        let _: HostMsg = read_frame(&mut p.recv).await.unwrap().unwrap();
+        host.broadcast("claude-msg", &json!({ "runId": "R2", "msg": { "type": "assistant" } }));
+        host.broadcast("claude-exit", &json!({ "runId": "R2", "code": 0 }));
+        host.broadcast("claude-msg", &json!({ "runId": "R1", "msg": { "type": "assistant" } }));
+        host.broadcast("claude-exit", &json!({ "runId": "R1", "code": 0 }));
+        let e5: HostMsg = read_frame(&mut p.recv).await.unwrap().unwrap();
+        assert!(matches!(e5, HostMsg::Event { ref event, ref payload } if event == "claude-msg" && payload["runId"] == "R1"), "{e5:?}");
+        let e6: HostMsg = read_frame(&mut p.recv).await.unwrap().unwrap();
+        assert!(matches!(e6, HostMsg::Event { ref event, ref payload } if event == "claude-exit" && payload["runId"] == "R1"), "{e6:?}");
 
         // Reconnect with the same key: no code needed any more.
         let (_p2, m) = phone(&key, &host_id, port, None).await;

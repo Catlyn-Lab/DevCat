@@ -577,6 +577,19 @@ pub async fn launch(provider_id: &str, extra_args: Vec<String>) -> AppResult<Lau
     Ok(l)
 }
 
+/// `launch` for a Claude Code connection only (a Claude Code chat run with that connection's
+/// login, program, variables and API key); None for the built-in one, which runs as it always did.
+pub async fn claude_launch(provider_id: &str) -> AppResult<Option<Launch>> {
+    if provider_id.is_empty() || provider_id == BUILTIN_ID {
+        return Ok(None);
+    }
+    let p = store()?.get(provider_id)?;
+    if p.kind != AiKind::Claude {
+        return Err(AppError::msg(format!("{} isn't a Claude Code connection", p.name)));
+    }
+    launch(provider_id, vec![]).await.map(Some)
+}
+
 /// The config folders of the Claude Code connections with a login of their own that have been
 /// started (Sync MCP writes DevCat's server into each one's `.claude.json` too).
 pub fn claude_account_dirs() -> Vec<PathBuf> {

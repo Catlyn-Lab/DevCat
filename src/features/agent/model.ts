@@ -379,6 +379,9 @@ export function describe(name: string, input: Record<string, unknown> | null, st
     case "ask_user": return { icon: MessageCircleQuestion, verb: done ? "Asked" : "Asking", target: str(i.question) };
     case SUBAGENT: return { icon: Bot, verb: done ? "Asked a helper" : "Asking a helper", target: str(i.description) || str(i.prompt).split("\n")[0] };
     case "web_fetch": return { icon: Globe, verb: done ? "Fetched" : "Fetching", target: str(i.url) };
+    // Claude Code's WebSearch and ExitPlanMode, in its chat on the phone (mobile/src/lib/claudechat.ts)
+    case "web_search": return { icon: Globe, verb: done ? "Searched the web" : "Searching the web", target: str(i.query) };
+    case "exit_plan": return { icon: ListTodo, verb: done ? "Proposed a plan" : "Proposing a plan", target: "" };
     case "devcat_connections": return { icon: Database, verb: done ? "Listed connections" : "Listing connections", target: "" };
     case "db_schema": return { icon: Database, verb: done ? "Read the schema of" : "Reading the schema of", target: [str(i.connection), str(i.table)].filter(Boolean).join(" · ") };
     case "db_query": return { icon: Database, verb: done ? "Queried" : "Querying", target: `${str(i.connection)}: ${str(i.query).replace(/\s+/g, " ")}` };

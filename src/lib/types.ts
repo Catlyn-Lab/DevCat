@@ -549,7 +549,17 @@ export interface AiDetect {
 export type ClaudePermissionMode = "manual" | "acceptEdits" | "auto" | "plan" | "dontAsk" | "bypassPermissions";
 
 export interface ClaudeInfo { path?: string | null; version?: string | null; account?: unknown; models?: unknown }
-export interface ClaudeStartOptions { model?: string | null; permissionMode?: ClaudePermissionMode | null; resume?: string | null; fork?: boolean }
+export interface ClaudeStartOptions {
+  model?: string | null; permissionMode?: ClaudePermissionMode | null; resume?: string | null; fork?: boolean;
+  /** A Claude Code AI connection to run with (its own login); null = the built-in Claude Code. */
+  providerId?: string | null;
+}
+/** A live Claude Code chat run (`claude_run_info`). */
+export interface ClaudeRunInfo {
+  sessionId?: string | null; cwd: string; model?: string | null; permissionMode?: string | null; busy: boolean;
+  /** Prompts waiting for an answer: request id → the `can_use_tool` request. */
+  pendingPermissions: Record<string, ClaudeMsg>;
+}
 export interface ClaudeProject { cwd: string; sessionCount: number; lastActive?: string | null }
 export interface SessionMeta {
   id: string; title: string; firstPrompt?: string | null; lastPrompt?: string | null;

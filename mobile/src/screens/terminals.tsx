@@ -50,7 +50,7 @@ export function Terminals() {
     setAgentIn(null);
     setBusy(true);
     try {
-      await startAgent(cwd, c, "");
+      await startAgent(cwd, c, "", [], true); // the Terminal tab opens terminals
     } catch (e) {
       toastErr(e);
     } finally {

@@ -4,6 +4,7 @@
 //!
 //! Desktop events: `remote-status` (RemoteStatus), `remote-pair-request` (PairRequest),
 //! `remote-pair-resolved` ({ requestId }), `remote-pty-opened` (PtyInfo, a phone started a terminal).
+pub mod claude_chat;
 pub mod dispatch;
 pub mod paths;
 pub mod readonly;
@@ -33,7 +34,7 @@ const PHONE_GHOST_GRACE: Duration = Duration::from_secs(10 * 60);
 /// App events mirrored to phones (the host filters per phone).
 const FORWARDED: &[&str] = &[
     "pty-output", "pty-exit", "agent-status", "agent-gone", "agent-event", "agent-chat", "agent-chat-gone", "agent-notify", "net-status", "net-traffic", "net-log", "keep-awake", "k8s-log",
-    "k8s-log-end", "k8s-watch", "remote-pty-opened",
+    "k8s-log-end", "k8s-watch", "remote-pty-opened", "claude-msg", "claude-exit",
 ];
 
 struct Remote {
@@ -341,6 +342,11 @@ impl Backend for AppBackend {
         // The phone's ghost chats end if it doesn't come back soon (a dropped connection or a
         // phone put away for a moment shouldn't lose the chat; a phone gone for good shouldn't
         // leave one running).
+        // Its Claude Code chats stop once they're idle, if it doesn't come back (same wait): an idle
+        // run is a process waiting for a message, and the conversation stays resumable.
+        for (run, ..) in crate::claude::runner::runs_where(|o| o == crate::claude::runner::phone_owner(&client.device.id)) {
+            reap_claude_run(run, PHONE_GHOST_GRACE);
+        }
         let device = client.device.id.clone();
         crate::rt::spawn(async move {
             tokio::time::sleep(PHONE_GHOST_GRACE).await;
@@ -350,6 +356,29 @@ impl Backend for AppBackend {
             }
         });
     }
+}
+
+/// Stop a phone's Claude Code chat run that no phone follows any more, once it's idle: after
+/// `grace`, then as soon as it's not working, or after `PHONE_GHOST_GRACE` more if it waits for a
+/// permission answer nobody gives. Ends early when a phone attaches again (or it ended anyway).
+pub(crate) fn reap_claude_run(run_id: String, grace: Duration) {
+    crate::rt::spawn(async move {
+        tokio::time::sleep(grace).await;
+        let mut waited = Duration::ZERO;
+        loop {
+            let followed = REMOTE.get().is_some_and(|rm| rm.host.clients().iter().any(|c| c.is_attached(&run_id)));
+            let Some((busy, asking)) = crate::claude::runner::run_activity(&run_id) else { return };
+            if followed {
+                return;
+            }
+            if !busy || (asking && waited >= PHONE_GHOST_GRACE) {
+                let _ = crate::claude::runner::claude_stop(run_id).await;
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            waited += Duration::from_secs(5);
+        }
+    });
 }
 
 /// Debug builds only: `DEVCAT_REMOTE_TEST=<port>` turns remote access on at that port, approves

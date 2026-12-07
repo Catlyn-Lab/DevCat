@@ -152,6 +152,28 @@ account's OAuth login where Claude Code keeps it (the keychain entry named after
 Claude Code stays the login's one writer. Antigravity's (`agy`) comes from `agy --print /usage`. The phone gets the
 percentages only, never a token or an email beyond what `ai_providers_list` already shows.
 
+## Claude Code as a chat on the phone
+
+DevCat Mobile drives Claude Code through the same stream-json runner as the desktop (`claude/runner.rs`), exposed by
+`remote/claude_chat.rs` (`claude_start`, `claude_send`, `claude_permission`, `claude_control`, `claude_stop`, and
+`claude_attach` / `claude_detach` / `claude_runs` / `claude_run_info` to follow one), drawn by
+`mobile/src/screens/claudechat.tsx` with the DevCat Agent chat's pieces. Keep these rules:
+
+- **A run belongs to the phone that started it** (`runner::phone_owner`): only it sends, answers, interrupts, changes
+  the mode or stops; other phones and read-only ones only watch; the computer's own runs (reviews, jobs) aren't
+  reachable at all. `claude-msg` / `claude-exit` go only to phones attached to that run id.
+- **Permissions**: a read-only phone can't start or answer anything. Bypass permissions is a full-access phone's choice,
+  as with DevCat Agent chats; a connection's own arguments never choose the mode (`runner::without_permission_args`).
+  A permission answer saves only rules Claude Code suggested for that prompt, and changes a tool's input only to give
+  `AskUserQuestion` its answers (`claude_chat::phone_decision`).
+- **An account is a Claude Code connection** (`StartOptions::provider_id`, `ai::claude_launch`: its login through
+  `CLAUDE_CONFIG_DIR`, program, variables and key); none = the built-in Claude Code, as before.
+- No `ssh://` folders, as everywhere on the phone. Images come from the phone's paste folder (`paste_dir`) or files a
+  phone may read (`paths::check_within`).
+- A phone's run stops once it's idle and no phone follows it (`remote::reap_claude_run`): a minute after the phone
+  leaves the chat, `PHONE_GHOST_GRACE` after it disconnects. One process per session: `claude_start` with a session
+  that's already running attaches to that run instead.
+
 ## JDBC connections
 
 A `jdbc` connection (`src-tauri/src/db/jdbc.rs`) reaches a database through a driver jar the user supplies. DevCat has

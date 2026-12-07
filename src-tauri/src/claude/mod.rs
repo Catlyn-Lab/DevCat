@@ -45,6 +45,11 @@ pub struct StartOptions {
     /// With `resume`: continue as a new session id.
     #[serde(default)]
     pub fork: bool,
+    /// A Claude Code AI connection to run with (its login, program, variables and API key, as
+    /// `ai::launch` gives a terminal); None / "" / the built-in "claude" = the `claude` on PATH
+    /// with the main login.
+    #[serde(default)]
+    pub provider_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

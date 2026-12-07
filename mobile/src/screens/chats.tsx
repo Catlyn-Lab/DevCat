@@ -14,6 +14,9 @@ import { ProjectBar } from "./focus";
 
 const KEY_FOLDER = "devcat.mobile.lastFolder";
 const KEY_AGENT = "devcat.mobile.lastAgent";
+/** "1": Claude Code starts in a terminal, as before; else as a chat (claudechat.tsx). */
+const KEY_CLAUDE_TERMINAL = "devcat.mobile.claudeAsTerminal";
+export const claudeAsTerminal = () => { try { return localStorage.getItem(KEY_CLAUDE_TERMINAL) === "1"; } catch { return false; } };
 
 /** The project folder: where Claude says it works (hooks), else where the terminal started. */
 export const cwdOf = (t: PtyInfo | undefined, a: AgentStatus | undefined) => a?.cwd || t?.cwd || "";
@@ -78,7 +81,8 @@ export function FolderSheet({ open, value, onClose, onPick, title = "Project fol
   );
 }
 
-/** "" = Claude Code in a terminal; otherwise an AI provider of the computer. */
+/** "" = the built-in Claude Code; otherwise an AI provider of the computer. Claude Code (`kind` "claude":
+ *  built-in or a connection with its own login) starts as a chat unless the phone prefers a terminal. */
 export type AgentChoice = { id: string; name: string; chat: boolean; kind?: AiProvider["kind"]; /** Claude Code: the account's email. */ login?: string | null; usage?: AiUsage };
 
 /** Every agent connection of the computer: DevCat Agent chats, Claude Code (the built-in login, then the
@@ -98,13 +102,13 @@ export function useAgentChoices(): AgentChoice[] {
 }
 
 /** The agent rows of a sheet: what each one is (account email, or how it runs) and its plan usage. */
-export function AgentRows({ choices, selected, onPick }: { choices: AgentChoice[]; selected?: string; onPick: (c: AgentChoice) => void }) {
+export function AgentRows({ choices, selected, onPick, asChat = (c) => c.chat }: { choices: AgentChoice[]; selected?: string; onPick: (c: AgentChoice) => void; /** Whether a row opens as a chat (Claude Code may be a terminal by the phone's choice). */ asChat?: (c: AgentChoice) => boolean }) {
   return (
     <>
       {choices.map((c) => (
         <button key={c.id || "claude"} onClick={() => onPick(c)} className={clsx("flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left active:bg-hover", selected === c.id ? "bg-accent/10 ring-1 ring-accent/60" : "bg-raised")}>
-          {c.chat ? <Sparkles className="size-5 shrink-0 text-accent" /> : <TerminalSquare className="size-5 shrink-0 text-muted" />}
-          <span className="min-w-0 flex-1"><span className="block font-semibold">{c.name}</span><span className="block text-[11.5px] text-muted">{c.chat ? "A chat with approvals as buttons" : c.login ? `Terminal · ${c.login}` : "Runs in a terminal on the computer"}</span>{usageLine(c.usage) && <span className={clsx("block text-[11.5px] tabular-nums", usageClass(c.usage))}>{usageLine(c.usage)}</span>}</span>
+          {asChat(c) ? <Sparkles className="size-5 shrink-0 text-accent" /> : <TerminalSquare className="size-5 shrink-0 text-muted" />}
+          <span className="min-w-0 flex-1"><span className="block font-semibold">{c.name}</span><span className="block text-[11.5px] text-muted">{asChat(c) ? "A chat with approvals as buttons" : c.login ? `Terminal · ${c.login}` : "Runs in a terminal on the computer"}</span>{usageLine(c.usage) && <span className={clsx("block text-[11.5px] tabular-nums", usageClass(c.usage))}>{usageLine(c.usage)}</span>}</span>
           {selected === c.id && <Check className="size-4 text-accent" />}
         </button>
       ))}
@@ -123,10 +127,14 @@ const usageClass = (u?: AiUsage) => (u?.percent == null ? "text-muted" : u.perce
 /** Start an agent: a DevCat Agent chat, or a terminal running Claude Code / another CLI agent.
  *  `images` go with the first message: attached in a chat; for a terminal agent saved on the
  *  computer (paste_dir) and their paths put after the message. */
-export async function startAgent(cwd: string, choice: AgentChoice, message: string, images: File[] = []) {
+export async function startAgent(cwd: string, choice: AgentChoice, message: string, images: File[] = [], terminal = claudeAsTerminal()) {
   claim(cwd);
   if (choice.chat) {
     nav.push({ s: "agentchat", cwd, providerId: choice.id, sessionId: null, first: message || undefined, firstFiles: images.length ? images : undefined });
+    return;
+  }
+  if (choice.kind === "claude" && !terminal) {
+    nav.push({ s: "claudechat", cwd, providerId: choice.id, sessionId: null, first: message || undefined, firstFiles: images.length ? images : undefined });
     return;
   }
   const paths: string[] = [];
@@ -170,6 +178,8 @@ function Composer({ readonly, offline }: { readonly: boolean; offline: boolean }
   const addImages = (fs: File[]) => setImages((x) => [...x, ...fs.filter((f) => f.type.startsWith("image/"))]);
   /** A ghost chat: DevCat Agent in an empty scratch folder, keeping nothing (agent.rs). */
   const [ghost, setGhost] = useState(false);
+  const [claudeTerm, setClaudeTerm] = useState(claudeAsTerminal);
+  const asChat = (c?: AgentChoice) => !!c && (c.chat || (c.kind === "claude" && !claudeTerm));
   // a folder of the focused project, else the most recent one
   useEffect(() => {
     if (cwd && shown(cwd)) return;
@@ -221,7 +231,7 @@ function Composer({ readonly, offline }: { readonly: boolean; offline: boolean }
               <FolderOpen className="size-3.5 shrink-0 text-muted" /><span className="truncate font-medium">{cwd ? folderName(cwd) : "Folder"}</span><ChevronDown className="size-3.5 shrink-0 text-faint" />
             </button>
             <button onClick={() => setSheet("agent")} className="flex h-8 min-w-0 items-center gap-1 rounded-full bg-hover px-2.5 text-[12.5px] active:bg-line">
-              {agent?.chat ? <Sparkles className="size-3.5 shrink-0 text-accent" /> : <TerminalSquare className="size-3.5 shrink-0 text-muted" />}
+              {asChat(agent) ? <Sparkles className="size-3.5 shrink-0 text-accent" /> : <TerminalSquare className="size-3.5 shrink-0 text-muted" />}
               <span className="truncate font-medium">{agent?.name ?? "Agent"}</span>{agent?.usage?.percent != null && <span className={clsx("shrink-0 tabular-nums", usageClass(agent.usage))}>{Math.round(agent.usage.percent)}%</span>}<ChevronDown className="size-3.5 shrink-0 text-faint" />
             </button>
           </>
@@ -244,7 +254,11 @@ function Composer({ readonly, offline }: { readonly: boolean; offline: boolean }
       </div>
       <FolderSheet open={sheet === "folder"} value={cwd} onClose={() => setSheet(null)} onPick={pickFolder} />
       <Sheet open={sheet === "agent"} onClose={() => setSheet(null)} title="Agent">
-        <AgentRows choices={choices} selected={agent?.id} onPick={pickAgent} />
+        <AgentRows choices={choices} selected={agent?.id} onPick={pickAgent} asChat={asChat} />
+        <label className="flex items-center gap-2 px-1 pt-1 text-[12.5px] text-muted">
+          <input type="checkbox" checked={claudeTerm} onChange={(e) => { const on = e.target.checked; setClaudeTerm(on); try { localStorage.setItem(KEY_CLAUDE_TERMINAL, on ? "1" : "0"); } catch { /* private mode */ } }} />
+          Open Claude Code as a terminal instead of a chat
+        </label>
       </Sheet>
     </div>
   );
