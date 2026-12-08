@@ -5,14 +5,16 @@ import { ArrowDownUp, ArrowLeft, ArrowRight, Pencil, Plus, Trash2, X, Zap } from
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button, Checkbox, Dialog, Field, IconButton, Input, Select, Textarea } from "../../components/ui";
-import { api, errMsg } from "../../lib/api";
+import { errMsg } from "../../lib/api";
 import { isRemote, sessionIdOf } from "../../lib/remotePath";
 import { useConnections } from "../../store/connections";
 import { useContextMenu } from "../connections/ContextMenu";
 import { openSftp } from "../ssh/open";
+import { localPty, remotePty } from "./ptyBackend";
 import { newQuickCommand, quickInput, useQuickCommands, type QuickCommand } from "./quickCommands";
 
-export function QuickBar({ ptyId, cwd }: { ptyId: string | null; cwd: string }) {
+/** `computer`: the terminal is on another computer (its commands are typed there). */
+export function QuickBar({ ptyId, cwd, computer }: { ptyId: string | null; cwd: string; computer?: string }) {
   const { commands, visible, remove, move, setVisible } = useQuickCommands();
   const sessionId = sessionIdOf(cwd);
   const shown = commands.filter((c) => c.scope === null || c.scope === sessionId);
@@ -22,7 +24,7 @@ export function QuickBar({ ptyId, cwd }: { ptyId: string | null; cwd: string }) 
 
   const run = (c: QuickCommand) => {
     if (!ptyId) return void toast.error("The terminal isn't running: press Enter in it to start it.");
-    api.ptyWrite(ptyId, quickInput(c)).catch((e) => toast.error(errMsg(e)));
+    (computer ? remotePty(computer) : localPty).write(ptyId, quickInput(c)).catch((e) => toast.error(errMsg(e)));
   };
   const itemMenu = (e: React.MouseEvent, c: QuickCommand) => {
     const i = commands.indexOf(c);

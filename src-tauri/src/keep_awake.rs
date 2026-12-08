@@ -205,7 +205,7 @@ static HOLDER: Lazy<Mutex<Holder>> = Lazy::new(|| {
                             match keepawake::Builder::default()
                                 .display(false)
                                 .idle(true)
-                                .reason("Paired phones can reach DevCat")
+                                .reason("Paired devices can reach DevCat")
                                 .app_name("DevCat")
                                 .app_reverse_domain(crate::APP_ID)
                                 .create()

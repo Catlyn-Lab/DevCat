@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 /** "claude" = the AI workspace (internal id kept). */
-export type SidebarView = "claude" | "connections" | "rooms" | "network" | "git" | "notes" | "todos" | "tickets";
+export type SidebarView = "claude" | "connections" | "rooms" | "network" | "git" | "notes" | "todos" | "tickets" | "computers";
 
 const COLLAPSED_KEY = "devcat.sidebar.collapsed";
 

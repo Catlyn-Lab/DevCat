@@ -7,10 +7,12 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal, type ILink } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import clsx from "clsx";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityDetector } from "./activity";
 import { api, errMsg } from "../../lib/api";
-import { b64ToBytes, ptyEventsReady, subscribePty } from "./pty";
+import { b64ToBytes } from "./pty";
+import { FORGOTTEN, localPty, remotePty } from "../terminal/ptyBackend";
+import { missedTail } from "../terminal/remoteQueue";
 import { listen } from "@tauri-apps/api/event";
 import { openFile, resolvePath } from "./util";
 import { openExternally } from "../files/format";
@@ -106,9 +108,14 @@ export interface TerminalPaneProps {
    *  pane nor resizes it, it follows the size. Closing it leaves the program running; when the
    *  program exits there's nothing to restart. */
   attachId?: string;
+  /** The terminal is on another computer (Computers): its id. `cwd` is a path there, the program runs
+   *  there. Image / file paste and drop and opening printed paths are off (they'd act on this computer). */
+  computer?: string;
+  /** Its name, for messages. */
+  computerName?: string;
 }
 
-export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onTitle, beforeRestart, shiftEnterNewline, activityId, attachId }: TerminalPaneProps) {
+export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onTitle, beforeRestart, shiftEnterNewline, activityId, attachId, computer, computerName }: TerminalPaneProps) {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
   const ptyRef = useRef<string | null>(null);
@@ -123,6 +130,12 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
   const [restartNonce, setRestartNonce] = useNonce();
   const attachRef = useRef(attachId);
   attachRef.current = attachId;
+  // this computer's terminals, or another computer's (docs/remote-computers.md)
+  const backend = useMemo(() => (computer ? remotePty(computer, computerName) : localPty), [computer, computerName]);
+  const backendRef = useRef(backend);
+  backendRef.current = backend;
+  const remoteTab = !!computer;
+  const where = computerName || "the other computer";
   const focusRef = useRef(focus);
   focusRef.current = focus;
   // Latest callbacks without re-running effects.
@@ -186,15 +199,22 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       // Ctrl+V / Alt+V on an SSH host: the image paste keys of Claude Code and friends. The host
       // can't see this computer's clipboard, so copy the image there and type its path instead.
       // (On Windows Ctrl+V is a plain paste, handled above; an image-only clipboard comes through onPaste.)
-      if (isRemote(cb.current.cwd) && e.code === "KeyV" && !e.metaKey && !e.shiftKey && e.ctrlKey !== e.altKey) {
+      if (!remoteTab && isRemote(cb.current.cwd) && e.code === "KeyV" && !e.metaKey && !e.shiftKey && e.ctrlKey !== e.altKey) {
         e.preventDefault();
         void pasteRemoteImage(null, e.ctrlKey ? "\x16" : "\x1bv");
+        return false;
+      }
+      // Ctrl+V / Alt+V in a terminal on another computer: Claude Code there would read *its* clipboard
+      // for an image (not this one's), so the key isn't sent; text paste (Ctrl+Shift+V, ⌘V, the menu) is.
+      if (remoteTab && e.code === "KeyV" && !e.metaKey && !e.shiftKey && e.ctrlKey !== e.altKey) {
+        e.preventDefault();
+        toast.info(`Images can't be pasted into a terminal on ${where} yet`);
         return false;
       }
       // Shift+Enter → newline in claude's prompt (same as iTerm2 after /terminal-setup).
       if (shiftEnterNewline && e.key === "Enter" && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        if (ptyRef.current) void api.ptyWrite(ptyRef.current, "\x1b\r").catch(() => {});
+        if (ptyRef.current) void backendRef.current.write(ptyRef.current, "\x1b\r").catch(() => {});
         return false;
       }
       // Other ⌘ combos are app shortcuts (⌘W, ⌘T, …).
@@ -204,11 +224,14 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
 
     // ⌘V / Ctrl+Shift+V (and Ctrl+V on Windows) with only an image on the clipboard, on an SSH host: same as above.
     const onPaste = (e: ClipboardEvent) => {
-      if (!isRemote(cb.current.cwd) || !e.clipboardData || e.clipboardData.types.includes("text/plain")) return;
+      if (!e.clipboardData || e.clipboardData.types.includes("text/plain")) return;
+      if (!remoteTab && !isRemote(cb.current.cwd)) return;
       const img = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
       if (!img) return;
       e.preventDefault();
       e.stopPropagation();
+      // the image is on this computer's clipboard; the program runs on another one
+      if (remoteTab) return void toast.info(`Images can't be pasted into a terminal on ${where} yet`);
       void fileToBase64(img).then((data) => pasteRemoteImage({ data, name: img.name || "pasted.png" }, null));
     };
     const hostEl = host.current!;
@@ -245,6 +268,8 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     };
     const links = term.registerLinkProvider({
       provideLinks(y, done) {
+        // a printed path is a path on the other computer: opening it here would open the wrong file
+        if (remoteTab) return done(undefined);
         const { line, at, keys } = logicalLine(term, y);
         const out: ILink[] = [];
         const taken: [number, number][] = [];
@@ -295,12 +320,12 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         return;
       }
       if (heldInput.current) return void heldInput.current.push(d);
-      if (ptyRef.current) void api.ptyWrite(ptyRef.current, d).catch(() => {});
+      if (ptyRef.current) void backendRef.current.write(ptyRef.current, d).catch(() => {});
     });
     const resize = term.onResize(({ cols, rows }) => {
       activity.current?.resize();
       // an attached terminal has the size of whoever opened it: it follows it, never sets it
-      if (ptyRef.current && !attachRef.current) void api.ptyResize(ptyRef.current, cols, rows).catch(() => {});
+      if (ptyRef.current && !attachRef.current) void backendRef.current.resize(ptyRef.current, cols, rows).catch(() => {});
     });
     const ro = new ResizeObserver(() => {
       if (!attachRef.current && host.current && host.current.offsetWidth > 0 && host.current.offsetHeight > 0) {
@@ -331,6 +356,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
   useEffect(() => {
     const t = termRef.current;
     if (!t) return;
+    const b = backendRef.current;
     let cancelled = false;
     let off: (() => void) | null = null;
     let myId: string | null = null;
@@ -342,14 +368,14 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       // play what came after it, so nothing is lost or doubled.
       let offSize: (() => void) | null = null;
       (async () => {
-        await ptyEventsReady();
+        await b.ready();
         if (cancelled) return;
         let held: [Uint8Array, number | undefined][] | null = [];
         // the snapshot's end offset: a chunk that ends at or before it is already in the snapshot
         let last = -1;
         const show = (bytes: Uint8Array) => { t.term.write(bytes); activity.current?.output(bytes.length); };
         const endLine = () => t.term.write(`${RESET_MODES}\r\n\x1b[2m[${name} ended]\x1b[0m\r\n`);
-        off = subscribePty(
+        off = b.subscribe(
           attachId,
           (bytes, end) => {
             if (held) held.push([bytes, end]);
@@ -366,7 +392,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
           },
         );
         try {
-          const a = await api.ptyAttach(attachId);
+          const a = await b.attach(attachId);
           if (cancelled) return;
           t.term.resize(Math.max(a.info.cols, 2), Math.max(a.info.rows, 2));
           t.term.write(b64ToBytes(a.data));
@@ -377,10 +403,13 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
           if (exitedRef.current) { endLine(); return; }
           ptyRef.current = attachId;
           cb.current.onPty?.(attachId);
-          offSize = await listen<{ id: string; cols: number; rows: number }>("pty-resize", (e) => {
-            if (e.payload.id === attachId) t.term.resize(Math.max(e.payload.cols, 2), Math.max(e.payload.rows, 2));
-          }).catch(() => null);
-          if (cancelled) offSize?.();
+          // a terminal of this computer: follow the size its owner gives it
+          if (!b.remote) {
+            offSize = await listen<{ id: string; cols: number; rows: number }>("pty-resize", (e) => {
+              if (e.payload.id === attachId) t.term.resize(Math.max(e.payload.cols, 2), Math.max(e.payload.rows, 2));
+            }).catch(() => null);
+            if (cancelled) offSize?.();
+          }
         } catch (e) {
           if (cancelled) return;
           exitedRef.current = true;
@@ -400,32 +429,87 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     }
     (async () => {
       if (isRestart) await cb.current.beforeRestart?.();
-      await ptyEventsReady();
+      await b.ready();
       if (cancelled) return;
       try { t.fit.fit(); } catch { /* hidden */ }
       try {
         const args = (await cb.current.getArgs?.()) ?? [];
         if (cancelled) return;
-        const id = await api.ptyOpen(cb.current.cwd, program, args, t.term.cols || 80, t.term.rows || 24, providerId);
+        const id = await b.open(cb.current.cwd, program, args, t.term.cols || 80, t.term.rows || 24, providerId);
         if (cancelled) {
-          void api.ptyClose(id).catch(() => {});
+          void b.close(id).catch(() => {});
           return;
         }
         myId = id;
         ptyRef.current = id;
         cb.current.onPty?.(id);
-        off = subscribePty(
+        // Output counted by the other side (`end`): what this tab has shown, so a re-attach after
+        // the connection was lost (or this tab fell behind) shows only what it missed.
+        let shown = -1;
+        // while the screen is being fetched again, output is held and played after it
+        let held: [Uint8Array, number | undefined][] | null = null;
+        let lost = false;
+        const show = (bytes: Uint8Array, end?: number) => {
+          t.term.write(bytes);
+          activity.current?.output(bytes.length);
+          if (end !== undefined) shown = Math.max(shown, end);
+        };
+        const ended = (line: string) => {
+          activity.current?.exit();
+          ptyRef.current = null;
+          exitedRef.current = true;
+          cb.current.onPty?.(null);
+          cb.current.onTitle?.("");
+          t.term.write(`${RESET_MODES}\r\n\x1b[2m${line}\x1b[0m\r\n`);
+        };
+        const resync = async (note: string | null) => {
+          if (held || ptyRef.current !== id) return;
+          held = [];
+          try {
+            const a = await b.attach(id);
+            if (cancelled || ptyRef.current !== id) return;
+            const snap = b64ToBytes(a.data);
+            const tail = missedTail(snap, a.end, shown);
+            if (tail) t.term.write(tail);
+            else { t.term.reset(); t.term.write(snap); }
+            shown = a.end;
+            for (const [bytes, end] of held ?? []) if (end === undefined || end > shown) show(bytes, end);
+            if (note) t.term.write(`\r\n\x1b[2m${note}\x1b[0m\r\n`);
+            void b.resize(id, t.term.cols, t.term.rows).catch(() => {});
+          } catch (e) {
+            if (cancelled || ptyRef.current !== id) return;
+            if (/is closed/.test(errMsg(e))) ended(`[${name} ended while disconnected — press Enter to restart]`);
+            else t.term.write(`\r\n\x1b[2m[couldn't show ${name} again: ${errMsg(e).replace(/\n/g, "\r\n")}]\x1b[0m\r\n`);
+          } finally {
+            held = null;
+          }
+        };
+        off = b.subscribe(
           id,
-          (bytes) => { t.term.write(bytes); activity.current?.output(bytes.length); },
+          (bytes, end) => { if (held) held.push([bytes, end]); else show(bytes, end); },
           (code) => {
             if (ptyRef.current !== id) return;
-            activity.current?.exit();
-            ptyRef.current = null;
-            exitedRef.current = true;
-            cb.current.onPty?.(null);
-            cb.current.onTitle?.("");
-            t.term.write(`${RESET_MODES}\r\n\x1b[2m[${name} exited${code ? ` with code ${code}` : ""} — press Enter to restart]\x1b[0m\r\n`);
+            ended(`[${name} exited${code ? ` with code ${code}` : ""} — press Enter to restart]`);
           },
+          b.remote ? (e, detail) => {
+            if (ptyRef.current !== id) return;
+            if (e === "lost") {
+              if (!lost) t.term.write(`\r\n\x1b[2m[connection to ${where} lost, reconnecting…]\x1b[0m\r\n`);
+              lost = true;
+            } else if (e === "back") {
+              lost = false;
+              void resync(`[reconnected to ${where}]`);
+            } else if (e === "lagged") {
+              void resync(null);
+            } else {
+              // unpaired on the other computer: nothing more is tried
+              lost = false;
+              ptyRef.current = null;
+              exitedRef.current = true;
+              cb.current.onPty?.(null);
+              t.term.write(`\r\n\x1b[2m[${detail === FORGOTTEN ? `this computer forgot ${where}` : `${where} removed this computer${detail ? `: ${detail.replace(/\n/g, " ")}` : ""}`}. Pair it again under Computers.]\x1b[0m\r\n`);
+            }
+          } : undefined,
         );
         if (focusRef.current) t.term.focus();
       } catch (e) {
@@ -438,7 +522,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       cancelled = true;
       off?.();
       if (myId) {
-        void api.ptyClose(myId).catch(() => {});
+        void b.close(myId).catch(() => {});
         if (ptyRef.current === myId) {
           ptyRef.current = null;
           cb.current.onPty?.(null);
@@ -448,7 +532,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       if (termRef.current) termRef.current.term.write("\r\n");
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startKey, restartNonce, program, providerId, attachId]);
+  }, [startKey, restartNonce, program, providerId, attachId, computer]);
 
   // Fit when shown; focus when it's where the user is.
   useEffect(() => {
@@ -482,7 +566,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     term.focus();
     const text = await clipboardText();
     if (text) term.paste(text);
-    else if (isRemote(cb.current.cwd)) await pasteRemoteImage(null, null);
+    else if (!remoteTab && isRemote(cb.current.cwd)) await pasteRemoteImage(null, null);
   };
 
   /** What's being pasted / copied to the host right now, shown in the corner so a key press is seen to have registered. */
@@ -493,10 +577,10 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
    *  shows a pasted image as `[Image #1]` instead of its path. */
   const typePaths = async (id: string, paths: string[]) => {
     if (!termRef.current?.term.modes.bracketedPasteMode) {
-      await api.ptyWrite(id, paths.map(shellQuote).join(" ") + " ");
+      await backendRef.current.write(id, paths.map(shellQuote).join(" ") + " ");
       return;
     }
-    for (const p of paths) await api.ptyWrite(id, `\x1b[200~${shellQuote(p)}\x1b[201~ `);
+    for (const p of paths) await backendRef.current.write(id, `\x1b[200~${shellQuote(p)}\x1b[201~ `);
   };
 
   /** Copy an image to the SSH host and type its path; without one, send `fallback` (the key as
@@ -509,15 +593,15 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     try {
       const path = await api.remotePasteImage(cb.current.cwd, img?.data, img?.name);
       if (path) await typePaths(id, [path]);
-      else if (fallback) await api.ptyWrite(id, fallback);
+      else if (fallback) await backendRef.current.write(id, fallback);
     } catch (err) {
       toast.error(`Couldn't paste the image: ${errMsg(err)}`);
-      if (fallback) await api.ptyWrite(id, fallback).catch(() => {});
+      if (fallback) await backendRef.current.write(id, fallback).catch(() => {});
     } finally {
       setBusy(null);
       const held = heldInput.current?.join("") ?? "";
       heldInput.current = null;
-      if (held) await api.ptyWrite(id, held).catch(() => {});
+      if (held) await backendRef.current.write(id, held).catch(() => {});
     }
   };
 
@@ -528,6 +612,8 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     if (!isFileDrag(e.dataTransfer)) return;
     e.preventDefault();
     setDropping(false);
+    // the files are on this computer; the program runs on another one (AGENTS.md: files land on the wrong machine)
+    if (remoteTab) return void toast.info(`Files can't be dropped into a terminal on ${where} yet`);
     const id = ptyRef.current;
     if (!id) return;
     try {
@@ -545,7 +631,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
 
   return (
     <div className={clsx("relative h-full w-full px-2 pt-1.5 pb-1", solid && "solid bg-panel")} onMouseDown={() => termRef.current?.term.focus()}
-      onDragOver={(e) => { if (isFileDrag(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDropping(true); } }}
+      onDragOver={(e) => { if (isFileDrag(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = remoteTab ? "none" : "copy"; setDropping(!remoteTab); } }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false); }}
       onDrop={(e) => void onDrop(e)}>
       <div ref={host} className="h-full w-full" />

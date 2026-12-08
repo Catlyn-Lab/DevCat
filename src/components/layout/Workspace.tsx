@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ArrowRightLeft, Columns2, Copy, CopyPlus, Pencil, Pin, PinOff, RotateCcw, Rows2, Sparkle, SquareArrowOutUpRight, SquareSplitHorizontal, SquareSplitVertical, X, Zap } from "lucide-react";
+import { ArrowRightLeft, Columns2, Copy, CopyPlus, Pencil, Pin, PinOff, RotateCcw, Rows2, Sparkle, SquareArrowOutUpRight, SquareSplitHorizontal, SquareSplitVertical, Unplug, X, Zap } from "lucide-react";
 import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Group, Panel, Separator, type Layout } from "react-resizable-panels";
@@ -14,6 +14,7 @@ import { confirmDialog } from "../../features/connections/dialogs";
 import { detectSession } from "../../features/claude/store";
 import { useTabActivity } from "../../features/claude/activity";
 import { useQuickCommands } from "../../features/terminal/quickCommands";
+import { detachRemoteTab } from "../../features/terminal/ptyBackend";
 import { openNewWindow, type TabTransfer } from "../../lib/windows";
 import { paneKey, SPLIT_DOWN_SHORTCUT, SPLIT_RIGHT_SHORTCUT, type PaneKey } from "../../lib/paneKeys";
 import { folderInFocus, useFolderProjects } from "../../store/folderProjects";
@@ -420,6 +421,10 @@ function tabMenuItems(t: Tab): MenuItem[] {
     // Another shell / file browser on the same host (Xshell's duplicate session).
     ...(dup
       ? [{ label: "Duplicate tab", icon: <CopyPlus className="size-3.5" />, onClick: () => { const { spec, title } = copySpec(); openTab(spec, title); } } as MenuItem]
+      : []),
+    // A terminal on another computer ends its program when the tab closes; Detach leaves it running there.
+    ...(t.type === "terminal" && t.computer && !t.attach
+      ? [{ label: `Detach (leave it running on ${t.computerName ?? "the computer"})`, icon: <Unplug className="size-3.5" />, onClick: () => { detachRemoteTab(t.id); s.close(t.id); } } as MenuItem]
       : []),
     // pinned files show at the top of the AI workspace's Files (features/files/pins.ts)
     ...(t.type === "file"

@@ -1,4 +1,4 @@
-//! What the phone keeps: its own key, its name, and the computers it paired with (id, name,
+//! What a client device keeps (a phone, or the desktop's Computers): its own key, its name, and the computers it paired with (id, name,
 //! addresses). No connection profiles, no passwords: those stay on the computers.
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -31,6 +31,9 @@ pub struct Machine {
     /// The relay server the computer was last connected to (URL), tried before iroh's DNS lookup.
     #[serde(default)]
     pub home: Option<String>,
+    /// A name the user gave it here (the desktop's Rename): kept when the computer reports its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -47,10 +50,16 @@ pub struct Prefs {
 
 pub struct Store {
     dir: PathBuf,
+    key_file: &'static str,
+    /// Held over a read-modify-write of `machines.json`, so two saves don't lose each other's change.
+    write: std::sync::Mutex<()>,
 }
 
+static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    // a name of its own per write: two writers never share (and truncate) one temp file
+    let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     {
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
@@ -72,16 +81,21 @@ pub fn now_ms() -> i64 {
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
-        let _ = std::fs::create_dir_all(&dir);
-        Self { dir }
+        Self::with_key_file(dir, "identity.key")
     }
 
-    /// This phone's identity (32 secret bytes), created on first launch.
+    /// The same, with the identity in another file of `dir` (the desktop's is `key`).
+    pub fn with_key_file(dir: PathBuf, key_file: &'static str) -> Self {
+        let _ = std::fs::create_dir_all(&dir);
+        Self { dir, key_file, write: std::sync::Mutex::new(()) }
+    }
+
+    /// This device's identity (32 secret bytes), created on first launch (0600 on Unix).
     pub fn secret_key(&self) -> Result<[u8; 32], String> {
-        let path = self.dir.join("identity.key");
+        let path = self.dir.join(self.key_file);
         if let Ok(text) = std::fs::read_to_string(&path) {
-            let bytes = hex::decode(text.trim()).map_err(|e| format!("identity.key: {e}"))?;
-            return bytes.try_into().map_err(|_| "identity.key has the wrong length".to_string());
+            let bytes = hex::decode(text.trim()).map_err(|e| format!("{}: {e}", self.key_file))?;
+            return bytes.try_into().map_err(|_| format!("{} has the wrong length", self.key_file));
         }
         let mut key = [0u8; 32];
         getrandom::fill(&mut key).map_err(|e| e.to_string())?;
@@ -102,6 +116,7 @@ impl Store {
     }
 
     pub fn upsert(&self, m: Machine) -> Result<(), String> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.machines();
         match all.iter_mut().find(|x| x.id == m.id) {
             Some(x) => *x = m,
@@ -111,6 +126,7 @@ impl Store {
     }
 
     pub fn update(&self, id: &str, f: impl FnOnce(&mut Machine)) -> Result<Option<Machine>, String> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.machines();
         let found = all.iter_mut().find(|m| m.id == id).map(|m| {
             f(m);
@@ -123,6 +139,7 @@ impl Store {
     }
 
     pub fn remove(&self, id: &str) -> Result<(), String> {
+        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let mut all = self.machines();
         all.retain(|m| m.id != id);
         self.save_machines(&all)
@@ -154,16 +171,25 @@ mod tests {
 
     #[test]
     fn machines_round_trip() {
-        let d = std::env::temp_dir().join(format!("devcat-mobile-{}", now_ms()));
+        let d = std::env::temp_dir().join(format!("devcat-client-store-{}", now_ms()));
         let s = Store::new(d);
         let k = s.secret_key().unwrap();
         assert_eq!(k, s.secret_key().unwrap());
-        let m = Machine { id: "a".into(), name: "Mac".into(), addrs: vec!["1.2.3.4:1".into()], os: String::new(), app_version: String::new(), access: "full".into(), added_at: 1, last_seen: None, manual_addrs: vec![], relay: None, home: None };
+        let m = Machine { id: "a".into(), name: "Mac".into(), addrs: vec!["1.2.3.4:1".into()], os: String::new(), app_version: String::new(), access: "full".into(), added_at: 1, last_seen: None, manual_addrs: vec![], relay: None, home: None, alias: None };
         s.upsert(m.clone()).unwrap();
         s.update("a", |m| m.name = "Mac 2".into()).unwrap();
         assert_eq!(s.machine("a").unwrap().name, "Mac 2");
+        // an alias survives the computer reporting its own name, and a missing one reads as none
+        s.update("a", |m| m.alias = Some("Work Mac".into())).unwrap();
+        let again = s.machine("a").unwrap();
+        assert_eq!((again.name.as_str(), again.alias.as_deref()), ("Mac 2", Some("Work Mac")));
         s.remove("a").unwrap();
         assert!(s.machines().is_empty());
+        // the desktop's identity file has its own name
+        let d2 = std::env::temp_dir().join(format!("devcat-client-store-key-{}", now_ms()));
+        let t = Store::with_key_file(d2.clone(), "key");
+        assert_eq!(t.secret_key().unwrap(), t.secret_key().unwrap());
+        assert!(d2.join("key").exists() && !d2.join("identity.key").exists());
         assert_eq!(merged_addrs(&["x:1".into()], &["y:1".into(), "x:1".into()]), vec!["x:1", "y:1"]);
     }
 }

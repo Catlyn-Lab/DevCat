@@ -1,7 +1,7 @@
 // What a tab is, at a glance: an icon (the connection's kind for connection tabs) and a short
 // label for its tooltip, so agent chats, terminals, queries and files don't get mixed up.
 import {
-  ArrowDownUp, ArrowLeftRight, Code2, FileCode2, GitBranch, GitCompare, History, Home, ListTodo, MousePointerClick, NotebookPen, PencilRuler, Shield, SquareTerminal, Table2, Users, Workflow,
+  ArrowDownUp, ArrowLeftRight, Code2, FileCode2, GitBranch, GitCompare, History, Home, ListTodo, Monitor, MousePointerClick, NotebookPen, PencilRuler, Shield, SquareTerminal, Table2, Users, Workflow,
 } from "lucide-react";
 import { KindIcon } from "../components/ui/KindIcon";
 import { AiTerminalIcon } from "../components/ui/AppIcons";
@@ -17,7 +17,7 @@ export function TabIcon({ tab }: { tab: Tab }) {
   const kind = useConnections((s) => (connId ? s.connections.find((c) => c.id === connId)?.kind : undefined));
   switch (tab.type) {
     case "claude": return <AiTerminalIcon className={`${CLS} text-accent`} />;
-    case "terminal": return <SquareTerminal className={`${CLS} text-ok`} />;
+    case "terminal": return tab.computer ? <Monitor className={`${CLS} text-info`} /> : <SquareTerminal className={`${CLS} text-ok`} />;
     case "sftp": return <ArrowDownUp className={`${CLS} text-ok`} />;
     case "query": return <Code2 className={`${CLS} text-info`} />;
     case "table-design": return <PencilRuler className={`${CLS} text-muted`} />;
@@ -45,7 +45,7 @@ export function tabKindLabel(tab: Tab, connName?: string): string {
   const on = connName ? ` · ${connName}` : "";
   switch (tab.type) {
     case "claude": return `Agent chat · ${isRemote(tab.cwd) ? `${remoteHost(tab.cwd)}: ` : ""}${tab.cwd.split("/").pop()}`;
-    case "terminal": return `Terminal · ${displayPath(tab.cwd)}`;
+    case "terminal": return tab.computer ? `Terminal on ${tab.computerName ?? "another computer"} · ${tab.cwd}` : `Terminal · ${displayPath(tab.cwd)}`;
     case "sftp": return `SFTP · ${displayPath(tab.cwd)}`;
     case "query": return `SQL query${on}`;
     case "table-data": return `Table data${on}`;

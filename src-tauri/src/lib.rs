@@ -12,6 +12,7 @@ mod bookmarks;
 mod claude;
 mod cli;
 mod commands;
+mod computers;
 mod crashlog;
 mod db;
 mod devdata;
@@ -118,6 +119,7 @@ fn init_backend(dir: std::path::PathBuf) {
     focus_folders::init(dir.clone());
     todos::init(dir.clone());
     remote::init(dir.clone());
+    computers::init(dir.clone());
     // after remote access: sync uses its relay choice
     memory::sync::init(dir.clone());
     tickets::init(dir.clone());
@@ -134,6 +136,7 @@ fn shutdown_backend() {
     network::shutdown();
     claude::ssh_forward::stop_all();
     crate::rt::block_on(remote::shutdown());
+    crate::rt::block_on(computers::shutdown());
     crate::rt::block_on(rooms::shutdown());
     crate::rt::block_on(memory::sync::shutdown());
     claude::runner::shutdown_all();
@@ -203,6 +206,8 @@ pub fn run() {
             windows::install_menu(app.handle())?;
             // Windows / Linux: files DevCat was launched with.
             opened::accept(app.handle(), opened::from_args(&std::env::args().collect::<Vec<_>>(), None));
+            // paired computers connect in the background, so their status is right without a call
+            computers::connect_all();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -438,6 +443,12 @@ pub fn run() {
             remote::remote_device_revoke,
             remote::remote_audit,
             remote::remote_reset_identity,
+            computers::computers_list,
+            computers::computers_pair,
+            computers::computers_rename,
+            computers::computers_forget,
+            computers::computers_connect,
+            computers::computers_call,
             rooms::rooms_info,
             rooms::room_create,
             rooms::room_invite,

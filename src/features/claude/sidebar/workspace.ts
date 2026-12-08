@@ -83,7 +83,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
 function recentFolder(t: Tab | undefined): string | null {
   if (!t) return null;
   if (t.type === "claude") return t.ghost ? null : t.cwd || null;
-  if (t.type === "terminal") return t.program ? null : t.cwd || null; // not a container's shell
+  if (t.type === "terminal") return t.program || t.computer ? null : t.cwd || null; // not a container's shell, nor another computer's
   if (t.type === "sftp") return t.cwd || null;
   return null;
 }

@@ -8,8 +8,8 @@
 //! Events: `m-conn` ({ id, state: connecting|online|offline, error? }),
 //!         `m-event` ({ id, event, payload }), `m-pair` ({ stage, hostName }),
 //!         `m-transfer` ({ path, done, total }), `m-path` ({ id, path: { direct, rttMs, relay? } | null }).
-pub mod client;
-pub mod store;
+// The client and the machine list live in `crates/remote-client`, shared with the desktop app.
+pub use devcat_remote_client::{client, store};
 pub mod watch;
 
 use client::{Client, Hello};

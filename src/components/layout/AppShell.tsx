@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow, ArrowUpCircle, Cable, ChevronDown, Crosshair, DoorOpen, Folder, Ghost, Layers, FolderPlus, GitBranch, ListChecks, ListTodo, LogOut, MousePointerClick, NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Shield, SquareArrowOutUpRight, Trash2, Users } from "lucide-react";
+import { AppWindow, ArrowUpCircle, Cable, ChevronDown, Crosshair, DoorOpen, Folder, Ghost, Layers, FolderPlus, GitBranch, ListChecks, ListTodo, LogOut, Monitor, MousePointerClick, NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Shield, SquareArrowOutUpRight, Trash2, Users } from "lucide-react";
 import { openGhostChat } from "../../features/agent/ghost";
 import { useEffect, useState, type ReactNode } from "react";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
@@ -44,6 +44,10 @@ import { useAppearance, useIsDark } from "../../features/appearance/store";
 import { zoomUi } from "../../features/appearance/fonts";
 import { PairPrompt } from "../../features/mobile/PairPrompt";
 import { startMobileStatus } from "../../features/mobile/store";
+import ComputersPanel, { AddComputerDialog } from "../../features/computers/ComputersPanel";
+import NewTerminalDialog from "../../features/computers/NewTerminalDialog";
+import { startComputers, useComputers } from "../../features/computers/store";
+import { closeRemoteTerminals } from "../../features/terminal/ptyBackend";
 import { startUpdateChecks, useUpdate } from "../../features/update/store";
 import { IS_MAC, IS_MAIN_WINDOW, NEW_WINDOW_SHORTCUT, openNewWindow, takeLaunchTab } from "../../lib/windows";
 import "../../store/projectFolders";
@@ -84,6 +88,12 @@ export default function AppShell() {
   }, []);
 
   useEffect(() => startMobileStatus(), []);
+  useEffect(() => startComputers(), []);
+  // closing the window ends its terminals on other computers (best effort; the tab menu's Detach stays)
+  useEffect(() => {
+    window.addEventListener("pagehide", closeRemoteTerminals);
+    return () => window.removeEventListener("pagehide", closeRemoteTerminals);
+  }, []);
   useEffect(() => {
     startRooms();
     void useRooms.getState().refresh(false).catch(() => {});
@@ -201,6 +211,8 @@ export default function AppShell() {
       <TicketsDialog />
       <MemoryPairPrompt />
       <PairPrompt />
+      <AddComputerDialog />
+      <NewTerminalDialog />
       <QuickOpen />
       <Setup />
       <Tour />
@@ -251,6 +263,7 @@ function ActivityBar() {
       {item("todos", <span className="relative"><ListChecks className="size-5" />{waitingOnYou > 0 && <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-warn" />}</span>, waitingOnYou > 0 ? `To do: ${waitingOnYou} waiting on you` : "To do: what your agents are running, what is next, what waits on someone")}
       {item("tickets", <span className="relative"><ListTodo className="size-5" />{ticketsWorking && <span className="absolute -top-0.5 -right-0.5 size-2 animate-pulse rounded-full bg-accent" />}</span>, ticketsWorking ? "Tickets: the agent is working on a ticket" : "Tickets: let the agent work through Jira, Trello and Linear tickets")}
       {item("rooms", <span className="relative"><Users className="size-5" />{(roomWaiting || roomMentions > 0) && <span className={`absolute -top-0.5 -right-0.5 size-2 rounded-full ${roomMentions > 0 ? "bg-accent" : "bg-warn"}`} />}</span>, roomWaiting ? "Rooms: someone wants to join" : roomMentions > 0 ? `Rooms: you were mentioned (${roomMentions})` : "Rooms: share documents and agents with other people")}
+      {item("computers", <Monitor className="size-5" />, "Computers: terminals and Claude Code on your other computers")}
       <div className="flex-1" />
       <button
         title={`${sidebarCollapsed ? "Show" : "Hide"} sidebar (${toggleKey})`}
@@ -270,7 +283,7 @@ function Sidebar() {
     <div className="flex h-full flex-col bg-panel">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-3">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-          {sidebar === "connections" ? "Connections" : sidebar === "network" ? "VPN & Tunnels" : sidebar === "claude" ? "AI Workspace" : sidebar === "git" ? "Git" : sidebar === "notes" ? "Notes" : sidebar === "todos" ? "To do" : sidebar === "tickets" ? "Tickets" : "Rooms"}
+          {sidebar === "connections" ? "Connections" : sidebar === "network" ? "VPN & Tunnels" : sidebar === "claude" ? "AI Workspace" : sidebar === "git" ? "Git" : sidebar === "notes" ? "Notes" : sidebar === "todos" ? "To do" : sidebar === "tickets" ? "Tickets" : sidebar === "computers" ? "Computers" : "Rooms"}
         </span>
         {sidebar === "connections" && (
           <IconButton title="New connection" onClick={() => openDialog(null)}><Plus className="size-4" /></IconButton>
@@ -282,6 +295,9 @@ function Sidebar() {
         {sidebar === "tickets" && (
           <IconButton title="Connect a board" onClick={() => useTickets.getState().edit("new")}><Plus className="size-4" /></IconButton>
         )}
+        {sidebar === "computers" && (
+          <IconButton title="Add a computer" onClick={() => useComputers.setState({ adding: {} })}><Plus className="size-4" /></IconButton>
+        )}
         {sidebar === "rooms" && (
           <span className="flex items-center gap-0.5">
             <IconButton title="Join with an invite" onClick={() => useRooms.getState().show(true, "join")}><DoorOpen className="size-4" /></IconButton>
@@ -290,7 +306,7 @@ function Sidebar() {
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
-        {sidebar === "connections" ? <ConnectionsSidebar /> : sidebar === "network" ? <NetworkPanel /> : sidebar === "claude" ? <ClaudePanel /> : sidebar === "git" ? <GitPanel /> : sidebar === "notes" ? <NotesPanel /> : sidebar === "todos" ? <TodoPanel /> : sidebar === "tickets" ? <TicketsPanel /> : <RoomsPanel />}
+        {sidebar === "connections" ? <ConnectionsSidebar /> : sidebar === "network" ? <NetworkPanel /> : sidebar === "claude" ? <ClaudePanel /> : sidebar === "git" ? <GitPanel /> : sidebar === "notes" ? <NotesPanel /> : sidebar === "todos" ? <TodoPanel /> : sidebar === "tickets" ? <TicketsPanel /> : sidebar === "computers" ? <ComputersPanel /> : <RoomsPanel />}
       </div>
     </div>
   );

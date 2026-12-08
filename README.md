@@ -523,6 +523,7 @@ src-tauri/src/
 crates/harness/           DevCat Agent's harness: model APIs, tools, approvals, hooks, MCP, sandbox, sessions
 crates/rooms/             Rooms: the shared document, membership and transport
 crates/remote-proto/      wire protocol shared by the desktop app and DevCat Mobile
+crates/remote-client/     the client of that protocol (pair, call, events): DevCat Mobile, and the desktop's Computers
 mobile/                   DevCat Mobile (Tauri 2 for Android / iOS): src = React UI, src-tauri = client
 promo/                    README screenshots (demo mode capture) and the GIF made from a demo video
 site/                     landing page; site/docs = docs (Markdown → HTML), both on GitHub Pages

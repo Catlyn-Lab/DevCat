@@ -1,4 +1,4 @@
-//! Connections from this phone to paired computers: one QUIC connection per computer, made
+//! Connections from this device (a phone, or a desktop's Computers) to paired computers: one QUIC connection per computer, made
 //! directly to its address and, if it has one, through its relay. Calls are multiplexed over one stream and answered by id;
 //! events from the computer are handed to the app. Connections are opened on demand and
 //! dropped when the network changes; the app reconnects by calling again.
@@ -31,8 +31,9 @@ const PONG_DEADLINE_MS: i64 = 25_000;
 /// Back on screen: how long a connection has to answer a ping before it's replaced.
 const RESUME_CHECK: Duration = Duration::from_secs(4);
 
-/// Something for the UI: `m-conn` (connection state) or `m-event` (an event from a computer)
-/// or `m-pair` (pairing progress).
+/// Something for the UI: `m-conn` (connection state: `{ id, state, error, denied }`, `denied`: the
+/// computer no longer knows this device) or `m-event` (an event from a computer), `m-pair`
+/// (pairing progress) or `m-path` (the connection's path).
 pub type Sink = Arc<dyn Fn(&'static str, Value) + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,11 +112,23 @@ fn conn_path(conn: &Connection) -> Option<ConnPath> {
     Some(ConnPath { direct: p.is_ip(), rtt_ms: p.rtt().as_millis() as u64, relay })
 }
 
+/// Why `open` failed; `denied`: the computer refused this device (not paired, or removed there).
+pub struct OpenErr {
+    msg: String,
+    denied: bool,
+}
+
+impl From<String> for OpenErr {
+    fn from(msg: String) -> Self {
+        Self { msg, denied: false }
+    }
+}
+
 fn friendly(e: impl std::fmt::Display, name: &str) -> String {
     let s = e.to_string();
     let low = s.to_lowercase();
     if low.contains("timed out") || low.contains("timeout") || low.contains("no addressing") || low.contains("unreachable") || low.contains("no address") {
-        format!("Couldn't reach {name}. Check that DevCat is open there with Remote access on, and that this phone has internet (or is on the same Wi-Fi when relays are off).")
+        format!("Couldn't reach {name}. Check that DevCat is open there with Remote access on, and that this device has internet (or is on the same network when relays are off).")
     } else {
         format!("Couldn't connect to {name}: {s}")
     }
@@ -135,8 +148,14 @@ impl Client {
         }))
     }
 
+    /// This device's id (its public key, hex): what the computers it is paired with list it by.
     pub fn device_id(&self) -> String {
         self.key.public().to_string()
+    }
+
+    /// The machine list and key this client was made with.
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
     }
 
     pub fn set_name(&self, name: String) {
@@ -147,7 +166,7 @@ impl Client {
         self.hello.lock().clone()
     }
 
-    /// The phone's endpoint, able to use the relays of every paired computer (and `extra`, the
+    /// This device's endpoint, able to use the relays of every paired computer (and `extra`, the
     /// relay of a computer being paired). Made again when a new relay is needed.
     async fn endpoint(&self, extra: Option<&str>) -> Result<Endpoint, String> {
         let mut want: BTreeSet<String> = self.store.machines().into_iter().filter_map(|m| m.relay).collect();
@@ -182,7 +201,11 @@ impl Client {
     }
 
     fn state(&self, id: &str, state: &str, error: Option<String>) {
-        (self.sink)("m-conn", json!({ "id": id, "state": state, "error": error }));
+        self.state_denied(id, state, error, false);
+    }
+
+    fn state_denied(&self, id: &str, state: &str, error: Option<String>, denied: bool) {
+        (self.sink)("m-conn", json!({ "id": id, "state": state, "error": error, "denied": denied }));
     }
 
     pub fn online(&self) -> Vec<String> {
@@ -192,12 +215,12 @@ impl Client {
     /// Open a connection (used for both pairing and normal use).
     /// `relay`: the computer's relay ([`RELAY_PUBLIC`]: found through iroh's DNS lookup).
     /// `home`: the relay server it was last seen on, tried straight away.
-    async fn open(self: &Arc<Self>, machine_id: &str, name: &str, addrs: &[String], relay: Option<&str>, home: Option<&str>, pair_code: Option<String>) -> Result<Arc<Session>, String> {
+    async fn open(self: &Arc<Self>, machine_id: &str, name: &str, addrs: &[String], relay: Option<&str>, home: Option<&str>, pair_code: Option<String>) -> Result<Arc<Session>, OpenErr> {
         let ep = self.endpoint(relay).await?;
         let id = machine_id.parse().map_err(|_| "Invalid computer id".to_string())?;
         let sock = resolve(addrs).await;
         if sock.is_empty() && relay.is_none() {
-            return Err(format!("{name} has no address this phone can use. Add one in the computer's settings on this phone, or turn on relays on the computer."));
+            return Err(format!("{name} has no address this device can use. Add one in the computer's settings here, or turn on relays on the computer.").into());
         }
         let mut addr = EndpointAddr::new(id);
         for s in sock {
@@ -222,16 +245,16 @@ impl Client {
             (self.sink)("m-pair", json!({ "stage": "waiting", "hostName": host_name }));
             first = tokio::time::timeout(APPROVAL_TIMEOUT, read_frame(&mut recv))
                 .await
-                .map_err(|_| "Nobody approved this phone on the computer in time. Try again.".to_string())?
+                .map_err(|_| "Nobody approved this device on the computer in time. Try again.".to_string())?
                 .map_err(|e| friendly(e, name))?;
         }
         let (host, device) = match first {
             Some(HostMsg::Welcome { host, device }) => (host, device),
             Some(HostMsg::Denied { reason }) => {
                 conn.close(0u32.into(), b"denied");
-                return Err(reason);
+                return Err(OpenErr { msg: reason, denied: true });
             }
-            _ => return Err(format!("{name} closed the connection")),
+            _ => return Err(format!("{name} closed the connection").into()),
         };
 
         let (tx, mut rx) = mpsc::unbounded_channel::<ClientMsg>();
@@ -332,8 +355,8 @@ impl Client {
                 Ok(s)
             }
             Err(e) => {
-                self.state(machine_id, "offline", Some(e.clone()));
-                Err(e)
+                self.state_denied(machine_id, "offline", Some(e.msg.clone()), e.denied);
+                Err(e.msg)
             }
         }
     }
@@ -364,7 +387,7 @@ impl Client {
         let manual: Vec<String> = extra_addr.map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).into_iter().collect();
         let addrs = merged_addrs(&manual, &l.addrs);
         (self.sink)("m-pair", json!({ "stage": "connecting", "hostName": l.name }));
-        let s = self.open(&l.id, &l.name, &addrs, l.relay.as_deref(), l.home.as_deref(), Some(l.code.clone())).await?;
+        let s = self.open(&l.id, &l.name, &addrs, l.relay.as_deref(), l.home.as_deref(), Some(l.code.clone())).await.map_err(|e| e.msg)?;
         let m = Machine {
             id: l.id.clone(),
             name: s.host.name.clone(),
@@ -377,6 +400,7 @@ impl Client {
             manual_addrs: manual,
             relay: s.host.relay.clone().or(l.relay.clone()),
             home: s.host.home.clone().or(l.home.clone()),
+            alias: self.store.machine(&l.id).and_then(|old| old.alias),
         };
         self.store.upsert(m.clone())?;
         if let Some(old) = self.sessions.lock().insert(m.id.clone(), s) {

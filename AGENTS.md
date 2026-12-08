@@ -133,6 +133,48 @@ tool with the same scope (`tools_for(…, in_app)`); with DevCat closed it runs 
 (`network::set_passive`: it never starts networks), and tools that need DevCat say so. Sync MCP and the bridge are
 about this computer, so they stay out of the phone dispatcher, like the SSH workbench above.
 
+## Remote computers (`computers.rs`, `crates/remote-client`)
+
+The desktop is a second kind of client of the phone protocol: Sidebar → Computers pairs with another
+computer's DevCat (its pairing link) and shows a terminal or Claude Code running there as a tab
+(`docs/remote-computers.md`). The other computer sees a device that is a **full-access phone**: it
+can start any program in any folder and type into any terminal there. That is the feature; pair it
+Full, and a Read-only pairing can only watch.
+
+- **Same dispatcher, nothing new on the host.** Pairing, approval, Full / Read-only, revoke and every
+  refusal live in `remote/dispatch.rs`. Don't add a command or relax a check there for the desktop
+  client. Host wording says "device", not "phone".
+- **`computers_call` has its own allowlist** (`computers::CALLS`: `pty_*`, `agents`, `home_dir`,
+  `list_projects`, `claude_projects`, `fs_list`, `ai_providers_list`). Adding to it is a security
+  change: say why in the PR, and keep the test that lists what must stay out.
+- **The client's key is its own**, `<data>/computers/key` (0600), not the host key in `<data>/remote/`.
+  Don't share them: a host "reset identity" must not unpair the computers, and one revoke must not
+  take down the other role.
+- **Its events never become local ones.** Another computer's events arrive as `computer-event` /
+  `computer-conn` window events (emitted to the windows only, not through `events::emit`, whose taps
+  hand events to phones). Never re-emit them as `pty-output` / `remote-pty-opened`: a remote `pty-output`
+  would reach the local terminals' listener and a remote `remote-pty-opened` would open a local tab.
+- **Terminals go through `features/terminal/ptyBackend.ts`** (`localPty` / `remotePty`). New terminal
+  code calls the backend, not `api.pty*`. Writes to another computer are one in flight per terminal,
+  keys typed meanwhile joined (`remoteQueue.ts`: the host runs calls in tasks of their own, so two
+  quick writes can arrive swapped). After a lost connection the tab re-attaches and shows only the
+  bytes past what it showed (`pty_attach`'s `end`).
+- **What stays refused**, as for phones: SSH-session folders in `pty_open`, private folders, saved
+  passwords, the SSH workbench, rooms, memory sync, page review, the agent bridge, setup export / import
+  (see the rules above). A remote tab doesn't widen any of them.
+- **Off in a remote tab** (files would land on the wrong machine): pasting or dropping images and
+  files, and opening a path printed in the output. Text paste and OSC 52 copy stay (the clipboard
+  should be this computer's). A remote tab's `cwd` is a path on the other computer: never match it to a
+  local project, recent folder or Quick open (`tabFolder` is null for it).
+- Closing a remote tab ends its program there; the tab menu's **Detach** leaves it running. Closing the window
+  (`pagehide` → `closeRemoteTerminals`) and quitting (`computers::shutdown`, from `OPEN`: the ptys this app opened)
+  close them too, best effort. After a crash or a network that never comes back the program keeps running there
+  and can't be re-attached from this computer yet. Every `online` event makes the tabs attach again (re-pairing
+  replaces the session without an `offline`); a failed retry that is "not paired" or Forget marks the tabs removed.
+  `machines.json` has one writer: the client's `Store` (rename goes through it, not a second `Store`).
+  `cargo test --no-default-features --lib computers` pairs, calls, gets events and is revoked against the host's
+  `TestBackend`; `node --experimental-strip-types --test scripts/remote-queue.test.mjs` checks the write queue.
+
 ## Several Claude Code accounts
 
 A Claude Code AI connection with "its own login" (`AiProvider::own_login`, never the built-in one) runs with
