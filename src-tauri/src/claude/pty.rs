@@ -419,7 +419,8 @@ pub async fn pty_open(
 ) -> AppResult<String> {
     let (program, args, env) = match provider_id.filter(|p| !p.is_empty()) {
         Some(pid) => {
-            let l = crate::ai::launch(&pid, args).await?;
+            // On an SSH host the host finds the program (`open` runs it through ssh).
+            let l = if super::remote::Target::parse(&cwd).is_some() { crate::ai::launch_on_host(&pid, args).await? } else { crate::ai::launch(&pid, args).await? };
             (Some(l.program), l.args, l.env)
         }
         None => (program, args, vec![]),
