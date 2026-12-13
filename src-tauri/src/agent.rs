@@ -505,6 +505,31 @@ fn sandbox_save(session_id: &str, on: bool) -> AppResult<()> {
     Ok(())
 }
 
+/// The model a chat chose in place of its connection's, in `<id>.model.json` next to its log, so a
+/// chat continued later (after a restart, from the Sessions list) goes on with it rather than the
+/// connection's model. Kept with the connection it was chosen on: another connection's models differ.
+fn model_file(session_id: &str) -> AppResult<PathBuf> {
+    Ok(dir()?.join(format!("{session_id}.model.json")))
+}
+
+fn model_saved(session_id: &str, provider_id: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(model_file(session_id).ok()?).ok()?).ok()?;
+    let model = v["model"].as_str().filter(|m| !m.trim().is_empty())?;
+    (v["provider"].as_str() == Some(provider_id)).then(|| model.to_string())
+}
+
+/// Remembers `model` for the chat; the connection's own model (`default`) is forgotten instead, so
+/// the chat follows the connection again.
+fn model_save(session_id: &str, provider_id: &str, model: &str, default: &str) -> AppResult<()> {
+    let file = model_file(session_id)?;
+    if model == default {
+        let _ = std::fs::remove_file(file);
+        return Ok(());
+    }
+    std::fs::write(file, serde_json::to_string(&json!({ "provider": provider_id, "model": model })).unwrap_or_default())?;
+    Ok(())
+}
+
 fn hooks_file() -> AppResult<PathBuf> {
     Ok(dir()?.parent().unwrap_or(dir()?).join("agent-hooks.json"))
 }
@@ -727,7 +752,9 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
             context.notices.push(format!("Can't work on {} yet: {why} The agent tries again with each file or command.", h.label));
         }
     }
-    let mut agent = Agent::new(model_of(provider_id, cfg.clone()), tools, Policy::Ask, approver.clone(), system);
+    // a chat continued later goes on with the model it chose (`model_saved`), not the connection's
+    let chosen = ghost.is_none().then(|| model_saved(&session.id, provider_id)).flatten().unwrap_or_else(|| cfg.model.clone());
+    let mut agent = Agent::new(model_of(provider_id, devcat_harness::LlmConfig { model: chosen.clone(), ..cfg.clone() }), tools, Policy::Ask, approver.clone(), system);
     agent.hooks = Arc::new(hooks);
     // the OS sandbox guards this computer: commands on an SSH host don't run in it
     agent.sandbox = ghost.is_none() && remote.is_none() && sandbox_saved(&session.id);
@@ -738,7 +765,6 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
     }
     let log = Snapshot::of(&agent, &session);
     let inbox = agent.inbox.clone();
-    let chosen = cfg.model.clone();
     let run = Arc::new(Run {
         id,
         cwd: cwd.to_string(),
@@ -1018,7 +1044,7 @@ pub async fn agent_fork(session_id: String, text: String, nth: usize) -> AppResu
         }
     }
     .map_err(|e| AppError::msg(e.to_string()))?;
-    // what goes with the log: the helpers' logs (for the trace) and the sandbox setting
+    // what goes with the log: the helpers' logs (for the trace), the sandbox setting and the chosen model
     let (from, to) = (dir()?.join(format!("{session_id}.agents")), new.path().with_extension("agents"));
     if let Ok(mut rd) = tokio::fs::read_dir(&from).await {
         let _ = tokio::fs::create_dir_all(&to).await;
@@ -1028,6 +1054,9 @@ pub async fn agent_fork(session_id: String, text: String, nth: usize) -> AppResu
     }
     if sandbox_saved(&session_id) {
         let _ = sandbox_save(&new.id, true);
+    }
+    if let (Ok(from), Ok(to)) = (model_file(&session_id), model_file(&new.id)) {
+        let _ = tokio::fs::copy(from, to).await;
     }
     // the checkpoints taken before the message it goes back to: the same events, the same places
     let at = new.events().len();
@@ -1317,6 +1346,9 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
         if want != chosen || effort != *run.effort.lock() || agent.model.name() != want {
             agent.model = model_of(&run.provider_id, devcat_harness::LlmConfig { model: want.clone(), effort, ..run.cfg.clone() });
             *run.effort.lock() = effort;
+            if want != chosen && run.ghost.is_none() {
+                let _ = model_save(&run.id, &run.provider_id, &want, &run.cfg.model);
+            }
             *run.model.lock() = want;
         }
         agent.context_window = context_window.filter(|&w| w > 0);
@@ -1608,6 +1640,23 @@ pub fn shutdown_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chat_continued_later_keeps_the_model_it_chose() {
+        let data = std::env::temp_dir().join(format!("devcat-agent-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(data.join("agent-sessions")).unwrap();
+        init(data.clone());
+        let id = uuid::Uuid::new_v4().to_string();
+        assert_eq!(model_saved(&id, "p1"), None);
+        model_save(&id, "p1", "glm-5.3", "fable").unwrap();
+        assert_eq!(model_saved(&id, "p1").as_deref(), Some("glm-5.3"));
+        // chosen on another connection: that connection's models aren't this one's
+        assert_eq!(model_saved(&id, "p2"), None);
+        // back to the connection's own model: the chat follows the connection again
+        model_save(&id, "p1", "fable", "fable").unwrap();
+        assert_eq!(model_saved(&id, "p1"), None);
+        let _ = std::fs::remove_dir_all(data);
+    }
 
     #[test]
     fn an_mcp_server_with_a_great_many_tools_is_pointed_out() {
