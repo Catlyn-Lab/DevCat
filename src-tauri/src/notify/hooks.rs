@@ -320,12 +320,16 @@ mod tests {
         let body = r#"{"hook_event_name":"UserPromptSubmit"}"#;
         assert!(post(format!("/hook/t-bad/{}", "0".repeat(32)), body).await.starts_with("HTTP/1.1 204"));
         assert!(get("t-bad").is_none());
-        post(format!("/hook/t-good/{}", s.token), body).await;
+        // another terminal's token doesn't work for this one
+        post(format!("/hook/t-other/{}", token_for(&s.secret, "t-good")), body).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(get("t-other").is_none());
+        post(format!("/hook/t-good/{}", token_for(&s.secret, "t-good")), body).await;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(get("t-good").map(|a| a.status), Some("working".into()));
         // hooks are offered on Unix only (`launch`)
         match launch("p1") {
-            Some(l) => assert!(l.env[0].1.ends_with(&format!("/hook/p1/{}", s.token))),
+            Some(l) => assert!(l.env[0].1.ends_with(&format!("/hook/p1/{}", token_for(&s.secret, "p1")))),
             None => assert!(!cfg!(unix), "Unix terminals get the hook"),
         }
         AGENTS.lock().remove("t-good");

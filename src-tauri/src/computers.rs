@@ -840,17 +840,19 @@ mod tests {
         }
         assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".part")), "no part file left");
         // two fetches of one file at once: each writes its own part file, the copy is whole
+        let twice = d.join("twice/out.bin");
         let (r1, r2) = tokio::join!(
-            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 4), &d.join("twice/out.bin")),
-            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 4), &d.join("twice/out.bin")),
+            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 4), &twice),
+            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 4), &twice),
         );
         assert!(r1.is_ok() && r2.is_ok());
         assert_eq!(std::fs::read(d.join("twice/out.bin")).unwrap(), b"");
         assert_eq!(std::fs::read_dir(d.join("twice")).unwrap().count(), 1);
         std::fs::write(&src, &bytes).unwrap();
+        let twice2 = d.join("twice2/out.bin");
         let (r1, r2) = tokio::join!(
-            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 100_000), &d.join("twice2/out.bin")),
-            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 70_000), &d.join("twice2/out.bin")),
+            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 100_000), &twice2),
+            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 70_000), &twice2),
         );
         assert!(r1.is_ok() && r2.is_ok());
         assert_eq!(std::fs::read(d.join("twice2/out.bin")).unwrap(), bytes);
