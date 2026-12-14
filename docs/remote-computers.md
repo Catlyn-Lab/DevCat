@@ -1,6 +1,6 @@
 # Remote computers: a terminal on another computer, as a desktop tab (design)
 
-Status: PR 1 built (pair, open a terminal or Claude Code there, reconnect, revoke); PR 2 built (running-terminals list, attach UI, resize-follow, path badge), together with any coding agent (every terminal AI connection of the computer, not only Claude Code). Scope: a **remote terminal mirror** only, in two PRs.
+Status: PR 1 built (pair, open a terminal or Claude Code there, reconnect, revoke); PR 2 built (running-terminals list, attach UI, resize-follow, path badge), together with any coding agent (every terminal AI connection of the computer, not only Claude Code). PR 3 built (files of the Mac open on the PC; the Mac's notifications on the PC). Scope: a **remote terminal mirror**, plus those two.
 
 ## Why
 
@@ -46,7 +46,8 @@ paired"). The PC marks the computer "Removed by akbars-macbook-pro", its tabs pr
 reconnecting, and "Pair again" starts the flow over. "Forget" on the PC only deletes the PC's side; the
 dialog says to remove it on the Mac too.
 
-**Notifications.** Not in this scope: the Mac's own notifications go where they go today.
+**Notifications.** Not in PR 1 or PR 2. PR 3 shows the Mac's "finished" and "needs you" notes on the PC
+(see "Notifications on the driving computer" below).
 
 ## Architecture
 
@@ -119,9 +120,12 @@ scope and stay refused (see Security).
   It is not a call to the other computer and not in `CALLS`. It refuses `ssh://` paths, relative paths,
   folders, anything that is not a regular file, keys and credentials (`remote::paths::check`) and files over
   512 MB (DevCat Mobile's own transfer limit; its uploads have no other limit). A refusal shows as a toast.
-- **Still off in a remote tab**, because they'd act on the wrong computer: opening a path printed in the
-  output (`fsStamp`) and SSH-session features. Text paste and OSC 52 copy stay: the clipboard *should* be this
-  computer's.
+- **A path printed in a remote tab opens a copy of the other computer's file** (PR 3, see "Opening a file of
+  the other computer" below). The tab does not look for the file on this computer, and does not offer
+  "Open with default app" from the click.
+- **Still off in a remote tab**, because they'd act on the wrong computer: file names with spaces
+  (`nameCandidates` checks that the file is there with `fsStamp`, a local check) and SSH-session features.
+  Text paste and OSC 52 copy stay: the clipboard *should* be this computer's.
 
 ### Changes on the Mac (host) side
 
@@ -204,11 +208,163 @@ Acceptance:
 - A terminal the PC opened, after a PC restart, can be found in the list and attached again.
 - The badge switches from relay to direct when the path does.
 
+### PR 3: opening a file of the other computer
+
+Status: built.
+
+**What.** Two ways to show a file of the Mac in the PC's DevCat window:
+
+1. **An agent on the Mac calls `devcat_open_file`.** The file opens in the Mac's window as before. The Mac
+   also sends it to the computer that drives it, where it opens in a file tab titled
+   `report.md · akbars-macbook-pro`. DevCat on the PC doesn't come to the front for it: the user may be
+   in a game.
+2. **The user clicks a path printed in a remote terminal tab.** The PC fetches the Mac's file and opens it
+   in the same kind of tab. Before PR 3 this was off, because the tab looked for the path on the PC.
+
+**Why.** The user drives the Mac from the PC and does not sit at the Mac. An agent on the Mac that "opens"
+a report shows it on a screen nobody looks at. A path in the output of a remote tab is a path on the Mac,
+so a local lookup opens the wrong file or nothing.
+
+**Which computer gets it.** The Mac sends the file to one client only: a computer (platform `windows`,
+`macos` or `linux`, never a phone or a browser) that made a call in the last hour, the one with the most
+recent call (`server::Client::last_call`, `remote::driving_computer`). Calls are typing, resizing and
+opening terminals, so this is the computer the user uses now. Pings do not count. A computer that is only
+connected (the PC's DevCat connects to its computers at start) gets nothing. If no computer qualifies,
+the tool works as before.
+
+**Also, not instead.** The Mac's own window opens the file too, as before. The Mac can't tell where the
+user sits: the user may be at the Mac while the PC still has a tab open. A tab on the Mac costs nothing.
+When the Mac has no window (`devcat serve`, or the window is closed), the file goes to the driving computer
+only, and the tool succeeds if one qualifies.
+
+**What the agent is told.** One line, with no file content, as before: `Opened <path> in DevCat, and sent it
+to <name>, the computer the user drives this one from: it opens there as a read-only copy.` If the file
+can't go there (a private folder, over the size limit), the line says so with the reason. The agent can't
+know if the PC opened it: the Mac sends an event and doesn't wait.
+
+**How the PC gets the bytes.** No new command on the Mac. The PC reads the file with the dispatcher's
+`fs_download` (1 MB pieces), which a read-only device may already use. The PC's Rust code does the fetch,
+not the window: the window asks with the Tauri command `computers_open_file(id, path)`, and an agent's file
+arrives as the event `open-file` ({ path, name, size }), which the Mac sends to that one client only (it is
+not in `BROADCAST_EVENTS`). The PC writes the copy to `<data>/computers/files/<hash of computer and
+path>/<name>` (a new file, then a rename), so a second open of one file replaces the copy and keeps one
+tab. Copies older than a day are deleted at the next fetch. The tab shows the Mac's path and the
+computer's name, opens read-only (a banner says that edits are not saved to the Mac), and Refresh fetches
+the file again. Saving back to the Mac is out of scope.
+
+**Security.**
+
+- `computers::CALLS` does not change: `fs_download` stays out of it. The window can't read files of the
+  Mac through `computers_call`.
+- `computers_open_file` reads a file of the Mac only if the Mac announced that path to this PC with
+  `open-file`, or the pairing is **Full**. A Full pairing can already run any program there
+  (`pty_open`), so a click adds no reach. On a **Read-only** pairing, a click on a path in the output is
+  refused with a message, and only the files an agent sent can open (and refresh).
+- The Mac checks every read again: `fs_download` refuses private folders (`remote::paths::check`: `.ssh`,
+  `.aws`, DevCat's data and the rest). The Mac also checks the file before it sends `open-file`: a regular
+  file, not in a private folder, 50 MB at most (`REMOTE_OPEN_MAX`). The PC refuses a file over 50 MB from
+  the first piece, and stops if more bytes arrive than that.
+- The PC accepts `open-file` from a paired computer only (the client only connects to those), at most 10
+  in a minute from one computer. More are dropped, so an agent in a loop can't fill the window with tabs.
+- The copy is in DevCat's data folder, which the PC's own phones can't read (`paths::check` on the PC).
+  The file name comes from the Mac: the PC keeps only the last part of it and drops control characters, so
+  the copy can't land outside its folder.
+- The copy opens like a local file in the file tab, with the same viewers. The tab's folder (`root`) is the
+  copy's own folder: an `.html` copy shows in the sandboxed preview frame (`HtmlPreview`, scripts off until
+  the user turns them on), and its relative assets come only from that folder (`fs_html_assets` stays inside
+  `root`), so the page can't pull other files of the PC into the frame.
+
+**Two-machine test.** Pair the PC with the Mac (Full). In a Mac terminal tab on the PC, run `ls -l
+README.md`, and click `README.md`: a tab `README.md · <Mac>` opens read-only. Ask Claude Code on the Mac
+to open a PDF with `devcat_open_file`: it opens on the PC and the Mac, and the tool names the PC. Set the
+pairing to Read-only on the Mac: a click is refused, an agent's file still opens. Open `~/.ssh/id_ed25519`
+from the agent: the Mac's window opens it, and the line says that it wasn't sent.
+
+### PR 3: notifications on the driving computer
+
+**What.** When an agent on the Mac finishes or needs the user, the PC shows a notification of its OS (a
+Windows toast), titled `akbars-macbook-pro · dev-cat: finished`, with the Mac's text ("The agent finished
+after 3m 12s.", or what Claude asks). On Windows, a click brings DevCat to the front and shows that terminal:
+the open tab, else a new tab attached to it (`pty_attach`).
+
+**Why.** The user plays a game on the PC while agents work on the Mac, and wants to know when work is done
+without looking at DevCat.
+
+**How.**
+
+- **No new host code for the note itself.** The Mac already decides what to notify (`notify::on_change`:
+  "finished" after `minSeconds`, "needs you", the Mac's settings) and sends `agent-notify` to every
+  connected device (`BROADCAST_EVENTS`), the PC included. The PC ignored it until now. Now
+  `computers::on_note` shows it (`notify::desktop`).
+- **"Only when away" on the Mac** (`notify::user_here`): the Mac's DevCat window can be the active app with
+  nobody in front of it. While a computer drives the Mac (`remote::driving_computer`: it made a call in the
+  last hour), the Mac treats the user as away and sends the note.
+- **The PC's own settings apply** (DevCat → Mobile → Notifications on the PC): "finished" off or "needs you"
+  off drops those notes; "only when away" drops a note while a DevCat window of the PC is the active app (the
+  user sees the tab). A full-screen game is another app, so the note shows. "Send a test" on the Mac shows on
+  the PC whatever the settings, as on a phone.
+- **Once per note.** Each note carries the Mac's `boot` and `seq`; the PC shows a (computer, boot, seq) once.
+  The PC is a device of the Mac, not a phone of it, so a note to the PC's own phones never comes back here.
+- **Windows**: `tauri-winrt-notification` (a toast with a click handler, under the installed app's id; a build
+  run from `target\` uses PowerShell's id, as `tauri-plugin-notification` does). **macOS and Linux**:
+  `notify-rust`; a click does what the OS does, DevCat doesn't hear of it. Not `tauri-plugin-notification`:
+  its page script goes into every webview, the review's too (AGENTS.md, "Page review"). A click on a toast in
+  the Windows notification center after DevCat restarted only starts DevCat.
+- **Focus Assist.** Windows turns on "Do not disturb" by itself while a game runs full screen (Settings →
+  System → Notifications → "Turn on do not disturb automatically" → "When playing a game"). Then the toast
+  goes to the notification center without a banner or sound. DevCat doesn't change this: it is the user's OS
+  setting. To see DevCat's notes during a game, add DevCat under "Set priority notifications" → Apps, or turn
+  that rule off.
+
+**Agents that aren't Claude Code tabs.**
+
+- **Claude Code started by hand in a DevCat shell.** DevCat gives Claude Code its hooks with `--settings` only
+  when DevCat starts it. A shell tab now also gets `DEVCAT_HOOK_URL` (its terminal's address on the hook
+  listener; local shells on macOS and Linux). Claude Code typed by hand there reports only if the user's own
+  settings (`~/.claude/settings.json`) have DevCat's hook. DevCat doesn't write it there by itself: it would
+  change every Claude Code run on that computer, and Claude Code's settings are the user's. The user adds this
+  once (the same command DevCat uses, so Claude Code runs it once where both have it; outside DevCat the
+  address is empty and the hook does nothing):
+
+  ```json
+  {
+    "hooks": {
+      "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "curl -s -m 3 -X POST -H 'content-type: application/json' --data-binary @- \"$DEVCAT_HOOK_URL\" >/dev/null 2>&1 || true", "timeout": 5 }] }],
+      "Stop": [{ "hooks": [{ "type": "command", "command": "curl -s -m 3 -X POST -H 'content-type: application/json' --data-binary @- \"$DEVCAT_HOOK_URL\" >/dev/null 2>&1 || true", "timeout": 5 }] }],
+      "Notification": [{ "matcher": "", "hooks": [{ "type": "command", "command": "curl -s -m 3 -X POST -H 'content-type: application/json' --data-binary @- \"$DEVCAT_HOOK_URL\" >/dev/null 2>&1 || true", "timeout": 5 }] }],
+      "PostToolUse": [{ "matcher": "", "hooks": [{ "type": "command", "command": "curl -s -m 3 -X POST -H 'content-type: application/json' --data-binary @- \"$DEVCAT_HOOK_URL\" >/dev/null 2>&1 || true", "timeout": 5 }] }]
+    }
+  }
+  ```
+
+  If a hook still comes twice (a changed command), one "finished" and one "needs you" go out
+  (`hooks::apply` ignores a second `Stop` after a finished turn and the same question twice).
+- **Inside tmux.** A tmux server keeps the environment it started with, so `claude` in a tmux pane doesn't
+  get the address of the DevCat tab that shows tmux. Add `set -ga update-environment DEVCAT_HOOK_URL` to
+  `~/.tmux.conf`: tmux then copies the address of the terminal that attaches into new windows and panes.
+  Panes that were open before keep the old address (start `claude` there again). The note then belongs to the
+  DevCat tab that attached tmux, and a click opens that tab. If that tab was closed, the click says the
+  terminal ended.
+- **Other coding agents** (Codex, Gemini, Antigravity, Cursor, opencode and the others in
+  `notify::AGENT_CLIS`) have no hooks. When such a program ends by itself in a DevCat terminal (not when the
+  user closes the tab), the Mac sends "app: codex ended" ("finished" settings, `minSeconds`).
+
+**Security.** No new call on the Mac. The note text is what the Mac already sends to phones (a title and up to
+1,000 characters). The PC shows at most 200 + 500 characters, and a click only opens a terminal tab of that
+computer through the existing calls (`agents`, `pty_attach`). `DEVCAT_HOOK_URL` in a shell holds the hook
+listener's token (127.0.0.1 only), as it does in a Claude Code tab today: a program in that shell can send
+fake hook calls, which change only that agent's status and notes.
+
+**Two-machine test.** Pair the PC (Full). Start a game or another full-screen app on the PC. In a remote
+Claude Code tab, give a task that takes over 30 s: a toast "<Mac> · <folder>: finished" shows (or waits in
+the notification center under Do not disturb). Click it: DevCat shows the tab. Close that tab, click the next
+toast: a new tab attaches to the terminal. Turn "finished" off on the PC: no toast. Run `claude` by hand in a
+Mac shell tab after adding the hook: the toast shows too. Run `codex` for over 30 s and exit it: "codex ended".
+
 ## Possible later work (out of scope)
 
 Remote files as tabs (the dispatcher's `fs_*`), DevCat Agent and Claude Code chat views of a remote
-(`agent_*`, `claude_*`, the phone's chat), a remote sessions sidebar, the Mac's notifications on the PC,
-reopening remote tabs after a
+(`agent_*`, `claude_*`, the phone's chat), a remote sessions sidebar, reopening remote tabs after a
 restart.
 
 ## Open questions

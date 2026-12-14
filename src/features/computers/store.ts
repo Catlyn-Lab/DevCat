@@ -3,6 +3,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { computersApi, type Computer, type ConnEvent, type ConnPath } from "./api";
+import { startRemoteFiles } from "./remoteFiles";
 
 export interface ConnInfo {
   state: "connecting" | "online" | "offline";
@@ -57,6 +58,7 @@ let started = false;
 export function startComputers() {
   if (started) return;
   started = true;
+  startRemoteFiles();
   void useComputers.getState().load();
   void listen<ConnEvent>("computer-conn", (e) => {
     const c = e.payload;

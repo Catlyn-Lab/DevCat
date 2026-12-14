@@ -4,6 +4,7 @@
 //! `recent` for a phone that was offline) and to the notification channels and linked chats
 //! (`integrations::deliver`, which calls `to_phones`). No DevCat server or account.
 //! Agent status comes from Claude Code hooks (see hooks.rs).
+pub mod desktop;
 pub mod hooks;
 
 use crate::error::{AppError, AppResult};
@@ -80,6 +81,44 @@ pub(crate) fn app_focused() -> bool {
 #[cfg(not(feature = "gui"))]
 pub(crate) fn app_focused() -> bool {
     false
+}
+
+/// Is the user looking at DevCat on this computer? Not while another computer drives this one
+/// (`remote::open_file::driving_computer`: the user typed there in the last hour): this window may
+/// still be the active app, with nobody in front of it.
+fn user_here() -> bool {
+    app_focused() && crate::remote::open_file::driving_computer().is_none()
+}
+
+/// Coding agents without DevCat's hooks: a note when their program ends by itself is all DevCat can
+/// tell (Claude Code reports each turn through its hooks instead).
+const AGENT_CLIS: &[&str] = &["codex", "gemini", "agy", "antigravity", "cursor-agent", "opencode", "aider", "goose", "amp", "qwen", "copilot", "crush"];
+
+/// Is `program` (a terminal's program name) one of `AGENT_CLIS`?
+pub fn is_agent_cli(program: &str) -> bool {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let base = base.strip_suffix(".exe").unwrap_or(base).to_ascii_lowercase();
+    AGENT_CLIS.contains(&base.as_str())
+}
+
+/// The note for an agent CLI that ended by itself after `ran_ms`, if the settings want one.
+pub fn exit_message(s: &NotifySettings, program: &str, cwd: &str, ran_ms: i64) -> Option<(String, String)> {
+    if !s.on_done || ran_ms < i64::from(s.min_seconds) * 1000 {
+        return None;
+    }
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    Some((format!("{}: {base} ended", project_name(Some(cwd))), format!("{base} ended after {}.", fmt_duration(ran_ms))))
+}
+
+/// A terminal running an agent CLI (`is_agent_cli`) ended by itself (`claude::pty`).
+pub(crate) async fn agent_exited(info: &crate::claude::pty::PtyInfo) {
+    let s = load();
+    if s.only_when_away && user_here() {
+        return;
+    }
+    let ran = crate::remote::server::now_ms() - info.started_at;
+    let Some((title, body)) = exit_message(&s, &info.program, &info.cwd, ran) else { return };
+    crate::integrations::deliver(crate::integrations::Note { title, body, needs_you: false, cwd: Some(info.cwd.clone()), skip_links: vec![], url: None, open: Some(json!({ "kind": "terminal", "ptyId": info.id })) }).await;
 }
 
 fn project_name(cwd: Option<&str>) -> String {
@@ -167,7 +206,7 @@ pub fn recent() -> Value {
 /// settings want it (agent_jobs.rs).
 pub(crate) async fn job(title: &str, message: &str, needs_you: bool) {
     let s = load();
-    if !(if needs_you { s.on_input } else { s.on_done }) || (s.only_when_away && app_focused()) {
+    if !(if needs_you { s.on_input } else { s.on_done }) || (s.only_when_away && user_here()) {
         return;
     }
     // the phones, the notification channels (Discord, Slack, webhooks) and linked chats
@@ -176,7 +215,7 @@ pub(crate) async fn job(title: &str, message: &str, needs_you: bool) {
 
 pub(crate) async fn on_change(status: &hooks::AgentStatus, change: hooks::Change) {
     let s = load();
-    if s.only_when_away && app_focused() {
+    if s.only_when_away && user_here() {
         return;
     }
     let Some((title, body)) = message_for(&s, status, &change) else { return };
@@ -241,6 +280,22 @@ mod tests {
         let off = NotifySettings { on_input: false, ..s };
         assert!(message_for(&off, &st, &hooks::Change::NeedsInput { message: "x".into() }).is_none());
         assert!(message_for(&off, &st, &hooks::Change::Other).is_none());
+    }
+
+    #[test]
+    fn agent_clis_without_hooks_get_a_note_when_they_end() {
+        for p in ["codex", "/opt/homebrew/bin/gemini", "agy", r"C:\tools\codex.exe", "OpenCode"] {
+            assert!(is_agent_cli(p), "{p}");
+        }
+        // Claude Code reports through its hooks; shells and other programs aren't agents
+        for p in ["claude", "zsh", "bash", "htop", "codex-helper", ""] {
+            assert!(!is_agent_cli(p), "{p}");
+        }
+        let s = NotifySettings::default();
+        let (title, body) = exit_message(&s, "codex", "/Users/me/app", 125_000).unwrap();
+        assert_eq!((title.as_str(), body.as_str()), ("app: codex ended", "codex ended after 2m 05s."));
+        assert!(exit_message(&s, "codex", "/Users/me/app", 5_000).is_none(), "a short run");
+        assert!(exit_message(&NotifySettings { on_done: false, ..s }, "codex", "/a", 125_000).is_none());
     }
 
     #[test]

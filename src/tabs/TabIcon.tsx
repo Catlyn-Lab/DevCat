@@ -57,7 +57,7 @@ export function tabKindLabel(tab: Tab, connName?: string): string {
     case "k8s": return `Kubernetes${on}`;
     case "rabbitmq": return `RabbitMQ${on}`;
     case "docker": return `Docker${on}`;
-    case "file": return `File · ${tab.path}`;
+    case "file": return tab.copyOf ? `File · ${tab.copyOf.remotePath} on ${tab.copyOf.computerName} (read-only copy)` : `File · ${tab.path}`;
     case "git": return `Git · ${tab.repo}`;
     case "note": return "Note";
     case "room": return "Room";

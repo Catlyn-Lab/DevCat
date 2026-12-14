@@ -12,7 +12,13 @@
 //! local terminals' listener, a remote `remote-pty-opened` must not open a local tab):
 //!   `computer-event` ({ computer, event, payload }), `computer-conn` ({ computer, state:
 //!   connecting|online|offline, error?, denied }), `computer-pair` ({ stage, hostName }),
-//!   `computer-path` ({ computer, path }).
+//!   `computer-path` ({ computer, path }), `computer-open-failed` ({ computer, path, error }: a file an
+//!   agent there sent couldn't open here), `computer-note-open` ({ computer, open }: the user clicked a
+//!   notification from there).
+//!
+//! Two events of the other computer are handled here, not only passed to the window: `open-file`
+//! (an agent there opened a file: this computer fetches a copy, `open_copy`) and `agent-notify` (an
+//! agent there finished or needs the user: a notification of this computer's OS, `on_note`).
 use crate::error::{AppError, AppResult};
 use devcat_remote_client::client::{Client, Hello, Sink};
 use devcat_remote_client::store::{Machine, Store};
@@ -60,6 +66,14 @@ pub(crate) fn translate(kind: &str, v: Value) -> Option<(&'static str, Value)> {
 
 fn window_sink() -> Sink {
     Arc::new(|kind, v| {
+        if kind == "m-event" {
+            let computer = v["id"].as_str().unwrap_or_default();
+            match v["event"].as_str().unwrap_or_default() {
+                "open-file" => return on_open_file(computer, &v["payload"]),
+                "agent-notify" => on_note(computer, &v["payload"]),
+                _ => {}
+            }
+        }
         let Some((event, payload)) = translate(kind, v) else { return };
         // To the windows only: not through `events::emit`, whose taps hand events to phones.
         #[cfg(feature = "gui")]
@@ -216,6 +230,7 @@ pub async fn computers_forget(id: String) -> AppResult<Vec<ComputerInfo>> {
     c.forget(&id).map_err(AppError::msg)?;
     OPEN.lock().retain(|(computer, _)| computer != &id);
     PASTE_DIRS.lock().retain(|(computer, _)| computer != &id);
+    ANNOUNCED.lock().retain(|(computer, _)| computer != &id);
     Ok(list(&c, c.store()))
 }
 
@@ -325,6 +340,252 @@ pub async fn computers_clipboard() -> Result<Value, String> {
     }
 }
 
+// ---------------------------------------------------------------- files of the other computer
+// docs/remote-computers.md, "Opening a file of the other computer". The copy is fetched here, in
+// Rust, with the dispatcher's `fs_download`: that call stays out of `CALLS`, so the window can't read
+// the other computer's files through `computers_call`.
+
+/// The largest file of another computer copied here to open (the host sends no larger either).
+pub const REMOTE_OPEN_MAX: u64 = crate::remote::open_file::REMOTE_OPEN_MAX;
+/// One `fs_download` piece.
+const PIECE: usize = 1024 * 1024;
+/// `open-file` events one computer may send in a minute; more are dropped.
+const OPENS_PER_MINUTE: usize = 10;
+const ANNOUNCED_MAX: usize = 200;
+/// Copies older than this go at the next fetch.
+const COPY_TTL: Duration = Duration::from_secs(24 * 3600);
+
+/// Files each computer sent with `open-file`: (computer, path). On a read-only pairing only these open.
+static ANNOUNCED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// When each computer sent `open-file` lately.
+static OPENS: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// A copy of another computer's file, made to open here.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteCopy {
+    /// The copy on this computer.
+    pub path: String,
+    /// Its folder (the file tab's `root`: an `.html` copy reads its assets only from there).
+    pub root: String,
+    pub computer: String,
+    pub computer_name: String,
+    /// The file's path on that computer.
+    pub remote_path: String,
+}
+
+/// Note an `open-file` from `computer`. False: it sent too many in the last minute (dropped).
+fn announce(computer: &str, path: &str, now: std::time::Instant) -> bool {
+    {
+        let mut opens = OPENS.lock();
+        opens.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(60));
+        if opens.iter().filter(|(c, _)| c == computer).count() >= OPENS_PER_MINUTE {
+            return false;
+        }
+        opens.push((computer.to_string(), now));
+    }
+    let mut a = ANNOUNCED.lock();
+    a.retain(|(c, p)| !(c == computer && p == path));
+    a.push((computer.to_string(), path.to_string()));
+    let extra = a.len().saturating_sub(ANNOUNCED_MAX);
+    a.drain(..extra);
+    true
+}
+
+/// Whether this computer may read `path` of `computer`: a file that computer sent, or any file when
+/// the pairing is Full (it can run any program there anyway). The host checks the path again.
+fn may_fetch(computer: &str, name: &str, path: &str, access: &str) -> Result<(), String> {
+    if path.trim().is_empty() || path.len() > 4096 || path.contains('\0') {
+        return Err("That isn't a file path".into());
+    }
+    if access == "full" || ANNOUNCED.lock().iter().any(|(c, p)| c == computer && p == path) {
+        return Ok(());
+    }
+    Err(format!("{name} paired this computer as read-only, so only the files an agent there sends open here"))
+}
+
+/// A safe local name for the copy of `remote` (the last part of the path, either separator).
+pub fn copy_name(remote: &str) -> String {
+    let last = remote.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last.chars().filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')).take(120).collect();
+    let clean = clean.trim().trim_end_matches(['.', ' ']).to_string();
+    if clean.is_empty() || clean.chars().all(|c| c == '.') {
+        return "file".into();
+    }
+    // names Windows keeps for devices (`nul.txt` too)
+    let stem = clean.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    if reserved { format!("_{clean}") } else { clean }
+}
+
+/// The folder for the copy of `remote` of `computer`: one per file, so opening it again replaces it.
+fn copy_dir(files: &std::path::Path, computer: &str, remote: &str) -> PathBuf {
+    use sha2::Digest;
+    let h = sha2::Sha256::digest(format!("{computer}\0{remote}").as_bytes());
+    files.join(hex::encode(&h[..8]))
+}
+
+/// Delete copies older than `COPY_TTL` (not `keep`).
+fn prune_copies(files: &std::path::Path, keep: &std::path::Path) {
+    for e in std::fs::read_dir(files).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > COPY_TTL);
+        if old && e.path() != keep {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Write the file `read` gives piece by piece (`read(offset)` → `{ data, size, eof }`, as
+/// `fs_download` answers) to `dest`, through a hidden part file. Refuses more than `REMOTE_OPEN_MAX`.
+async fn fetch_into<F, Fut>(mut read: F, dest: &std::path::Path) -> Result<u64, String>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    use base64::Engine;
+    use tokio::io::AsyncWriteExt;
+    let dir = dest.parent().ok_or("No folder for the copy")?;
+    tokio::fs::create_dir_all(dir).await.map_err(|e| e.to_string())?;
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let part = dir.join(format!(".{name}.part"));
+    let too_large = || format!("That file is too large to open here (over {} MB)", REMOTE_OPEN_MAX / 1024 / 1024);
+    let result = async {
+        let mut f = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
+        let mut offset = 0u64;
+        loop {
+            let r = read(offset).await?;
+            if r["size"].as_u64().unwrap_or(0) > REMOTE_OPEN_MAX {
+                return Err(too_large());
+            }
+            let data = base64::engine::general_purpose::STANDARD.decode(r["data"].as_str().unwrap_or_default()).map_err(|_| "The file arrived garbled; try again".to_string())?;
+            offset += data.len() as u64;
+            if offset > REMOTE_OPEN_MAX {
+                return Err(too_large());
+            }
+            f.write_all(&data).await.map_err(|e| e.to_string())?;
+            if r["eof"].as_bool() == Some(true) {
+                break;
+            }
+            if data.is_empty() {
+                return Err("The file changed while it was copied; try again".into());
+            }
+        }
+        f.flush().await.map_err(|e| e.to_string())?;
+        drop(f);
+        if cfg!(windows) && dest.exists() {
+            tokio::fs::remove_file(dest).await.map_err(|e| e.to_string())?;
+        }
+        tokio::fs::rename(&part, dest).await.map_err(|e| e.to_string())?;
+        Ok(offset)
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&part).await;
+    }
+    result
+}
+
+/// Copy `path` of `computer` here (`may_fetch` decides), for a file tab.
+pub async fn open_copy(computer: &str, path: &str) -> Result<RemoteCopy, String> {
+    let c = client().map_err(|e| e.to_string())?;
+    let m = c.store().machines().into_iter().find(|m| m.id == computer).ok_or("That computer isn't paired with this one")?;
+    let name = info(&m, &[]).name;
+    may_fetch(computer, &name, path, &m.access)?;
+    let files = DIR.get().ok_or("Computers isn't initialized")?.join("files");
+    let dir = copy_dir(&files, computer, path);
+    prune_copies(&files, &dir);
+    let dest = dir.join(copy_name(path));
+    let (id, p) = (computer.to_string(), path.to_string());
+    let read = |offset: u64| {
+        let (c, id, p) = (c.clone(), id.clone(), p.clone());
+        async move {
+            c.call(&id, "fs_download", json!({ "path": p, "offset": offset, "len": PIECE })).await.map_err(|e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string()))
+        }
+    };
+    fetch_into(read, &dest).await?;
+    Ok(RemoteCopy { path: dest.to_string_lossy().into_owned(), root: dir.to_string_lossy().into_owned(), computer: computer.into(), computer_name: name, remote_path: path.into() })
+}
+
+/// The window asks for a copy of a file of another computer: a path the user clicked in a terminal
+/// of that computer, or Refresh in a tab that shows a copy.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_open_file(id: String, path: String) -> Result<RemoteCopy, String> {
+    open_copy(&id, &path).await
+}
+
+/// An agent on `computer` opened a file there (`devcat_open_file`): fetch it and open the copy.
+fn on_open_file(computer: &str, payload: &Value) {
+    let Some(path) = payload["path"].as_str().filter(|p| !p.is_empty()) else { return };
+    if !announce(computer, path, std::time::Instant::now()) {
+        return;
+    }
+    let (computer, path) = (computer.to_string(), path.to_string());
+    crate::rt::spawn(async move {
+        let r = open_copy(&computer, &path).await;
+        #[cfg(feature = "gui")]
+        if let Some(app) = crate::events::app() {
+            use tauri::Emitter;
+            let shown = r.and_then(|copy| crate::opened::show_copy(app, copy));
+            if let Err(error) = shown {
+                let _ = app.emit("computer-open-failed", json!({ "computer": computer, "path": path, "error": error }));
+            }
+        }
+        #[cfg(not(feature = "gui"))]
+        let _ = r;
+    });
+}
+
+// ---------------------------------------------------------------- notifications from there
+
+/// Notes already shown: (computer, boot, seq). One note reaches this computer once, however often it
+/// arrives (a reconnect, two sessions with that computer).
+static SEEN_NOTES: Mutex<std::collections::VecDeque<(String, String, u64)>> = Mutex::new(std::collections::VecDeque::new());
+
+fn note_is_new(computer: &str, boot: &str, seq: u64) -> bool {
+    let mut seen = SEEN_NOTES.lock();
+    if seen.iter().any(|(c, b, s)| c == computer && b == boot && *s == seq) {
+        return false;
+    }
+    seen.push_back((computer.to_string(), boot.to_string(), seq));
+    while seen.len() > 200 {
+        seen.pop_front();
+    }
+    true
+}
+
+/// The notification (title, body) for a note from `computer_name`, if this computer's settings want
+/// it (`notify::NotifySettings`: "finished", "needs you"; "only when away" is checked by the caller).
+pub fn note_text(s: &crate::notify::NotifySettings, computer_name: &str, note: &Value) -> Option<(String, String)> {
+    let needs_you = note["needsYou"].as_bool().unwrap_or(false);
+    let test = note["test"].as_bool().unwrap_or(false);
+    if !test && !(if needs_you { s.on_input } else { s.on_done }) {
+        return None;
+    }
+    let title: String = note["title"].as_str().unwrap_or("An agent").chars().take(200).collect();
+    let body: String = note["body"].as_str().unwrap_or_default().chars().take(500).collect();
+    Some((format!("{computer_name} · {title}"), body))
+}
+
+/// An agent on `computer` finished or needs the user (`agent-notify`, the note phones get): show it
+/// as a notification of this computer's OS. Clicking it opens that terminal here (`computer-note-open`).
+fn on_note(computer: &str, note: &Value) {
+    let boot = note["boot"].as_str().unwrap_or_default();
+    let Some(seq) = note["seq"].as_u64() else { return };
+    if !note_is_new(computer, boot, seq) {
+        return;
+    }
+    let s = crate::notify::load();
+    let test = note["test"].as_bool().unwrap_or(false);
+    if !test && s.only_when_away && crate::notify::app_focused() {
+        return;
+    }
+    let Ok(c) = client() else { return };
+    let Some(m) = c.store().machines().into_iter().find(|m| m.id == computer) else { return };
+    let Some((title, body)) = note_text(&s, &info(&m, &[]).name, note) else { return };
+    let click = json!({ "computer": computer, "open": note["open"] });
+    crate::notify::desktop::show(title, body, click);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +657,104 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    fn files_of_the_other_computer_need_full_access_or_its_word() {
+        let now = std::time::Instant::now();
+        // read-only pairing: only what that computer sent
+        assert!(may_fetch("ro", "Mac", "/Users/me/r.md", "readonly").unwrap_err().contains("read-only"));
+        assert!(announce("ro", "/Users/me/r.md", now));
+        assert!(may_fetch("ro", "Mac", "/Users/me/r.md", "readonly").is_ok());
+        assert!(may_fetch("ro", "Mac", "/Users/me/other.md", "readonly").is_err());
+        assert!(may_fetch("other", "PC", "/Users/me/r.md", "readonly").is_err(), "another computer's word doesn't count");
+        // full pairing: any path (it can run any program there); never a non-path
+        assert!(may_fetch("fu", "Mac", "/etc/hosts", "full").is_ok());
+        assert!(may_fetch("fu", "Mac", "  ", "full").is_err());
+        assert!(may_fetch("fu", "Mac", "/a\u{0}b", "full").is_err());
+        // at most OPENS_PER_MINUTE a minute from one computer
+        for i in 1..OPENS_PER_MINUTE {
+            assert!(announce("ro", &format!("/f{i}"), now), "{i}");
+        }
+        assert!(!announce("ro", "/one-too-many", now));
+        assert!(may_fetch("ro", "Mac", "/one-too-many", "readonly").is_err());
+        assert!(announce("ro", "/later", now + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn copies_get_safe_names() {
+        assert_eq!(copy_name("/Users/me/report.md"), "report.md");
+        assert_eq!(copy_name(r"C:\Users\me\a b.pdf"), "a b.pdf");
+        assert_eq!(copy_name("/x/../.."), "file");
+        assert_eq!(copy_name("/x/"), "file");
+        assert_eq!(copy_name("/x/.env"), ".env");
+        assert_eq!(copy_name("/x/a:b*c?.txt"), "abc.txt");
+        assert_eq!(copy_name("/x/bad\u{7}name.txt. "), "badname.txt");
+        assert_eq!(copy_name("/x/nul.txt"), "_nul.txt");
+        assert_eq!(copy_name("/x/COM1"), "_COM1");
+        assert_eq!(copy_name("/x/COMMON.md"), "COMMON.md");
+        let files = std::path::Path::new("/data/computers/files");
+        let a = copy_dir(files, "c1", "/a.md");
+        assert_eq!(a, copy_dir(files, "c1", "/a.md"), "one folder per file");
+        assert_ne!(a, copy_dir(files, "c2", "/a.md"));
+        assert_ne!(a, copy_dir(files, "c1", "/b.md"));
+        assert!(a.starts_with(files));
+    }
+
+    #[tokio::test]
+    async fn a_copy_is_fetched_in_pieces_and_capped() {
+        let d = std::env::temp_dir().join(format!("devcat-copy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let src = d.join("src.bin");
+        let bytes: Vec<u8> = (0..(PIECE * 2 + 10)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &bytes).unwrap();
+        let p = src.to_string_lossy().into_owned();
+        // what the host's `fs_download` answers
+        let read = |off: u64| crate::remote::transfer::read_chunk(p.clone(), off, PIECE);
+        let dest = d.join("copy/out.bin");
+        assert_eq!(fetch_into(read, &dest).await.unwrap(), bytes.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+        // again: replaces the copy, no part file left
+        std::fs::write(&src, b"short").unwrap();
+        fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, PIECE), &dest).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"short");
+        assert_eq!(std::fs::read_dir(d.join("copy")).unwrap().count(), 1);
+        // an empty file
+        std::fs::write(&src, b"").unwrap();
+        fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, PIECE), &dest).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"");
+        // too large, by its size or by what arrives; an error from there; a file that shrank meanwhile
+        let big = |_| async { Ok(json!({ "data": "", "size": REMOTE_OPEN_MAX + 1, "eof": false })) };
+        assert!(fetch_into(big, &d.join("big")).await.unwrap_err().contains("too large"));
+        let endless = |_| async { Ok(json!({ "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, vec![0u8; PIECE]), "size": 10, "eof": false })) };
+        assert!(fetch_into(endless, &d.join("endless")).await.unwrap_err().contains("too large"));
+        let refused = |_| async { Err::<Value, _>("DevCat doesn't open this from a phone: it holds keys or credentials.".to_string()) };
+        assert!(fetch_into(refused, &d.join("key")).await.unwrap_err().contains("keys"));
+        let shrank = |_| async { Ok(json!({ "data": "", "size": 10, "eof": false })) };
+        assert!(fetch_into(shrank, &d.join("shrank")).await.unwrap_err().contains("changed"));
+        for n in ["big", "endless", "key", "shrank"] {
+            assert!(!d.join(n).exists() && !d.join(format!(".{n}.part")).exists(), "{n}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn notes_from_there_follow_the_settings_here_and_come_once() {
+        let s = crate::notify::NotifySettings::default();
+        let done = json!({ "boot": "b1", "seq": 1, "title": "dev-cat: finished", "body": "The agent finished after 2m 00s.", "needsYou": false });
+        assert_eq!(note_text(&s, "Mac", &done), Some(("Mac · dev-cat: finished".into(), "The agent finished after 2m 00s.".into())));
+        let off = crate::notify::NotifySettings { on_done: false, ..s.clone() };
+        assert_eq!(note_text(&off, "Mac", &done), None);
+        let ask = json!({ "boot": "b1", "seq": 2, "title": "app: needs you", "body": "Claude needs your permission", "needsYou": true });
+        assert!(note_text(&off, "Mac", &ask).is_some());
+        assert_eq!(note_text(&crate::notify::NotifySettings { on_input: false, ..s.clone() }, "Mac", &ask), None);
+        // "Send a test" there shows whatever the settings
+        let test = json!({ "boot": "b1", "seq": 3, "title": "DevCat", "body": "Test", "test": true });
+        assert!(note_text(&crate::notify::NotifySettings { on_done: false, on_input: false, ..s }, "Mac", &test).is_some());
+        assert!(note_is_new("m1", "b1", 1));
+        assert!(!note_is_new("m1", "b1", 1), "the same note again");
+        assert!(note_is_new("m1", "b2", 1), "that computer restarted");
+        assert!(note_is_new("m2", "b1", 1), "another computer");
+    }
+
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
     fn test_client() -> (Arc<Client>, Seen, PathBuf) {
@@ -443,13 +802,20 @@ mod tests {
         assert_eq!(r, json!({ "args": { "x": 1 }, "readonly": true }));
         assert_eq!(c.call(&m.id, "nope", Value::Null).await.unwrap_err(), json!("unknown"));
 
+        // the host sees a computer that just called: the one that drives it (`open-file` goes there)
+        let hc = host.clients().into_iter().next().unwrap();
+        assert!(hc.is_computer() && hc.last_call() > 0);
+        assert_eq!(crate::remote::open_file::pick_driving(&[(hc.is_computer(), hc.last_call())], crate::remote::server::now_ms()), Some(0));
+        hc.send_event("open-file", json!({ "path": "/Users/me/r.md", "name": "r.md", "size": 3 }));
+        until("open-file", || seen.lock().iter().any(|(k, v)| k == "m-event" && v["event"] == "open-file" && v["payload"]["path"] == "/Users/me/r.md")).await;
+
         // events: only what the computer sends to this device, as `m-event`
         c.call(&m.id, "attach", json!({ "id": "T1" })).await.unwrap();
         host.broadcast("pty-output", &json!({ "id": "T2", "data": "eA==" }));
         host.broadcast("pty-output", &json!({ "id": "T1", "data": "aGk=", "end": 2 }));
         until("pty-output", || seen.lock().iter().any(|(k, v)| k == "m-event" && v["payload"]["id"] == "T1")).await;
         assert!(!seen.lock().iter().any(|(k, v)| k == "m-event" && v["payload"]["id"] == "T2"));
-        let ev = seen.lock().iter().find(|(k, _)| k == "m-event").cloned().unwrap();
+        let ev = seen.lock().iter().find(|(k, v)| k == "m-event" && v["event"] == "pty-output").cloned().unwrap();
         let (name, p) = translate(&ev.0, ev.1).unwrap();
         assert_eq!((name, p["computer"].as_str(), p["payload"]["end"].as_u64()), ("computer-event", Some(m.id.as_str()), Some(2)));
 

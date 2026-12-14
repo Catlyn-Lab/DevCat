@@ -138,6 +138,9 @@ pub fn apply(pty_id: &str, hook: &Value, now: i64) -> (AgentStatus, Change) {
             set(a, "working");
             Change::Other
         }
+        // The same hook twice (DevCat's `--settings` and the user's own settings both have it, for
+        // `claude` started by hand in a DevCat shell): the second one is no news.
+        Some("Stop") if a.status == "idle" && a.turn_started.is_none() && a.last_turn_ms.is_some() => Change::Other,
         Some("Stop") => {
             let ran = a.turn_started.take().map(|t| now - t).unwrap_or(0);
             a.last_turn_ms = Some(ran);
@@ -149,7 +152,7 @@ pub fn apply(pty_id: &str, hook: &Value, now: i64) -> (AgentStatus, Change) {
             let message = str_of("message").unwrap_or_else(|| "Claude needs your attention".into());
             // After a turn, Claude also says it's waiting for input; "finished" already covered that.
             let idle_reminder = str_of("notification_type").as_deref() == Some("idle_prompt") || message.to_lowercase().contains("waiting for your input");
-            if idle_reminder && a.status == "idle" {
+            if (idle_reminder && a.status == "idle") || (a.status == "waiting" && a.message.as_deref() == Some(message.as_str())) {
                 Change::Other
             } else {
                 a.message = Some(message.clone());
@@ -240,10 +243,15 @@ mod tests {
         let (s, c) = apply(id, &json!({ "hook_event_name": "Notification", "message": "Claude needs your permission to use Bash" }), 2000);
         assert_eq!(s.status, "waiting");
         assert_eq!(c, Change::NeedsInput { message: "Claude needs your permission to use Bash".into() });
+        let (_, c) = apply(id, &json!({ "hook_event_name": "Notification", "message": "Claude needs your permission to use Bash" }), 2001);
+        assert_eq!(c, Change::Other, "the same question twice is one note");
         let (s, _) = apply(id, &json!({ "hook_event_name": "PostToolUse" }), 3000);
         assert_eq!((s.status.as_str(), s.message), ("working", None));
         let (s, c) = apply(id, &json!({ "hook_event_name": "Stop" }), 61_000);
         assert_eq!((s.status.as_str(), s.last_turn_ms, c), ("idle", Some(60_000), Change::Finished { ran_ms: 60_000 }));
+        // the same Stop twice (two settings with the hook): one "finished"
+        let (_, c) = apply(id, &json!({ "hook_event_name": "Stop" }), 61_500);
+        assert_eq!(c, Change::Other);
         // The "waiting for your input" reminder after a finished turn is not news.
         let (s, c) = apply(id, &json!({ "hook_event_name": "Notification", "message": "Claude is waiting for your input" }), 120_000);
         assert_eq!((s.status.as_str(), c), ("idle", Change::Other));

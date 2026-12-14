@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
@@ -62,6 +62,8 @@ pub struct Client {
     closer: Box<dyn Fn(&str) + Send + Sync>,
     /// The QUIC connection (the app); none for browsers served over TCP.
     quic: Option<Connection>,
+    /// When it last called something (ms; 0 = not yet). Pings don't count: this is someone using it.
+    last_call: AtomicI64,
 }
 
 impl Client {
@@ -97,6 +99,21 @@ impl Client {
     pub fn close(&self, why: &str) {
         (self.closer)(why);
     }
+    /// When it last called something (ms since the epoch; 0 = not yet).
+    pub fn last_call(&self) -> i64 {
+        self.last_call.load(Ordering::Relaxed)
+    }
+    /// Another computer's DevCat (Computers, `docs/remote-computers.md`), not a phone or a browser
+    /// (a browser on a desktop may say "windows" too, so the kind must be the app's).
+    pub fn is_computer(&self) -> bool {
+        self.device.kind == "app" && is_computer_platform(&self.device.platform)
+    }
+    /// Send an event to this client only, whatever it follows (the host's own choice of client,
+    /// e.g. `open-file` to the computer that drives this one). Not for app events: those go
+    /// through [`Host::broadcast`] and its filters.
+    pub fn send_event(&self, event: &str, payload: Value) {
+        let _ = self.tx.send(HostMsg::Event { event: event.to_string(), payload });
+    }
 
     /// Forward an app event if this phone should see it.
     fn event(&self, event: &str, payload: &Value) {
@@ -130,6 +147,11 @@ impl Client {
         }
         let _ = self.tx.send(HostMsg::Event { event: event.to_string(), payload: payload.clone() });
     }
+}
+
+/// The platforms a desktop DevCat sends in `Hello` (`std::env::consts::OS`); phones send `ios` / `android`.
+pub fn is_computer_platform(platform: &str) -> bool {
+    matches!(platform.to_ascii_lowercase().as_str(), "windows" | "macos" | "linux")
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -519,6 +541,7 @@ impl Host {
             streams: Mutex::new(HashSet::new()),
             closer,
             quic: quic.clone(),
+            last_call: AtomicI64::new(0),
         });
         let welcome = HostMsg::Welcome {
             host: self.backend.host_info(),
@@ -561,6 +584,7 @@ impl Host {
         while let Some(m) = rx_wire.recv().await {
             match m {
                 ClientMsg::Call { id, cmd, args } => {
+                    client.last_call.store(now_ms(), Ordering::Relaxed);
                     let (me, c, tx) = (self.clone(), client.clone(), tx.clone());
                     tokio::spawn(async move {
                         let msg = match me.backend.call(&c, &cmd, args).await {

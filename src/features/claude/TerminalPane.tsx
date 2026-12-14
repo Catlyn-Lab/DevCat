@@ -15,6 +15,7 @@ import { FORGOTTEN, localPty, remotePty } from "../terminal/ptyBackend";
 import { missedTail } from "../terminal/remoteQueue";
 import { bytesSource, localPathSource, uploadToComputer, type Source } from "../terminal/remoteUpload";
 import { callError, computersApi } from "../computers/api";
+import { openComputerFile } from "../computers/remoteFiles";
 import { listen } from "@tauri-apps/api/event";
 import { openFile, resolvePath } from "./util";
 import { openExternally, treeDragPaths } from "../files/format";
@@ -111,7 +112,8 @@ export interface TerminalPaneProps {
    *  program exits there's nothing to restart. */
   attachId?: string;
   /** The terminal is on another computer (Computers): its id. `cwd` is a path there, the program runs
-   *  there. Image / file paste and drop and opening printed paths are off (they'd act on this computer). */
+   *  there. A pasted or dropped file is copied there; a printed path opens a read-only copy of that
+   *  computer's file (`openComputerFile`), never this computer's file of that path. */
   computer?: string;
   /** Its name, for messages. */
   computerName?: string;
@@ -260,6 +262,8 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     // File paths (src/foo.ts:12) → file preview tab (.html renders there); ⌘/Ctrl+click → the default app.
     const open = async (ev: MouseEvent, path: string) => {
       if (!isClick(ev)) return;
+      // a path printed on the other computer: its file, fetched from there (the other computer checks it)
+      if (computer) return void openComputerFile(computer, where, path.startsWith("~") ? path : resolvePath(cb.current.cwd, path));
       const abs = resolvePath(cb.current.cwd, path);
       // the default app only for a file on this computer: not an SSH host's, not an unexpanded ~/…
       const local = !isRemote(cb.current.cwd) && !abs.startsWith("~");
@@ -272,8 +276,6 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     };
     const links = term.registerLinkProvider({
       provideLinks(y, done) {
-        // a printed path is a path on the other computer: opening it here would open the wrong file
-        if (remoteTab) return done(undefined);
         const { line, at, keys } = logicalLine(term, y);
         const out: ILink[] = [];
         const taken: [number, number][] = [];
@@ -282,8 +284,10 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         while ((m = PATH_RE.exec(line))) {
           const [, pre, path, ext] = m;
           if (!/[\\/]/.test(path) && !CODE_EXT.has(ext.toLowerCase())) continue;
-          // drive letters and backslashes are Windows paths (elsewhere `logs\nreport.txt` is an escape)
-          if (!IS_WIN && /\\|^[A-Za-z]:/.test(path)) continue;
+          // drive letters and backslashes are Windows paths (elsewhere `logs\nreport.txt` is an escape);
+          // in a remote tab the other computer's kind of path (its `cwd` tells)
+          const winPaths = remoteTab ? /^[A-Za-z]:[\\/]/.test(cb.current.cwd) : IS_WIN;
+          if (!winPaths && /\\|^[A-Za-z]:/.test(path)) continue;
           const start = m.index + pre.length;
           const text = m[0].slice(pre.length);
           taken.push([start, start + text.length]);
@@ -293,7 +297,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         }
         // Names with spaces: only on this computer, where it's quick to check the file is there.
         const cwd = cb.current.cwd;
-        const names = isRemote(cwd) ? [] : nameCandidates(line, keys).filter(({ start, text }) => {
+        const names = isRemote(cwd) || remoteTab ? [] : nameCandidates(line, keys).filter(({ start, text }) => {
           const range = { start: at(start), end: at(start + text.length - 1) };
           return range.end.y >= y && range.start.y <= y && !taken.some(([a, b]) => start < b && a < start + text.length);
         });

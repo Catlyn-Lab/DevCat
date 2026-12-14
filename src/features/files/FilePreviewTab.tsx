@@ -20,6 +20,8 @@ import { CsvViewer, SheetViewer } from "./viewers/SheetViewer";
 import { BinaryCard, DocxViewer, ImageViewer, MarkdownViewer } from "./viewers/simple";
 import { TextEditor } from "./viewers/TextEditor";
 import { isRemote } from "../../lib/remotePath";
+import { computersApi } from "../computers/api";
+import { openRemoteCopy } from "../computers/remoteFiles";
 
 const PdfViewer = lazy(() => import("./viewers/PdfViewer"));
 
@@ -39,6 +41,8 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
   /** The file's change stamp when it was last loaded (null: it wasn't there; undefined: not known). */
   const loadedStamp = useRef<string | null | undefined>(undefined);
   const remote = isRemote(tab.path);
+  // a read-only copy of another computer's file (Computers): its path and name there are what the tab shows
+  const copy = tab.copyOf;
   const pct = useDownloads((s) => s.active[tab.path]);
 
   const load = useCallback(async () => {
@@ -48,8 +52,9 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
     // taken before reading, so a change made meanwhile still shows as one
     const stamp = remote ? undefined : await api.fsStamp(tab.path).catch(() => undefined);
     try {
-      const p = await api.fsPreview(tab.path);
+      let p = await api.fsPreview(tab.path);
       if (seq !== loadSeq.current) return;
+      if (copy) p = { ...p, editable: false, readonlyReason: `A read-only copy of ${copy.remotePath} on ${copy.computerName}. Changes here aren't saved there.` };
       setPreview(p);
       setError(null);
     } catch (e) {
@@ -60,7 +65,8 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
         loadedStamp.current = stamp;
       }
     }
-  }, [tab.path, remote]);
+    // `fetchedAt`: a new copy of another computer's file arrived
+  }, [tab.path, remote, copy, tab.fetchedAt]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -95,9 +101,9 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
   }, [isText, load, tab.id]);
   const onDirty = useCallback((d: boolean) => { dirty.current = d; }, []);
 
-  const shown = relPath(tab.path, tab.root);
+  const shown = copy ? `${copy.remotePath}` : relPath(tab.path, tab.root);
   const kind = preview?.kind;
-  const canBlame = !!repo && (kind === "text" || kind === "markdown");
+  const canBlame = !copy && !!repo && (kind === "text" || kind === "markdown");
   const blame = !!tab.blame && repo !== null && (!preview || canBlame);
   const setBlame = (v: boolean) => useTabs.getState().update(tab.id, { blame: v } as never);
 
@@ -106,9 +112,10 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
       <Toolbar className="gap-2">
         <FileIcon name={tab.path} />
         {/* rtl keeps the file name visible when a long path gets truncated */}
-        <span className="selectable min-w-0 truncate font-mono text-[12px] text-fg/90" title={tab.path} dir="rtl">
+        <span className="selectable min-w-0 truncate font-mono text-[12px] text-fg/90" title={copy ? `${copy.remotePath} on ${copy.computerName} (a copy here: ${tab.path})` : tab.path} dir="rtl">
           <bdi>{shown}</bdi>
         </span>
+        {copy && <Badge tone="default">on {copy.computerName} · read-only</Badge>}
         {preview && <span className="shrink-0 text-[11px] text-faint">{fmtSize(preview.size)}</span>}
         {kind && <Badge tone={kind === "binary" || kind === "too_large" ? "warn" : "default"}>{KIND_LABEL[kind] ?? kind}</Badge>}
         {preview?.language && kind === "text" && <span className="shrink-0 font-mono text-[11px] text-faint">{preview.language}</span>}
@@ -121,14 +128,18 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
             <IconButton title="File history" onClick={() => openGitRepo(repo, { path: tab.path })}><History className="size-3.5" /></IconButton>
           </>
         )}
-        {/\.html?$/i.test(tab.path) && (
+        {/\.html?$/i.test(tab.path) && !copy && (
           <IconButton title="Review" onClick={() => openReview({ path: tab.path })}>
             <MousePointerClick className="size-3.5" />
           </IconButton>
         )}
-        <PinButton path={tab.path} root={tab.root ?? null} />
-        <IconButton title="Refresh" onClick={() => { void load(); setReload((n) => n + 1); }}><Spin icon={RefreshCw} spinning={loading} className="size-3.5" /></IconButton>
-        <IconButton title="Copy path" onClick={() => void copyText(tab.path)}><Copy className="size-3.5" /></IconButton>
+        {!copy && <PinButton path={tab.path} root={tab.root ?? null} />}
+        <IconButton title={copy ? `Get it again from ${copy.computerName}` : "Refresh"} onClick={() => {
+          // a copy: fetch it from the other computer again (the tab then loads the new copy)
+          if (copy) return void computersApi.openFile(copy.computer, copy.remotePath).then(openRemoteCopy, (e) => setError(String(e)));
+          void load(); setReload((n) => n + 1);
+        }}><Spin icon={RefreshCw} spinning={loading} className="size-3.5" /></IconButton>
+        <IconButton title="Copy path" onClick={() => void copyText(copy ? copy.remotePath : tab.path)}><Copy className="size-3.5" /></IconButton>
         {remote ? (
           <IconButton
             title={pct === undefined ? "Download to this computer" : pct === null ? "Downloading: connecting…" : `Downloading… ${pct}%`}
@@ -141,7 +152,7 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
           <>
             <IconButton title="Copy file (paste in Slack, Explorer, Finder)" onClick={() => void copyFile(tab.path)}><Files className="size-3.5" /></IconButton>
             <IconButton title="Open with default app" onClick={() => void openExternally(tab.path)}><ExternalLink className="size-3.5" /></IconButton>
-            <IconButton title={REVEAL_LABEL} onClick={() => void revealPath(tab.path)}><FolderSearch className="size-3.5" /></IconButton>
+            {!copy && <IconButton title={REVEAL_LABEL} onClick={() => void revealPath(tab.path)}><FolderSearch className="size-3.5" /></IconButton>}
           </>
         )}
       </Toolbar>

@@ -280,6 +280,13 @@ pub(crate) async fn open(
                 env.extend(h.env);
             }
         }
+    } else if remote.is_none() && program.as_deref().is_none_or(str::is_empty) {
+        // A shell here: `claude` started in it by hand reports too when the user's own Claude Code
+        // settings have DevCat's hook (it posts to `$DEVCAT_HOOK_URL`, this terminal's address;
+        // docs/remote-computers.md, "Notifications on the driving computer").
+        if let Some(h) = crate::notify::hooks::launch(&id) {
+            env.extend(h.env);
+        }
     }
     let info = PtyInfo {
         id: id.clone(),
@@ -397,8 +404,15 @@ pub(crate) async fn open(
         while !batcher.is_finished() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        PTYS.lock().remove(&pid);
+        // still listed: it ended by itself (closing a tab takes it out first, `pty_close`)
+        let ended_itself = PTYS.lock().remove(&pid);
         crate::notify::hooks::forget(&pid);
+        if let Some(p) = ended_itself {
+            let info = p.info.lock().clone();
+            if crate::notify::is_agent_cli(&info.program) {
+                crate::rt::spawn(async move { crate::notify::agent_exited(&info).await });
+            }
+        }
         sink("pty-exit", json!({ "id": pid, "code": code }));
     });
     Ok(id)

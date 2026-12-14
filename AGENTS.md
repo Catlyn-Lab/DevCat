@@ -167,10 +167,22 @@ Full, and a Read-only pairing can only watch.
   (see the rules above). A remote tab doesn't widen any of them.
 - **Files in a remote tab** would land on the wrong machine, so a pasted or dropped file or image is copied to the
   other computer (`paste_dir`, `fs_upload`) and its path there is typed. A file dragged from the Files tree is read
-  here by `computers_read_local` (local regular files only, 512 MB at most; not in `CALLS`). Opening a path printed
-  in the output stays off. Text paste and OSC 52 copy stay (the clipboard
+  here by `computers_read_local` (local regular files only, 512 MB at most; not in `CALLS`). A path printed in the
+  output opens a read-only copy of the other computer's file (`computers_open_file`), never a local file of that
+  path. Text paste and OSC 52 copy stay (the clipboard
   should be this computer's). A remote tab's `cwd` is a path on the other computer: never match it to a
   local project, recent folder or Quick open (`tabFolder` is null for it).
+- **Files of the other computer** (`docs/remote-computers.md`, PR 3) are fetched by this computer's Rust code with
+  the dispatcher's `fs_download`, never through `computers_call` (`fs_download` stays out of `CALLS`).
+  `computers_open_file` reads a path only if that computer announced it (`open-file`) or the pairing is Full, 50 MB
+  at most (`REMOTE_OPEN_MAX`), into `<data>/computers/files/`. On the host, `devcat_open_file` also sends the file
+  to the one computer client with the most recent call in the last hour (`remote::driving_computer`; never a
+  phone), as the event `open-file` to that client only (not in `BROADCAST_EVENTS`), after the same checks.
+- **Notes from the other computer**: its `agent-notify` (already sent to every device) becomes a notification of
+  this computer's OS (`computers::on_note`, `notify::desktop`: a Windows toast whose click opens that terminal;
+  `notify-rust` elsewhere, never `tauri-plugin-notification`, whose page script would reach the review webview),
+  by this computer's own notify settings, once per (computer, `boot`, `seq`). A host treats the user as away
+  while a computer drives it (`notify::user_here`). DevCat never overrides Focus Assist / Do not disturb.
 - Closing a remote tab ends its program there; the tab menu's **Detach** leaves it running. Closing the window
   (`pagehide` → `closeRemoteTerminals`) and quitting (`computers::shutdown`, from `OPEN`: the ptys this app opened)
   close them too, best effort. After a crash or a network that never comes back the program keeps running there
