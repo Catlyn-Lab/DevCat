@@ -33,7 +33,7 @@ const PHONE_GHOST_GRACE: Duration = Duration::from_secs(10 * 60);
 
 /// App events mirrored to phones (the host filters per phone).
 const FORWARDED: &[&str] = &[
-    "pty-output", "pty-exit", "agent-status", "agent-gone", "agent-event", "agent-chat", "agent-chat-gone", "agent-notify", "net-status", "net-traffic", "net-log", "keep-awake", "k8s-log",
+    "pty-output", "pty-resize", "pty-exit", "agent-status", "agent-gone", "agent-event", "agent-chat", "agent-chat-gone", "agent-notify", "net-status", "net-traffic", "net-log", "keep-awake", "k8s-log",
     "k8s-log-end", "k8s-watch", "remote-pty-opened", "claude-msg", "claude-exit",
 ];
 

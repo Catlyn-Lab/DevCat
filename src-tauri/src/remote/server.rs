@@ -101,7 +101,8 @@ impl Client {
     /// Forward an app event if this phone should see it.
     fn event(&self, event: &str, payload: &Value) {
         let field = |k: &str| payload.get(k).and_then(Value::as_str).unwrap_or("");
-        let wanted = if event == "pty-output" {
+        // a terminal's output, and its size (the owner resized it: an attached tab follows)
+        let wanted = if event == "pty-output" || event == "pty-resize" {
             self.attached.lock().contains(field("id"))
         } else if event == "agent-event" {
             // DevCat Agent chats the phone has open (attached by session id)
@@ -716,8 +717,13 @@ pub(crate) mod tests {
         let _: HostMsg = read_frame(&mut p.recv).await.unwrap().unwrap();
         host.broadcast("pty-output", &json!({ "id": "T2", "data": "eA==" }));
         host.broadcast("secret-event", &json!({}));
+        host.broadcast("pty-resize", &json!({ "id": "T2", "cols": 10, "rows": 5 }));
+        host.broadcast("pty-resize", &json!({ "id": "T1", "cols": 100, "rows": 30 }));
         host.broadcast("pty-output", &json!({ "id": "T1", "data": "aGk=" }));
         host.broadcast("agent-status", &json!({ "ptyId": "T1", "status": "idle" }));
+        // the size of an attached terminal is forwarded (a tab follows its owner), another's isn't
+        let r1: HostMsg = read_frame(&mut p.recv).await.unwrap().unwrap();
+        assert_eq!(r1, HostMsg::Event { event: "pty-resize".into(), payload: json!({ "id": "T1", "cols": 100, "rows": 30 }) });
         let e1: HostMsg = read_frame(&mut p.recv).await.unwrap().unwrap();
         assert_eq!(e1, HostMsg::Event { event: "pty-output".into(), payload: json!({ "id": "T1", "data": "aGk=" }) });
         let e2: HostMsg = read_frame(&mut p.recv).await.unwrap().unwrap();

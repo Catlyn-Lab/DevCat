@@ -1,6 +1,7 @@
 // Computers: other computers' DevCat that this one drives (src-tauri/src/computers.rs).
 // Events (window): "computer-event" ({ computer, event, payload }: the computer's own events, e.g.
-// pty-output), "computer-conn" ({ computer, state, error?, denied }), "computer-pair" ({ stage, hostName }).
+// pty-output), "computer-conn" ({ computer, state, error?, denied }), "computer-pair" ({ stage, hostName }),
+// "computer-path" ({ computer, path: ConnPath | null }).
 import { invoke } from "@tauri-apps/api/core";
 
 export interface Computer {
@@ -25,6 +26,9 @@ export interface ConnEvent {
   /** The computer refused this one (not paired, or removed there). */
   denied?: boolean;
 }
+
+/** How the connection to a computer travels right now ("computer-path"): direct or through a relay, and the round-trip time. */
+export interface ConnPath { direct: boolean; rttMs: number; relay?: string | null }
 
 /** The computer's folder / connection lists the "New terminal…" dialog picks from. */
 export interface RemoteEntry { name: string; path: string; isDir: boolean }

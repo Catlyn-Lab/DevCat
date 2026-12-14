@@ -1,6 +1,6 @@
 # Remote computers: a terminal on another computer, as a desktop tab (design)
 
-Status: PR 1 built (pair, open a terminal or Claude Code there, reconnect, revoke); PR 2 (running-terminals list, attach UI, resize-follow, path badge) not yet. Scope: a **remote terminal mirror** only, in two PRs.
+Status: PR 1 built (pair, open a terminal or Claude Code there, reconnect, revoke); PR 2 built (running-terminals list, attach UI, resize-follow, path badge), together with any coding agent (every terminal AI connection of the computer, not only Claude Code). Scope: a **remote terminal mirror** only, in two PRs.
 
 ## Why
 
@@ -24,7 +24,8 @@ set to read-only or removed, like a phone.
 
 **Open a terminal there.** Computers → the Mac → "New terminal…" asks for a folder (the Mac's DevCat
 projects and recent Claude Code folders first, then browse; the path is the Mac's) and what to run:
-a shell, or Claude Code with one of the Mac's Claude Code connections. A terminal tab opens in the focused
+a shell, or a coding agent: any of the Mac's AI connections that run in a terminal (Claude Code, Antigravity,
+Codex, Gemini, Cursor, opencode, a custom one…; not the built-in DevCat Agent, which has no CLI). A terminal tab opens in the focused
 pane, titled `zsh · akbars-macbook-pro`, with a computer badge. Keys, paste, resize and output work as in a
 local tab; the program runs on the Mac. The Mac's window shows it too, as a background tab (what #268 does
 for a phone's terminal).
@@ -59,7 +60,7 @@ The PC connects to the Mac as a phone does: ALPN `devcat/remote/1`, `Hello` → 
   phones. A new channel would need all of that again.
 - **It already reaches the Mac over Tailscale.** `remote::reachable_addrs` lists the tailnet address
   (100.x) next to the LAN ones, and the relay is used when nothing direct works.
-- **The terminal calls are already there**: `pty_open` (with `providerId` for Claude Code), `pty_attach`,
+- **The terminal calls are already there**: `pty_open` (with `providerId` for any AI connection that runs in a terminal), `pty_attach`,
   `pty_detach`, `pty_write`, `pty_resize`, `pty_close`, `agents` (running terminals), and the events
   `pty-output` ({ id, data, end }), `pty-exit`, `pty-lagged`.
 

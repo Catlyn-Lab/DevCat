@@ -35,12 +35,16 @@ export type TabSpec =
        *  its pty id. Closing the tab only stops showing it; the program keeps running. */
       attach?: string;
       /** A terminal on another computer (Computers): its id. `cwd` is then a path there, `attach` a pty
-       *  id there and `providerId` one of its Claude Code connections (`program: "claude"`). Closing the
+       *  id there and `providerId` one of its AI connections that run in a terminal (any kind but DevCat Agent). Closing the
        *  tab ends the program there, unless it is detached first (tab menu: Detach). */
       computer?: string;
       /** The computer's name, for the tab's title and badge. */
       computerName?: string;
-      providerId?: string | null }
+      providerId?: string | null;
+      /** What the program is called (a coding agent's label, "Antigravity"), for messages. */
+      agentLabel?: string;
+      /** The agent's kind (a terminal on another computer), for what depends on it (Claude Code's Shift+Enter). */
+      agentKind?: string }
   /** Files on an SSH host next to this computer's, copied both ways. connId = its SSH session. */
   | { type: "sftp"; cwd: string; connId?: string }
   /** Markdown note (see features/notes). */

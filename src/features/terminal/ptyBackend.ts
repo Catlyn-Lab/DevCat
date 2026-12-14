@@ -9,6 +9,8 @@ import { backoffMs, WriteQueue } from "./remoteQueue";
 
 export type OutFn = (bytes: Uint8Array, end?: number) => void;
 export type ExitFn = (code: number | null) => void;
+/** The terminal got another size (its owner resized it): an attached tab follows. */
+export type ResizeFn = (cols: number, rows: number) => void;
 /** The link to another computer: "lost" (reconnecting), "back" (connected again: show the terminal
  *  from where it was), "removed" (the computer unpaired this one: no more retries), "lagged" (this
  *  tab fell behind the output and was detached: fetch the screen again). */
@@ -34,8 +36,12 @@ export interface PtyBackend {
   resize(id: string, cols: number, rows: number): Promise<void>;
   /** Ends the program (closing a tab that started it). */
   close(id: string): Promise<void>;
-  /** Handlers for a pty's output and exit (and, for another computer, the link). Returns the unsubscribe. */
-  subscribe(id: string, onOut: OutFn, onExit: ExitFn, onLink?: LinkFn): () => void;
+  /** Stops showing a terminal that was attached (the program keeps running; its owner gets its size back).
+   *  Only another computer's terminals need it: nothing here follows a local attach. */
+  detach?(id: string): Promise<void>;
+  /** Handlers for a pty's output and exit (and, for another computer, the link and the owner's resizes).
+   *  Returns the unsubscribe. */
+  subscribe(id: string, onOut: OutFn, onExit: ExitFn, onLink?: LinkFn, onResize?: ResizeFn): () => void;
 }
 
 export const localPty: PtyBackend = {
@@ -52,7 +58,7 @@ export const localPty: PtyBackend = {
 // ---------------------------------------------------------------------------------------------
 // Another computer
 
-interface Sub { out: OutFn; exit: ExitFn; link?: LinkFn }
+interface Sub { out: OutFn; exit: ExitFn; link?: LinkFn; resize?: ResizeFn }
 
 /** Per computer: its subscribed ptys, link state and reconnect timer. */
 interface Link {
@@ -75,8 +81,9 @@ const writes = new WriteQueue((key, data) => {
 });
 /** Ptys whose tab asked to leave the program running (the tab menu's Detach): `<computer>/<id>`. */
 const detaching = new Set<string>();
-/** Open remote tabs, for the tab menu: tab id → where its program is. */
-const tabs = new Map<string, { computer: string; pty: string | null }>();
+/** Open remote tabs, for the tab menu: tab id → where its program is. `attached`: the tab only shows a
+ *  terminal somebody else started (closing the tab or the window never ends it). */
+const tabs = new Map<string, { computer: string; pty: string | null; attached: boolean }>();
 
 const EARLY_MS = 10_000;
 const EARLY_MAX = 2000;
@@ -183,6 +190,8 @@ function onEvent(computer: string, event: string, p: Record<string, unknown>) {
     }
   } else if (event === "pty-lagged") {
     sub?.link?.("lagged");
+  } else if (event === "pty-resize") {
+    if (typeof p.cols === "number" && typeof p.rows === "number") sub?.resize?.(p.cols, p.rows);
   }
 }
 
@@ -221,9 +230,13 @@ export function remotePty(computer: string, name?: string): PtyBackend {
       if (detaching.delete(key)) await call("pty_detach", { id }).catch(() => {});
       else await call("pty_close", { id }).catch(() => {});
     },
-    subscribe: (id, onOut, onExit, onLink) => {
+    detach: async (id) => {
+      writes.clear(`${computer}/${id}`);
+      await call("pty_detach", { id }).catch(() => {});
+    },
+    subscribe: (id, onOut, onExit, onLink, onResize) => {
       const l = link(computer);
-      l.subs.set(id, { out: onOut, exit: onExit, link: onLink });
+      l.subs.set(id, { out: onOut, exit: onExit, link: onLink, resize: onResize });
       const early = l.early.get(id);
       l.early.delete(id);
       early?.chunks.forEach(([b, end]) => onOut(b, end));
@@ -239,8 +252,14 @@ export function remotePty(computer: string, name?: string): PtyBackend {
 // The tab menu's "Detach": leave the program running on the other computer when the tab closes.
 
 /** A remote tab's terminal started (or ended: `pty` null). */
-export function noteRemoteTab(tabId: string, computer: string, pty: string | null) {
-  tabs.set(tabId, { computer, pty });
+export function noteRemoteTab(tabId: string, computer: string, pty: string | null, attached = false) {
+  tabs.set(tabId, { computer, pty, attached });
+}
+
+/** The open tab that shows a terminal of a computer (one this window started or attached), if any. */
+export function findRemoteTab(computer: string, pty: string): string | null {
+  for (const [id, t] of tabs) if (t.computer === computer && t.pty === pty) return id;
+  return null;
 }
 
 export function forgetRemoteTab(tabId: string) {
@@ -251,7 +270,7 @@ export function forgetRemoteTab(tabId: string) {
  *  Tabs closed one by one already did this; what a crash or a lost network leaves keeps running there. */
 export function closeRemoteTerminals(): void {
   for (const t of tabs.values()) {
-    if (!t.pty || detaching.has(`${t.computer}/${t.pty}`)) continue;
+    if (!t.pty || t.attached || detaching.has(`${t.computer}/${t.pty}`)) continue;
     void computersApi.call(t.computer, "pty_close", { id: t.pty }).catch(() => {});
   }
 }

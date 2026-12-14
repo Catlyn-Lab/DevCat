@@ -373,13 +373,42 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         let held: [Uint8Array, number | undefined][] | null = [];
         // the snapshot's end offset: a chunk that ends at or before it is already in the snapshot
         let last = -1;
-        const show = (bytes: Uint8Array) => { t.term.write(bytes); activity.current?.output(bytes.length); };
+        const show = (bytes: Uint8Array, end?: number) => {
+          t.term.write(bytes);
+          activity.current?.output(bytes.length);
+          if (end !== undefined) last = Math.max(last, end);
+        };
         const endLine = () => t.term.write(`${RESET_MODES}\r\n\x1b[2m[${name} ended]\x1b[0m\r\n`);
+        // Another computer's terminal: the link can drop, and the owner resizes it. After a lost
+        // connection (or falling behind) the screen is fetched again and only what was missed is played.
+        let lost = false;
+        const resync = async (note: string | null) => {
+          if (held || ptyRef.current !== attachId) return;
+          held = [];
+          try {
+            const a = await b.attach(attachId);
+            if (cancelled || ptyRef.current !== attachId) return;
+            t.term.resize(Math.max(a.info.cols, 2), Math.max(a.info.rows, 2));
+            const snap = b64ToBytes(a.data);
+            const tail = missedTail(snap, a.end, last);
+            if (tail) t.term.write(tail);
+            else { t.term.reset(); t.term.write(snap); }
+            last = a.end;
+            for (const [bytes, end] of held ?? []) if (end === undefined || end > last) show(bytes, end);
+            if (note) t.term.write(`\r\n\x1b[2m${note}\x1b[0m\r\n`);
+          } catch (e) {
+            if (cancelled || ptyRef.current !== attachId) return;
+            if (/is closed/.test(errMsg(e))) endLine();
+            else t.term.write(`\r\n\x1b[2m[couldn't show ${name} again: ${errMsg(e).replace(/\n/g, "\r\n")}]\x1b[0m\r\n`);
+          } finally {
+            held = null;
+          }
+        };
         off = b.subscribe(
           attachId,
           (bytes, end) => {
             if (held) held.push([bytes, end]);
-            else if (end === undefined || end > last) show(bytes);
+            else if (end === undefined || end > last) show(bytes, end);
           },
           () => {
             activity.current?.exit();
@@ -390,6 +419,25 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
             // while the snapshot is still pending, the line is printed after it
             if (!held) endLine();
           },
+          b.remote ? (e, detail) => {
+            if (ptyRef.current !== attachId) return;
+            if (e === "lost") {
+              if (!lost) t.term.write(`\r\n\x1b[2m[connection to ${where} lost, reconnecting…]\x1b[0m\r\n`);
+              lost = true;
+            } else if (e === "back") {
+              lost = false;
+              void resync(`[reconnected to ${where}]`);
+            } else if (e === "lagged") {
+              void resync(null);
+            } else {
+              lost = false;
+              ptyRef.current = null;
+              exitedRef.current = true;
+              cb.current.onPty?.(null);
+              t.term.write(`\r\n\x1b[2m[${detail === FORGOTTEN ? `this computer forgot ${where}` : `${where} removed this computer${detail ? `: ${detail.replace(/\n/g, " ")}` : ""}`}. Pair it again under Computers.]\x1b[0m\r\n`);
+            }
+          } : undefined,
+          b.remote ? (cols, rows) => { if (!held) t.term.resize(Math.max(cols, 2), Math.max(rows, 2)); } : undefined,
         );
         try {
           const a = await b.attach(attachId);
@@ -397,7 +445,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
           t.term.resize(Math.max(a.info.cols, 2), Math.max(a.info.rows, 2));
           t.term.write(b64ToBytes(a.data));
           last = a.end;
-          for (const [bytes, end] of held ?? []) if (end === undefined || end > last) show(bytes);
+          for (const [bytes, end] of held ?? []) if (end === undefined || end > last) show(bytes, end);
           held = null;
           // it ended while the snapshot was on its way: show the end, don't claim a live pty
           if (exitedRef.current) { endLine(); return; }
@@ -416,11 +464,13 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
           t.term.write(`\r\n\x1b[2m[${name} already ended: ${errMsg(e).replace(/\n/g, "\r\n")}]\x1b[0m\r\n`);
         }
       })();
-      // Leaving only stops showing it: the program belongs to the phone's session.
+      // Leaving only stops showing it: the program belongs to the phone's session (or the other
+      // computer's own window). On another computer it is detached there too: it gets its size back.
       return () => {
         cancelled = true;
         off?.();
         offSize?.();
+        if (b.remote) void b.detach?.(attachId);
         if (ptyRef.current === attachId) {
           ptyRef.current = null;
           cb.current.onPty?.(null);

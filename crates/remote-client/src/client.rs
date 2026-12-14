@@ -288,10 +288,14 @@ impl Client {
         let (me, mid, path_conn) = (self.clone(), machine_id.to_string(), conn.clone());
         let paths = tokio::spawn(async move {
             let mut events = path_conn.path_events();
+            // also every few seconds: the round-trip time changes without the path changing
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 (me.sink)("m-path", json!({ "id": mid, "path": conn_path(&path_conn) }));
-                if n0_future::StreamExt::next(&mut events).await.is_none() {
-                    break;
+                tokio::select! {
+                    ev = n0_future::StreamExt::next(&mut events) => if ev.is_none() { break },
+                    _ = tick.tick() => {}
                 }
             }
         });

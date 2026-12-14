@@ -46,6 +46,7 @@ import { PairPrompt } from "../../features/mobile/PairPrompt";
 import { startMobileStatus } from "../../features/mobile/store";
 import ComputersPanel, { AddComputerDialog } from "../../features/computers/ComputersPanel";
 import NewTerminalDialog from "../../features/computers/NewTerminalDialog";
+import RunningTerminalsDialog from "../../features/computers/RunningTerminalsDialog";
 import { startComputers, useComputers } from "../../features/computers/store";
 import { closeRemoteTerminals } from "../../features/terminal/ptyBackend";
 import { startUpdateChecks, useUpdate } from "../../features/update/store";
@@ -213,6 +214,7 @@ export default function AppShell() {
       <PairPrompt />
       <AddComputerDialog />
       <NewTerminalDialog />
+      <RunningTerminalsDialog />
       <QuickOpen />
       <Setup />
       <Tour />

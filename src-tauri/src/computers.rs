@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn allowlist_and_events() {
-        for c in ["pty_open", "pty_write", "agents", "fs_list"] {
+        for c in ["pty_open", "pty_write", "pty_attach", "pty_detach", "agents", "fs_list"] {
             assert!(CALLS.contains(&c), "{c}");
         }
         // nothing that reaches past a terminal and the pickers
