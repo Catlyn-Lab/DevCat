@@ -4,6 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { useTabVisible, useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
 import { TerminalPane } from "../claude/TerminalPane";
+import clsx from "clsx";
+import { Monitor } from "lucide-react";
+import { pathText, programBase } from "../computers/running";
+import { shownState, useComputers } from "../computers/store";
 import { QuickBar } from "./QuickBar";
 import { forgetRemoteTab, noteRemoteTab } from "./ptyBackend";
 
@@ -28,23 +32,50 @@ export default function TerminalTab({ tab }: { tab: TerminalTabT }) {
   // the tab menu's Detach needs to know which terminal on the other computer this tab shows
   useEffect(() => {
     if (!tab.computer) return;
-    noteRemoteTab(tab.id, tab.computer, pty);
+    noteRemoteTab(tab.id, tab.computer, pty, !!tab.attach);
     return () => forgetRemoteTab(tab.id);
-  }, [tab.id, tab.computer, pty]);
+  }, [tab.id, tab.computer, tab.attach, pty]);
   return (
     // no background: the terminal draws on the work area's (Appearance → Terminal)
     <div className="flex h-full flex-col">
+      {tab.computer && <ComputerBadge computer={tab.computer} name={tab.computerName} attached={!!tab.attach} />}
       <div className="min-h-0 flex-1">
-        <TerminalPane cwd={tab.cwd} program={tab.program ?? null} providerId={tab.providerId} getArgs={tab.args ? async () => tab.args! : undefined} name={paneName(tab)} visible={visible} focus={focused} attachId={tab.attach} computer={tab.computer} computerName={tab.computerName} shiftEnterNewline={!!tab.computer && !!tab.providerId} onPty={setPty} onTitle={onTitle} />
+        <TerminalPane cwd={tab.cwd} program={tab.program ?? null} providerId={tab.providerId} getArgs={tab.args ? async () => tab.args! : undefined} name={paneName(tab)} visible={visible} focus={focused} attachId={tab.attach} computer={tab.computer} computerName={tab.computerName} shiftEnterNewline={!!tab.computer && isClaude(tab)} onPty={setPty} onTitle={onTitle} />
       </div>
       <QuickBar ptyId={pty} cwd={tab.cwd} computer={tab.computer} />
     </div>
   );
 }
 
+/** Claude Code's prompt takes ESC CR for a new line; other agents have their own keys. */
+function isClaude(tab: TerminalTabT): boolean {
+  return tab.agentKind ? tab.agentKind === "claude" : !!tab.program && programBase(tab.program).toLowerCase() === "claude";
+}
+
+/** The strip above a terminal on another computer: which one, how the connection travels (direct /
+ *  relay, round-trip time) and whether this computer may type there. */
+function ComputerBadge({ computer, name, attached }: { computer: string; name?: string; attached: boolean }) {
+  const c = useComputers((s) => s.computers.find((x) => x.id === computer));
+  const conn = useComputers((s) => s.conn[computer]);
+  const path = useComputers((s) => s.paths[computer]);
+  const state = c ? shownState(c, conn) : "offline";
+  const text = state === "online" ? pathText(path) : state === "removed" ? "removed" : state === "connecting" ? "connecting…" : "offline";
+  return (
+    <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-2.5 py-0.5 text-[11px] text-muted" title={path ? `Connection to ${name ?? "the computer"}: ${pathText(path)}` : undefined}>
+      <span className={clsx("size-1.5 rounded-full", state === "online" ? "bg-ok" : state === "connecting" ? "animate-pulse bg-warn" : state === "removed" ? "bg-danger" : "bg-faint")} />
+      <Monitor className="size-3" />
+      <span className="truncate">{name ?? "Another computer"}</span>
+      {text && <span className="shrink-0 text-faint">· {text}</span>}
+      {attached && <span className="shrink-0 text-faint">· attached: closing the tab leaves it running there</span>}
+      {c?.access === "readonly" && <span className="shrink-0 text-warn">· read-only</span>}
+    </div>
+  );
+}
+
 /** What the exit line calls the program. */
 function paneName(tab: TerminalTabT): string {
-  if (tab.computer && tab.providerId) return "Claude Code";
+  if (tab.agentLabel) return tab.agentLabel;
+  if (tab.computer && tab.providerId) return tab.program ? programBase(tab.program) : "agent";
   if (tab.attach || tab.computer) return tab.program?.split(/[\\/]/).pop()?.replace(/\.exe$/i, "") || "shell";
   return tab.program ? "docker" : tab.connId ? "ssh" : "shell";
 }

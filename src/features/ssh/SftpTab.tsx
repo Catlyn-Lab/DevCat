@@ -21,7 +21,7 @@ import { confirmDialog, promptDialog } from "../connections/dialogs";
 import { useContextMenu, type MenuItem } from "../connections/ContextMenu";
 import { droppedPaths, isFileDrag } from "../files/drop";
 import { FileIcon } from "../files/FileIcon";
-import { DRAG_PATHS, basename, copyText, fmtSize, relTime } from "../files/format";
+import { DRAG_PATHS, basename, setTreeDrag, copyText, fmtSize, relTime } from "../files/format";
 import { openTerminal } from "../terminal/open";
 
 type SftpTabT = Extract<Tab, { type: "sftp" }>;
@@ -440,7 +440,7 @@ function FilePane({ side, title, dir, error, setDir, reload, showHidden, active,
                 draggable
                 onDragStart={(ev) => {
                   const paths = selected.has(e.path) ? [...selected] : [e.path];
-                  ev.dataTransfer.setData(DRAG_PATHS, JSON.stringify(paths));
+                  setTreeDrag(ev.dataTransfer, paths);
                   ev.dataTransfer.effectAllowed = "copy";
                 }}
                 onClick={(ev) => click(ev, e)}

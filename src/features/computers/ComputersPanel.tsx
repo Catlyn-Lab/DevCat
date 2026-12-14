@@ -1,7 +1,7 @@
 // Sidebar → Computers: other computers' DevCat this one drives. Pair one with its link (DevCat →
 // Mobile → Copy link there), then open a terminal or Claude Code on it as a tab here.
 import clsx from "clsx";
-import { Monitor, MoreHorizontal, Plus, SquareTerminal } from "lucide-react";
+import { Monitor, MoreHorizontal, Plus, SquareTerminal, TerminalSquare } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button, Dialog, Input } from "../../components/ui";
@@ -28,6 +28,7 @@ export default function ComputersPanel() {
   const rowMenu = (e: React.MouseEvent, c: Computer) => {
     menu.show(e, [
       { label: "New terminal…", icon: <SquareTerminal className="size-3.5" />, onClick: () => useComputers.setState({ newTerminal: c }) },
+      { label: "Running terminals…", icon: <TerminalSquare className="size-3.5" />, onClick: () => useComputers.setState({ running: c }) },
       { label: "Rename…", onClick: () => setRenaming(c) },
       { label: "Pair again…", onClick: () => useComputers.setState({ adding: { again: c } }) },
       "separator",
@@ -68,6 +69,11 @@ export default function ComputersPanel() {
               ) : (
                 <Button size="sm" disabled={c.access === "readonly"} title={c.access === "readonly" ? `${c.hostName} paired this computer as read-only: it can't open or type into terminals. Change it there: DevCat → Mobile → Paired devices.` : state === "offline" ? "It will connect first" : undefined} onClick={() => useComputers.setState({ newTerminal: c })}>
                   <SquareTerminal className="size-3.5" />New terminal…
+                </Button>
+              )}
+              {state !== "removed" && (
+                <Button size="sm" title={state === "offline" ? "It will connect first" : "Terminals already running there: open one in a tab here"} onClick={() => useComputers.setState({ running: c })}>
+                  <TerminalSquare className="size-3.5" />Running terminals
                 </Button>
               )}
             </div>

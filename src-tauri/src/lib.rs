@@ -449,6 +449,8 @@ pub fn run() {
             computers::computers_forget,
             computers::computers_connect,
             computers::computers_call,
+            computers::computers_read_local,
+            computers::computers_clipboard,
             rooms::rooms_info,
             rooms::room_create,
             rooms::room_invite,

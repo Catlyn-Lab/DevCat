@@ -20,7 +20,7 @@ import { repoRootOf } from "../../git/repoOf";
 import { useWorkspace } from "./workspace";
 import { inFolder, isPinned, togglePin, unpin, unpinUnder, usePins } from "../../files/pins";
 import { isRemote } from "../../../lib/remotePath";
-import { DRAG_PATHS } from "../../files/format";
+import { setTreeDrag } from "../../files/format";
 import { IS_MAC } from "../../../lib/windows";
 
 const ROW_H = 22;
@@ -561,7 +561,7 @@ const EntryRow = memo(function EntryRow({ row, selected, active, git, dirty, pin
       // drag onto a DevCat Agent chat to attach it (local files only)
       draggable={!isRemote(e.path)}
       onDragStart={(ev) => {
-        ev.dataTransfer.setData(DRAG_PATHS, JSON.stringify([e.path]));
+        setTreeDrag(ev.dataTransfer, [e.path]);
         ev.dataTransfer.setData("text/plain", e.path);
         ev.dataTransfer.effectAllowed = "copy";
       }}

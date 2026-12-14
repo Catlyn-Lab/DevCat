@@ -145,8 +145,11 @@ Full, and a Read-only pairing can only watch.
   refusal live in `remote/dispatch.rs`. Don't add a command or relax a check there for the desktop
   client. Host wording says "device", not "phone".
 - **`computers_call` has its own allowlist** (`computers::CALLS`: `pty_*`, `agents`, `home_dir`,
-  `list_projects`, `claude_projects`, `fs_list`, `ai_providers_list`). Adding to it is a security
-  change: say why in the PR, and keep the test that lists what must stay out.
+  `list_projects`, `claude_projects`, `fs_list`, `ai_providers_list`, and for a pasted file `paste_dir`,
+  `fs_upload`, `fs_upload_cancel`). Adding to it is a security change: say why in the PR, and keep the
+  test that lists what must stay out. `fs_upload` writes a file on the other computer, so
+  `computers_call` accepts it only with `dir` equal to the `paste_dir` that computer last returned and
+  never with `overwrite: true` (`check_upload`); without that, a bad page in the window could write any file there.
 - **The client's key is its own**, `<data>/computers/key` (0600), not the host key in `<data>/remote/`.
   Don't share them: a host "reset identity" must not unpair the computers, and one revoke must not
   take down the other role.
@@ -162,8 +165,10 @@ Full, and a Read-only pairing can only watch.
 - **What stays refused**, as for phones: SSH-session folders in `pty_open`, private folders, saved
   passwords, the SSH workbench, rooms, memory sync, page review, the agent bridge, setup export / import
   (see the rules above). A remote tab doesn't widen any of them.
-- **Off in a remote tab** (files would land on the wrong machine): pasting or dropping images and
-  files, and opening a path printed in the output. Text paste and OSC 52 copy stay (the clipboard
+- **Files in a remote tab** would land on the wrong machine, so a pasted or dropped file or image is copied to the
+  other computer (`paste_dir`, `fs_upload`) and its path there is typed. A file dragged from the Files tree is read
+  here by `computers_read_local` (local regular files only, 512 MB at most; not in `CALLS`). Opening a path printed
+  in the output stays off. Text paste and OSC 52 copy stay (the clipboard
   should be this computer's). A remote tab's `cwd` is a path on the other computer: never match it to a
   local project, recent folder or Quick open (`tabFolder` is null for it).
 - Closing a remote tab ends its program there; the tab menu's **Detach** leaves it running. Closing the window

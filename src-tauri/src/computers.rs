@@ -29,7 +29,12 @@ use std::time::Duration;
 /// else the other computer would allow a phone.
 pub const CALLS: &[&str] = &[
     "pty_open", "pty_attach", "pty_detach", "pty_write", "pty_resize", "pty_close", "agents", "home_dir", "list_projects", "claude_projects", "fs_list", "ai_providers_list",
+    // a file pasted or dropped into a terminal there: copied into its paste folder, in pieces
+    "paste_dir", "fs_upload", "fs_upload_cancel",
 ];
+
+/// The `paste_dir` each computer last returned: (computer, folder). `fs_upload` may write only there.
+static PASTE_DIRS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 static DIR: OnceCell<PathBuf> = OnceCell::new();
 static CLIENT: Mutex<Option<Arc<Client>>> = Mutex::new(None);
@@ -144,6 +149,7 @@ pub async fn shutdown() {
 fn track(computer: &str, cmd: &str, args: &Value, result: &Value) {
     let mut open = OPEN.lock();
     match cmd {
+        "paste_dir" => remember_paste_dir(computer, result),
         "pty_open" => {
             if let Some(id) = result["id"].as_str() {
                 open.push((computer.to_string(), id.to_string()));
@@ -209,6 +215,7 @@ pub async fn computers_forget(id: String) -> AppResult<Vec<ComputerInfo>> {
     let c = client()?;
     c.forget(&id).map_err(AppError::msg)?;
     OPEN.lock().retain(|(computer, _)| computer != &id);
+    PASTE_DIRS.lock().retain(|(computer, _)| computer != &id);
     Ok(list(&c, c.store()))
 }
 
@@ -225,11 +232,97 @@ pub async fn computers_call(id: String, cmd: String, args: Option<Value>) -> Res
     if !CALLS.contains(&cmd.as_str()) {
         return Err(json!(format!("'{cmd}' isn't something a computer can be asked to do from here")));
     }
-    let c = client().map_err(|e| json!(e.to_string()))?;
     let args = args.unwrap_or(Value::Null);
+    check_upload(&id, &cmd, &args).map_err(|e| json!(e))?;
+    let c = client().map_err(|e| json!(e.to_string()))?;
     let r = c.call(&id, &cmd, args.clone()).await?;
     track(&id, &cmd, &args, &r);
     Ok(r)
+}
+
+/// `fs_upload` writes a file on the other computer, so this window may use it only the way a terminal
+/// paste does: into the folder that computer named with `paste_dir`, never over a file that is there.
+/// Without this a bad page in the window could write any file on the paired computer.
+fn check_upload(computer: &str, cmd: &str, args: &Value) -> Result<(), String> {
+    if cmd != "fs_upload" && cmd != "fs_upload_cancel" {
+        return Ok(());
+    }
+    if args["overwrite"].as_bool() == Some(true) {
+        return Err("A file copied to another computer can't replace a file there".into());
+    }
+    let dir = args["dir"].as_str().unwrap_or("");
+    let known = PASTE_DIRS.lock().iter().any(|(c, d)| c == computer && d == dir);
+    if !known || dir.is_empty() {
+        return Err("Files can only be copied to the paste folder of that computer".into());
+    }
+    Ok(())
+}
+
+fn remember_paste_dir(computer: &str, result: &Value) {
+    if let Some(d) = result.as_str().filter(|d| !d.is_empty()) {
+        let mut dirs = PASTE_DIRS.lock();
+        dirs.retain(|(c, _)| c != computer);
+        dirs.push((computer.to_string(), d.to_string()));
+    }
+}
+
+/// The largest file of this computer that may be copied to another one (the most DevCat Mobile's
+/// transfers allow: `mobile/src/lib/transfer.ts` `BROWSER_MAX`; its uploads have no limit of their own).
+pub const LOCAL_MAX: u64 = 512 * 1024 * 1024;
+
+/// `len` bytes of a regular file of THIS computer from `offset`: `{ data (base64), size, eof }`.
+/// `len` 0 gives only the size. For a file dragged from DevCat's own Files tree into another
+/// computer's terminal, which the tab then sends with `paste_dir` and `fs_upload`. It reads here,
+/// so it is not a call to the other computer and not in `CALLS`.
+pub fn read_local(path: &str, offset: u64, len: usize) -> Result<Value, String> {
+    use base64::Engine;
+    use std::io::{Read, Seek, SeekFrom};
+    if path.starts_with("ssh://") {
+        return Err("That file is on another computer, not on this one".into());
+    }
+    if !std::path::Path::new(path).is_absolute() {
+        return Err("Use a full path".into());
+    }
+    crate::remote::paths::check(path).map_err(|_| "That file holds keys or credentials; DevCat doesn't copy it to another computer".to_string())?;
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        return Err("That's a folder, not a file".into());
+    }
+    if !meta.is_file() {
+        return Err("That isn't a regular file".into());
+    }
+    let size = meta.len();
+    if size > LOCAL_MAX {
+        return Err(format!("That file is too large to copy (over {} MB)", LOCAL_MAX / 1024 / 1024));
+    }
+    f.seek(SeekFrom::Start(offset.min(size))).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    f.take(len.min(crate::remote::transfer::CHUNK_MAX) as u64).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let eof = offset.saturating_add(buf.len() as u64) >= size;
+    Ok(json!({ "data": base64::engine::general_purpose::STANDARD.encode(&buf), "size": size, "eof": eof }))
+}
+
+/// A piece of a local file for a terminal on another computer (`read_local`).
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_read_local(path: String, offset: u64, len: usize) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || read_local(&path, offset, len)).await.map_err(|e| e.to_string())?
+}
+
+/// What this computer's clipboard holds for a terminal on another computer: copied files (their
+/// paths: the tab sends them with `computers_read_local`), else an image (`kind` "image": `data`
+/// base64, `name`), else null. Read here, in Rust, like every other clipboard read of the app.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_clipboard() -> Result<Value, String> {
+    let files = crate::claude::clipboard::clipboard_file_paths().await.map_err(|e| e.to_string())?;
+    if !files.is_empty() {
+        return Ok(json!({ "kind": "files", "paths": files }));
+    }
+    use base64::Engine;
+    match crate::claude::sftp::clipboard_image().await.map_err(|e| e.to_string())? {
+        Some((bytes, name)) => Ok(json!({ "kind": "image", "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes) })),
+        None => Ok(Value::Null),
+    }
 }
 
 #[cfg(test)]
@@ -242,17 +335,65 @@ mod tests {
 
     #[test]
     fn allowlist_and_events() {
-        for c in ["pty_open", "pty_write", "agents", "fs_list"] {
+        for c in ["pty_open", "pty_write", "pty_attach", "pty_detach", "agents", "fs_list", "paste_dir", "fs_upload", "fs_upload_cancel"] {
             assert!(CALLS.contains(&c), "{c}");
         }
         // nothing that reaches past a terminal and the pickers
-        for c in ["fs_download", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "net_connect"] {
+        for c in ["fs_download", "fs_read", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "net_connect"] {
             assert!(!CALLS.contains(&c), "{c} must stay refused");
         }
         let (name, p) = translate("m-event", json!({ "id": "abc", "event": "pty-output", "payload": { "id": "T1" } })).unwrap();
         assert_eq!((name, p["computer"].as_str(), p["event"].as_str()), ("computer-event", Some("abc"), Some("pty-output")));
         assert_eq!(translate("m-conn", json!({ "id": "abc", "state": "online" })).unwrap().0, "computer-conn");
         assert!(translate("m-other", json!({})).is_none());
+    }
+
+    #[test]
+    fn uploads_go_only_to_the_paste_folder_and_never_overwrite() {
+        let up = |dir: &str, ow: bool| json!({ "dir": dir, "name": "a.png", "offset": 0, "data": "", "done": true, "overwrite": ow });
+        // no paste_dir answer yet: nothing may be written
+        assert!(check_upload("cx", "fs_upload", &up("/tmp/devcat-paste", false)).is_err());
+        remember_paste_dir("cx", &json!("/tmp/devcat-paste"));
+        assert!(check_upload("cx", "fs_upload", &up("/tmp/devcat-paste", false)).is_ok());
+        assert!(check_upload("cx", "fs_upload_cancel", &json!({ "dir": "/tmp/devcat-paste", "name": "a.png" })).is_ok());
+        // overwrite, another folder, a missing dir, another computer's folder
+        assert!(check_upload("cx", "fs_upload", &up("/tmp/devcat-paste", true)).is_err());
+        assert!(check_upload("cx", "fs_upload", &up("/home/me/.ssh", false)).is_err());
+        assert!(check_upload("cx", "fs_upload", &json!({ "name": "a" })).is_err());
+        assert!(check_upload("cx", "fs_upload_cancel", &json!({ "dir": "/etc", "name": "a" })).is_err());
+        assert!(check_upload("cy", "fs_upload", &up("/tmp/devcat-paste", false)).is_err());
+        // other calls are not this check's business
+        assert!(check_upload("cy", "pty_write", &json!({})).is_ok());
+        // a new answer replaces the old one
+        remember_paste_dir("cx", &json!("/tmp/other"));
+        assert!(check_upload("cx", "fs_upload", &up("/tmp/devcat-paste", false)).is_err());
+        assert!(check_upload("cx", "fs_upload", &up("/tmp/other", false)).is_ok());
+    }
+
+    #[test]
+    fn read_local_refuses_what_is_not_a_plain_local_file() {
+        let d = std::env::temp_dir().join(format!("devcat-readlocal-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("a.bin");
+        std::fs::write(&f, b"hello world").unwrap();
+        let p = f.to_string_lossy().into_owned();
+        let a = read_local(&p, 0, 5).unwrap();
+        assert_eq!((a["data"].as_str(), a["size"].as_u64(), a["eof"].as_bool()), (Some("aGVsbG8="), Some(11), Some(false)));
+        let b = read_local(&p, 5, 100).unwrap();
+        assert_eq!((b["data"].as_str(), b["eof"].as_bool()), (Some("IHdvcmxk"), Some(true)));
+        let z = read_local(&p, 0, 0).unwrap();
+        assert_eq!((z["data"].as_str(), z["size"].as_u64()), (Some(""), Some(11)));
+        assert!(read_local("ssh://host/etc/passwd", 0, 1).unwrap_err().contains("another computer"));
+        assert!(read_local("relative/file", 0, 1).is_err());
+        assert!(read_local(&d.to_string_lossy(), 0, 1).is_err(), "a folder");
+        assert!(read_local(&d.join("missing").to_string_lossy(), 0, 1).is_err());
+        let home = dirs::home_dir().unwrap();
+        assert!(read_local(&home.join(".ssh/id_ed25519").to_string_lossy(), 0, 1).unwrap_err().contains("keys or credentials"));
+        // over the cap: a sparse file, not real bytes
+        let big = d.join("big.bin");
+        std::fs::File::create(&big).unwrap().set_len(LOCAL_MAX + 1).unwrap();
+        assert!(read_local(&big.to_string_lossy(), 0, 0).unwrap_err().contains("too large"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;

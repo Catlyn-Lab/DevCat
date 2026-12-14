@@ -1,6 +1,6 @@
 # Remote computers: a terminal on another computer, as a desktop tab (design)
 
-Status: PR 1 built (pair, open a terminal or Claude Code there, reconnect, revoke); PR 2 (running-terminals list, attach UI, resize-follow, path badge) not yet. Scope: a **remote terminal mirror** only, in two PRs.
+Status: PR 1 built (pair, open a terminal or Claude Code there, reconnect, revoke); PR 2 built (running-terminals list, attach UI, resize-follow, path badge), together with any coding agent (every terminal AI connection of the computer, not only Claude Code). Scope: a **remote terminal mirror** only, in two PRs.
 
 ## Why
 
@@ -24,7 +24,8 @@ set to read-only or removed, like a phone.
 
 **Open a terminal there.** Computers → the Mac → "New terminal…" asks for a folder (the Mac's DevCat
 projects and recent Claude Code folders first, then browse; the path is the Mac's) and what to run:
-a shell, or Claude Code with one of the Mac's Claude Code connections. A terminal tab opens in the focused
+a shell, or a coding agent: any of the Mac's AI connections that run in a terminal (Claude Code, Antigravity,
+Codex, Gemini, Cursor, opencode, a custom one…; not the built-in DevCat Agent, which has no CLI). A terminal tab opens in the focused
 pane, titled `zsh · akbars-macbook-pro`, with a computer badge. Keys, paste, resize and output work as in a
 local tab; the program runs on the Mac. The Mac's window shows it too, as a background tab (what #268 does
 for a phone's terminal).
@@ -59,7 +60,7 @@ The PC connects to the Mac as a phone does: ALPN `devcat/remote/1`, `Hello` → 
   phones. A new channel would need all of that again.
 - **It already reaches the Mac over Tailscale.** `remote::reachable_addrs` lists the tailnet address
   (100.x) next to the LAN ones, and the relay is used when nothing direct works.
-- **The terminal calls are already there**: `pty_open` (with `providerId` for Claude Code), `pty_attach`,
+- **The terminal calls are already there**: `pty_open` (with `providerId` for any AI connection that runs in a terminal), `pty_attach`,
   `pty_detach`, `pty_write`, `pty_resize`, `pty_close`, `agents` (running terminals), and the events
   `pty-output` ({ id, data, end }), `pty-exit`, `pty-lagged`.
 
@@ -82,7 +83,8 @@ scope and stay refused (see Security).
 - **Tauri commands**: `computers_list`, `computers_pair(link)`, `computers_forget(id)`,
   `computers_call(id, cmd, args)`. `computers_call` has its own allowlist: `pty_open`, `pty_attach`,
   `pty_detach`, `pty_write`, `pty_resize`, `pty_close`, `agents`, `home_dir`, `list_projects`,
-  `claude_projects`, `fs_list` (folder picker, folders only in the UI), `ai_providers_list`. A bug or a
+  `claude_projects`, `fs_list` (folder picker, folders only in the UI), `ai_providers_list`, and for file paste
+  `paste_dir`, `fs_upload`, `fs_upload_cancel`. A bug or a
   bad page in this window then can't drive anything else the Mac would allow.
 - **Events**: the Mac's events arrive as one window event, `computer-event` { computer, event, payload },
   and connection state as `computer-conn`. Never re-emitted under their own names: a remote `pty-output`
@@ -103,10 +105,23 @@ scope and stay refused (see Security).
 - **Writes stay in order**: the Mac runs each call in its own task (`server.rs` `session`), so two quick
   `pty_write`s can arrive swapped. `remotePty` keeps one write in flight per pty and joins keys typed
   meanwhile into the next one: ordered, and fewer calls on a slow path.
-- **Off in a remote tab**, because they'd act on the wrong computer (AGENTS.md, "files land on the wrong
-  machine"): pasting or dropping images and files (`remotePasteImage`, `remoteStageFiles`), opening a path
-  printed in the output (`fsStamp`), and SSH-session features. Text paste and OSC 52 copy stay: the
-  clipboard *should* be this computer's.
+- **Pasting and dropping files and images works in a remote tab** (added with PR 2; PR 1 had it off). The
+  file is on this computer and the program runs on the other one, so a local path would be the wrong
+  machine (AGENTS.md, "files land on the wrong machine"). Instead the tab copies the file to the other
+  computer the way DevCat Mobile does: `paste_dir` (its temp paste folder), then `fs_upload` in 1 MB pieces
+  (`fs_upload_cancel` when a piece fails), and types the path *there* into the terminal with the same
+  quoting and bracketed paste as a local paste, so Claude Code shows `[Image #1]`
+  (`src/features/terminal/remoteUpload.ts`). The three calls are in the `computers_call` allowlist. The host
+  has no new endpoint: a read-only device is refused as for a phone, and the tab prints the error. The file
+  names get a time stamp, so two files of one name don't meet. Files dragged from DevCat's own Files tree
+  arrive as paths, not bytes, so this computer reads them: the Tauri command `computers_read_local`
+  (`computers.rs`, `read_local`) gives a piece of a file (offset, length, up to 4 MB) and the tab sends it the same way.
+  It is not a call to the other computer and not in `CALLS`. It refuses `ssh://` paths, relative paths,
+  folders, anything that is not a regular file, keys and credentials (`remote::paths::check`) and files over
+  512 MB (DevCat Mobile's own transfer limit; its uploads have no other limit). A refusal shows as a toast.
+- **Still off in a remote tab**, because they'd act on the wrong computer: opening a path printed in the
+  output (`fsStamp`) and SSH-session features. Text paste and OSC 52 copy stay: the clipboard *should* be this
+  computer's.
 
 ### Changes on the Mac (host) side
 
@@ -193,8 +208,8 @@ Acceptance:
 
 Remote files as tabs (the dispatcher's `fs_*`), DevCat Agent and Claude Code chat views of a remote
 (`agent_*`, `claude_*`, the phone's chat), a remote sessions sidebar, the Mac's notifications on the PC,
-pasting images into a remote terminal (upload to the Mac's `paste_dir`, type that path), reopening remote
-tabs after a restart.
+reopening remote tabs after a
+restart.
 
 ## Open questions
 

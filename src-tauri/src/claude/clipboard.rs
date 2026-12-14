@@ -194,6 +194,11 @@ async fn clipboard_files() -> AppResult<Vec<PathBuf>> {
     Err(AppError::msg("Pasting files needs the DevCat app"))
 }
 
+/// The regular files on the OS clipboard, as paths (copied in Finder / Explorer; folders left out).
+pub(crate) async fn clipboard_file_paths() -> AppResult<Vec<String>> {
+    Ok(clipboard_files().await?.into_iter().filter(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned()).collect())
+}
+
 /// A path from a `file://` URI (percent-decoded); anything else as it is.
 #[cfg(any(test, feature = "gui"))]
 fn from_file_uri(s: &str) -> String {

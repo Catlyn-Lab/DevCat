@@ -1,6 +1,7 @@
 // "New terminal…" on a computer: a folder there (its DevCat projects and recent Claude Code folders
-// first, then browsing it) and what to run (a shell, or Claude Code with one of its Claude Code
-// connections). The paths and connections are the other computer's: every list is asked of it.
+// first, then browsing it) and what to run (a shell, or a coding agent: any of its AI connections that
+// run in a terminal, such as Claude Code, Antigravity or Codex). The paths and connections are the
+// other computer's: every list is asked of it.
 import clsx from "clsx";
 import { ArrowUp, Folder, FolderGit2, SquareTerminal } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -8,7 +9,9 @@ import { Button, Dialog, Field, Input, Select, Spinner } from "../../components/
 import { isRemote } from "../../lib/remotePath";
 import type { AiProvider, ClaudeProject, FileEntry, Project } from "../../lib/types";
 import { openTab } from "../../store/tabs";
+import { KINDS } from "../claude/providers";
 import { callError, computersApi } from "./api";
+import { baseName, defaultProfile, profileName, profileProgram, remoteTitle, terminalProfiles } from "./running";
 import { useComputers } from "./store";
 
 /** The folder above `p` (either kind of separator: the other computer may be Windows), null at the top. */
@@ -20,8 +23,6 @@ export function parentOf(p: string): string | null {
   const parent = s.slice(0, i);
   return /^[A-Za-z]:$/.test(parent) ? parent + s[i] : parent;
 }
-
-const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
 export default function NewTerminalDialog() {
   const c = useComputers((s) => s.newTerminal);
@@ -37,12 +38,12 @@ function Body() {
   const [dirs, setDirs] = useState<FileEntry[] | null>(null);
   const [known, setKnown] = useState<string[]>([]);
   const [providers, setProviders] = useState<AiProvider[]>([]);
-  const [mode, setMode] = useState<"shell" | "claude">("shell");
+  const [mode, setMode] = useState<"shell" | "agent">("shell");
   const [providerId, setProviderId] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // the computer's folders and Claude Code connections, asked once
+  // the computer's folders and coding agents, asked once
   useEffect(() => {
     let live = true;
     (async () => {
@@ -57,9 +58,10 @@ function Body() {
         // folders of an SSH session are the computer's own business (it refuses them here)
         const folders = [...projects.flatMap((p) => p.folders ?? []), ...[...recent].sort((a, b) => (b.lastActive ?? "").localeCompare(a.lastActive ?? "")).map((r) => r.cwd)];
         setKnown([...new Set(folders.filter((f) => f && !isRemote(f)))].slice(0, 12));
-        const claude = ai.filter((p) => p.kind === "claude");
-        setProviders(claude);
-        setProviderId(claude.find((p) => p.id === "claude")?.id ?? claude[0]?.id ?? "");
+        // every connection that runs in a terminal; DevCat Agent talks to a model API and has no CLI
+        const agents = terminalProfiles(ai);
+        setProviders(agents);
+        setProviderId(defaultProfile(agents));
         setPath((p) => p || home || "/");
       } catch (e) {
         if (live) setError(callError(e));
@@ -88,10 +90,11 @@ function Body() {
   const start = () => {
     const dir = path.trim();
     if (!dir) return;
-    const claude = mode === "claude";
+    const agent = mode === "agent" ? providers.find((p) => p.id === providerId) : undefined;
+    const label = agent ? agent.name : "Shell";
     openTab(
-      { type: "terminal", cwd: dir, computer: c.id, computerName: c.name, ...(claude ? { program: "claude", providerId } : {}) },
-      `${claude ? "Claude Code" : "Shell"} · ${baseName(dir)} · ${c.name}`,
+      { type: "terminal", cwd: dir, computer: c.id, computerName: c.name, ...(agent ? { program: profileProgram(agent, KINDS), providerId: agent.id, agentLabel: agent.name, agentKind: agent.kind } : {}) },
+      remoteTitle(label, dir, c.name),
     );
     close();
   };
@@ -99,7 +102,7 @@ function Body() {
 
   return (
     <Dialog open onClose={close} title={<span className="flex items-center gap-2"><SquareTerminal className="size-4" />New terminal on {c.name}</span>} width={560}
-      footer={<><Button variant="ghost" onClick={close}>Cancel</Button><Button variant="primary" disabled={readonly || !path.trim() || (mode === "claude" && !providerId)} onClick={start}>Open</Button></>}>
+      footer={<><Button variant="ghost" onClick={close}>Cancel</Button><Button variant="primary" disabled={readonly || !path.trim() || (mode === "agent" && !providerId)} onClick={start}>Open</Button></>}>
       <div className="space-y-3 text-[13px]">
         {readonly && <div className="rounded-md border border-line bg-raised px-3 py-2 text-[12px] text-warn">{c.hostName} paired this computer as read-only, so it can't open or type into terminals. Change it there: DevCat → Mobile → Paired devices → Full access.</div>}
         {known.length > 0 && (
@@ -132,12 +135,12 @@ function Body() {
         </div>
         <div className="flex items-center gap-4">
           <label className="flex items-center gap-1.5"><input type="radio" checked={mode === "shell"} onChange={() => setMode("shell")} />Shell</label>
-          <label className={clsx("flex items-center gap-1.5", providers.length === 0 && "opacity-50")}>
-            <input type="radio" disabled={providers.length === 0} checked={mode === "claude"} onChange={() => setMode("claude")} />Claude Code
+          <label className={clsx("flex items-center gap-1.5", providers.length === 0 && "opacity-50")} title={providers.length === 0 ? `${c.name} has no coding agent set up: DevCat → AI connections there.` : undefined}>
+            <input type="radio" disabled={providers.length === 0} checked={mode === "agent"} onChange={() => setMode("agent")} />Coding agent
           </label>
-          {mode === "claude" && providers.length > 0 && (
-            <Select className="w-56" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
-              {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          {mode === "agent" && providers.length > 0 && (
+            <Select className="w-64" value={providerId} onChange={(e) => setProviderId(e.target.value)}>
+              {providers.map((p) => <option key={p.id} value={p.id}>{profileName(p)}</option>)}
             </Select>
           )}
         </div>

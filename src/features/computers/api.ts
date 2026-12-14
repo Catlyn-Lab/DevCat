@@ -1,6 +1,7 @@
 // Computers: other computers' DevCat that this one drives (src-tauri/src/computers.rs).
 // Events (window): "computer-event" ({ computer, event, payload }: the computer's own events, e.g.
-// pty-output), "computer-conn" ({ computer, state, error?, denied }), "computer-pair" ({ stage, hostName }).
+// pty-output), "computer-conn" ({ computer, state, error?, denied }), "computer-pair" ({ stage, hostName }),
+// "computer-path" ({ computer, path: ConnPath | null }).
 import { invoke } from "@tauri-apps/api/core";
 
 export interface Computer {
@@ -26,6 +27,9 @@ export interface ConnEvent {
   denied?: boolean;
 }
 
+/** How the connection to a computer travels right now ("computer-path"): direct or through a relay, and the round-trip time. */
+export interface ConnPath { direct: boolean; rttMs: number; relay?: string | null }
+
 /** The computer's folder / connection lists the "New terminal…" dialog picks from. */
 export interface RemoteEntry { name: string; path: string; isDir: boolean }
 export interface RemoteProject { id: string; name: string; folders?: string[] }
@@ -39,7 +43,13 @@ export const computersApi = {
   connect: (id: string) => invoke<void>("computers_connect", { id }),
   /** Run an allowed call there (src-tauri/src/computers.rs `CALLS`). */
   call: <T = unknown>(id: string, cmd: string, args?: Record<string, unknown>) => invoke<T>("computers_call", { id, cmd, args: args ?? null }),
+  /** A piece of a file of THIS computer, to copy to another one (`computers_read_local`; not a call there). */
+  readLocal: (path: string, offset: number, len: number) => invoke<{ data: string; size: number; eof: boolean }>("computers_read_local", { path, offset, len }),
+  /** What this computer's clipboard holds (read in Rust): copied files by path, an image, or nothing. */
+  clipboard: () => invoke<ClipboardSource | null>("computers_clipboard"),
 };
+
+export type ClipboardSource = { kind: "files"; paths: string[] } | { kind: "image"; name: string; data: string };
 
 /** An error from the other side or this side as text. */
 export function callError(e: unknown): string {
