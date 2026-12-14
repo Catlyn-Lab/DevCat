@@ -1,7 +1,4 @@
-            let again = a.status == "waiting" && a.message.as_deref() == Some(message.as_str()) && now - a.note_at < SAME_HOOK_MS;
-            a.note_at = now;
-            if (idle_reminder && a.status == "idle") || again {
-                Change::Other//! Claude Code hooks → agent status. Every terminal running Claude Code gets
+//! Claude Code hooks → agent status. Every terminal running Claude Code gets
 //! `--settings {hooks…}` whose hook command POSTs the hook input to a tiny HTTP listener on
 //! 127.0.0.1 (random port, per-launch secret in the URL, a different token for each terminal). From those we know when an agent
 //! starts working, finishes, or waits for the user, and report it as `agent-status` events
@@ -173,7 +170,9 @@ pub fn apply(pty_id: &str, hook: &Value, now: i64) -> (AgentStatus, Change) {
             let message = str_of("message").unwrap_or_else(|| "Claude needs your attention".into());
             // After a turn, Claude also says it's waiting for input; "finished" already covered that.
             let idle_reminder = str_of("notification_type").as_deref() == Some("idle_prompt") || message.to_lowercase().contains("waiting for your input");
-            if (idle_reminder && a.status == "idle") || (a.status == "waiting" && a.message.as_deref() == Some(message.as_str())) {
+            let again = a.status == "waiting" && a.message.as_deref() == Some(message.as_str()) && now - a.note_at < SAME_HOOK_MS;
+            a.note_at = now;
+            if (idle_reminder && a.status == "idle") || again {
                 Change::Other
             } else {
                 a.message = Some(message.clone());
