@@ -664,7 +664,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
    *  read-only pairing, a lost connection) is printed in the tab. */
   const sendToComputer = async (files: File[] | null) => {
     const id = ptyRef.current;
-    const computerId = cb.current.computer;
+    const computerId = computer;
     if (!id || !computerId) return;
     heldInput.current ??= [];
     try {
