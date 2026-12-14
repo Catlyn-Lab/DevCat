@@ -16,6 +16,8 @@ const BLOCKED: &[&str] = &[
     // Windows
     "exe", "msi", "msix", "appx", "bat", "cmd", "com", "scr", "pif", "cpl", "msc", "ps1", "psm1", "vbs", "vbe",
     "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "inf", "gadget", "application", "appref-ms",
+    "chm", "msp", "mst", "sct", "wsc", "xll", "jnlp", "rdp", "website", "diagcab", "appinstaller", "library-ms",
+    "search-ms", "settingcontent-ms",
     // Linux
     "desktop", "appimage", "run", "bin", "deb", "rpm", "snap", "flatpakref",
 ];

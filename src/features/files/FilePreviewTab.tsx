@@ -184,7 +184,7 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
             {blame ? (
               repo ? <BlameView key={tab.path} path={tab.path} repo={repo} slot={slot} reload={reload} /> : <div className="flex h-full items-center justify-center"><Spinner /></div>
             ) : preview.kind !== "text" && (
-              <Viewer key={preview.kind} preview={preview} slot={slot} root={tab.root ?? null} />
+              <Viewer key={preview.kind} preview={preview} slot={slot} root={tab.root ?? null} copy={!!copy} />
             )}
           </>
         )}
@@ -193,7 +193,7 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
   );
 }
 
-function Viewer({ preview, slot, root }: { preview: FilePreview; slot: HTMLElement | null; root: string | null }) {
+function Viewer({ preview, slot, root, copy }: { preview: FilePreview; slot: HTMLElement | null; root: string | null; copy: boolean }) {
   const props = { preview, slot, root };
   switch (preview.kind) {
     case "markdown": return <MarkdownViewer {...props} />;
@@ -202,7 +202,8 @@ function Viewer({ preview, slot, root }: { preview: FilePreview; slot: HTMLEleme
     case "sheet": return <SheetViewer preview={preview} slot={slot} />;
     case "csv": return <CsvViewer preview={preview} slot={slot} />;
     case "docx": return <DocxViewer {...props} />;
-    default: return <BinaryCard {...props} />;
+    // a copy of another computer's file stays in DevCat: no "Open externally" for it
+    default: return <BinaryCard {...props} copy={copy} />;
   }
 }
 
