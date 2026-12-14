@@ -2,7 +2,7 @@
 //   node --experimental-strip-types --test scripts/remote-upload.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PIECE, joinRemote, toB64, uploadName, uploadToComputer } from "../src/features/terminal/remoteUpload.ts";
+import { PIECE, joinRemote, localPathSource, toB64, uploadName, uploadToComputer } from "../src/features/terminal/remoteUpload.ts";
 
 const blob = (bytes) => new Blob([bytes]);
 const fake = (dir, fail) => {
@@ -53,4 +53,24 @@ test("a refusal reaches the caller; a started upload is cancelled", async () => 
   const b = fake("/p", (args) => args.offset > 0);
   await assert.rejects(uploadToComputer(b.call, blob(new Uint8Array(PIECE + 1)), "a.bin"), /read-only/);
   assert.ok(b.calls.some((c) => c[0] === "fs_upload_cancel"));
+});
+
+test("a file dragged from the Files tree is read by path in pieces and sent like any other", async () => {
+  const data = new Uint8Array(PIECE + 3).map((_, i) => i % 251);
+  const reads = [];
+  const read = async (path, offset, len) => {
+    reads.push([path, offset, len]);
+    if (path.startsWith("ssh://")) throw "That file is on another computer, not on this one";
+    const part = data.subarray(offset, offset + len);
+    return { data: toB64(part), size: data.length, eof: offset + part.length >= data.length };
+  };
+  await assert.rejects(localPathSource(read, "ssh://h/x"), /another computer/);
+  const src = await localPathSource(read, "C:\\Users\\me\\My Docs\\report.pdf");
+  assert.equal(src.name, "report.pdf");
+  assert.equal(src.size, data.length);
+  const { calls, call } = fake("/p");
+  await uploadToComputer(call, src, "", undefined, new Date("2026-12-14T10:15:00Z"));
+  const ups = calls.filter((c) => c[0] === "fs_upload").map((c) => c[1]);
+  assert.deepEqual(ups.map((u) => [u.name, u.offset, u.done]), [["20261214-101500-report.pdf", 0, false], ["20261214-101500-report.pdf", PIECE, true]]);
+  assert.equal(ups[1].data, toB64(data.subarray(PIECE)));
 });

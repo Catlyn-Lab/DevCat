@@ -13,11 +13,11 @@ import { api, errMsg } from "../../lib/api";
 import { b64ToBytes } from "./pty";
 import { FORGOTTEN, localPty, remotePty } from "../terminal/ptyBackend";
 import { missedTail } from "../terminal/remoteQueue";
-import { uploadToComputer } from "../terminal/remoteUpload";
+import { localPathSource, uploadToComputer, type Source } from "../terminal/remoteUpload";
 import { callError, computersApi } from "../computers/api";
 import { listen } from "@tauri-apps/api/event";
 import { openFile, resolvePath } from "./util";
-import { openExternally } from "../files/format";
+import { DRAG_PATHS, openExternally } from "../files/format";
 import { paneKey } from "../../lib/paneKeys";
 import { onFontsChange, terminalFont, terminalZoomKey } from "../appearance/fonts";
 import { currentTerminalTheme, followTerminalTheme, useTerminalPrefs } from "../appearance/terminal";
@@ -662,7 +662,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
   /** Terminal on another computer: copy files of this one (`files`; null = the clipboard's image) into
    *  its paste folder and type their paths there, as a local paste types a local path. A refusal (a
    *  read-only pairing, a lost connection) is printed in the tab. */
-  const sendToComputer = async (files: File[] | null) => {
+  const sendToComputer = async (files: Source[] | null) => {
     const id = ptyRef.current;
     const computerId = computer;
     if (!id || !computerId) return;
@@ -698,9 +698,20 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     e.preventDefault();
     setDropping(false);
     // the files are on this computer; the program runs on another one (AGENTS.md: files land on the wrong
-    // machine): they are copied there first. Files dragged from DevCat's own tree arrive as paths, not bytes.
+    // machine): they are copied there first. Files dragged from DevCat's own tree arrive as paths, not bytes:
+    // this computer reads them (`computers_read_local`: plain local files only, up to its size limit).
     if (remoteTab) {
-      const files = [...e.dataTransfer.files];
+      const files: Source[] = [...e.dataTransfer.files];
+      const tree = e.dataTransfer.getData(DRAG_PATHS);
+      if (!files.length && tree) {
+        let paths: string[] = [];
+        try { paths = JSON.parse(tree) as string[]; } catch { /* not ours */ }
+        try {
+          for (const p of paths) files.push(await localPathSource(computersApi.readLocal, p));
+        } catch (err) {
+          return void toast.error(`Couldn't copy to ${where}: ${callError(err)}`);
+        }
+      }
       if (files.length) void sendToComputer(files);
       else toast.info(`Drag files from your system's file manager to copy them to ${where}`);
       return;

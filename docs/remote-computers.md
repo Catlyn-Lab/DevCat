@@ -114,7 +114,11 @@ scope and stay refused (see Security).
   (`src/features/terminal/remoteUpload.ts`). The three calls are in the `computers_call` allowlist. The host
   has no new endpoint: a read-only device is refused as for a phone, and the tab prints the error. The file
   names get a time stamp, so two files of one name don't meet. Files dragged from DevCat's own Files tree
-  (paths, no bytes) are not copied yet: drag them from the system's file manager.
+  arrive as paths, not bytes, so this computer reads them: the Tauri command `computers_read_local`
+  (`computers.rs`, `read_local`) gives a piece of a file (offset, length, up to 4 MB) and the tab sends it the same way.
+  It is not a call to the other computer and not in `CALLS`. It refuses `ssh://` paths, relative paths,
+  folders, anything that is not a regular file, keys and credentials (`remote::paths::check`) and files over
+  512 MB (DevCat Mobile's own transfer limit; its uploads have no other limit). A refusal shows as a toast.
 - **Still off in a remote tab**, because they'd act on the wrong computer: opening a path printed in the
   output (`fsStamp`) and SSH-session features. Text paste and OSC 52 copy stay: the clipboard *should* be this
   computer's.
@@ -204,7 +208,7 @@ Acceptance:
 
 Remote files as tabs (the dispatcher's `fs_*`), DevCat Agent and Claude Code chat views of a remote
 (`agent_*`, `claude_*`, the phone's chat), a remote sessions sidebar, the Mac's notifications on the PC,
-copying files dragged from DevCat's own Files tree into a remote terminal, reopening remote tabs after a
+reopening remote tabs after a
 restart.
 
 ## Open questions

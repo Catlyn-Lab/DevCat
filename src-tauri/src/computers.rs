@@ -234,6 +234,49 @@ pub async fn computers_call(id: String, cmd: String, args: Option<Value>) -> Res
     Ok(r)
 }
 
+/// The largest file of this computer that may be copied to another one (the most DevCat Mobile's
+/// transfers allow: `mobile/src/lib/transfer.ts` `BROWSER_MAX`; its uploads have no limit of their own).
+pub const LOCAL_MAX: u64 = 512 * 1024 * 1024;
+
+/// `len` bytes of a regular file of THIS computer from `offset`: `{ data (base64), size, eof }`.
+/// `len` 0 gives only the size. For a file dragged from DevCat's own Files tree into another
+/// computer's terminal, which the tab then sends with `paste_dir` and `fs_upload`. It reads here,
+/// so it is not a call to the other computer and not in `CALLS`.
+pub fn read_local(path: &str, offset: u64, len: usize) -> Result<Value, String> {
+    use base64::Engine;
+    use std::io::{Read, Seek, SeekFrom};
+    if path.starts_with("ssh://") {
+        return Err("That file is on another computer, not on this one".into());
+    }
+    if !std::path::Path::new(path).is_absolute() {
+        return Err("Use a full path".into());
+    }
+    crate::remote::paths::check(path).map_err(|_| "That file holds keys or credentials; DevCat doesn't copy it to another computer".to_string())?;
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        return Err("That's a folder, not a file".into());
+    }
+    if !meta.is_file() {
+        return Err("That isn't a regular file".into());
+    }
+    let size = meta.len();
+    if size > LOCAL_MAX {
+        return Err(format!("That file is too large to copy (over {} MB)", LOCAL_MAX / 1024 / 1024));
+    }
+    f.seek(SeekFrom::Start(offset.min(size))).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    f.take(len.min(crate::remote::transfer::CHUNK_MAX) as u64).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let eof = offset.saturating_add(buf.len() as u64) >= size;
+    Ok(json!({ "data": base64::engine::general_purpose::STANDARD.encode(&buf), "size": size, "eof": eof }))
+}
+
+/// A piece of a local file for a terminal on another computer (`read_local`).
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_read_local(path: String, offset: u64, len: usize) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || read_local(&path, offset, len)).await.map_err(|e| e.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +298,32 @@ mod tests {
         assert_eq!((name, p["computer"].as_str(), p["event"].as_str()), ("computer-event", Some("abc"), Some("pty-output")));
         assert_eq!(translate("m-conn", json!({ "id": "abc", "state": "online" })).unwrap().0, "computer-conn");
         assert!(translate("m-other", json!({})).is_none());
+    }
+
+    #[test]
+    fn read_local_refuses_what_is_not_a_plain_local_file() {
+        let d = std::env::temp_dir().join(format!("devcat-readlocal-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("a.bin");
+        std::fs::write(&f, b"hello world").unwrap();
+        let p = f.to_string_lossy().into_owned();
+        let a = read_local(&p, 0, 5).unwrap();
+        assert_eq!((a["data"].as_str(), a["size"].as_u64(), a["eof"].as_bool()), (Some("aGVsbG8="), Some(11), Some(false)));
+        let b = read_local(&p, 5, 100).unwrap();
+        assert_eq!((b["data"].as_str(), b["eof"].as_bool()), (Some("IHdvcmxk"), Some(true)));
+        let z = read_local(&p, 0, 0).unwrap();
+        assert_eq!((z["data"].as_str(), z["size"].as_u64()), (Some(""), Some(11)));
+        assert!(read_local("ssh://host/etc/passwd", 0, 1).unwrap_err().contains("another computer"));
+        assert!(read_local("relative/file", 0, 1).is_err());
+        assert!(read_local(&d.to_string_lossy(), 0, 1).is_err(), "a folder");
+        assert!(read_local(&d.join("missing").to_string_lossy(), 0, 1).is_err());
+        let home = dirs::home_dir().unwrap();
+        assert!(read_local(&home.join(".ssh/id_ed25519").to_string_lossy(), 0, 1).unwrap_err().contains("keys or credentials"));
+        // over the cap: a sparse file, not real bytes
+        let big = d.join("big.bin");
+        std::fs::File::create(&big).unwrap().set_len(LOCAL_MAX + 1).unwrap();
+        assert!(read_local(&big.to_string_lossy(), 0, 0).unwrap_err().contains("too large"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;

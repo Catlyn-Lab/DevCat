@@ -53,3 +53,26 @@ export async function uploadToComputer(call: Call, file: Source, name: string, p
   }
   return joinRemote(dir, target);
 }
+
+/** Reads a piece of a file of THIS computer (`computers_read_local`): `{ data (base64), size, eof }`. */
+export type ReadLocal = (path: string, offset: number, len: number) => Promise<{ data: string; size: number; eof: boolean }>;
+
+const fromB64 = (d: string) => Uint8Array.from(atob(d), (c) => c.charCodeAt(0));
+
+/** A file of this computer, named by its path (dragged from DevCat's Files tree: the web view has the path,
+ *  not the bytes), as a `Source` for `uploadToComputer`. Rejects with the reason if the path is not a
+ *  plain local file within the size limit (a folder, an `ssh://` path, too large). */
+export async function localPathSource(read: ReadLocal, path: string): Promise<Source> {
+  const { size } = await read(path, 0, 0);
+  const name = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "file";
+  return {
+    name,
+    size,
+    slice: (start, end) => ({
+      arrayBuffer: async () => {
+        const bytes = fromB64((await read(path, start, end - start)).data);
+        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      },
+    }),
+  };
+}

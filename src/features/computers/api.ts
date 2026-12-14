@@ -43,6 +43,8 @@ export const computersApi = {
   connect: (id: string) => invoke<void>("computers_connect", { id }),
   /** Run an allowed call there (src-tauri/src/computers.rs `CALLS`). */
   call: <T = unknown>(id: string, cmd: string, args?: Record<string, unknown>) => invoke<T>("computers_call", { id, cmd, args: args ?? null }),
+  /** A piece of a file of THIS computer, to copy to another one (`computers_read_local`; not a call there). */
+  readLocal: (path: string, offset: number, len: number) => invoke<{ data: string; size: number; eof: boolean }>("computers_read_local", { path, offset, len }),
 };
 
 /** An error from the other side or this side as text. */
