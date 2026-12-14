@@ -73,6 +73,31 @@ export async function copyFile(path: string) {
 /** Drag data type for files dragged from DevCat's own file tree (a JSON array of paths). */
 export const DRAG_PATHS = "application/x-devcat-paths";
 
+const DRAG_TOKEN = "application/x-devcat-drag-token";
+let treeDragToken = "";
+
+/** Start a drag of DevCat's own file tree: the paths, and a token made for this drag. `treeDragPaths` takes
+ *  the paths only with that token, so a page that sets `application/x-devcat-paths` itself (a drag from a
+ *  web page, even one shown in the window) can't make DevCat read local files for another computer. */
+export function setTreeDrag(dt: DataTransfer, paths: string[]) {
+  treeDragToken = crypto.randomUUID();
+  dt.setData(DRAG_PATHS, JSON.stringify(paths));
+  dt.setData(DRAG_TOKEN, treeDragToken);
+  const clear = () => { treeDragToken = ""; document.removeEventListener("dragend", clear, true); };
+  document.addEventListener("dragend", clear, true);
+}
+
+/** The paths of a drag that started in DevCat's own file tree (`setTreeDrag`); none for any other drag. */
+export function treeDragPaths(dt: DataTransfer): string[] {
+  if (!treeDragToken || dt.getData(DRAG_TOKEN) !== treeDragToken) return [];
+  try {
+    const v: unknown = JSON.parse(dt.getData(DRAG_PATHS));
+    return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 /** What the system file manager is called: "Reveal in Finder" / "Show in Explorer" / "Show in folder". */
 export const REVEAL_LABEL = (() => {
   const p = navigator.platform.toLowerCase();

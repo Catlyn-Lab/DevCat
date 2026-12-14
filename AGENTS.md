@@ -145,8 +145,11 @@ Full, and a Read-only pairing can only watch.
   refusal live in `remote/dispatch.rs`. Don't add a command or relax a check there for the desktop
   client. Host wording says "device", not "phone".
 - **`computers_call` has its own allowlist** (`computers::CALLS`: `pty_*`, `agents`, `home_dir`,
-  `list_projects`, `claude_projects`, `fs_list`, `ai_providers_list`). Adding to it is a security
-  change: say why in the PR, and keep the test that lists what must stay out.
+  `list_projects`, `claude_projects`, `fs_list`, `ai_providers_list`, and for a pasted file `paste_dir`,
+  `fs_upload`, `fs_upload_cancel`). Adding to it is a security change: say why in the PR, and keep the
+  test that lists what must stay out. `fs_upload` writes a file on the other computer, so
+  `computers_call` accepts it only with `dir` equal to the `paste_dir` that computer last returned and
+  never with `overwrite: true` (`check_upload`); without that, a bad page in the window could write any file there.
 - **The client's key is its own**, `<data>/computers/key` (0600), not the host key in `<data>/remote/`.
   Don't share them: a host "reset identity" must not unpair the computers, and one revoke must not
   take down the other role.

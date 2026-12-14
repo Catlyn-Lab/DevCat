@@ -45,7 +45,11 @@ export const computersApi = {
   call: <T = unknown>(id: string, cmd: string, args?: Record<string, unknown>) => invoke<T>("computers_call", { id, cmd, args: args ?? null }),
   /** A piece of a file of THIS computer, to copy to another one (`computers_read_local`; not a call there). */
   readLocal: (path: string, offset: number, len: number) => invoke<{ data: string; size: number; eof: boolean }>("computers_read_local", { path, offset, len }),
+  /** What this computer's clipboard holds (read in Rust): copied files by path, an image, or nothing. */
+  clipboard: () => invoke<ClipboardSource | null>("computers_clipboard"),
 };
+
+export type ClipboardSource = { kind: "files"; paths: string[] } | { kind: "image"; name: string; data: string };
 
 /** An error from the other side or this side as text. */
 export function callError(e: unknown): string {

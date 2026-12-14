@@ -13,11 +13,11 @@ import { api, errMsg } from "../../lib/api";
 import { b64ToBytes } from "./pty";
 import { FORGOTTEN, localPty, remotePty } from "../terminal/ptyBackend";
 import { missedTail } from "../terminal/remoteQueue";
-import { localPathSource, uploadToComputer, type Source } from "../terminal/remoteUpload";
+import { bytesSource, localPathSource, uploadToComputer, type Source } from "../terminal/remoteUpload";
 import { callError, computersApi } from "../computers/api";
 import { listen } from "@tauri-apps/api/event";
 import { openFile, resolvePath } from "./util";
-import { DRAG_PATHS, openExternally } from "../files/format";
+import { openExternally, treeDragPaths } from "../files/format";
 import { paneKey } from "../../lib/paneKeys";
 import { onFontsChange, terminalFont, terminalZoomKey } from "../appearance/fonts";
 import { currentTerminalTheme, followTerminalTheme, useTerminalPrefs } from "../appearance/terminal";
@@ -207,11 +207,12 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         return false;
       }
       // Ctrl+V / Alt+V in a terminal on another computer: Claude Code there would read *its* clipboard
-      // for an image (not this one's), so the key isn't sent. This computer's clipboard image is copied
-      // there and its path typed instead; text paste (Ctrl+Shift+V, ⌘V, the menu) is as always.
+      // for an image (not this one's), so the key isn't sent. This computer's clipboard (an image, or a
+      // copied file) is copied there and its path typed instead; with neither, the key goes on as typed.
+      // Text paste (Ctrl+Shift+V, ⌘V, the menu) is as always.
       if (remoteTab && e.code === "KeyV" && !e.metaKey && !e.shiftKey && e.ctrlKey !== e.altKey) {
         e.preventDefault();
-        void sendToComputer(null);
+        void sendToComputer(null, e.ctrlKey ? "\x16" : "\x1bv");
         return false;
       }
       // Shift+Enter → newline in claude's prompt (same as iTerm2 after /terminal-setup).
@@ -385,6 +386,12 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         // Another computer's terminal: the link can drop, and the owner resizes it. After a lost
         // connection (or falling behind) the screen is fetched again and only what was missed is played.
         let lost = false;
+        // a size from the owner that arrived while the snapshot was on its way: applied after it
+        let pendingSize: [number, number] | null = null;
+        const applyPending = () => {
+          if (pendingSize) t.term.resize(Math.max(pendingSize[0], 2), Math.max(pendingSize[1], 2));
+          pendingSize = null;
+        };
         const resync = async (note: string | null) => {
           if (held || ptyRef.current !== attachId) return;
           held = [];
@@ -398,6 +405,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
             else { t.term.reset(); t.term.write(snap); }
             last = a.end;
             for (const [bytes, end] of held ?? []) if (end === undefined || end > last) show(bytes, end);
+            applyPending();
             if (note) t.term.write(`\r\n\x1b[2m${note}\x1b[0m\r\n`);
           } catch (e) {
             if (cancelled || ptyRef.current !== attachId) return;
@@ -440,7 +448,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
               t.term.write(`\r\n\x1b[2m[${detail === FORGOTTEN ? `this computer forgot ${where}` : `${where} removed this computer${detail ? `: ${detail.replace(/\n/g, " ")}` : ""}`}. Pair it again under Computers.]\x1b[0m\r\n`);
             }
           } : undefined,
-          b.remote ? (cols, rows) => { if (!held) t.term.resize(Math.max(cols, 2), Math.max(rows, 2)); } : undefined,
+          b.remote ? (cols, rows) => { if (held) pendingSize = [cols, rows]; else t.term.resize(Math.max(cols, 2), Math.max(rows, 2)); } : undefined,
         );
         try {
           const a = await b.attach(attachId);
@@ -450,6 +458,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
           last = a.end;
           for (const [bytes, end] of held ?? []) if (end === undefined || end > last) show(bytes, end);
           held = null;
+          applyPending();
           // it ended while the snapshot was on its way: show the end, don't claim a live pty
           if (exitedRef.current) { endLine(); return; }
           ptyRef.current = attachId;
@@ -619,7 +628,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     term.focus();
     const text = await clipboardText();
     if (text) term.paste(text);
-    else if (remoteTab) await sendToComputer(null);
+    else if (remoteTab) await sendToComputer(null, null);
     else if (isRemote(cb.current.cwd)) await pasteRemoteImage(null, null);
   };
 
@@ -659,31 +668,55 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     }
   };
 
-  /** Terminal on another computer: copy files of this one (`files`; null = the clipboard's image) into
-   *  its paste folder and type their paths there, as a local paste types a local path. A refusal (a
-   *  read-only pairing, a lost connection) is printed in the tab. */
-  const sendToComputer = async (files: Source[] | null) => {
+  /** Terminal on another computer: copy files of this one (`files`; null = the clipboard: an image or
+   *  copied files, read in Rust) into its paste folder and type their paths there, as a local paste
+   *  types a local path. With nothing on the clipboard, `fallback` is sent as typed. A file that fails
+   *  is reported and the others still go; a refusal (a read-only pairing, a lost connection) is printed
+   *  in the tab. */
+  const sendToComputer = async (files: Source[] | null, fallback: string | null = null) => {
     const id = ptyRef.current;
     const computerId = computer;
     if (!id || !computerId) return;
     heldInput.current ??= [];
+    const paths: string[] = [];
+    const errors: string[] = [];
     try {
-      const list = files ?? (await clipboardImages());
-      if (!list.length) return void toast.info("There is no image on the clipboard");
-      const call = <T,>(cmd: string, args?: Record<string, unknown>) => computersApi.call<T>(computerId, cmd, args);
-      const paths: string[] = [];
-      for (const f of list) {
-        const label = list.length > 1 ? `${f.name} (${paths.length + 1}/${list.length})` : f.name || "the file";
-        setBusy(`Copying ${label} to ${where}…`);
-        paths.push(await uploadToComputer(call, f, f.name || "pasted.png", (done, total) => setBusy(`Copying ${label} to ${where}… ${total ? Math.round((done / total) * 100) : 100}%`)));
+      let list: Source[];
+      if (files) list = files;
+      else {
+        const clip = await computersApi.clipboard().catch(() => null);
+        list = [];
+        if (clip?.kind === "image") list = [bytesSource(clip.name || "pasted.png", clip.data)];
+        else if (clip?.kind === "files") {
+          for (const p of clip.paths) {
+            try { list.push(await localPathSource(computersApi.readLocal, p)); } catch (err) { errors.push(`${p}: ${callError(err)}`); }
+          }
+        }
+        if (!list.length && !errors.length) {
+          if (fallback) await backendRef.current.write(id, fallback).catch(() => {});
+          else toast.info("There is no image or file on the clipboard");
+          return;
+        }
       }
-      await typePaths(id, paths);
-    } catch (err) {
-      const msg = callError(err);
-      termRef.current?.term.write(`\r\n\x1b[31mCouldn't copy the file to ${where}: ${msg.replace(/\n/g, " ")}\x1b[0m\r\n`);
-      toast.error(`Couldn't copy the file to ${where}: ${msg}`);
+      const call = <T,>(cmd: string, args?: Record<string, unknown>) => computersApi.call<T>(computerId, cmd, args);
+      for (const [i, f] of list.entries()) {
+        const label = list.length > 1 ? `${f.name} (${i + 1}/${list.length})` : f.name || "the file";
+        setBusy(`Copying ${label} to ${where}…`);
+        try {
+          paths.push(await uploadToComputer(call, f, f.name || "pasted.png", (done, total) => setBusy(`Copying ${label} to ${where}… ${total ? Math.round((done / total) * 100) : 100}%`)));
+        } catch (err) {
+          errors.push(`${f.name || "file"}: ${callError(err)}`);
+        }
+      }
     } finally {
       setBusy(null);
+      // what went across is typed even if another file failed
+      if (paths.length) await typePaths(id, paths).catch(() => {});
+      if (errors.length) {
+        const msg = errors.join("; ");
+        termRef.current?.term.write(`\r\n\x1b[31mCouldn't copy to ${where}: ${msg.replace(/\n/g, " ")}\x1b[0m\r\n`);
+        toast.error(`Couldn't copy to ${where}: ${msg}`);
+      }
       const held = heldInput.current?.join("") ?? "";
       heldInput.current = null;
       if (held) await backendRef.current.write(id, held).catch(() => {});
@@ -702,10 +735,9 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     // this computer reads them (`computers_read_local`: plain local files only, up to its size limit).
     if (remoteTab) {
       const files: Source[] = [...e.dataTransfer.files];
-      const tree = e.dataTransfer.getData(DRAG_PATHS);
-      if (!files.length && tree) {
-        let paths: string[] = [];
-        try { paths = JSON.parse(tree) as string[]; } catch { /* not ours */ }
+      // only a drag that began in DevCat's own Files tree carries the token: nothing else may name local files
+      const paths = files.length ? [] : treeDragPaths(e.dataTransfer);
+      if (paths.length) {
         try {
           for (const p of paths) files.push(await localPathSource(computersApi.readLocal, p));
         } catch (err) {
@@ -782,18 +814,6 @@ function logicalLine(term: Terminal, y: number): { line: string; at: (i: number)
     }
   }
   return { line, at: (i) => cells[Math.min(i, cells.length - 1)], keys };
-}
-
-/** The images on this computer's clipboard (none when there is none, or the system won't say). */
-async function clipboardImages(): Promise<File[]> {
-  const out: File[] = [];
-  try {
-    for (const item of await navigator.clipboard.read()) {
-      const type = item.types.find((t) => t.startsWith("image/"));
-      if (type) out.push(new File([await item.getType(type)], `pasted.${type.split("/")[1]?.replace("jpeg", "jpg") || "png"}`, { type }));
-    }
-  } catch { /* no permission, or no image */ }
-  return out;
 }
 
 function fileToBase64(f: File): Promise<string> {

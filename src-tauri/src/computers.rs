@@ -33,6 +33,9 @@ pub const CALLS: &[&str] = &[
     "paste_dir", "fs_upload", "fs_upload_cancel",
 ];
 
+/// The `paste_dir` each computer last returned: (computer, folder). `fs_upload` may write only there.
+static PASTE_DIRS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
 static DIR: OnceCell<PathBuf> = OnceCell::new();
 static CLIENT: Mutex<Option<Arc<Client>>> = Mutex::new(None);
 /// Terminals this app started on other computers and hasn't closed or detached: (computer, pty id).
@@ -146,6 +149,7 @@ pub async fn shutdown() {
 fn track(computer: &str, cmd: &str, args: &Value, result: &Value) {
     let mut open = OPEN.lock();
     match cmd {
+        "paste_dir" => remember_paste_dir(computer, result),
         "pty_open" => {
             if let Some(id) = result["id"].as_str() {
                 open.push((computer.to_string(), id.to_string()));
@@ -211,6 +215,7 @@ pub async fn computers_forget(id: String) -> AppResult<Vec<ComputerInfo>> {
     let c = client()?;
     c.forget(&id).map_err(AppError::msg)?;
     OPEN.lock().retain(|(computer, _)| computer != &id);
+    PASTE_DIRS.lock().retain(|(computer, _)| computer != &id);
     Ok(list(&c, c.store()))
 }
 
@@ -227,11 +232,38 @@ pub async fn computers_call(id: String, cmd: String, args: Option<Value>) -> Res
     if !CALLS.contains(&cmd.as_str()) {
         return Err(json!(format!("'{cmd}' isn't something a computer can be asked to do from here")));
     }
-    let c = client().map_err(|e| json!(e.to_string()))?;
     let args = args.unwrap_or(Value::Null);
+    check_upload(&id, &cmd, &args).map_err(|e| json!(e))?;
+    let c = client().map_err(|e| json!(e.to_string()))?;
     let r = c.call(&id, &cmd, args.clone()).await?;
     track(&id, &cmd, &args, &r);
     Ok(r)
+}
+
+/// `fs_upload` writes a file on the other computer, so this window may use it only the way a terminal
+/// paste does: into the folder that computer named with `paste_dir`, never over a file that is there.
+/// Without this a bad page in the window could write any file on the paired computer.
+fn check_upload(computer: &str, cmd: &str, args: &Value) -> Result<(), String> {
+    if cmd != "fs_upload" && cmd != "fs_upload_cancel" {
+        return Ok(());
+    }
+    if args["overwrite"].as_bool() == Some(true) {
+        return Err("A file copied to another computer can't replace a file there".into());
+    }
+    let dir = args["dir"].as_str().unwrap_or("");
+    let known = PASTE_DIRS.lock().iter().any(|(c, d)| c == computer && d == dir);
+    if !known || dir.is_empty() {
+        return Err("Files can only be copied to the paste folder of that computer".into());
+    }
+    Ok(())
+}
+
+fn remember_paste_dir(computer: &str, result: &Value) {
+    if let Some(d) = result.as_str().filter(|d| !d.is_empty()) {
+        let mut dirs = PASTE_DIRS.lock();
+        dirs.retain(|(c, _)| c != computer);
+        dirs.push((computer.to_string(), d.to_string()));
+    }
 }
 
 /// The largest file of this computer that may be copied to another one (the most DevCat Mobile's
@@ -277,6 +309,22 @@ pub async fn computers_read_local(path: String, offset: u64, len: usize) -> Resu
     tokio::task::spawn_blocking(move || read_local(&path, offset, len)).await.map_err(|e| e.to_string())?
 }
 
+/// What this computer's clipboard holds for a terminal on another computer: copied files (their
+/// paths: the tab sends them with `computers_read_local`), else an image (`kind` "image": `data`
+/// base64, `name`), else null. Read here, in Rust, like every other clipboard read of the app.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_clipboard() -> Result<Value, String> {
+    let files = crate::claude::clipboard::clipboard_file_paths().await.map_err(|e| e.to_string())?;
+    if !files.is_empty() {
+        return Ok(json!({ "kind": "files", "paths": files }));
+    }
+    use base64::Engine;
+    match crate::claude::sftp::clipboard_image().await.map_err(|e| e.to_string())? {
+        Some((bytes, name)) => Ok(json!({ "kind": "image", "name": name, "data": base64::engine::general_purpose::STANDARD.encode(bytes) })),
+        None => Ok(Value::Null),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,6 +346,28 @@ mod tests {
         assert_eq!((name, p["computer"].as_str(), p["event"].as_str()), ("computer-event", Some("abc"), Some("pty-output")));
         assert_eq!(translate("m-conn", json!({ "id": "abc", "state": "online" })).unwrap().0, "computer-conn");
         assert!(translate("m-other", json!({})).is_none());
+    }
+
+    #[test]
+    fn uploads_go_only_to_the_paste_folder_and_never_overwrite() {
+        let up = |dir: &str, ow: bool| json!({ "dir": dir, "name": "a.png", "offset": 0, "data": "", "done": true, "overwrite": ow });
+        // no paste_dir answer yet: nothing may be written
+        assert!(check_upload("cx", "fs_upload", &up("/tmp/devcat-paste", false)).is_err());
+        remember_paste_dir("cx", &json!("/tmp/devcat-paste"));
+        assert!(check_upload("cx", "fs_upload", &up("/tmp/devcat-paste", false)).is_ok());
+        assert!(check_upload("cx", "fs_upload_cancel", &json!({ "dir": "/tmp/devcat-paste", "name": "a.png" })).is_ok());
+        // overwrite, another folder, a missing dir, another computer's folder
+        assert!(check_upload("cx", "fs_upload", &up("/tmp/devcat-paste", true)).is_err());
+        assert!(check_upload("cx", "fs_upload", &up("/home/me/.ssh", false)).is_err());
+        assert!(check_upload("cx", "fs_upload", &json!({ "name": "a" })).is_err());
+        assert!(check_upload("cx", "fs_upload_cancel", &json!({ "dir": "/etc", "name": "a" })).is_err());
+        assert!(check_upload("cy", "fs_upload", &up("/tmp/devcat-paste", false)).is_err());
+        // other calls are not this check's business
+        assert!(check_upload("cy", "pty_write", &json!({})).is_ok());
+        // a new answer replaces the old one
+        remember_paste_dir("cx", &json!("/tmp/other"));
+        assert!(check_upload("cx", "fs_upload", &up("/tmp/devcat-paste", false)).is_err());
+        assert!(check_upload("cx", "fs_upload", &up("/tmp/other", false)).is_ok());
     }
 
     #[test]
