@@ -83,7 +83,8 @@ scope and stay refused (see Security).
 - **Tauri commands**: `computers_list`, `computers_pair(link)`, `computers_forget(id)`,
   `computers_call(id, cmd, args)`. `computers_call` has its own allowlist: `pty_open`, `pty_attach`,
   `pty_detach`, `pty_write`, `pty_resize`, `pty_close`, `agents`, `home_dir`, `list_projects`,
-  `claude_projects`, `fs_list` (folder picker, folders only in the UI), `ai_providers_list`. A bug or a
+  `claude_projects`, `fs_list` (folder picker, folders only in the UI), `ai_providers_list`, and for file paste
+  `paste_dir`, `fs_upload`, `fs_upload_cancel`. A bug or a
   bad page in this window then can't drive anything else the Mac would allow.
 - **Events**: the Mac's events arrive as one window event, `computer-event` { computer, event, payload },
   and connection state as `computer-conn`. Never re-emitted under their own names: a remote `pty-output`
@@ -104,10 +105,19 @@ scope and stay refused (see Security).
 - **Writes stay in order**: the Mac runs each call in its own task (`server.rs` `session`), so two quick
   `pty_write`s can arrive swapped. `remotePty` keeps one write in flight per pty and joins keys typed
   meanwhile into the next one: ordered, and fewer calls on a slow path.
-- **Off in a remote tab**, because they'd act on the wrong computer (AGENTS.md, "files land on the wrong
-  machine"): pasting or dropping images and files (`remotePasteImage`, `remoteStageFiles`), opening a path
-  printed in the output (`fsStamp`), and SSH-session features. Text paste and OSC 52 copy stay: the
-  clipboard *should* be this computer's.
+- **Pasting and dropping files and images works in a remote tab** (added with PR 2; PR 1 had it off). The
+  file is on this computer and the program runs on the other one, so a local path would be the wrong
+  machine (AGENTS.md, "files land on the wrong machine"). Instead the tab copies the file to the other
+  computer the way DevCat Mobile does: `paste_dir` (its temp paste folder), then `fs_upload` in 1 MB pieces
+  (`fs_upload_cancel` when a piece fails), and types the path *there* into the terminal with the same
+  quoting and bracketed paste as a local paste, so Claude Code shows `[Image #1]`
+  (`src/features/terminal/remoteUpload.ts`). The three calls are in the `computers_call` allowlist. The host
+  has no new endpoint: a read-only device is refused as for a phone, and the tab prints the error. The file
+  names get a time stamp, so two files of one name don't meet. Files dragged from DevCat's own Files tree
+  (paths, no bytes) are not copied yet: drag them from the system's file manager.
+- **Still off in a remote tab**, because they'd act on the wrong computer: opening a path printed in the
+  output (`fsStamp`) and SSH-session features. Text paste and OSC 52 copy stay: the clipboard *should* be this
+  computer's.
 
 ### Changes on the Mac (host) side
 
@@ -194,8 +204,8 @@ Acceptance:
 
 Remote files as tabs (the dispatcher's `fs_*`), DevCat Agent and Claude Code chat views of a remote
 (`agent_*`, `claude_*`, the phone's chat), a remote sessions sidebar, the Mac's notifications on the PC,
-pasting images into a remote terminal (upload to the Mac's `paste_dir`, type that path), reopening remote
-tabs after a restart.
+copying files dragged from DevCat's own Files tree into a remote terminal, reopening remote tabs after a
+restart.
 
 ## Open questions
 

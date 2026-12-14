@@ -13,6 +13,8 @@ import { api, errMsg } from "../../lib/api";
 import { b64ToBytes } from "./pty";
 import { FORGOTTEN, localPty, remotePty } from "../terminal/ptyBackend";
 import { missedTail } from "../terminal/remoteQueue";
+import { uploadToComputer } from "../terminal/remoteUpload";
+import { callError, computersApi } from "../computers/api";
 import { listen } from "@tauri-apps/api/event";
 import { openFile, resolvePath } from "./util";
 import { openExternally } from "../files/format";
@@ -205,10 +207,11 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         return false;
       }
       // Ctrl+V / Alt+V in a terminal on another computer: Claude Code there would read *its* clipboard
-      // for an image (not this one's), so the key isn't sent; text paste (Ctrl+Shift+V, ⌘V, the menu) is.
+      // for an image (not this one's), so the key isn't sent. This computer's clipboard image is copied
+      // there and its path typed instead; text paste (Ctrl+Shift+V, ⌘V, the menu) is as always.
       if (remoteTab && e.code === "KeyV" && !e.metaKey && !e.shiftKey && e.ctrlKey !== e.altKey) {
         e.preventDefault();
-        toast.info(`Images can't be pasted into a terminal on ${where} yet`);
+        void sendToComputer(null);
         return false;
       }
       // Shift+Enter → newline in claude's prompt (same as iTerm2 after /terminal-setup).
@@ -230,8 +233,8 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       if (!img) return;
       e.preventDefault();
       e.stopPropagation();
-      // the image is on this computer's clipboard; the program runs on another one
-      if (remoteTab) return void toast.info(`Images can't be pasted into a terminal on ${where} yet`);
+      // the image is on this computer's clipboard; the program runs on another one: copy it there
+      if (remoteTab) return void sendToComputer([img]);
       void fileToBase64(img).then((data) => pasteRemoteImage({ data, name: img.name || "pasted.png" }, null));
     };
     const hostEl = host.current!;
@@ -616,7 +619,8 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     term.focus();
     const text = await clipboardText();
     if (text) term.paste(text);
-    else if (!remoteTab && isRemote(cb.current.cwd)) await pasteRemoteImage(null, null);
+    else if (remoteTab) await sendToComputer(null);
+    else if (isRemote(cb.current.cwd)) await pasteRemoteImage(null, null);
   };
 
   /** What's being pasted / copied to the host right now, shown in the corner so a key press is seen to have registered. */
@@ -655,6 +659,37 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     }
   };
 
+  /** Terminal on another computer: copy files of this one (`files`; null = the clipboard's image) into
+   *  its paste folder and type their paths there, as a local paste types a local path. A refusal (a
+   *  read-only pairing, a lost connection) is printed in the tab. */
+  const sendToComputer = async (files: File[] | null) => {
+    const id = ptyRef.current;
+    const computerId = cb.current.computer;
+    if (!id || !computerId) return;
+    heldInput.current ??= [];
+    try {
+      const list = files ?? (await clipboardImages());
+      if (!list.length) return void toast.info("There is no image on the clipboard");
+      const call = <T,>(cmd: string, args?: Record<string, unknown>) => computersApi.call<T>(computerId, cmd, args);
+      const paths: string[] = [];
+      for (const f of list) {
+        const label = list.length > 1 ? `${f.name} (${paths.length + 1}/${list.length})` : f.name || "the file";
+        setBusy(`Copying ${label} to ${where}…`);
+        paths.push(await uploadToComputer(call, f, f.name || "pasted.png", (done, total) => setBusy(`Copying ${label} to ${where}… ${total ? Math.round((done / total) * 100) : 100}%`)));
+      }
+      await typePaths(id, paths);
+    } catch (err) {
+      const msg = callError(err);
+      termRef.current?.term.write(`\r\n\x1b[31mCouldn't copy the file to ${where}: ${msg.replace(/\n/g, " ")}\x1b[0m\r\n`);
+      toast.error(`Couldn't copy the file to ${where}: ${msg}`);
+    } finally {
+      setBusy(null);
+      const held = heldInput.current?.join("") ?? "";
+      heldInput.current = null;
+      if (held) await backendRef.current.write(id, held).catch(() => {});
+    }
+  };
+
   // Drop files on the terminal to type their paths (like iTerm2 / Windows Terminal): Claude Code
   // and other CLIs then read them, images included. On an SSH host they're copied there first.
   const [dropping, setDropping] = useState(false);
@@ -662,8 +697,14 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     if (!isFileDrag(e.dataTransfer)) return;
     e.preventDefault();
     setDropping(false);
-    // the files are on this computer; the program runs on another one (AGENTS.md: files land on the wrong machine)
-    if (remoteTab) return void toast.info(`Files can't be dropped into a terminal on ${where} yet`);
+    // the files are on this computer; the program runs on another one (AGENTS.md: files land on the wrong
+    // machine): they are copied there first. Files dragged from DevCat's own tree arrive as paths, not bytes.
+    if (remoteTab) {
+      const files = [...e.dataTransfer.files];
+      if (files.length) void sendToComputer(files);
+      else toast.info(`Drag files from your system's file manager to copy them to ${where}`);
+      return;
+    }
     const id = ptyRef.current;
     if (!id) return;
     try {
@@ -681,14 +722,14 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
 
   return (
     <div className={clsx("relative h-full w-full px-2 pt-1.5 pb-1", solid && "solid bg-panel")} onMouseDown={() => termRef.current?.term.focus()}
-      onDragOver={(e) => { if (isFileDrag(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = remoteTab ? "none" : "copy"; setDropping(!remoteTab); } }}
+      onDragOver={(e) => { if (isFileDrag(e.dataTransfer)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDropping(true); } }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false); }}
       onDrop={(e) => void onDrop(e)}>
       <div ref={host} className="h-full w-full" />
       {menu.element}
       {dropping && (
         <div className="pointer-events-none absolute inset-2 flex items-center justify-center rounded-lg border-2 border-dashed border-accent/60 bg-app/70 text-[13px] text-fg">
-          {isRemote(cwd) ? `Drop to copy the files to ${remoteHost(cwd)} and type their paths` : "Drop to type the file's path into the terminal"}
+          {remoteTab ? `Drop to copy the files to ${where} and type their paths` : isRemote(cwd) ? `Drop to copy the files to ${remoteHost(cwd)} and type their paths` : "Drop to type the file's path into the terminal"}
         </div>
       )}
       {busy && (
@@ -730,6 +771,18 @@ function logicalLine(term: Terminal, y: number): { line: string; at: (i: number)
     }
   }
   return { line, at: (i) => cells[Math.min(i, cells.length - 1)], keys };
+}
+
+/** The images on this computer's clipboard (none when there is none, or the system won't say). */
+async function clipboardImages(): Promise<File[]> {
+  const out: File[] = [];
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find((t) => t.startsWith("image/"));
+      if (type) out.push(new File([await item.getType(type)], `pasted.${type.split("/")[1]?.replace("jpeg", "jpg") || "png"}`, { type }));
+    }
+  } catch { /* no permission, or no image */ }
+  return out;
 }
 
 function fileToBase64(f: File): Promise<string> {

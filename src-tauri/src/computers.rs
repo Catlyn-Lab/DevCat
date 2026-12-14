@@ -29,6 +29,8 @@ use std::time::Duration;
 /// else the other computer would allow a phone.
 pub const CALLS: &[&str] = &[
     "pty_open", "pty_attach", "pty_detach", "pty_write", "pty_resize", "pty_close", "agents", "home_dir", "list_projects", "claude_projects", "fs_list", "ai_providers_list",
+    // a file pasted or dropped into a terminal there: copied into its paste folder, in pieces
+    "paste_dir", "fs_upload", "fs_upload_cancel",
 ];
 
 static DIR: OnceCell<PathBuf> = OnceCell::new();
@@ -242,11 +244,11 @@ mod tests {
 
     #[test]
     fn allowlist_and_events() {
-        for c in ["pty_open", "pty_write", "pty_attach", "pty_detach", "agents", "fs_list"] {
+        for c in ["pty_open", "pty_write", "pty_attach", "pty_detach", "agents", "fs_list", "paste_dir", "fs_upload", "fs_upload_cancel"] {
             assert!(CALLS.contains(&c), "{c}");
         }
         // nothing that reaches past a terminal and the pickers
-        for c in ["fs_download", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "net_connect"] {
+        for c in ["fs_download", "fs_read", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "net_connect"] {
             assert!(!CALLS.contains(&c), "{c} must stay refused");
         }
         let (name, p) = translate("m-event", json!({ "id": "abc", "event": "pty-output", "payload": { "id": "T1" } })).unwrap();
