@@ -12,6 +12,8 @@ import { openTab } from "../../store/tabs";
 import { useConnections } from "../../store/connections";
 import { openImportTab } from "../network/actions";
 import { openFilePreview } from "./format";
+import type { RemoteCopy } from "../computers/api";
+import { openRemoteCopy } from "../computers/remoteFiles";
 
 interface OpenedFile {
   path: string;
@@ -19,6 +21,8 @@ interface OpenedFile {
   root: string | null;
   /** An agent opened it: a file tab whatever it is (a VPN config an agent wrote isn't offered for import). */
   agent?: boolean;
+  /** A copy of another computer's file an agent there opened: a read-only tab named with that computer. */
+  copyOf?: RemoteCopy;
 }
 
 interface OpenedQuery {
@@ -54,15 +58,19 @@ async function drainQueries() {
 async function drain() {
   const files = (await invoke<OpenedFile[] | null>("take_opened_files").catch(() => null)) ?? [];
   if (!files.length) return;
-  const vpn = files.filter((f) => !f.agent && /\.ovpn$/i.test(f.path));
+  files.forEach((f) => f.copyOf && openRemoteCopy(f.copyOf));
+  const local = files.filter((f) => !f.copyOf);
+  const vpn = local.filter((f) => !f.agent && /\.ovpn$/i.test(f.path));
   if (vpn.length) {
     const ui = useUi.getState();
     ui.setSidebar("network");
     ui.setSidebarCollapsed(false);
     vpn.forEach((f) => openImportTab(f.path));
   }
-  files.filter((f) => !vpn.includes(f)).forEach((f) => openFilePreview(f.path, f.root));
-  await bringToFront();
+  local.filter((f) => !vpn.includes(f)).forEach((f) => openFilePreview(f.path, f.root));
+  // A file another computer's agent sent opens in a tab without taking the screen: the user may be in
+  // a game or another app on this computer (docs/remote-computers.md).
+  if (local.length) await bringToFront();
 }
 
 // Any window may take them (each file is handed out once); at launch the main window does.

@@ -343,6 +343,7 @@ function NotifyTab() {
         <div className="font-semibold">Notifications when an agent finishes or needs you</div>
         <div className="text-[12px] text-muted">
           The DevCat app on your phone shows them while it's connected to this computer. On Android, turn on <b className="text-fg">More → Notifications → Stay connected in the background</b> in the app to get them while it's closed too. The channels and linked chats below get them as well.
+          {" "}Another computer that drives this one with DevCat (Computers) shows them too. These switches also decide which notes from the computers this one drives show here.
         </div>
         <Button size="sm" variant="primary" loading={testing} onClick={() => void test()}>Send a test to my phone</Button>
       </div>

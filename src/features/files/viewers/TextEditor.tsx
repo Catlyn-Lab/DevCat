@@ -22,8 +22,10 @@ type Monaco = Parameters<OnMount>[1];
 
 const CONFLICT = "CONFLICT:";
 
-export function TextEditor({ preview, root, slot, tabId, hidden, reload, onDirty, onSaved }: {
+export function TextEditor({ preview, root, slot, tabId, hidden, reload, onDirty, onSaved, isCopy }: {
   preview: FilePreview;
+  /** a copy of another computer's file: its page never runs scripts or opens files of this computer */
+  isCopy?: boolean;
   /** the tab's folder: files opened from the HTML preview's links keep it */
   root: string | null;
   slot: HTMLElement | null;
@@ -176,7 +178,7 @@ export function TextEditor({ preview, root, slot, tabId, hidden, reload, onDirty
               ))}
             </div>
           )}
-          {showPreview ? <ScriptsButton on={scripts} set={setScripts} /> : <WrapButton wrap={wrap} setWrap={setWrap} />}
+          {showPreview ? (!isCopy && <ScriptsButton on={scripts} set={setScripts} />) : <WrapButton wrap={wrap} setWrap={setWrap} />}
         </>,
         slot,
       )}
@@ -200,7 +202,7 @@ export function TextEditor({ preview, root, slot, tabId, hidden, reload, onDirty
           <Button size="sm" variant="ghost" onClick={() => setSaveError(null)}>Dismiss</Button>
         </Banner>
       )}
-      {showPreview && <HtmlPreview html={previewText} scripts={scripts} setScripts={setScripts} title={basename(path)} path={path} root={root} />}
+      {showPreview && <HtmlPreview html={previewText} scripts={scripts && !isCopy} setScripts={setScripts} title={basename(path)} path={path} root={root} isCopy={isCopy} />}
       {/* stays mounted while previewing so edits (and undo) survive */}
       <div className={showPreview ? "hidden" : "min-h-0 flex-1"}>
         <Editor

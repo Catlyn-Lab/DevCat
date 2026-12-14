@@ -1,6 +1,6 @@
 //! Claude Code hooks → agent status. Every terminal running Claude Code gets
 //! `--settings {hooks…}` whose hook command POSTs the hook input to a tiny HTTP listener on
-//! 127.0.0.1 (random port, per-launch secret in the URL). From those we know when an agent
+//! 127.0.0.1 (random port, per-launch secret in the URL, a different token for each terminal). From those we know when an agent
 //! starts working, finishes, or waits for the user, and report it as `agent-status` events
 //! (desktop, phones) and push notifications.
 use once_cell::sync::{Lazy, OnceCell};
@@ -27,6 +27,9 @@ pub struct AgentStatus {
     pub last_turn_ms: Option<i64>,
     #[serde(skip)]
     turn_started: Option<i64>,
+    /// When the last `Notification` hook came (ms).
+    #[serde(skip)]
+    note_at: i64,
 }
 
 /// What the hooks listener learned from one hook call, for notifications.
@@ -39,8 +42,22 @@ pub enum Change {
 
 struct Server {
     port: u16,
-    token: String,
+    /// The app secret: each terminal's URL carries `token_for(secret, its pty id)`, so a URL works for its own terminal only.
+    secret: [u8; 16],
 }
+
+/// HMAC-SHA256 of the pty id under the secret, as hex.
+fn token_for(secret: &[u8], pty_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut key = [0u8; 64];
+    key[..secret.len().min(64)].copy_from_slice(&secret[..secret.len().min(64)]);
+    let pad = |b: u8| key.iter().map(|k| k ^ b).collect::<Vec<u8>>();
+    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(pty_id.as_bytes()).finalize();
+    hex::encode(Sha256::new().chain_update(pad(0x5c)).chain_update(inner).finalize())
+}
+
+/// The same hook twice (two settings with it) comes within this time; a later one is a new event.
+const SAME_HOOK_MS: i64 = 2000;
 
 static SERVER: OnceCell<Server> = OnceCell::new();
 static AGENTS: Lazy<Mutex<HashMap<String, AgentStatus>>> = Lazy::new(Default::default);
@@ -77,7 +94,7 @@ pub fn launch(pty_id: &str) -> Option<HookLaunch> {
     let s = SERVER.get()?;
     Some(HookLaunch {
         args: vec!["--settings".into(), settings_json()],
-        env: vec![("DEVCAT_HOOK_URL".into(), format!("http://127.0.0.1:{}/hook/{}/{}", s.port, pty_id, s.token))],
+        env: vec![("DEVCAT_HOOK_URL".into(), format!("http://127.0.0.1:{}/hook/{}/{}", s.port, pty_id, token_for(&s.secret, pty_id)))],
     })
 }
 
@@ -108,6 +125,7 @@ pub fn apply(pty_id: &str, hook: &Value, now: i64) -> (AgentStatus, Change) {
         message: None,
         last_turn_ms: None,
         turn_started: None,
+        note_at: i64::MIN / 2,
     });
     let str_of = |k: &str| hook.get(k).and_then(Value::as_str).map(str::to_string);
     if let Some(c) = str_of("cwd") {
@@ -138,6 +156,9 @@ pub fn apply(pty_id: &str, hook: &Value, now: i64) -> (AgentStatus, Change) {
             set(a, "working");
             Change::Other
         }
+        // The same hook twice (DevCat's `--settings` and the user's own settings both have it, for
+        // `claude` started by hand in a DevCat shell): the second one, within `SAME_HOOK_MS`, is no news.
+        Some("Stop") if a.status == "idle" && a.turn_started.is_none() && a.last_turn_ms.is_some() && now - a.since < SAME_HOOK_MS => Change::Other,
         Some("Stop") => {
             let ran = a.turn_started.take().map(|t| now - t).unwrap_or(0);
             a.last_turn_ms = Some(ran);
@@ -149,7 +170,9 @@ pub fn apply(pty_id: &str, hook: &Value, now: i64) -> (AgentStatus, Change) {
             let message = str_of("message").unwrap_or_else(|| "Claude needs your attention".into());
             // After a turn, Claude also says it's waiting for input; "finished" already covered that.
             let idle_reminder = str_of("notification_type").as_deref() == Some("idle_prompt") || message.to_lowercase().contains("waiting for your input");
-            if idle_reminder && a.status == "idle" {
+            let again = a.status == "waiting" && a.message.as_deref() == Some(message.as_str()) && now - a.note_at < SAME_HOOK_MS;
+            a.note_at = now;
+            if (idle_reminder && a.status == "idle") || again {
                 Change::Other
             } else {
                 a.message = Some(message.clone());
@@ -169,8 +192,8 @@ pub async fn start() -> std::io::Result<()> {
     }
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
-    let token = hex::encode(crate::remote::store::random_bytes::<16>());
-    let _ = SERVER.set(Server { port, token });
+    let secret = crate::remote::store::random_bytes::<16>();
+    let _ = SERVER.set(Server { port, secret });
     tokio::spawn(async move {
         while let Ok((sock, _)) = listener.accept().await {
             tokio::spawn(handle(sock));
@@ -186,7 +209,7 @@ async fn handle(mut sock: tokio::net::TcpStream) {
     // /hook/<pty id>/<token>
     let mut parts = path.trim_start_matches('/').split('/');
     let (Some("hook"), Some(pty_id), Some(token)) = (parts.next(), parts.next(), parts.next()) else { return };
-    if !crate::remote::constant_time_eq(token.as_bytes(), server.token.as_bytes()) {
+    if !crate::remote::constant_time_eq(token.as_bytes(), token_for(&server.secret, pty_id).as_bytes()) {
         return;
     }
     let Ok(hook) = serde_json::from_slice::<Value>(&body) else { return };
@@ -233,6 +256,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_hook_url_works_for_its_own_terminal_only() {
+        let secret = [7u8; 16];
+        let a = token_for(&secret, "pty-a");
+        assert_eq!(a, token_for(&secret, "pty-a"));
+        assert_ne!(a, token_for(&secret, "pty-b"));
+        assert_ne!(a, token_for(&[8u8; 16], "pty-a"));
+        assert_eq!(a.len(), 64);
+    }
+
+    #[test]
     fn turn_lifecycle() {
         let id = "t-lifecycle";
         let (s, c) = apply(id, &json!({ "hook_event_name": "UserPromptSubmit", "cwd": "/p", "session_id": "S" }), 1000);
@@ -240,10 +273,23 @@ mod tests {
         let (s, c) = apply(id, &json!({ "hook_event_name": "Notification", "message": "Claude needs your permission to use Bash" }), 2000);
         assert_eq!(s.status, "waiting");
         assert_eq!(c, Change::NeedsInput { message: "Claude needs your permission to use Bash".into() });
+        let (_, c) = apply(id, &json!({ "hook_event_name": "Notification", "message": "Claude needs your permission to use Bash" }), 2001);
+        assert_eq!(c, Change::Other, "the same question twice is one note");
         let (s, _) = apply(id, &json!({ "hook_event_name": "PostToolUse" }), 3000);
         assert_eq!((s.status.as_str(), s.message), ("working", None));
         let (s, c) = apply(id, &json!({ "hook_event_name": "Stop" }), 61_000);
         assert_eq!((s.status.as_str(), s.last_turn_ms, c), ("idle", Some(60_000), Change::Finished { ran_ms: 60_000 }));
+        // the same Stop twice (two settings with the hook): one "finished"
+        let (_, c) = apply(id, &json!({ "hook_event_name": "Stop" }), 61_500);
+        assert_eq!(c, Change::Other);
+        // the same question later in the turn (a second Bash): news again
+        let (_, c) = apply("t-lifecycle2", &json!({ "hook_event_name": "Notification", "message": "Claude needs your permission to use Bash" }), 10_000);
+        assert_eq!(c, Change::NeedsInput { message: "Claude needs your permission to use Bash".into() });
+        let (_, c) = apply("t-lifecycle2", &json!({ "hook_event_name": "Notification", "message": "Claude needs your permission to use Bash" }), 10_500);
+        assert_eq!(c, Change::Other);
+        let (_, c) = apply("t-lifecycle2", &json!({ "hook_event_name": "Notification", "message": "Claude needs your permission to use Bash" }), 20_000);
+        assert_eq!(c, Change::NeedsInput { message: "Claude needs your permission to use Bash".into() });
+        AGENTS.lock().remove("t-lifecycle2");
         // The "waiting for your input" reminder after a finished turn is not news.
         let (s, c) = apply(id, &json!({ "hook_event_name": "Notification", "message": "Claude is waiting for your input" }), 120_000);
         assert_eq!((s.status.as_str(), c), ("idle", Change::Other));
@@ -274,12 +320,16 @@ mod tests {
         let body = r#"{"hook_event_name":"UserPromptSubmit"}"#;
         assert!(post(format!("/hook/t-bad/{}", "0".repeat(32)), body).await.starts_with("HTTP/1.1 204"));
         assert!(get("t-bad").is_none());
-        post(format!("/hook/t-good/{}", s.token), body).await;
+        // another terminal's token doesn't work for this one
+        post(format!("/hook/t-other/{}", token_for(&s.secret, "t-good")), body).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(get("t-other").is_none());
+        post(format!("/hook/t-good/{}", token_for(&s.secret, "t-good")), body).await;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(get("t-good").map(|a| a.status), Some("working".into()));
         // hooks are offered on Unix only (`launch`)
         match launch("p1") {
-            Some(l) => assert!(l.env[0].1.ends_with(&format!("/hook/p1/{}", s.token))),
+            Some(l) => assert!(l.env[0].1.ends_with(&format!("/hook/p1/{}", token_for(&s.secret, "p1")))),
             None => assert!(!cfg!(unix), "Unix terminals get the hook"),
         }
         AGENTS.lock().remove("t-good");

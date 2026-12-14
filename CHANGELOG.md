@@ -12,6 +12,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Remote computers: open the other computer's files and see its notifications**: a path printed in a remote terminal
+  opens as a read-only copy in a file tab, and a file an agent there opens with `devcat_open_file` opens on the
+  computer you drive it from. When an agent there finishes or needs you, this computer shows a notification
+  (a click on Windows opens that terminal). Copies are kept under the app's data folder for a day, 1 GB at most.
+
 - **Remote computers: a terminal on another computer, as a tab**: Sidebar → **Computers** → **Add a computer**
   pairs this DevCat with another computer's (DevCat → Mobile → Copy link there; it asks "Allow …?", Full or
   Read-only). **New terminal…** picks a folder on that computer and a Shell or Claude Code (with one of its

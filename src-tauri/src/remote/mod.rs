@@ -6,6 +6,7 @@
 //! `remote-pair-resolved` ({ requestId }), `remote-pty-opened` (PtyInfo, a phone started a terminal).
 pub mod claude_chat;
 pub mod dispatch;
+pub mod open_file;
 pub mod paths;
 pub mod readonly;
 pub mod server;
@@ -48,6 +49,11 @@ static REMOTE: OnceCell<Remote> = OnceCell::new();
 
 fn remote() -> AppResult<&'static Remote> {
     REMOTE.get().ok_or_else(|| AppError::msg("Remote access isn't initialized"))
+}
+
+/// The devices connected now (none when remote access is off or not set up).
+pub(crate) fn connected_clients() -> Vec<Arc<Client>> {
+    REMOTE.get().map(|rm| rm.host.clients()).unwrap_or_default()
 }
 
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {

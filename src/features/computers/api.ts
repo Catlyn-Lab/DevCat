@@ -45,9 +45,24 @@ export const computersApi = {
   call: <T = unknown>(id: string, cmd: string, args?: Record<string, unknown>) => invoke<T>("computers_call", { id, cmd, args: args ?? null }),
   /** A piece of a file of THIS computer, to copy to another one (`computers_read_local`; not a call there). */
   readLocal: (path: string, offset: number, len: number) => invoke<{ data: string; size: number; eof: boolean }>("computers_read_local", { path, offset, len }),
+  /** A read-only copy of a file of that computer, to open here (`computers_open_file`: a file an agent there
+   *  sent, or any file when the pairing is Full). Fetched in Rust; `fs_download` isn't in `CALLS`. */
+  openFile: (id: string, path: string) => invoke<RemoteCopy>("computers_open_file", { id, path }),
   /** What this computer's clipboard holds (read in Rust): copied files by path, an image, or nothing. */
   clipboard: () => invoke<ClipboardSource | null>("computers_clipboard"),
 };
+
+/** A copy of another computer's file made here (`computers::RemoteCopy`). */
+export interface RemoteCopy {
+  /** The copy on this computer. */
+  path: string;
+  /** Its folder. */
+  root: string;
+  computer: string;
+  computerName: string;
+  /** The file's path on that computer. */
+  remotePath: string;
+}
 
 export type ClipboardSource = { kind: "files"; paths: string[] } | { kind: "image"; name: string; data: string };
 

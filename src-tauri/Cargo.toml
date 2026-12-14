@@ -21,7 +21,7 @@ crate-type = ["rlib"]
 # The app with its windows. Without it (`cargo build --no-default-features`): the CLI alone
 # (`devcat serve`), with no Tauri / WebKit / GTK, for servers and terminal-only installs.
 default = ["gui"]
-gui = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:tauri-plugin-fs", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:clipboard-rs", "dep:fontdb", "dep:gtk"]
+gui = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:tauri-plugin-fs", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:clipboard-rs", "dep:fontdb", "dep:gtk", "dep:notify-rust", "dep:tauri-winrt-notification"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -115,6 +115,16 @@ strip = true
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", optional = true }
+
+# Notifications of the OS for notes from a computer this one drives (notify/desktop.rs). Not
+# tauri-plugin-notification: its page script would go into every webview, the review's too (AGENTS.md).
+# Windows: a toast whose click DevCat gets.
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = { version = "0.8", optional = true }
+
+[target.'cfg(not(windows))'.dependencies]
+# zbus on tokio (the app's runtime), not its own async-io thread
+notify-rust = { version = "4", default-features = false, features = ["z-with-tokio"], optional = true }
 
 # Linux: placing the review page over the window (`review::linux`); the gtk Tauri itself uses.
 [target.'cfg(target_os = "linux")'.dependencies]

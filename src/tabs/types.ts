@@ -1,4 +1,5 @@
 import type { NodeKind, TableRef } from "../lib/types";
+import type { RemoteCopy } from "../features/computers/api";
 
 /** Every tab kind the workspace can show. Add new kinds here + in registry.tsx. */
 export type TabSpec =
@@ -25,7 +26,10 @@ export type TabSpec =
       /** A ghost chat (DevCat Agent, in a window of its own): nothing of it is kept once it closes. */
       ghost?: boolean }
   /** Preview of a file (code, markdown, pdf, image, spreadsheet, …). blame = show git blame instead. */
-  | { type: "file"; path: string; root?: string | null; blame?: boolean }
+  | { type: "file"; path: string; root?: string | null; blame?: boolean;
+      /** A read-only copy of another computer's file (Computers): `path` is the copy here, `copyOf` says
+       *  whose file it is. `fetchedAt` changes when it is fetched again (the tab loads it again). */
+      copyOf?: RemoteCopy; fetchedAt?: number }
   /** Git repository: history graph / working-tree changes / branches / stashes.
    *  path = file-history filter, sha = commit to select in History (consumed once shown). */
   /** A shell in a folder (local or ssh://…), on its own tab. connId = its SSH session. */

@@ -1248,7 +1248,7 @@ impl Tool for OpenFile {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "devcat_open_file".into(),
-            description: "Open a file on this computer in the DevCat window for the user to look at: PDFs, images, spreadsheets, CSV, Word and Markdown in DevCat's viewer, code and other text in its editor. Use it when the user asks to open, show or preview a file in DevCat. You don't get the file's content back (read it with your own file tools). Needs the DevCat app open.".into(),
+            description: "Open a file on this computer in the DevCat window for the user to look at: PDFs, images, spreadsheets, CSV, Word and Markdown in DevCat's viewer, code and other text in its editor. Use it when the user asks to open, show or preview a file in DevCat. When the user drives this computer from another computer's DevCat (Computers), the file opens there too, and the answer names that computer. You don't get the file's content back (read it with your own file tools). Needs the DevCat app open.".into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1273,15 +1273,32 @@ impl Tool for OpenFile {
         if crate::network::passive() {
             return ToolOutput::err("DevCat isn't open, and files open in its window: the user opens DevCat and asks again.");
         }
+        // the computer the user drives this one from (Computers) gets it too: docs/remote-computers.md
+        let sent = crate::remote::open_file::send(&path);
         #[cfg(feature = "gui")]
         if let Some(app) = crate::events::app() {
-            return match crate::opened::show(app, &path) {
-                Ok(shown) => ToolOutput::ok(format!("Opened {shown} in DevCat.")),
-                Err(e) => ToolOutput::err(e),
-            };
+            return opened_answer(crate::opened::show(app, &path), &path, sent);
         }
-        let _ = path;
-        ToolOutput::err("DevCat runs without windows here (`devcat serve`), so there's nowhere to show the file.")
+        opened_answer(Err("DevCat runs without windows here (`devcat serve`), so there's nowhere to show the file.".into()), &path, sent)
+    }
+}
+
+/// What `devcat_open_file` tells the agent: where the file opened (here, `local`; on the computer
+/// that drives this one, `sent`), never its content.
+fn opened_answer(local: Result<String, String>, path: &std::path::Path, sent: crate::remote::open_file::Sent) -> ToolOutput {
+    use crate::remote::open_file::Sent;
+    let there = |to: &str| format!("sent it to {to}, the computer the user drives this one from: it opens there as a read-only copy");
+    match (local, sent) {
+        (Ok(shown), Sent::Nobody) => ToolOutput::ok(format!("Opened {shown} in DevCat.")),
+        (Ok(shown), Sent::To(to)) => ToolOutput::ok(format!("Opened {shown} in DevCat, and {}.", there(&to))),
+        (Ok(shown), Sent::Refused { to, why }) => ToolOutput::ok(format!("Opened {shown} in DevCat on this computer. It wasn't sent to {to}, the computer the user drives this one from: {why}.")),
+        (Err(_), Sent::To(to)) => {
+            let mut s = there(&to);
+            s[..1].make_ascii_uppercase();
+            ToolOutput::ok(format!("{s} ({}). DevCat on this computer has no window to show it.", path.display()))
+        }
+        (Err(e), Sent::Refused { to, why }) => ToolOutput::err(format!("{e} It wasn't sent to {to} either: {why}.")),
+        (Err(e), Sent::Nobody) => ToolOutput::err(e),
     }
 }
 
@@ -1482,6 +1499,23 @@ fn file_to_open(ctx: &ToolCtx, p: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_file_answer_names_the_driving_computer() {
+        use crate::remote::open_file::Sent;
+        let p = std::path::Path::new("/r/report.pdf");
+        let text = |o: ToolOutput| (o.is_error, o.content);
+        assert_eq!(text(opened_answer(Ok("/r/report.pdf".into()), p, Sent::Nobody)), (false, "Opened /r/report.pdf in DevCat.".into()));
+        let (err, t) = text(opened_answer(Ok("/r/report.pdf".into()), p, Sent::To("akbar-pc".into())));
+        assert!(!err && t.contains("sent it to akbar-pc") && t.contains("read-only copy"), "{t}");
+        let (err, t) = text(opened_answer(Ok("/r/report.pdf".into()), p, Sent::Refused { to: "akbar-pc".into(), why: "it is larger than 50 MB".into() }));
+        assert!(!err && t.contains("wasn't sent to akbar-pc") && t.contains("50 MB"), "{t}");
+        // no window here: the copy on the driving computer is enough
+        let (err, t) = text(opened_answer(Err("no window".into()), p, Sent::To("akbar-pc".into())));
+        assert!(!err && t.starts_with("Sent it to akbar-pc") && t.contains("/r/report.pdf"), "{t}");
+        assert!(text(opened_answer(Err("no window".into()), p, Sent::Nobody)).0);
+        assert!(text(opened_answer(Err("no window".into()), p, Sent::Refused { to: "x".into(), why: "y".into() })).0);
+    }
 
     #[test]
     fn a_weaker_ssl_mode_counts_as_pointing_it_elsewhere() {

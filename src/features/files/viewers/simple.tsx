@@ -246,7 +246,8 @@ function DocxText({ preview }: { preview: FilePreview }) {
   );
 }
 
-export function BinaryCard({ preview }: ViewerProps) {
+/** `copy`: a read-only copy of another computer's file, which no program of this computer may open. */
+export function BinaryCard({ preview, copy = false }: ViewerProps & { copy?: boolean }) {
   const tooLarge = preview.kind === "too_large";
   const pct = useDownloads((s) => s.active[preview.path]);
   const downloading = pct !== undefined;
@@ -265,7 +266,7 @@ export function BinaryCard({ preview }: ViewerProps) {
               {!downloading ? "Download" : pct === null ? "Connecting…" : `Downloading… ${pct}%`}
             </Button>
           )
-          : <Button className="mt-2" onClick={() => void openExternally(preview.path)}><ExternalLink className="size-3.5" /> Open externally</Button>}
+          : !copy && <Button className="mt-2" onClick={() => void openExternally(preview.path)}><ExternalLink className="size-3.5" /> Open externally</Button>}
       </div>
     </div>
   );

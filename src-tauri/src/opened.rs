@@ -22,6 +22,10 @@ pub struct OpenedFile {
     /// isn't offered for import, since a VPN config an agent wrote must not reach the import form
     /// (agents' configs may not run programs: `network::agent_config_problem`).
     pub agent: bool,
+    /// A copy of another computer's file (Computers): the tab shows that computer's path and name,
+    /// read-only (`computers::open_copy`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<crate::computers::RemoteCopy>,
 }
 
 static PENDING: Mutex<Vec<OpenedFile>> = Mutex::new(Vec::new());
@@ -59,7 +63,7 @@ pub fn from_args(argv: &[String], cwd: Option<&Path>) -> Vec<PathBuf> {
 
 fn entry(p: PathBuf, agent: bool) -> OpenedFile {
     let p = std::fs::canonicalize(&p).unwrap_or(p);
-    OpenedFile { root: project_root(&p).map(|r| plain(&r)), path: plain(&p), agent }
+    OpenedFile { root: project_root(&p).map(|r| plain(&r)), path: plain(&p), agent, copy_of: None }
 }
 
 /// A path as people write it: `canonicalize` puts `\\?\` before Windows paths (kept for
@@ -92,6 +96,16 @@ pub fn show(app: &AppHandle, path: &Path) -> Result<String, String> {
     PENDING.lock().push(f);
     let _ = app.emit("opened-files", ());
     Ok(shown)
+}
+
+/// Opens the copy of another computer's file an agent there opened (`computers::on_open_file`).
+pub fn show_copy(app: &AppHandle, copy: crate::computers::RemoteCopy) -> Result<(), String> {
+    if app.webview_windows().is_empty() {
+        return Err("DevCat has no window open to show it in".into());
+    }
+    PENDING.lock().push(OpenedFile { path: copy.path.clone(), root: Some(copy.root.clone()), agent: true, copy_of: Some(copy) });
+    let _ = app.emit("opened-files", ());
+    Ok(())
 }
 
 /// Opens `q` in a query tab for an agent (`db_open_query`), or says why it can't.
@@ -173,7 +187,7 @@ mod tests {
 
     #[test]
     fn queue_hands_each_file_out_once() {
-        let f = OpenedFile { path: "/x/a.ovpn".into(), root: Some("/x".into()), agent: false };
+        let f = OpenedFile { path: "/x/a.ovpn".into(), root: Some("/x".into()), agent: false, copy_of: None };
         PENDING.lock().push(f.clone());
         assert_eq!(take_opened_files(), [f]);
         assert!(take_opened_files().is_empty());

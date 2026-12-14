@@ -12,7 +12,13 @@
 //! local terminals' listener, a remote `remote-pty-opened` must not open a local tab):
 //!   `computer-event` ({ computer, event, payload }), `computer-conn` ({ computer, state:
 //!   connecting|online|offline, error?, denied }), `computer-pair` ({ stage, hostName }),
-//!   `computer-path` ({ computer, path }).
+//!   `computer-path` ({ computer, path }), `computer-open-failed` ({ computer, path, error }: a file an
+//!   agent there sent couldn't open here), `computer-note-open` ({ computer, open }: the user clicked a
+//!   notification from there).
+//!
+//! Two events of the other computer are handled here, not only passed to the window: `open-file`
+//! (an agent there opened a file: this computer fetches a copy, `open_copy`) and `agent-notify` (an
+//! agent there finished or needs the user: a notification of this computer's OS, `on_note`).
 use crate::error::{AppError, AppResult};
 use devcat_remote_client::client::{Client, Hello, Sink};
 use devcat_remote_client::store::{Machine, Store};
@@ -44,6 +50,11 @@ static OPEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 pub fn init(data_dir: PathBuf) {
     let _ = DIR.set(data_dir.join("computers"));
+    // old copies go at start (a file opened only once is never "next fetch"'s business)
+    if let Some(d) = DIR.get() {
+        let files = d.join("files");
+        std::thread::spawn(move || prune_copies(&files, None, COPY_TTL, COPY_CAP));
+    }
 }
 
 /// The client events as window events (see the module doc).
@@ -60,6 +71,14 @@ pub(crate) fn translate(kind: &str, v: Value) -> Option<(&'static str, Value)> {
 
 fn window_sink() -> Sink {
     Arc::new(|kind, v| {
+        if kind == "m-event" {
+            let computer = v["id"].as_str().unwrap_or_default();
+            match v["event"].as_str().unwrap_or_default() {
+                "open-file" => return on_open_file(computer, &v["payload"]),
+                "agent-notify" => on_note(computer, &v["payload"]),
+                _ => {}
+            }
+        }
         let Some((event, payload)) = translate(kind, v) else { return };
         // To the windows only: not through `events::emit`, whose taps hand events to phones.
         #[cfg(feature = "gui")]
@@ -216,6 +235,8 @@ pub async fn computers_forget(id: String) -> AppResult<Vec<ComputerInfo>> {
     c.forget(&id).map_err(AppError::msg)?;
     OPEN.lock().retain(|(computer, _)| computer != &id);
     PASTE_DIRS.lock().retain(|(computer, _)| computer != &id);
+    forget_copies(&id);
+    ANNOUNCED.lock().retain(|(computer, _)| computer != &id);
     Ok(list(&c, c.store()))
 }
 
@@ -325,6 +346,341 @@ pub async fn computers_clipboard() -> Result<Value, String> {
     }
 }
 
+// ---------------------------------------------------------------- files of the other computer
+// docs/remote-computers.md, "Opening a file of the other computer". The copy is fetched here, in
+// Rust, with the dispatcher's `fs_download`: that call stays out of `CALLS`, so the window can't read
+// the other computer's files through `computers_call`.
+
+/// The largest file of another computer copied here to open (the host sends no larger either).
+pub const REMOTE_OPEN_MAX: u64 = crate::remote::open_file::REMOTE_OPEN_MAX;
+/// One `fs_download` piece.
+const PIECE: usize = 1024 * 1024;
+/// `open-file` events one computer may send in a minute; more are dropped.
+const OPENS_PER_MINUTE: usize = 10;
+const ANNOUNCED_MAX: usize = 200;
+/// Copies older than this go at the next fetch and at start.
+const COPY_TTL: Duration = Duration::from_secs(24 * 3600);
+/// All copies together stay under this size: the oldest go first.
+const COPY_CAP: u64 = 1024 * 1024 * 1024;
+
+/// Files each computer sent with `open-file`: (computer, path). On a read-only pairing only these open.
+static ANNOUNCED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// When each computer sent `open-file` lately.
+static OPENS: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// A copy of another computer's file, made to open here.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteCopy {
+    /// The copy on this computer.
+    pub path: String,
+    /// Its folder (the file tab's `root`: an `.html` copy reads its assets only from there).
+    pub root: String,
+    pub computer: String,
+    pub computer_name: String,
+    /// The file's path on that computer.
+    pub remote_path: String,
+}
+
+/// Note an `open-file` from `computer`. False: it sent too many in the last minute (dropped).
+fn announce(computer: &str, path: &str, now: std::time::Instant) -> bool {
+    {
+        let mut opens = OPENS.lock();
+        opens.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(60));
+        if opens.iter().filter(|(c, _)| c == computer).count() >= OPENS_PER_MINUTE {
+            return false;
+        }
+        opens.push((computer.to_string(), now));
+    }
+    let mut a = ANNOUNCED.lock();
+    a.retain(|(c, p)| !(c == computer && p == path));
+    a.push((computer.to_string(), path.to_string()));
+    let extra = a.len().saturating_sub(ANNOUNCED_MAX);
+    a.drain(..extra);
+    true
+}
+
+/// Whether this computer may read `path` of `computer`: a file that computer sent, or any file when
+/// the pairing is Full (it can run any program there anyway). The host checks the path again.
+fn may_fetch(computer: &str, name: &str, path: &str, access: &str) -> Result<(), String> {
+    if path.trim().is_empty() || path.len() > 4096 || path.contains('\0') {
+        return Err("That isn't a file path".into());
+    }
+    if access == "full" || ANNOUNCED.lock().iter().any(|(c, p)| c == computer && p == path) {
+        return Ok(());
+    }
+    Err(format!("{name} paired this computer as read-only, so only the files an agent there sends open here"))
+}
+
+/// Unicode format characters (category Cf) and line / paragraph separators: invisible, and some
+/// (U+202E) make a name show as another one.
+fn invisible(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x08E2 | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E
+        | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
+        | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
+}
+
+/// A safe local name for the copy of `remote` (the last part of the path, either separator).
+pub fn copy_name(remote: &str) -> String {
+    let last = remote.rsplit(['/', '\\']).next().unwrap_or_default();
+    let clean: String = last.chars().filter(|c| !c.is_control() && !invisible(*c) && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')).take(120).collect();
+    let clean = clean.trim().trim_end_matches(['.', ' ']).to_string();
+    if clean.is_empty() || clean.chars().all(|c| c == '.') {
+        return "file".into();
+    }
+    // names Windows keeps for devices (`nul.txt` too; `COM¹` and `CONIN$` as well)
+    let stem: Vec<char> = clean.split('.').next().unwrap_or_default().trim_end().to_uppercase().chars().collect();
+    let numbered = stem.len() == 4 && (stem[..3] == ['C', 'O', 'M'] || stem[..3] == ['L', 'P', 'T']) && (stem[3].is_ascii_digit() || matches!(stem[3], '¹' | '²' | '³'));
+    let word: String = stem.iter().collect();
+    let reserved = numbered || matches!(word.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$");
+    if reserved { format!("_{clean}") } else { clean }
+}
+
+/// The folder of all copies from `computer`.
+fn computer_dir(files: &std::path::Path, computer: &str) -> PathBuf {
+    use sha2::Digest;
+    files.join(hex::encode(&sha2::Sha256::digest(computer.as_bytes())[..8]))
+}
+
+/// The folder for the copy of `remote` of `computer`: one per file, so opening it again replaces it.
+fn copy_dir(files: &std::path::Path, computer: &str, remote: &str) -> PathBuf {
+    use sha2::Digest;
+    let h = sha2::Sha256::digest(remote.as_bytes());
+    computer_dir(files, computer).join(hex::encode(&h[..8]))
+}
+
+fn dir_size(p: &std::path::Path) -> u64 {
+    std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| match e.metadata() {
+        Ok(m) if m.is_dir() => dir_size(&e.path()),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }).sum()
+}
+
+/// Delete the copies older than `ttl`, then the oldest until all together are at most `cap` bytes
+/// (never `keep`).
+fn prune_copies(files: &std::path::Path, keep: Option<&std::path::Path>, ttl: Duration, cap: u64) {
+    let mut units: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
+    for c in std::fs::read_dir(files).into_iter().flatten().flatten() {
+        if !c.path().is_dir() {
+            continue;
+        }
+        for u in std::fs::read_dir(c.path()).into_iter().flatten().flatten() {
+            let at = u.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            let old = at.elapsed().is_ok_and(|age| age > ttl);
+            if old && Some(u.path().as_path()) != keep {
+                let _ = std::fs::remove_dir_all(u.path());
+            } else {
+                units.push((u.path(), at, dir_size(&u.path())));
+            }
+        }
+        // a computer without copies left
+        let _ = std::fs::remove_dir(c.path());
+    }
+    units.sort_by_key(|u| u.1);
+    let mut total: u64 = units.iter().map(|u| u.2).sum();
+    for (path, _, size) in &units {
+        if total <= cap {
+            break;
+        }
+        if Some(path.as_path()) != keep && std::fs::remove_dir_all(path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
+/// Delete every copy of `computer` (it was forgotten).
+fn forget_copies(computer: &str) {
+    if let Some(d) = DIR.get() {
+        let _ = std::fs::remove_dir_all(computer_dir(&d.join("files"), computer));
+    }
+}
+
+/// Mark the copy as from outside, as a browser does: the OS asks before it runs it, and DevCat opens
+/// it as a document only. Best effort.
+fn mark_downloaded(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let mut ads = path.as_os_str().to_owned();
+        ads.push(":Zone.Identifier");
+        let _ = std::fs::write(ads, "[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = std::process::Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", &format!("0083;{secs:x};DevCat;")]).arg(path).output();
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = path;
+}
+
+/// Write the file `read` gives piece by piece (`read(offset)` → `{ data, size, eof }`, as
+/// `fs_download` answers) to `dest`, through a hidden part file. Refuses more than `REMOTE_OPEN_MAX`.
+async fn fetch_into<F, Fut>(mut read: F, dest: &std::path::Path) -> Result<u64, String>
+where
+    F: FnMut(u64) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    use base64::Engine;
+    use tokio::io::AsyncWriteExt;
+    let dir = dest.parent().ok_or("No folder for the copy")?;
+    tokio::fs::create_dir_all(dir).await.map_err(|e| e.to_string())?;
+    let name = dest.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    // one part file per fetch: two fetches of one file don't write into each other
+    let part = dir.join(format!(".{name}.{}.part", uuid::Uuid::new_v4().simple()));
+    let too_large = || format!("That file is too large to open here (over {} MB)", REMOTE_OPEN_MAX / 1024 / 1024);
+    let result = async {
+        let mut f = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
+        let mut offset = 0u64;
+        loop {
+            let r = read(offset).await?;
+            if r["size"].as_u64().unwrap_or(0) > REMOTE_OPEN_MAX {
+                return Err(too_large());
+            }
+            let data = base64::engine::general_purpose::STANDARD.decode(r["data"].as_str().unwrap_or_default()).map_err(|_| "The file arrived garbled; try again".to_string())?;
+            offset += data.len() as u64;
+            if offset > REMOTE_OPEN_MAX {
+                return Err(too_large());
+            }
+            f.write_all(&data).await.map_err(|e| e.to_string())?;
+            if r["eof"].as_bool() == Some(true) {
+                break;
+            }
+            if data.is_empty() {
+                return Err("The file changed while it was copied; try again".into());
+            }
+        }
+        f.flush().await.map_err(|e| e.to_string())?;
+        drop(f);
+        // (a rename replaces an existing copy, on Windows too)
+        tokio::fs::rename(&part, dest).await.map_err(|e| e.to_string())?;
+        Ok(offset)
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&part).await;
+    }
+    result
+}
+
+/// Copy `path` of `computer` here (`may_fetch` decides), for a file tab.
+pub async fn open_copy(computer: &str, path: &str) -> Result<RemoteCopy, String> {
+    let c = client().map_err(|e| e.to_string())?;
+    let m = c.store().machines().into_iter().find(|m| m.id == computer).ok_or("That computer isn't paired with this one")?;
+    let name = info(&m, &[]).name;
+    may_fetch(computer, &name, path, &m.access)?;
+    let files = DIR.get().ok_or("Computers isn't initialized")?.join("files");
+    let dir = copy_dir(&files, computer, path);
+    prune_copies(&files, Some(&dir), COPY_TTL, COPY_CAP);
+    let dest = dir.join(copy_name(path));
+    let (id, p) = (computer.to_string(), path.to_string());
+    let read = |offset: u64| {
+        let (c, id, p) = (c.clone(), id.clone(), p.clone());
+        async move {
+            c.call(&id, "fs_download", json!({ "path": p, "offset": offset, "len": PIECE })).await.map_err(|e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string()))
+        }
+    };
+    fetch_into(read, &dest).await?;
+    mark_downloaded(&dest);
+    Ok(RemoteCopy { path: dest.to_string_lossy().into_owned(), root: dir.to_string_lossy().into_owned(), computer: computer.into(), computer_name: name, remote_path: path.into() })
+}
+
+/// The window asks for a copy of a file of another computer: a path the user clicked in a terminal
+/// of that computer, or Refresh in a tab that shows a copy.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_open_file(id: String, path: String) -> Result<RemoteCopy, String> {
+    open_copy(&id, &path).await
+}
+
+/// An agent on `computer` opened a file there (`devcat_open_file`): fetch it and open the copy.
+fn on_open_file(computer: &str, payload: &Value) {
+    let Some(path) = payload["path"].as_str().filter(|p| !p.is_empty()) else { return };
+    if !announce(computer, path, std::time::Instant::now()) {
+        return;
+    }
+    let (computer, path) = (computer.to_string(), path.to_string());
+    crate::rt::spawn(async move {
+        let r = open_copy(&computer, &path).await;
+        #[cfg(feature = "gui")]
+        if let Some(app) = crate::events::app() {
+            use tauri::Emitter;
+            let shown = r.and_then(|copy| crate::opened::show_copy(app, copy));
+            if let Err(error) = shown {
+                let _ = app.emit("computer-open-failed", json!({ "computer": computer, "path": path, "error": error }));
+            }
+        }
+        #[cfg(not(feature = "gui"))]
+        let _ = r;
+    });
+}
+
+// ---------------------------------------------------------------- notifications from there
+
+/// Notes already shown: (computer, boot, seq). One note reaches this computer once, however often it
+/// arrives (a reconnect, two sessions with that computer).
+static SEEN_NOTES: Mutex<std::collections::VecDeque<(String, String, u64)>> = Mutex::new(std::collections::VecDeque::new());
+
+/// Notes one computer may send in a minute; more are dropped (a program there can't flood this one).
+const NOTES_PER_MINUTE: usize = 20;
+static NOTE_TIMES: Mutex<Vec<(String, std::time::Instant)>> = Mutex::new(Vec::new());
+
+/// Count a note from `computer`. False: it sent too many in the last minute.
+fn note_rate_ok(computer: &str, now: std::time::Instant) -> bool {
+    let mut times = NOTE_TIMES.lock();
+    times.retain(|(_, t)| now.duration_since(*t) < Duration::from_secs(60));
+    if times.iter().filter(|(c, _)| c == computer).count() >= NOTES_PER_MINUTE {
+        return false;
+    }
+    times.push((computer.to_string(), now));
+    true
+}
+
+fn note_is_new(computer: &str, boot: &str, seq: u64) -> bool {
+    let mut seen = SEEN_NOTES.lock();
+    if seen.iter().any(|(c, b, s)| c == computer && b == boot && *s == seq) {
+        return false;
+    }
+    seen.push_back((computer.to_string(), boot.to_string(), seq));
+    while seen.len() > 200 {
+        seen.pop_front();
+    }
+    true
+}
+
+/// The notification (title, body) for a note from `computer_name`, if this computer's settings want
+/// it (`notify::NotifySettings`: "finished", "needs you"; "only when away" is checked by the caller).
+pub fn note_text(s: &crate::notify::NotifySettings, computer_name: &str, note: &Value) -> Option<(String, String)> {
+    let needs_you = note["needsYou"].as_bool().unwrap_or(false);
+    let test = note["test"].as_bool().unwrap_or(false);
+    if !test && !(if needs_you { s.on_input } else { s.on_done }) {
+        return None;
+    }
+    let title: String = note["title"].as_str().unwrap_or("An agent").chars().take(200).collect();
+    let body: String = note["body"].as_str().unwrap_or_default().chars().take(500).collect();
+    Some((format!("{computer_name} · {title}"), body))
+}
+
+/// An agent on `computer` finished or needs the user (`agent-notify`, the note phones get): show it
+/// as a notification of this computer's OS. Clicking it opens that terminal here (`computer-note-open`).
+fn on_note(computer: &str, note: &Value) {
+    let boot = note["boot"].as_str().unwrap_or_default();
+    let Some(seq) = note["seq"].as_u64() else { return };
+    if !note_is_new(computer, boot, seq) || !note_rate_ok(computer, std::time::Instant::now()) {
+        return;
+    }
+    let s = crate::notify::load();
+    let test = note["test"].as_bool().unwrap_or(false);
+    if !test && s.only_when_away && crate::notify::app_focused() {
+        return;
+    }
+    let Ok(c) = client() else { return };
+    let Some(m) = c.store().machines().into_iter().find(|m| m.id == computer) else { return };
+    let Some((title, body)) = note_text(&s, &info(&m, &[]).name, note) else { return };
+    let click = json!({ "computer": computer, "open": note["open"] });
+    crate::notify::desktop::show(title, body, click);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,6 +752,168 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    #[test]
+    fn files_of_the_other_computer_need_full_access_or_its_word() {
+        let now = std::time::Instant::now();
+        // read-only pairing: only what that computer sent
+        assert!(may_fetch("ro", "Mac", "/Users/me/r.md", "readonly").unwrap_err().contains("read-only"));
+        assert!(announce("ro", "/Users/me/r.md", now));
+        assert!(may_fetch("ro", "Mac", "/Users/me/r.md", "readonly").is_ok());
+        assert!(may_fetch("ro", "Mac", "/Users/me/other.md", "readonly").is_err());
+        assert!(may_fetch("other", "PC", "/Users/me/r.md", "readonly").is_err(), "another computer's word doesn't count");
+        // full pairing: any path (it can run any program there); never a non-path
+        assert!(may_fetch("fu", "Mac", "/etc/hosts", "full").is_ok());
+        assert!(may_fetch("fu", "Mac", "  ", "full").is_err());
+        assert!(may_fetch("fu", "Mac", "/a\u{0}b", "full").is_err());
+        // at most OPENS_PER_MINUTE a minute from one computer
+        for i in 1..OPENS_PER_MINUTE {
+            assert!(announce("ro", &format!("/f{i}"), now), "{i}");
+        }
+        assert!(!announce("ro", "/one-too-many", now));
+        assert!(may_fetch("ro", "Mac", "/one-too-many", "readonly").is_err());
+        assert!(announce("ro", "/later", now + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn copies_get_safe_names() {
+        assert_eq!(copy_name("/Users/me/report.md"), "report.md");
+        assert_eq!(copy_name(r"C:\Users\me\a b.pdf"), "a b.pdf");
+        assert_eq!(copy_name("/x/../.."), "file");
+        assert_eq!(copy_name("/x/"), "file");
+        assert_eq!(copy_name("/x/.env"), ".env");
+        assert_eq!(copy_name("/x/a:b*c?.txt"), "abc.txt");
+        assert_eq!(copy_name("/x/bad\u{7}name.txt. "), "badname.txt");
+        assert_eq!(copy_name("/x/nul.txt"), "_nul.txt");
+        assert_eq!(copy_name("/x/COM1"), "_COM1");
+        assert_eq!(copy_name("/x/COMMON.md"), "COMMON.md");
+        assert_eq!(copy_name("/x/COM\u{b9}"), "_COM\u{b9}");
+        assert_eq!(copy_name("/x/lpt\u{b3}.txt"), "_lpt\u{b3}.txt");
+        assert_eq!(copy_name("/x/CONIN$"), "_CONIN$");
+        assert_eq!(copy_name("/x/conout$.log"), "_conout$.log");
+        assert_eq!(copy_name("/x/CON .txt"), "_CON .txt");
+        // format characters: gone (a right-to-left override makes "gpj.exe" look like "exe.jpg")
+        assert_eq!(copy_name("/x/photo\u{202e}gpj.exe"), "photogpj.exe");
+        assert_eq!(copy_name("/x/a\u{200b}b\u{feff}c\u{2066}d.txt"), "abcd.txt");
+        assert_eq!(copy_name("/x/\u{202e}"), "file");
+        let files = std::path::Path::new("/data/computers/files");
+        let a = copy_dir(files, "c1", "/a.md");
+        assert_eq!(a, copy_dir(files, "c1", "/a.md"), "one folder per file");
+        assert_ne!(a, copy_dir(files, "c2", "/a.md"));
+        assert_ne!(a, copy_dir(files, "c1", "/b.md"));
+        assert!(a.starts_with(files));
+        assert!(a.starts_with(computer_dir(files, "c1")) && !a.starts_with(computer_dir(files, "c2")));
+    }
+
+    #[tokio::test]
+    async fn a_copy_is_fetched_in_pieces_and_capped() {
+        let d = std::env::temp_dir().join(format!("devcat-copy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let src = d.join("src.bin");
+        let bytes: Vec<u8> = (0..(PIECE * 2 + 10)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &bytes).unwrap();
+        let p = src.to_string_lossy().into_owned();
+        // what the host's `fs_download` answers
+        let read = |off: u64| crate::remote::transfer::read_chunk(p.clone(), off, PIECE);
+        let dest = d.join("copy/out.bin");
+        assert_eq!(fetch_into(read, &dest).await.unwrap(), bytes.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), bytes);
+        // again: replaces the copy, no part file left
+        std::fs::write(&src, b"short").unwrap();
+        fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, PIECE), &dest).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"short");
+        assert_eq!(std::fs::read_dir(d.join("copy")).unwrap().count(), 1, "no part file left");
+        // an empty file
+        std::fs::write(&src, b"").unwrap();
+        fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, PIECE), &dest).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"");
+        // too large, by its size or by what arrives; an error from there; a file that shrank meanwhile
+        let big = |_| async { Ok(json!({ "data": "", "size": REMOTE_OPEN_MAX + 1, "eof": false })) };
+        assert!(fetch_into(big, &d.join("big")).await.unwrap_err().contains("too large"));
+        let endless = |_| async { Ok(json!({ "data": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, vec![0u8; PIECE]), "size": 10, "eof": false })) };
+        assert!(fetch_into(endless, &d.join("endless")).await.unwrap_err().contains("too large"));
+        let refused = |_| async { Err::<Value, _>("DevCat doesn't open this from a phone: it holds keys or credentials.".to_string()) };
+        assert!(fetch_into(refused, &d.join("key")).await.unwrap_err().contains("keys"));
+        let shrank = |_| async { Ok(json!({ "data": "", "size": 10, "eof": false })) };
+        assert!(fetch_into(shrank, &d.join("shrank")).await.unwrap_err().contains("changed"));
+        for n in ["big", "endless", "key", "shrank"] {
+            assert!(!d.join(n).exists(), "{n}");
+        }
+        assert!(std::fs::read_dir(&d).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".part")), "no part file left");
+        // two fetches of one file at once: each writes its own part file, the copy is whole
+        let twice = d.join("twice/out.bin");
+        let (r1, r2) = tokio::join!(
+            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 4), &twice),
+            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 4), &twice),
+        );
+        assert!(r1.is_ok() && r2.is_ok());
+        assert_eq!(std::fs::read(d.join("twice/out.bin")).unwrap(), b"");
+        assert_eq!(std::fs::read_dir(d.join("twice")).unwrap().count(), 1);
+        std::fs::write(&src, &bytes).unwrap();
+        let twice2 = d.join("twice2/out.bin");
+        let (r1, r2) = tokio::join!(
+            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 100_000), &twice2),
+            fetch_into(|off| crate::remote::transfer::read_chunk(p.clone(), off, 70_000), &twice2),
+        );
+        assert!(r1.is_ok() && r2.is_ok());
+        assert_eq!(std::fs::read(d.join("twice2/out.bin")).unwrap(), bytes);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[cfg(unix)] // sets the age of folders
+    #[test]
+    fn old_and_too_many_copies_go() {
+        let files = std::env::temp_dir().join(format!("devcat-prune-{}", uuid::Uuid::new_v4()));
+        let make = |computer: &str, name: &str, size: usize, age_secs: u64| {
+            let dir = copy_dir(&files, computer, name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = std::fs::File::create(dir.join("x.bin")).unwrap();
+            f.set_len(size as u64).unwrap();
+            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(age_secs)).unwrap();
+            drop(f);
+            if let Ok(d) = std::fs::File::open(&dir) {
+                let _ = d.set_modified(std::time::SystemTime::now() - Duration::from_secs(age_secs));
+            }
+            dir
+        };
+        let (old, a, b, c) = (make("c1", "old", 10, 100_000), make("c1", "a", 100, 300), make("c2", "b", 100, 200), make("c2", "c", 100, 100));
+        // older than the time limit: gone, and its empty computer folder stays only if it has others
+        prune_copies(&files, None, Duration::from_secs(3600), 1000);
+        assert!(!old.exists() && a.exists() && b.exists() && c.exists());
+        // over the size limit: the oldest first, never the one being fetched
+        prune_copies(&files, None, Duration::from_secs(3600), 250);
+        assert!(!a.exists() && b.exists() && c.exists());
+        prune_copies(&files, Some(&b), Duration::from_secs(3600), 50);
+        assert!(b.exists() && !c.exists());
+        std::fs::remove_dir_all(&files).unwrap();
+    }
+
+    #[test]
+    fn notes_from_there_follow_the_settings_here_and_come_once() {
+        let s = crate::notify::NotifySettings::default();
+        let done = json!({ "boot": "b1", "seq": 1, "title": "dev-cat: finished", "body": "The agent finished after 2m 00s.", "needsYou": false });
+        assert_eq!(note_text(&s, "Mac", &done), Some(("Mac · dev-cat: finished".into(), "The agent finished after 2m 00s.".into())));
+        let off = crate::notify::NotifySettings { on_done: false, ..s.clone() };
+        assert_eq!(note_text(&off, "Mac", &done), None);
+        let ask = json!({ "boot": "b1", "seq": 2, "title": "app: needs you", "body": "Claude needs your permission", "needsYou": true });
+        assert!(note_text(&off, "Mac", &ask).is_some());
+        assert_eq!(note_text(&crate::notify::NotifySettings { on_input: false, ..s.clone() }, "Mac", &ask), None);
+        // "Send a test" there shows whatever the settings
+        let test = json!({ "boot": "b1", "seq": 3, "title": "DevCat", "body": "Test", "test": true });
+        assert!(note_text(&crate::notify::NotifySettings { on_done: false, on_input: false, ..s }, "Mac", &test).is_some());
+        assert!(note_is_new("m1", "b1", 1));
+        assert!(!note_is_new("m1", "b1", 1), "the same note again");
+        assert!(note_is_new("m1", "b2", 1), "that computer restarted");
+        assert!(note_is_new("m2", "b1", 1), "another computer");
+        // a flood from one computer is dropped
+        let now = std::time::Instant::now();
+        for i in 0..NOTES_PER_MINUTE {
+            assert!(note_rate_ok("flood", now), "{i}");
+        }
+        assert!(!note_rate_ok("flood", now));
+        assert!(note_rate_ok("calm", now), "another computer");
+        assert!(note_rate_ok("flood", now + Duration::from_secs(61)));
+    }
+
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
     fn test_client() -> (Arc<Client>, Seen, PathBuf) {
@@ -443,13 +961,25 @@ mod tests {
         assert_eq!(r, json!({ "args": { "x": 1 }, "readonly": true }));
         assert_eq!(c.call(&m.id, "nope", Value::Null).await.unwrap_err(), json!("unknown"));
 
+        // the host sees a computer that just called: the one that drives it (`open-file` goes there)
+        let hc = host.clients().into_iter().next().unwrap();
+        // file fetches, a tab's attach and plain calls are not typing: not driving yet
+        let _ = c.call(&m.id, "fs_download", Value::Null).await;
+        let _ = c.call(&m.id, "pty_attach", Value::Null).await;
+        assert!(hc.is_computer() && hc.last_call() == 0);
+        let _ = c.call(&m.id, "pty_write", Value::Null).await;
+        assert!(hc.is_computer() && hc.last_call() > 0);
+        assert_eq!(crate::remote::open_file::pick_driving(&[(hc.is_computer(), hc.last_call())], crate::remote::server::now_ms()), Some(0));
+        hc.send_event("open-file", json!({ "path": "/Users/me/r.md", "name": "r.md", "size": 3 }));
+        until("open-file", || seen.lock().iter().any(|(k, v)| k == "m-event" && v["event"] == "open-file" && v["payload"]["path"] == "/Users/me/r.md")).await;
+
         // events: only what the computer sends to this device, as `m-event`
         c.call(&m.id, "attach", json!({ "id": "T1" })).await.unwrap();
         host.broadcast("pty-output", &json!({ "id": "T2", "data": "eA==" }));
         host.broadcast("pty-output", &json!({ "id": "T1", "data": "aGk=", "end": 2 }));
         until("pty-output", || seen.lock().iter().any(|(k, v)| k == "m-event" && v["payload"]["id"] == "T1")).await;
         assert!(!seen.lock().iter().any(|(k, v)| k == "m-event" && v["payload"]["id"] == "T2"));
-        let ev = seen.lock().iter().find(|(k, _)| k == "m-event").cloned().unwrap();
+        let ev = seen.lock().iter().find(|(k, v)| k == "m-event" && v["event"] == "pty-output").cloned().unwrap();
         let (name, p) = translate(&ev.0, ev.1).unwrap();
         assert_eq!((name, p["computer"].as_str(), p["payload"]["end"].as_u64()), ("computer-event", Some(m.id.as_str()), Some(2)));
 
