@@ -99,7 +99,7 @@ impl Client {
     pub fn close(&self, why: &str) {
         (self.closer)(why);
     }
-    /// When it last called something (ms since the epoch; 0 = not yet).
+    /// When it last made a call that shows a person types there (`drives`; ms since the epoch; 0 = not yet).
     pub fn last_call(&self) -> i64 {
         self.last_call.load(Ordering::Relaxed)
     }
@@ -147,6 +147,12 @@ impl Client {
         }
         let _ = self.tx.send(HostMsg::Event { event: event.to_string(), payload: payload.clone() });
     }
+}
+
+/// Calls that show a person types on the computer that calls (it drives this one): not the file
+/// fetches (`fs_download`) or the automatic `pty_attach` of a tab after a reconnect.
+pub fn drives(cmd: &str) -> bool {
+    matches!(cmd, "pty_write" | "pty_open" | "pty_resize")
 }
 
 /// The platforms a desktop DevCat sends in `Hello` (`std::env::consts::OS`); phones send `ios` / `android`.
@@ -584,7 +590,9 @@ impl Host {
         while let Some(m) = rx_wire.recv().await {
             match m {
                 ClientMsg::Call { id, cmd, args } => {
-                    client.last_call.store(now_ms(), Ordering::Relaxed);
+                    if drives(&cmd) {
+                        client.last_call.store(now_ms(), Ordering::Relaxed);
+                    }
                     let (me, c, tx) = (self.clone(), client.clone(), tx.clone());
                     tokio::spawn(async move {
                         let msg = match me.backend.call(&c, &cmd, args).await {

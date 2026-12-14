@@ -150,8 +150,9 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
           </IconButton>
         ) : (
           <>
-            <IconButton title="Copy file (paste in Slack, Explorer, Finder)" onClick={() => void copyFile(tab.path)}><Files className="size-3.5" /></IconButton>
-            <IconButton title="Open with default app" onClick={() => void openExternally(tab.path)}><ExternalLink className="size-3.5" /></IconButton>
+            {/* a copy of the other computer's file stays in DevCat: no program of this computer runs it */}
+            {!copy && <IconButton title="Copy file (paste in Slack, Explorer, Finder)" onClick={() => void copyFile(tab.path)}><Files className="size-3.5" /></IconButton>}
+            {!copy && <IconButton title="Open with default app" onClick={() => void openExternally(tab.path)}><ExternalLink className="size-3.5" /></IconButton>}
             {!copy && <IconButton title={REVEAL_LABEL} onClick={() => void revealPath(tab.path)}><FolderSearch className="size-3.5" /></IconButton>}
           </>
         )}
@@ -171,6 +172,7 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
                 key={tab.path}
                 preview={preview}
                 root={tab.root ?? null}
+                isCopy={!!copy}
                 slot={slot}
                 tabId={tab.id}
                 hidden={blame}

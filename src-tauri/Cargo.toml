@@ -123,7 +123,8 @@ tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-winrt-notification = { version = "0.8", optional = true }
 
 [target.'cfg(not(windows))'.dependencies]
-notify-rust = { version = "4", optional = true }
+# zbus on tokio (the app's runtime), not its own async-io thread
+notify-rust = { version = "4", default-features = false, features = ["z-with-tokio"], optional = true }
 
 # Linux: placing the review page over the window (`review::linux`); the gtk Tauri itself uses.
 [target.'cfg(target_os = "linux")'.dependencies]

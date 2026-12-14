@@ -248,7 +248,11 @@ not the window: the window asks with the Tauri command `computers_open_file(id, 
 arrives as the event `open-file` ({ path, name, size }), which the Mac sends to that one client only (it is
 not in `BROADCAST_EVENTS`). The PC writes the copy to `<data>/computers/files/<hash of computer and
 path>/<name>` (a new file, then a rename), so a second open of one file replaces the copy and keeps one
-tab. Copies older than a day are deleted at the next fetch. The tab shows the Mac's path and the
+tab. Each file's copy has a part file of its own while it downloads, so two fetches of one file don't mix. The
+folder is `<data>/computers/files/<hash of computer>/<hash of path>/`. Copies older than a day are deleted at
+the next fetch and when DevCat starts, the oldest go first when all copies together pass 1 GB, and "Forget"
+on a computer deletes its copies. The copy is marked as from the internet (`Zone.Identifier` on Windows,
+`com.apple.quarantine` on macOS), and the tab has no "Copy file" or "Open with default app" for it. The tab shows the Mac's path and the
 computer's name, opens read-only (a banner says that edits are not saved to the Mac), and Refresh fetches
 the file again. Saving back to the Mac is out of scope.
 
@@ -267,12 +271,15 @@ the file again. Saving back to the Mac is out of scope.
 - The PC accepts `open-file` from a paired computer only (the client only connects to those), at most 10
   in a minute from one computer. More are dropped, so an agent in a loop can't fill the window with tabs.
 - The copy is in DevCat's data folder, which the PC's own phones can't read (`paths::check` on the PC).
-  The file name comes from the Mac: the PC keeps only the last part of it and drops control characters, so
-  the copy can't land outside its folder.
+  The file name comes from the Mac: the PC keeps only the last part of it and drops control characters, invisible
+  Unicode format characters (such as U+202E), and names Windows keeps for devices (`COM¹`, `CONIN$`), so
+  the copy can't land outside its folder or show a false name.
 - The copy opens like a local file in the file tab, with the same viewers. The tab's folder (`root`) is the
-  copy's own folder: an `.html` copy shows in the sandboxed preview frame (`HtmlPreview`, scripts off until
-  the user turns them on), and its relative assets come only from that folder (`fs_html_assets` stays inside
-  `root`), so the page can't pull other files of the PC into the frame.
+  copy's own folder: an `.html` copy shows in the sandboxed preview frame (`HtmlPreview`). Scripts stay off for a
+  copy, whatever the global Scripts switch says, and the switch is hidden in a copy's tab. Its relative assets
+  come only from that folder (`fs_html_assets` stays inside `root`), so the page can't pull other files of the
+  PC into the frame. A relative link in the page opens nothing (it would be a path of the PC); `https:` links
+  open in the browser.
 
 **Two-machine test.** Pair the PC with the Mac (Full). In a Mac terminal tab on the PC, run `ls -l
 README.md`, and click `README.md`: a tab `README.md · <Mac>` opens read-only. Ask Claude Code on the Mac
@@ -296,9 +303,11 @@ without looking at DevCat.
   "finished" after `minSeconds`, "needs you", the Mac's settings) and sends `agent-notify` to every
   connected device (`BROADCAST_EVENTS`), the PC included. The PC ignored it until now. Now
   `computers::on_note` shows it (`notify::desktop`).
-- **"Only when away" on the Mac** (`notify::user_here`): the Mac's DevCat window can be the active app with
-  nobody in front of it. While a computer drives the Mac (`remote::driving_computer`: it made a call in the
-  last hour), the Mac treats the user as away and sends the note.
+- **"Only when away" on the Mac** (`notify::audience`): the Mac's DevCat window can be the active app with
+  nobody in front of it. While a computer drives the Mac (`remote::driving_computer`: it typed there in the
+  last hour: `pty_write`, `pty_open` or `pty_resize`, not `fs_download` or a tab's automatic `pty_attach`),
+  and the Mac's window is the active app, the Mac sends the note to the computers only. Phones, channels
+  (Slack, Discord, webhooks) and linked chats get nothing then.
 - **The PC's own settings apply** (DevCat → Mobile → Notifications on the PC): "finished" off or "needs you"
   off drops those notes; "only when away" drops a note while a DevCat window of the PC is the active app (the
   user sees the tab). A full-screen game is another app, so the note shows. "Send a test" on the Mac shows on
@@ -351,9 +360,10 @@ without looking at DevCat.
 
 **Security.** No new call on the Mac. The note text is what the Mac already sends to phones (a title and up to
 1,000 characters). The PC shows at most 200 + 500 characters, and a click only opens a terminal tab of that
-computer through the existing calls (`agents`, `pty_attach`). `DEVCAT_HOOK_URL` in a shell holds the hook
-listener's token (127.0.0.1 only), as it does in a Claude Code tab today: a program in that shell can send
-fake hook calls, which change only that agent's status and notes.
+computer through the existing calls (`agents`, `pty_attach`). `DEVCAT_HOOK_URL` in a shell holds a token of that
+terminal only (an HMAC of its pty id under the app's secret; 127.0.0.1 only). A program in that shell can send
+fake hook calls for its own terminal, which change only that agent's status and notes. It can't do it for
+another terminal. The PC drops more than 20 notes a minute from one computer.
 
 **Two-machine test.** Pair the PC (Full). Start a game or another full-screen app on the PC. In a remote
 Claude Code tab, give a task that takes over 30 s: a toast "<Mac> · <folder>: finished" shows (or waits in

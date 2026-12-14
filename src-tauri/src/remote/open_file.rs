@@ -100,6 +100,13 @@ mod tests {
     }
 
     #[test]
+    fn only_typing_makes_a_computer_the_driver() {
+        use crate::remote::server::drives;
+        assert!(drives("pty_write") && drives("pty_open") && drives("pty_resize"));
+        assert!(!drives("fs_download") && !drives("pty_attach") && !drives("echo") && !drives("fs_list"));
+    }
+
+    #[test]
     fn only_plain_files_within_the_limit_are_sent() {
         let d = std::env::temp_dir().join(format!("devcat-openfile-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&d).unwrap();

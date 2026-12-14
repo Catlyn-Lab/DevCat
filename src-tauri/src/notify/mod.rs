@@ -83,16 +83,47 @@ pub(crate) fn app_focused() -> bool {
     false
 }
 
-/// Is the user looking at DevCat on this computer? Not while another computer drives this one
-/// (`remote::open_file::driving_computer`: the user typed there in the last hour): this window may
-/// still be the active app, with nobody in front of it.
-fn user_here() -> bool {
-    app_focused() && crate::remote::open_file::driving_computer().is_none()
+/// Who gets a note of an agent on this computer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Audience {
+    /// The user is here: no note.
+    Nobody,
+    /// Another computer drives this one (the user typed there in the last hour,
+    /// `remote::open_file::driving_computer`), and this window may be the active app with nobody in
+    /// front of it: only the computers get the note, not the phones, the channels or the linked chats.
+    Computers,
+    Everyone,
+}
+
+/// The audience for a note. "Only when away" with the window focused: nobody, unless a computer
+/// drives this one (`driven`): then that computer.
+pub(crate) fn audience(only_when_away: bool, focused: bool, driven: bool) -> Audience {
+    match (only_when_away && focused, driven) {
+        (false, _) => Audience::Everyone,
+        (true, true) => Audience::Computers,
+        (true, false) => Audience::Nobody,
+    }
+}
+
+fn audience_now(s: &NotifySettings) -> Audience {
+    if !s.only_when_away {
+        return Audience::Everyone;
+    }
+    audience(true, app_focused(), crate::remote::open_file::driving_computer().is_some())
+}
+
+/// Send `note` to `who` (see `Audience`).
+async fn send(who: Audience, note: crate::integrations::Note) {
+    match who {
+        Audience::Nobody => {}
+        Audience::Computers => to_computers(&note.title, &note.body, note.needs_you, note.open),
+        Audience::Everyone => crate::integrations::deliver(note).await,
+    }
 }
 
 /// Coding agents without DevCat's hooks: a note when their program ends by itself is all DevCat can
 /// tell (Claude Code reports each turn through its hooks instead).
-const AGENT_CLIS: &[&str] = &["codex", "gemini", "agy", "antigravity", "cursor-agent", "opencode", "aider", "goose", "amp", "qwen", "copilot", "crush"];
+const AGENT_CLIS: &[&str] = &["codex", "gemini", "agy", "antigravity", "cursor-agent", "opencode", "aider", "goose", "amp", "qwen", "copilot", "crush", "commandcode"];
 
 /// Is `program` (a terminal's program name) one of `AGENT_CLIS`?
 pub fn is_agent_cli(program: &str) -> bool {
@@ -113,12 +144,13 @@ pub fn exit_message(s: &NotifySettings, program: &str, cwd: &str, ran_ms: i64) -
 /// A terminal running an agent CLI (`is_agent_cli`) ended by itself (`claude::pty`).
 pub(crate) async fn agent_exited(info: &crate::claude::pty::PtyInfo) {
     let s = load();
-    if s.only_when_away && user_here() {
+    let who = audience_now(&s);
+    if who == Audience::Nobody {
         return;
     }
     let ran = crate::remote::server::now_ms() - info.started_at;
     let Some((title, body)) = exit_message(&s, &info.program, &info.cwd, ran) else { return };
-    crate::integrations::deliver(crate::integrations::Note { title, body, needs_you: false, cwd: Some(info.cwd.clone()), skip_links: vec![], url: None, open: Some(json!({ "kind": "terminal", "ptyId": info.id })) }).await;
+    send(who, crate::integrations::Note { title, body, needs_you: false, cwd: Some(info.cwd.clone()), skip_links: vec![], url: None, open: Some(json!({ "kind": "terminal", "ptyId": info.id })) }).await;
 }
 
 fn project_name(cwd: Option<&str>) -> String {
@@ -170,14 +202,8 @@ static NOTES: Lazy<Mutex<VecDeque<PhoneNote>>> = Lazy::new(Mutex::default);
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static BOOT: Lazy<String> = Lazy::new(|| hex::encode(crate::remote::store::random_bytes::<8>()));
 
-/// Send a notification to the paired phones (DevCat Mobile shows it). Callers applied the
-/// rules already; "finished" / "needs you" turned off here stays off for phones too.
-pub(crate) fn to_phones(title: &str, body: &str, needs_you: bool, test: bool, open: Option<Value>) {
-    let s = load();
-    if !test && !(if needs_you { s.on_input } else { s.on_done }) {
-        return;
-    }
-    let note = PhoneNote {
+fn make_note(title: &str, body: &str, needs_you: bool, test: bool, open: Option<Value>) -> PhoneNote {
+    PhoneNote {
         boot: BOOT.clone(),
         seq: SEQ.fetch_add(1, Ordering::Relaxed) + 1,
         at: crate::remote::server::now_ms(),
@@ -186,7 +212,30 @@ pub(crate) fn to_phones(title: &str, body: &str, needs_you: bool, test: bool, op
         needs_you,
         test,
         open,
-    };
+    }
+}
+
+/// The same note as `to_phones`, for the computers connected to this one only (not kept for a
+/// phone that comes later).
+pub(crate) fn to_computers(title: &str, body: &str, needs_you: bool, open: Option<Value>) {
+    let s = load();
+    if !(if needs_you { s.on_input } else { s.on_done }) {
+        return;
+    }
+    let payload = serde_json::to_value(make_note(title, body, needs_you, false, open)).unwrap_or(Value::Null);
+    for c in crate::remote::connected_clients().iter().filter(|c| c.is_computer()) {
+        c.send_event("agent-notify", payload.clone());
+    }
+}
+
+/// Send a notification to the paired phones (DevCat Mobile shows it). Callers applied the
+/// rules already; "finished" / "needs you" turned off here stays off for phones too.
+pub(crate) fn to_phones(title: &str, body: &str, needs_you: bool, test: bool, open: Option<Value>) {
+    let s = load();
+    if !test && !(if needs_you { s.on_input } else { s.on_done }) {
+        return;
+    }
+    let note = make_note(title, body, needs_you, test, open);
     {
         let mut n = NOTES.lock();
         n.push_back(note.clone());
@@ -206,21 +255,23 @@ pub fn recent() -> Value {
 /// settings want it (agent_jobs.rs).
 pub(crate) async fn job(title: &str, message: &str, needs_you: bool) {
     let s = load();
-    if !(if needs_you { s.on_input } else { s.on_done }) || (s.only_when_away && user_here()) {
+    let who = audience_now(&s);
+    if !(if needs_you { s.on_input } else { s.on_done }) || who == Audience::Nobody {
         return;
     }
     // the phones, the notification channels (Discord, Slack, webhooks) and linked chats
-    crate::integrations::deliver(crate::integrations::Note { title: title.into(), body: message.into(), needs_you, cwd: None, skip_links: vec![], url: None, open: None }).await;
+    send(who, crate::integrations::Note { title: title.into(), body: message.into(), needs_you, cwd: None, skip_links: vec![], url: None, open: None }).await;
 }
 
 pub(crate) async fn on_change(status: &hooks::AgentStatus, change: hooks::Change) {
     let s = load();
-    if s.only_when_away && user_here() {
+    let who = audience_now(&s);
+    if who == Audience::Nobody {
         return;
     }
     let Some((title, body)) = message_for(&s, status, &change) else { return };
     // the phones, the notification channels and the chats linked to the agent's folder
-    crate::integrations::deliver(crate::integrations::Note {
+    send(who, crate::integrations::Note {
         title,
         body,
         needs_you: matches!(change, hooks::Change::NeedsInput { .. }),
@@ -317,6 +368,18 @@ mod tests {
         assert!(last["seq"].as_u64().unwrap() > before);
         assert!(notes.iter().all(|n| n["test"] == false));
         assert_eq!(r["boot"], last["boot"]);
+    }
+
+    #[test]
+    fn who_gets_a_note() {
+        use Audience::*;
+        // away, or "only when away" off: everyone
+        assert_eq!(audience(true, false, false), Everyone);
+        assert_eq!(audience(true, false, true), Everyone);
+        assert_eq!(audience(false, true, true), Everyone);
+        // here: nobody; driven from a computer: that computer only
+        assert_eq!(audience(true, true, false), Nobody);
+        assert_eq!(audience(true, true, true), Computers);
     }
 
     #[test]

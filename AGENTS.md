@@ -181,8 +181,8 @@ Full, and a Read-only pairing can only watch.
 - **Notes from the other computer**: its `agent-notify` (already sent to every device) becomes a notification of
   this computer's OS (`computers::on_note`, `notify::desktop`: a Windows toast whose click opens that terminal;
   `notify-rust` elsewhere, never `tauri-plugin-notification`, whose page script would reach the review webview),
-  by this computer's own notify settings, once per (computer, `boot`, `seq`). A host treats the user as away
-  while a computer drives it (`notify::user_here`). DevCat never overrides Focus Assist / Do not disturb.
+  by this computer's own notify settings, once per (computer, `boot`, `seq`). While a computer drives a host (typed there in
+  the last hour) and the host's window is focused, the host sends the note to the computers only (`notify::audience`). DevCat never overrides Focus Assist / Do not disturb.
 - Closing a remote tab ends its program there; the tab menu's **Detach** leaves it running. Closing the window
   (`pagehide` → `closeRemoteTerminals`) and quitting (`computers::shutdown`, from `OPEN`: the ptys this app opened)
   close them too, best effort. After a crash or a network that never comes back the program keeps running there

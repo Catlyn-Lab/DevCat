@@ -117,7 +117,7 @@ function inlineLocalAssets(html: string, file: string, root: string | null, scri
   return inlineAssets(html, scripts, load);
 }
 
-export function HtmlPreview({ html, scripts, setScripts, title, path, root }: {
+export function HtmlPreview({ html, scripts, setScripts, title, path, root, isCopy }: {
   html: string;
   scripts: boolean;
   setScripts: (v: boolean) => void;
@@ -125,6 +125,8 @@ export function HtmlPreview({ html, scripts, setScripts, title, path, root }: {
   /** the file shown, for its relative links */
   path: string;
   root: string | null;
+  /** a copy of another computer's file: no scripts, and its relative links open nothing here */
+  isCopy?: boolean;
 }) {
   const count = useMemo(() => countScripts(html), [html]);
   // the page with its local css / images / scripts inlined; the raw page until they're read
@@ -147,15 +149,16 @@ export function HtmlPreview({ html, scripts, setScripts, title, path, root }: {
       if (!frame.current || e.source !== frame.current.contentWindow || d?.devcatPreview !== token || typeof d.href !== "string") return;
       const to = linkTarget(path, d.href);
       if (!to) return;
+      if (isCopy && !("url" in to)) return; // a path would be one of this computer's, not the copy's
       if ("url" in to) void openUrl(to.url).catch((err) => toast.error(String(err)));
       else openFilePreview(to.path, root);
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [token, path, root]);
+  }, [token, path, root, isCopy]);
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-white">
-      {!scripts && count > 0 && !dismissed && (
+      {!scripts && count > 0 && !dismissed && !isCopy && (
         <div className="flex shrink-0 items-center gap-2 border-b border-line bg-panel px-3 py-1 text-[12px] text-muted">
           <ScrollText className="size-3.5 shrink-0 text-accent" />
           <span className="min-w-0 flex-1 truncate">
