@@ -563,6 +563,17 @@ pub fn init(data_dir: PathBuf) {
 
 /// Resolved launch for a saved profile; `extra_args` go after the profile's own args.
 pub async fn launch(provider_id: &str, extra_args: Vec<String>) -> AppResult<Launch> {
+    launch_at(provider_id, extra_args, false).await
+}
+
+/// `launch` for a terminal in an SSH host's folder: the program stays as the connection names it
+/// (`agy`, or the user's own command), for the host to find on its PATH. This computer's path to
+/// it (`C:\Users\…\agy.exe`) means nothing there, and the CLI needn't be installed here.
+pub async fn launch_on_host(provider_id: &str, extra_args: Vec<String>) -> AppResult<Launch> {
+    launch_at(provider_id, extra_args, true).await
+}
+
+async fn launch_at(provider_id: &str, extra_args: Vec<String>, on_host: bool) -> AppResult<Launch> {
     let st = store()?;
     let p = st.get(provider_id)?;
     let mut l = plan(&p, st.api_key(&p.id), extra_args)?;
@@ -571,6 +582,9 @@ pub async fn launch(provider_id: &str, extra_args: Vec<String>) -> AppResult<Lau
         { let dir = dir.clone(); tokio::task::spawn_blocking(move || claude_account::prepare(&dir, &main)).await.map_err(|e| AppError::msg(e.to_string()))??; }
         // first, so a CLAUDE_CONFIG_DIR row the user added still wins
         l.env.insert(0, ("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned()));
+    }
+    if on_host {
+        return Ok(l);
     }
     let path = resolve_program(&p, &l.program).await.ok_or_else(|| not_found(&p, &l.program))?;
     l.program = path.to_string_lossy().into_owned();
