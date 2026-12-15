@@ -12,31 +12,56 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
-- **Remote computers: open the other computer's files and see its notifications**: a path printed in a remote terminal
-  opens as a read-only copy in a file tab, and a file an agent there opens with `devcat_open_file` opens on the
-  computer you drive it from. When an agent there finishes or needs you, this computer shows a notification
-  (a click on Windows opens that terminal). Copies are kept under the app's data folder for a day, 1 GB at most.
+## 0.37.0 - 2026-12-15
 
-- **Remote computers: a terminal on another computer, as a tab**: Sidebar → **Computers** → **Add a computer**
+- **Remote computers: a terminal on another computer, as a tab** (#271): Sidebar → **Computers** → **Add a computer**
   pairs this DevCat with another computer's (DevCat → Mobile → Copy link there; it asks "Allow …?", Full or
-  Read-only). **New terminal…** picks a folder on that computer and a Shell or Claude Code (with one of its
-  Claude Code connections), and opens it as a tab that runs there, so this computer stays free. Keys, paste,
-  resize and output work as in a local tab; if the connection drops the tab says so, reconnects and shows only
-  what it missed; if the other computer removes this one, its tabs say so and stop retrying. Closing the tab
-  (or the window, or quitting DevCat) ends the program there; **Detach** in the tab menu leaves it running.
-  If DevCat crashes or the network is gone for good, the program keeps running there and can't be re-attached
-  from this computer yet. Paired computers connect in the background when DevCat starts. The other computer shows the terminal
-  as a background tab. Pasting or dropping images and files, and opening printed paths, are off in these tabs.
-  DevCat → Mobile lists paired computers next to phones ("Paired devices"). Design: `docs/remote-computers.md`.
+  Read-only). **New terminal…** picks a folder on that computer and a Shell or any of its coding agents that run in
+  a terminal (Claude Code with one of its accounts, Antigravity, Codex, Gemini, Cursor, opencode, custom…), and
+  opens it as a tab that runs there, so this computer stays free. Keys, paste, resize and output work as in a local
+  tab; if the connection drops the tab says so, reconnects and shows only what it missed; if the other computer
+  removes this one, its tabs say so and stop retrying. Closing the tab (or the window, or quitting DevCat) ends the
+  program there; **Detach** in the tab menu leaves it running. Paired computers connect in the background when
+  DevCat starts. The other computer shows the terminal as a background tab. DevCat → Mobile lists paired computers
+  next to phones ("Paired devices"). Design: `docs/remote-computers.md`.
+- **Remote computers: running terminals, file paste, a status badge** (#275): **Running terminals** on a computer
+  lists what runs there (folder, program, who started it); a click attaches it in a tab with the screen so far, and
+  closing that tab leaves the program running. Pasting or dropping images and files in a remote tab (Ctrl+V, Alt+V,
+  the menu, or a drag from the Files tree) copies them to the other computer and types their path there, so Claude
+  Code shows `[Image #1]`. Remote tabs show the computer's name, the connection (direct or relay) and the round trip.
+- **Remote computers: open the other computer's files and see its notifications** (#276): a path printed in a remote
+  terminal opens as a read-only copy in a file tab, and a file an agent there opens with `devcat_open_file` opens on
+  the computer you drive it from. When an agent there finishes or needs you, this computer shows a notification
+  (a click on Windows opens that terminal). Copies are kept under the app's data folder for a day, 1 GB at most.
+- **DevCat Mobile: Claude Code as a chat** (#269): the phone starts or resumes a Claude Code session as a chat
+  (messages, tool steps, permission questions as buttons, plan and bypass modes, images) with the account you pick,
+  instead of a terminal. The terminal is still there: Terminal tab, "Open as terminal" on Resume, or the checkbox in
+  the agent list.
+- **DevCat Mobile: pick the account and the agent** (#267): Resume on a past session asks which Claude Code
+  connection (account) resumes it, and the Terminal tab's **New agent** starts any agent connection (Antigravity,
+  Command Code, Codex, a Claude Code account…) in a terminal, not only the default Claude Code.
+- **DevCat Mobile: what the phone starts shows on the computer too** (#268): a terminal or DevCat Agent chat started
+  from the phone opens as a background tab in the DevCat window, on the same live session, at the phone's size.
+  Closing that tab only stops showing it; the phone's session keeps going.
+- **Command Code as an AI connection** (#265): runs the `commandcode` CLI with your API key, and adds two DevCat
+  Agent presets for Command Code's Provider API (Anthropic style and OpenAI style). Sync MCP writes
+  `~/.commandcode/mcp.json`, and shared memory can keep its block in `~/.commandcode/AGENTS.md`.
+- **Antigravity: choose how it signs in** (#266): each Antigravity connection uses your Google account (OAuth),
+  Google Cloud ADC (an Enterprise or separate account, with credentials file, quota project and location), or a
+  Gemini API key.
+- **AI connections on SSH hosts** (#272): opening Antigravity, Codex, Gemini, Cursor or another non-Claude agent in
+  an SSH session's folder failed with `exited with code 127`, because DevCat sent the path of the CLI on this
+  computer. It now runs the CLI from the host's own PATH, and no longer needs it installed here.
+- **Agents can fix a connection instead of adding another** (#263): new tool `devcat_connection_edit` (DevCat Agent
+  and `devcat mcp`) changes an existing connection's login, database, host, options or name. It never raises access,
+  and pointing a connection at another server needs the password again, so a saved one never goes to a server the
+  agent picked.
+- **DevCat Agent: a resumed chat keeps its model** (#274): a model picked in a chat stays when the chat is continued
+  later (after a restart, or from the Sessions list) instead of going back to the connection's model.
+- **UTF-16 text files** (#277): they opened as "Binary / No preview available"; they now open as text and save back
+  in the same encoding (shown as "UTF-16" in the editor toolbar), on this computer and on SSH hosts.
 - **Page review on Linux** (#264): the reviewed page now shows in the Review tab, next to the notes, instead of
   below the DevCat window.
-- **DevCat Mobile: pick the account and the agent**: Resume on a past session asks which Claude Code connection
-  (account) resumes it, and the Terminal tab's **New agent** starts any agent connection (Antigravity, Command
-  Code, Codex, a Claude Code account…) in a terminal, not only the default Claude Code.
-- **DevCat Mobile: Claude Code as a chat**: the phone starts or resumes a Claude Code session as a chat (messages,
-  tool steps, permission questions as buttons, plan and bypass modes, images) with the account you pick, instead of a
-  terminal. The terminal is still there: Terminal tab, "Open as terminal" on Resume, or the checkbox in the agent
-  list.
 
 ## 0.36.0 - 2026-11-30
 
