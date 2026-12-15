@@ -580,6 +580,8 @@ export interface FilePreview {
   editable: boolean; readonlyReason?: string | null;
   /** on-disk version token for conflict detection (pass back to fsWriteText) */
   version?: string | null; lineEnding?: "lf" | "crlf" | null;
+  /** a UTF-16 text file (saving keeps it); unset for UTF-8 */
+  encoding?: "utf-16le" | "utf-16be" | null;
 }
 export interface GitFile { path: string; oldPath?: string | null; index: string; worktree: string }
 export interface GitStatus { isRepo: boolean; root?: string | null; branch?: string | null; ahead: number; behind: number; files: GitFile[] }

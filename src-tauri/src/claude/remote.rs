@@ -802,9 +802,14 @@ pub async fn fs_write_text(t: &Target, content: &str, expected_version: Option<&
         (None, Some(_)) => return Err(AppError::msg(format!("CONFLICT: {} was deleted or moved on the host since it was opened.", t.path))),
         _ => {}
     }
-    let body = super::files::normalize_eol(content, eol);
+    // In the file's encoding, as on this computer (UTF-16, a UTF-8 BOM).
+    let head = match current {
+        Some(_) => run(t, &format!("head -c {} \"$1\"", super::files::ENCODING_HEAD), &[&t.path], None).await?,
+        None => Vec::new(),
+    };
+    let body = super::files::encode_like(&head, &super::files::normalize_eol(content, eol));
     // In place (keeps the file's owner and permissions).
-    run(t, r#"cat > "$1""#, &[&t.path], Some(body.as_bytes())).await?;
+    run(t, r#"cat > "$1""#, &[&t.path], Some(&body)).await?;
     Ok(version(t).await?.map(|(v, _)| v).unwrap_or_default())
 }
 

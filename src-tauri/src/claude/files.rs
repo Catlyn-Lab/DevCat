@@ -304,6 +304,7 @@ fn preview(kind: &str, path: &str, size: u64) -> FilePreview {
         readonly_reason: None,
         version: None,
         line_ending: None,
+        encoding: None,
     }
 }
 
@@ -415,6 +416,85 @@ fn binary_mime(ext: &str) -> &'static str {
     }
 }
 
+/// UTF-16 text, as Windows programs save it: byte order, and whether it starts with a byte order mark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Utf16 {
+    big_endian: bool,
+    bom: bool,
+}
+
+impl Utf16 {
+    fn unit(self, pair: &[u8]) -> u16 {
+        let pair = [pair[0], pair[1]];
+        if self.big_endian { u16::from_be_bytes(pair) } else { u16::from_le_bytes(pair) }
+    }
+
+    fn label(self) -> &'static str {
+        if self.big_endian { "utf-16be" } else { "utf-16le" }
+    }
+}
+
+/// Whether a file starting with `head` is UTF-16 text: its zero bytes would otherwise make it look
+/// binary. Goes by the byte order mark, or without one by the zero in every other byte that mostly
+/// Latin text has; either way the start must read as text (no control characters).
+pub(super) fn utf16_of(head: &[u8]) -> Option<Utf16> {
+    let enc = if head.starts_with(b"\xff\xfe") && !head.starts_with(b"\xff\xfe\0\0") {
+        Utf16 { big_endian: false, bom: true }
+    } else if head.starts_with(b"\xfe\xff") {
+        Utf16 { big_endian: true, bom: true }
+    } else {
+        let pairs = head.len() / 2;
+        let zeros = |at: usize| head.chunks_exact(2).filter(|p| p[at] == 0).count();
+        let (first, second) = (zeros(0), zeros(1));
+        if pairs < 8 || first.max(second) * 10 < pairs * 6 || first.min(second) > 0 {
+            return None;
+        }
+        Utf16 { big_endian: first > second, bom: false }
+    };
+    let body = &head[if enc.bom { 2 } else { 0 }..];
+    let text = body.chunks_exact(2).map(|p| enc.unit(p)).all(|u| u >= 0x20 || matches!(u, 0x09 | 0x0a | 0x0c | 0x0d));
+    text.then_some(enc)
+}
+
+/// The text of UTF-16 `bytes` (without its byte order mark), and whether all of it was valid.
+fn decode_utf16(bytes: &[u8], enc: Utf16) -> (String, bool) {
+    let body = &bytes[if enc.bom { 2 } else { 0 }..];
+    let mut valid = body.len() % 2 == 0;
+    let units = body.chunks_exact(2).map(|p| enc.unit(p));
+    let text = char::decode_utf16(units)
+        .map(|c| {
+            c.unwrap_or_else(|_| {
+                valid = false;
+                char::REPLACEMENT_CHARACTER
+            })
+        })
+        .collect();
+    (text, valid)
+}
+
+/// `content` as the bytes to save over a file that starts with `head`, in that file's encoding: the
+/// preview shows UTF-16 as text and strips a byte order mark, and saving must not change either.
+pub(super) fn encode_like(head: &[u8], content: &str) -> Vec<u8> {
+    let marked = content.starts_with('\u{feff}');
+    let Some(enc) = utf16_of(head) else {
+        let mut bytes = Vec::with_capacity(content.len() + 3);
+        if head.starts_with(b"\xef\xbb\xbf") && !marked {
+            bytes.extend_from_slice(b"\xef\xbb\xbf");
+        }
+        bytes.extend_from_slice(content.as_bytes());
+        return bytes;
+    };
+    let bom = (enc.bom && !marked).then_some(0xfeff);
+    let mut bytes = Vec::with_capacity(content.len() * 2 + 2);
+    for u in bom.into_iter().chain(content.encode_utf16()) {
+        bytes.extend_from_slice(&if enc.big_endian { u.to_be_bytes() } else { u.to_le_bytes() });
+    }
+    bytes
+}
+
+/// How many bytes of a file `encode_like` needs to see.
+pub(super) const ENCODING_HEAD: usize = SNIFF_LEN;
+
 fn read_head(path: &Path, n: usize) -> AppResult<Vec<u8>> {
     let mut buf = Vec::with_capacity(n);
     fs::File::open(path)?.take(n as u64).read_to_end(&mut buf)?;
@@ -441,10 +521,17 @@ fn base64_preview(kind: &str, path: &str, size: u64, mime: &str, cap: u64) -> Ap
 
 fn text_preview(kind: &str, path: &str, size: u64, language: Option<&str>, mime: &str) -> AppResult<FilePreview> {
     let (bytes, truncated) = read_capped(Path::new(path), TEXT_CAP)?;
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     let mut p = preview(kind, path, size);
-    let valid_utf8 = std::str::from_utf8(bytes).is_ok();
-    let text = String::from_utf8_lossy(bytes).into_owned();
+    let (text, valid) = match utf16_of(&bytes[..bytes.len().min(SNIFF_LEN)]) {
+        Some(enc) => {
+            p.encoding = Some(enc.label().into());
+            decode_utf16(&bytes, enc)
+        }
+        None => {
+            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+            (String::from_utf8_lossy(bytes).into_owned(), std::str::from_utf8(bytes).is_ok())
+        }
+    };
     p.line_ending = Some(line_ending(&text).into());
     p.text = Some(text);
     p.language = language.map(Into::into);
@@ -453,8 +540,8 @@ fn text_preview(kind: &str, path: &str, size: u64, language: Option<&str>, mime:
     if kind == "text" {
         p.readonly_reason = if truncated {
             Some(format!("This file is too large to edit here (over {} MB); only its beginning is shown.", TEXT_CAP / (1024 * 1024)))
-        } else if !valid_utf8 {
-            Some("This file isn't valid UTF-8 text, so it can't be edited here without corrupting it.".into())
+        } else if !valid {
+            Some("This file isn't valid UTF-8 or UTF-16 text, so it can't be edited here without corrupting it.".into())
         } else if fs::OpenOptions::new().write(true).open(path).is_err() {
             Some("You don't have permission to write this file.".into())
         } else {
@@ -707,7 +794,7 @@ fn preview_kind(path: &str, size: u64) -> AppResult<FilePreview> {
         Some(m) if m.starts_with("image/") => return base64_preview("image", path, size, m, IMAGE_CAP),
         _ => {}
     }
-    if head.contains(&0) {
+    if head.contains(&0) && utf16_of(&head).is_none() {
         let mut pv = preview("binary", path, size);
         pv.mime = Some(sniff_mime(&head).unwrap_or_else(|| binary_mime(&ext)).into());
         return Ok(pv);
@@ -842,12 +929,9 @@ fn write_text_sync(path: &str, content: &str, expected_version: Option<&str>, eo
         return Err(AppError::msg(format!("You don't have permission to write {path}")));
     }
 
-    let mut bytes = Vec::with_capacity(content.len() + 3);
-    // keep a UTF-8 BOM the preview stripped
-    if existing.is_some() && read_head(&target, 3).map(|h| h == b"\xef\xbb\xbf").unwrap_or(false) && !content.starts_with('\u{feff}') {
-        bytes.extend_from_slice(b"\xef\xbb\xbf");
-    }
-    bytes.extend_from_slice(normalize_eol(content, eol).as_bytes());
+    // keep the file's encoding (UTF-16, a UTF-8 BOM the preview stripped)
+    let head = if existing.is_some() { read_head(&target, ENCODING_HEAD).unwrap_or_default() } else { Vec::new() };
+    let bytes = encode_like(&head, &normalize_eol(content, eol));
 
     let dir = target.parent().ok_or_else(|| AppError::msg("Invalid path"))?;
     let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1228,6 +1312,47 @@ mod tests {
 
         assert!(fs_write_text(fx.dir.to_string_lossy().into_owned(), "x".into(), None, None).await.is_err());
         assert!(fs_write_text("relative.txt".into(), "x".into(), None, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn utf16_text_opens_and_saves_as_utf16() {
+        let fx = Fixtures::new();
+        let utf16 = |text: &str, bom: bool, be: bool| -> Vec<u8> {
+            let units = bom.then_some(0xfeffu16).into_iter().chain(text.encode_utf16());
+            units.flat_map(|u| if be { u.to_be_bytes() } else { u.to_le_bytes() }).collect()
+        };
+        let src = "Application Description: caf\u{e9} \u{1f600}\r\n\tOutline Version - 4.0.50\r\n";
+
+        // with a byte order mark, whatever the extension
+        let path = fx.file("TD63.apt", &utf16(src, true, false));
+        let pv = fs_preview(path.clone()).await.unwrap();
+        assert_eq!((pv.kind.as_str(), pv.encoding.as_deref(), pv.editable), ("text", Some("utf-16le"), true));
+        assert_eq!(pv.text.as_deref(), Some(src));
+        assert_eq!(pv.line_ending.as_deref(), Some("crlf"));
+        fs_write_text(path.clone(), "one\ntwo\n".into(), pv.version, pv.line_ending).await.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), utf16("one\r\ntwo\r\n", true, false));
+
+        // big endian, and without a mark
+        let be = fs_preview(fx.file("be.txt", &utf16(src, true, true))).await.unwrap();
+        assert_eq!((be.encoding.as_deref(), be.text.as_deref()), (Some("utf-16be"), Some(src)));
+        let path = fx.file("plain.apt", &utf16("Outline Version - 4.0.50\n", false, false));
+        let pv = fs_preview(path.clone()).await.unwrap();
+        assert_eq!((pv.encoding.as_deref(), pv.text.as_deref()), (Some("utf-16le"), Some("Outline Version - 4.0.50\n")));
+        fs_write_text(path.clone(), "x\n".into(), pv.version, None).await.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), utf16("x\n", false, false));
+        let md = fs_preview(fx.file("notes.md", &utf16("# Title\n", true, false))).await.unwrap();
+        assert_eq!((md.kind.as_str(), md.text.as_deref()), ("markdown", Some("# Title\n")));
+
+        // half a character at the end: shown, not editable
+        let mut cut = utf16("abcdefgh\n", true, false);
+        cut.push(b'x');
+        let pv = fs_preview(fx.file("cut.txt", &cut)).await.unwrap();
+        assert_eq!((pv.kind.as_str(), pv.editable), ("text", false));
+
+        // still binary: zero bytes that aren't UTF-16 text, a mark followed by control characters
+        assert_eq!(fs_preview(fx.file("a.bin", b"\x00\x01\x02\x03\x00\x01\x02\x03\x00\x01\x02\x03\x00\x01\x02\x03")).await.unwrap().kind, "binary");
+        assert_eq!(fs_preview(fx.file("b.bin", b"\xff\xfe\x01\x00\x00\x00\x02\x00")).await.unwrap().kind, "binary");
+        assert_eq!(fs_preview(fx.file("c.bin", b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00")).await.unwrap().kind, "binary");
     }
 
     #[tokio::test]

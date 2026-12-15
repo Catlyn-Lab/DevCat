@@ -124,12 +124,14 @@ pub struct FilePreview {
     pub truncated: bool,
     /// kind "text" only: can be edited and saved with `fs_write_text`.
     pub editable: bool,
-    /// Why an otherwise editable text file is read-only (truncated, not UTF-8, no permission).
+    /// Why an otherwise editable text file is read-only (truncated, not valid text, no permission).
     pub readonly_reason: Option<String>,
     /// On-disk version token ("<mtime_ns>-<len>") taken before reading, for conflict detection.
     pub version: Option<String>,
     /// text kinds: dominant line ending, "lf" or "crlf".
     pub line_ending: Option<String>,
+    /// text kinds: "utf-16le" / "utf-16be" for a UTF-16 file (saving keeps it), None for UTF-8.
+    pub encoding: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
