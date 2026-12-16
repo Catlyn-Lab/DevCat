@@ -16,10 +16,18 @@ const PRIVATE: &[&str] = &[
     ".password-store", ".vault-token",
 ];
 
-/// DevCat's data folder as `init` set it (tests of other modules need a private place).
+/// DevCat's data folder for tests: one folder per test run, set once, so tests of several modules
+/// that need a private place agree on it whatever order they run in.
 #[cfg(test)]
-pub(crate) fn app_data_for_test() -> Option<PathBuf> {
-    APP_DATA.get().cloned()
+pub(crate) fn app_data_for_test() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let d = DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("devcat-paths-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(d.join("remote")).unwrap();
+        init(&d);
+        d
+    });
+    APP_DATA.get().cloned().unwrap_or_else(|| d.clone())
 }
 
 fn denied_roots() -> Vec<PathBuf> {
@@ -72,9 +80,7 @@ mod tests {
 
     #[test]
     fn private_places() {
-        let d = std::env::temp_dir().join(format!("devcat-paths-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(d.join("remote")).unwrap();
-        init(&d);
+        let d = app_data_for_test();
         let home = dirs::home_dir().unwrap();
         assert!(check(&home.join(".ssh/id_ed25519").to_string_lossy()).is_err());
         assert!(check(&home.join(".aws").to_string_lossy()).is_err());

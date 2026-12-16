@@ -164,8 +164,7 @@ mod tests {
         // nobody connected in a unit test
         assert_eq!(send_to_phones(&f), SentToPhones::Nobody);
         // a private place (DevCat's own data): refused before any phone sees it
-        crate::remote::paths::init(&d);
-        let data = crate::remote::paths::app_data_for_test().unwrap();
+        let data = crate::remote::paths::app_data_for_test();
         std::fs::create_dir_all(data.join("remote")).unwrap();
         let key = data.join("remote").join("host.key");
         std::fs::write(&key, "secret").unwrap();
