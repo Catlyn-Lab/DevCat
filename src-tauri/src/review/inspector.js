@@ -238,7 +238,7 @@
   }
 
   var inspect = false, hovered = null, host = null, shadow = null;
-  var hoverBox, hoverLabel, pinLayer, hlBox, box, area, errLine, saveBtn;
+  var hoverBox, hoverLabel, pinLayer, hlBox, selBox, box, area, errLine, saveBtn;
   var boxTarget = null, entries = [], missingNow = [], shownPage = null;
   var queued = false, helloTimer = 0, domTimer = 0, highlighted = null;
   var reported = null; // the `missing` list DevCat last heard, as text
@@ -281,6 +281,7 @@
     "*{box-sizing:border-box;font:12px/1.4 system-ui,-apple-system,'Segoe UI',sans-serif}" +
     ".hv{position:fixed;left:0;top:0;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,.12);border-radius:2px;display:none}" +
     ".hl{position:fixed;left:0;top:0;pointer-events:none;border:2px solid #f59e0b;background:rgba(245,158,11,.14);border-radius:2px;display:none}" +
+    ".sel{position:fixed;left:0;top:0;pointer-events:none;border:2px solid #10b981;background:rgba(16,185,129,.16);border-radius:2px;box-shadow:0 0 0 2px rgba(16,185,129,.35);display:none}" +
     ".lb{position:fixed;left:0;top:0;pointer-events:none;background:#111827;color:#fff;padding:2px 6px;border-radius:3px;white-space:nowrap;display:none;max-width:90vw;overflow:hidden;text-overflow:ellipsis}" +
     ".pin{position:fixed;left:0;top:0;width:20px;height:20px;border-radius:50%;background:#2563eb;color:#fff;font-weight:700;font-size:11px;line-height:20px;text-align:center;pointer-events:auto;box-shadow:0 1px 4px rgba(0,0,0,.4)}" +
     ".pin.on{background:#f59e0b}" +
@@ -298,6 +299,7 @@
   var INLINE = {
     hv: "position:fixed;left:0;top:0;pointer-events:none;border:2px solid #2563eb;background:rgba(37,99,235,.12);display:none;" + FONT,
     hl: "position:fixed;left:0;top:0;pointer-events:none;border:2px solid #f59e0b;background:rgba(245,158,11,.14);display:none;" + FONT,
+    sel: "position:fixed;left:0;top:0;pointer-events:none;border:2px solid #10b981;background:rgba(16,185,129,.16);display:none;" + FONT,
     lb: "position:fixed;left:0;top:0;pointer-events:none;background:#111827;color:#fff;padding:2px 6px;white-space:nowrap;display:none;" + FONT,
     pin: "position:fixed;left:0;top:0;width:20px;height:20px;border-radius:50%;background:#2563eb;color:#fff;font-weight:700;font-size:11px;line-height:20px;text-align:center;pointer-events:auto;" + FONT,
     box: "position:fixed;left:0;top:0;width:300px;background:#fff;color:#111827;border:1px solid #d1d5db;padding:8px;pointer-events:auto;display:none;" + FONT,
@@ -332,7 +334,8 @@
   function drawHover() {
     if (!inspect || !hovered || !hovered.isConnected) { hoverBox.style.display = "none"; hoverLabel.style.display = "none"; return; }
     var r = rectOf(hovered);
-    frame(hoverBox, r);
+    // The element a note is being written on has its own (green) frame: don't cover it in blue.
+    if (hovered === boxTarget) hoverBox.style.display = "none"; else frame(hoverBox, r);
     hoverLabel.textContent = describe(hovered);
     hoverLabel.style.display = "block";
     var top = r.top >= 24 ? r.top - 22 : Math.min(r.top + r.height + 4, W.innerHeight - 24);
@@ -353,12 +356,13 @@
 
   // Comment box ---------------------------------------------------------------------------------
   function placeBox() {
-    if (!boxTarget || box.style.display === "none") return;
+    if (!boxTarget || box.style.display === "none") { selBox.style.display = "none"; return; }
     var r = rectOf(boxTarget), bw = 300, bh = box.offsetHeight || 150;
     var x = Math.max(8, Math.min(r.left, W.innerWidth - bw - 8));
     var y = r.top + r.height + 8;
     if (y + bh > W.innerHeight) y = Math.max(8, r.top - bh - 8);
     box.style.transform = "translate(" + x + "px," + y + "px)";
+    if (boxTarget.isConnected) frame(selBox, r); else selBox.style.display = "none";
   }
   function openBox(e) {
     boxTarget = e;
@@ -367,12 +371,15 @@
     saveBtn.disabled = false;
     box.style.display = "block";
     placeBox();
+    drawHover();
     area.focus();
   }
   function closeBox() {
     boxTarget = null;
     area.value = "";
     box.style.display = "none";
+    selBox.style.display = "none";
+    drawHover();
   }
   function saveBox() {
     var text = String(area.value || "").trim();
@@ -567,6 +574,7 @@
     hlBox = h("div", "hl", shadow);
     hoverLabel = h("div", "lb", shadow);
     pinLayer = h("div", null, shadow);
+    selBox = h("div", "sel", shadow); // after the pins, so the selected element's frame is on top
     box = h("div", "box", shadow);
     area = h("textarea", null, box);
     area.setAttribute("maxlength", "2000");
