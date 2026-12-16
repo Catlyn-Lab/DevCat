@@ -1275,12 +1275,29 @@ impl Tool for OpenFile {
         }
         // the computer the user drives this one from (Computers) gets it too: docs/remote-computers.md
         let sent = crate::remote::open_file::send(&path);
+        // the phones too: a banner with Open (mobile `phone-open-file`)
+        let phones = crate::remote::open_file::send_to_phones(&path);
         #[cfg(feature = "gui")]
         if let Some(app) = crate::events::app() {
-            return opened_answer(crate::opened::show(app, &path), &path, sent);
+            return phones_note(opened_answer(crate::opened::show(app, &path), &path, sent), &phones);
         }
-        opened_answer(Err("DevCat runs without windows here (`devcat serve`), so there's nowhere to show the file.".into()), &path, sent)
+        phones_note(opened_answer(Err("DevCat runs without windows here (`devcat serve`), so there's nowhere to show the file.".into()), &path, sent), &phones)
     }
+}
+
+/// Add to the answer which phones got a banner with Open (never an error of its own: the file
+/// still opened where it could).
+fn phones_note(mut out: ToolOutput, phones: &crate::remote::open_file::SentToPhones) -> ToolOutput {
+    use crate::remote::open_file::SentToPhones;
+    if out.is_error {
+        return out;
+    }
+    match phones {
+        SentToPhones::Nobody => {}
+        SentToPhones::To(names) => out.content.push_str(&format!(" It also shows as a banner with Open on the phone: {}.", names.join(", "))),
+        SentToPhones::Refused(why) => out.content.push_str(&format!(" It wasn't sent to the phones: {why}.")),
+    }
+    out
 }
 
 /// What `devcat_open_file` tells the agent: where the file opened (here, `local`; on the computer
@@ -1499,6 +1516,16 @@ fn file_to_open(ctx: &ToolCtx, p: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_file_answer_names_the_phones() {
+        use crate::remote::open_file::SentToPhones;
+        let ok = || ToolOutput::ok("Opened /r/a.pdf in DevCat.");
+        assert_eq!(phones_note(ok(), &SentToPhones::Nobody).content, "Opened /r/a.pdf in DevCat.");
+        assert!(phones_note(ok(), &SentToPhones::To(vec!["Pixel".into()])).content.ends_with("on the phone: Pixel."));
+        assert!(phones_note(ok(), &SentToPhones::Refused("it is larger than 50 MB".into())).content.contains("wasn't sent to the phones: it is larger"));
+        assert_eq!(phones_note(ToolOutput::err("no"), &SentToPhones::To(vec!["P".into()])).content, "no");
+    }
 
     #[test]
     fn open_file_answer_names_the_driving_computer() {

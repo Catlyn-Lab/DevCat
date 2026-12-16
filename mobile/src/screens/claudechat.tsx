@@ -15,7 +15,7 @@ import { host, nav, toastErr, top, useApp } from "../lib/store";
 import { uploadPasteImage } from "../lib/transfer";
 import type { PtyInfo } from "../lib/types";
 import { Btn, Confirm, Empty, Item as Row, Loading, Screen, Sheet, Spinner, folderName, useLoad } from "../ui";
-import { Chip, Code, Diff, EditedFiles, ItemView, Steps, Working, type ItemCtx } from "./agentchat";
+import { Chip, Code, Diff, EditedFiles, FileLink, ItemView, Steps, Working, type ItemCtx } from "./agentchat";
 import type { AgentChoice } from "./chats";
 import { termSize } from "./agents";
 import { Markdown } from "./files";
@@ -448,9 +448,9 @@ function AskCard({ ask, cwd, watchOnly, onAnswer }: { ask: ClaudeAsk; cwd: strin
       </div>
       {ask.tool === "Bash" && <Code>{str(i.command)}</Code>}
       {ask.tool === "Bash" && str(i.description) && <div className="mt-1 text-[12px] text-muted">{str(i.description)}</div>}
-      {(ask.tool === "Edit" || ask.tool === "MultiEdit") && <><div className="mb-1 font-mono text-[11.5px] break-all text-muted">{str(i.file_path)}</div>{editChanges(ask.tool === "Edit" ? i : { edits: i.edits }).map((c, n) => <Diff key={n} before={c.before} after={c.after} />)}</>}
-      {ask.tool === "Write" && <><div className="mb-1 font-mono text-[11.5px] break-all text-muted">{str(i.file_path)}</div><Diff before="" after={str(i.content)} max={40} /></>}
-      {ask.tool === "ExitPlanMode" && <div className="max-h-80 overflow-y-auto rounded-lg border border-line bg-panel px-3 py-2"><Markdown text={str(i.plan)} className="text-[13px]" /></div>}
+      {(ask.tool === "Edit" || ask.tool === "MultiEdit") && <><div className="mb-1"><FileLink path={str(i.file_path)} cwd={cwd} /></div>{editChanges(ask.tool === "Edit" ? i : { edits: i.edits }).map((c, n) => <Diff key={n} before={c.before} after={c.after} />)}</>}
+      {ask.tool === "Write" && <><div className="mb-1"><FileLink path={str(i.file_path)} cwd={cwd} /></div><Diff before="" after={str(i.content)} max={40} /></>}
+      {ask.tool === "ExitPlanMode" && <div className="max-h-80 overflow-y-auto rounded-lg border border-line bg-panel px-3 py-2"><Markdown text={str(i.plan)} cwd={cwd} className="text-[13px]" /></div>}
       {(ask.tool === "WebFetch" || ask.tool === "WebSearch") && <Code>{str(i.url) || str(i.query)}</Code>}
       {!["Bash", "Edit", "MultiEdit", "Write", "ExitPlanMode", "WebFetch", "WebSearch"].includes(ask.tool) && <Code>{JSON.stringify(i, null, 2).slice(0, 3000)}</Code>}
       {ask.reason && <div className="mt-1.5 text-[12px] text-muted">{ask.reason.startsWith("/") || /^[a-z]:[\\/]/i.test(ask.reason) ? `Outside the project: ${ask.reason}` : ask.reason}</div>}

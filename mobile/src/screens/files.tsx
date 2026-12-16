@@ -4,11 +4,12 @@
 import clsx from "clsx";
 import { ArrowUp, Copy, Download, Eye, EyeOff, File, FileCode, FileText, Folder, FolderGit2, FolderOpen, Home, Image as ImageIcon, MoreVertical, Pencil, RefreshCw, Save, Table2, Upload, WrapText, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { errMsg } from "../lib/rpc";
-import { host, nav, toast, toastErr, top, useApp } from "../lib/store";
-import { SAVES_IN_BROWSER, copyText, download, relativePath, upload, type Stop } from "../lib/transfer";
+import { FILE_SCHEME, asPath, linkPaths } from "../lib/filepaths";
+import { host, nav, openPath, toast, toastErr, top, useApp } from "../lib/store";
+import { CAN_OPEN_EXTERNAL, SAVES_IN_BROWSER, copyText, download, openExternal, relativePath, upload, type Stop } from "../lib/transfer";
 import type { ClaudeProject } from "../lib/types";
 import { Btn, Card, Confirm, Empty, ErrorBox, IconBtn, Input, Item, Loading, Note, Screen, Section, Seg, Sheet, TextArea, ago, folderName, useLoad } from "../ui";
 import { focusFolders, useFocus, useInFocus } from "../lib/focus";
@@ -87,7 +88,21 @@ function useDownload() {
       setJob(null);
     }
   };
-  return { job, start };
+  /** Android: open the file in another app (the PDF viewer, ...) from a copy in the app's cache. */
+  const openOther = async (path: string, name: string, total: number) => {
+    if (busy.current) return toast("Wait for the current download to finish");
+    busy.current = true;
+    setJob({ kind: "down", name, done: 0, total, stop: { stopped: false } });
+    try {
+      await openExternal(path, name, (done, t) => setJob((j) => j && { ...j, done, total: t }));
+    } catch (e) {
+      toastErr(e);
+    } finally {
+      busy.current = false;
+      setJob(null);
+    }
+  };
+  return { job, start, openOther };
 }
 
 interface Target { path: string; name: string; isDir: boolean; size: number }
@@ -267,10 +282,35 @@ const MD_COMPONENTS: Components = {
   },
 };
 
-export function Markdown({ text, className }: { text: string; className?: string }) {
+const pathButton = "text-left font-mono text-accent underline decoration-dotted underline-offset-2 active:opacity-70";
+
+/**
+ * With `cwd` (a chat's folder), paths in the text are links that open the file (FileView): in
+ * `code`, and as plain text. A relative path is relative to `cwd`.
+ */
+export function Markdown({ text, className, cwd }: { text: string; className?: string; cwd?: string }) {
+  const components = useMemo<Components>(() => cwd === undefined ? MD_COMPONENTS : {
+    ...MD_COMPONENTS,
+    a: ({ href, children, ...rest }) => {
+      if (href?.startsWith(FILE_SCHEME)) {
+        const path = asPath(decodeURI(href.slice(FILE_SCHEME.length)));
+        if (path) return <button type="button" className={pathButton} onClick={() => openPath(path, cwd)}>{children}</button>;
+      }
+      return <a href={href} target="_blank" rel="noopener noreferrer" {...rest}>{children}</a>;
+    },
+    code: ({ className: c, children, ...rest }) => {
+      const t = typeof children === "string" ? children : "";
+      const path = !c && t && !t.includes("\n") ? asPath(t) : null;
+      if (path) return <button type="button" className={pathButton} onClick={() => openPath(path, cwd)}>{t}</button>;
+      return <code className={c} {...rest}>{children}</code>;
+    },
+  }, [cwd]);
   return (
     <div className={clsx("md selectable leading-relaxed", className ?? "text-[14px]")}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}
+        urlTransform={cwd === undefined ? undefined : (u) => (u.startsWith(FILE_SCHEME) ? u : defaultUrlTransform(u))}>
+        {cwd === undefined ? text : linkPaths(text)}
+      </ReactMarkdown>
     </div>
   );
 }
@@ -390,7 +430,9 @@ export function FileView({ path, root }: { path: string; root?: string }) {
       ) : p.kind === "pdf" && blob ? (
         <>
           <iframe title={name} src={blob} className="h-[70vh] w-full rounded-xl border border-line bg-white" />
-          <Btn block onClick={() => window.open(blob, "_blank")}>Open the PDF</Btn>
+          {/* an Android WebView ignores window.open(blob): open a copy in the PDF app instead */}
+          <Btn block disabled={!!dl.job} onClick={() => (CAN_OPEN_EXTERNAL ? void dl.openOther(path, name, p.size) : window.open(blob, "_blank"))}><FolderOpen className="size-4" />Open the PDF</Btn>
+          {!SAVES_IN_BROWSER && <Btn block disabled={!!dl.job} onClick={() => void dl.start(path, name, p.size)}><Download className="size-4" />Save to this phone</Btn>}
         </>
       ) : (p.kind === "sheet" || p.kind === "csv") && p.sheets?.length ? (
         p.sheets.map((sh) => (
@@ -407,11 +449,13 @@ export function FileView({ path, root }: { path: string; root?: string }) {
         <>
           <Empty title="Too large to show on the phone">{size(p.size)}. Download it, or open it on the computer.</Empty>
           <Btn block disabled={!!dl.job} onClick={() => void dl.start(path, name, p.size)}><Download className="size-4" />{SAVES_IN_BROWSER ? "Download" : "Save to this phone"}</Btn>
+          {CAN_OPEN_EXTERNAL && <Btn block disabled={!!dl.job} onClick={() => void dl.openOther(path, name, p.size)}><FolderOpen className="size-4" />Open in another app</Btn>}
         </>
       ) : (
         <>
           <Empty title="Can't show this file">It isn't text, an image, a PDF or a spreadsheet ({size(p.size)}).</Empty>
           <Btn block disabled={!!dl.job} onClick={() => void dl.start(path, name, p.size)}><Download className="size-4" />{SAVES_IN_BROWSER ? "Download" : "Save to this phone"}</Btn>
+          {CAN_OPEN_EXTERNAL && <Btn block disabled={!!dl.job} onClick={() => void dl.openOther(path, name, p.size)}><FolderOpen className="size-4" />Open in another app</Btn>}
         </>
       )}
       {mode === "view" && p?.truncated && <Note>Only the start of this file is shown.</Note>}

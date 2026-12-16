@@ -17,7 +17,7 @@ import { Cluster, NetLog, Network, Pod } from "./screens/ops";
 import { IS_MOCK, IS_WEB, isPairLink } from "./lib/env";
 import { Computers, Pairing, Paste, Scan, WebLanding, Welcome, prefersApp } from "./screens/setup";
 import { adoptCarried, appLink, carryPairing, pairedHostId, parseLink } from "./web/client";
-import { Loading, Toasts } from "./ui";
+import { Loading, OpenOffer, Toasts } from "./ui";
 
 function screen(r: Route) {
   switch (r.s) {
@@ -235,6 +235,7 @@ export function App() {
   return (
     <>
       <div className="h-full" key={stack.length + r.s}>{screen(r)}</div>
+      <OpenOffer />
       <Toasts />
     </>
   );

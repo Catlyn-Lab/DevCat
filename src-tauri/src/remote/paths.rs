@@ -16,6 +16,12 @@ const PRIVATE: &[&str] = &[
     ".password-store", ".vault-token",
 ];
 
+/// DevCat's data folder as `init` set it (tests of other modules need a private place).
+#[cfg(test)]
+pub(crate) fn app_data_for_test() -> Option<PathBuf> {
+    APP_DATA.get().cloned()
+}
+
 fn denied_roots() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = APP_DATA.get().cloned().into_iter().collect();
     if let Some(h) = dirs::home_dir() {
