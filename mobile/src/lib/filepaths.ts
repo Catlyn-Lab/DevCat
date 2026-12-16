@@ -16,6 +16,8 @@ export function asPath(text: string): string | null {
 
 /** `path` absolute: a relative one is joined to the chat's folder `cwd` (`.` and `..` resolved). */
 export function resolvePath(path: string, cwd: string): string {
+  // `~` is the home folder: the computer that opens the file expands it
+  if (path === "~" || /^~[\\/]/.test(path)) return path;
   if (path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || !cwd) return path;
   const sep = cwd.includes("\\") && !cwd.includes("/") ? "\\" : "/";
   const base = cwd.replace(/[\\/]+$/, "");
@@ -37,10 +39,17 @@ export const FILE_SCHEME = "devcat-file:";
  */
 export function linkPaths(text: string): string {
   let fenced = false;
+  let prevBlank = true;
+  let prevCode = false;
   return text.split("\n").map((line) => {
+    const blank = line.trim() === "";
+    // an indented code block: 4 spaces or a tab, after a blank line or more code (not a list item)
+    const code = !blank && /^( {4}|\t)/.test(line) && (prevBlank || prevCode) && !/^\s*(?:[-*+]|\d+[.)])\s/.test(line);
+    prevBlank = blank;
+    prevCode = code || (blank && prevCode);
     if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; return line; }
-    if (fenced) return line;
-    return line.split(/(`[^`]*`|\]\([^)]*\)|\[[^\]]*\]|<[^>]*>|https?:\/\/\S+)/).map((part, i) => {
+    if (fenced || code) return line;
+    return line.split(/(`[^`]*`|\[[^\]]*\]\([^)]*\)|\]\([^)]*\)|\[[^\]]*\]|<[^>]*>|https?:\/\/\S+)/).map((part, i) => {
       if (i % 2 === 1) return part;
       return part.replace(IN_TEXT, (m, pre: string, p: string) => {
         const file = asPath(p);

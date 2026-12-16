@@ -292,8 +292,15 @@ export function Markdown({ text, className, cwd }: { text: string; className?: s
   const components = useMemo<Components>(() => cwd === undefined ? MD_COMPONENTS : {
     ...MD_COMPONENTS,
     a: ({ href, children, ...rest }) => {
-      if (href?.startsWith(FILE_SCHEME)) {
-        const path = asPath(decodeURI(href.slice(FILE_SCHEME.length)));
+      if (href) {
+        let target: string | null = null;
+        if (href.startsWith(FILE_SCHEME)) {
+          // a malformed link (`%E0`) stays plain text
+          try { target = decodeURI(href.slice(FILE_SCHEME.length)); } catch { return <span>{children}</span>; }
+        } else if (!/^[a-z][a-z0-9+.-]+:/i.test(href)) {
+          target = href; // `[open](src/a.ts)`: a link to a file
+        }
+        const path = target === null ? null : asPath(target);
         if (path) return <button type="button" className={pathButton} onClick={() => openPath(path, cwd)}>{children}</button>;
       }
       return <a href={href} target="_blank" rel="noopener noreferrer" {...rest}>{children}</a>;

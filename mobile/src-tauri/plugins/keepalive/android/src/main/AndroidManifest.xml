@@ -7,7 +7,7 @@
     <application>
         <!-- links to the files DevCat saves in its cache folder open/, for the app that opens them -->
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name="dev.devcat.keepalive.DevcatFileProvider"
             android:authorities="${applicationId}.devcat.files"
             android:exported="false"
             android:grantUriPermissions="true">

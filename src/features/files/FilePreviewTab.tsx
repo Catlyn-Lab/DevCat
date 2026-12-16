@@ -152,7 +152,7 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
           <>
             {/* a copy of the other computer's file stays in DevCat: no program of this computer runs it,
                 but the user can save it to a folder here */}
-            {copy && <IconButton title="Download to this computer" onClick={() => void saveLocalCopy(tab.path, basename(copy.remotePath) || basename(tab.path))}><Download className="size-3.5" /></IconButton>}
+            {copy && <IconButton title="Download to this computer" onClick={() => void saveLocalCopy(tab.path, basename(tab.path))}><Download className="size-3.5" /></IconButton>}
             {!copy && <IconButton title="Copy file (paste in Slack, Explorer, Finder)" onClick={() => void copyFile(tab.path)}><Files className="size-3.5" /></IconButton>}
             {!copy && <IconButton title="Open with default app" onClick={() => void openExternally(tab.path)}><ExternalLink className="size-3.5" /></IconButton>}
             {!copy && <IconButton title={REVEAL_LABEL} onClick={() => void revealPath(tab.path)}><FolderSearch className="size-3.5" /></IconButton>}

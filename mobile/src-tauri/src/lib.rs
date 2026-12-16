@@ -266,17 +266,33 @@ fn safe_name(name: &str) -> String {
     if n.is_empty() { "file".into() } else { n }
 }
 
+/// Delete what earlier opens left in `root` (`<cache>/open/`) when it is older than an hour.
+fn remove_old_opens(root: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let limit = std::time::Duration::from_secs(3600);
+    for e in entries.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > limit);
+        if old {
+            let p = e.path();
+            let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        }
+    }
+}
+
 /// Save a file from a computer into the app's cache folder `open/` and open it with the app the
-/// user picks (Android: a FileProvider link, see the keepalive plugin). The cache folder is emptied
-/// first, so it holds the last opened file only. Nothing is written outside the app's cache.
+/// user picks (Android: a FileProvider link, see the keepalive plugin). Each open has a folder of
+/// its own in `open/` (an earlier file may still be open in the other app); folders older than an
+/// hour are deleted first. Nothing is written outside the app's cache.
 #[tauri::command]
 async fn m_open_file(app: State<'_, App>, handle: tauri::AppHandle, id: String, path: String, name: String) -> Result<(), String> {
     let ka = handle.keep_alive();
     if !ka.supported() {
         return Err("Opening a file in another app is for Android. Use Save to this phone.".into());
     }
-    let dir = handle.path().app_cache_dir().map_err(|e| e.to_string())?.join("open");
-    let _ = std::fs::remove_dir_all(&dir);
+    let root = handle.path().app_cache_dir().map_err(|e| e.to_string())?.join("open");
+    remove_old_opens(&root);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = root.join(stamp.to_string());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let name = safe_name(&name);
     let file = dir.join(&name);

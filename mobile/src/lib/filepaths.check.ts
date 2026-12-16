@@ -25,4 +25,11 @@ eq(linkPaths("see src/a.ts, and /x/y.md."), "see [src/a.ts](devcat-file:src/a.ts
 eq(linkPaths("`src/a.ts` and [src/b.ts](http://e.com) https://e.com/a/b.html"), "`src/a.ts` and [src/b.ts](http://e.com) https://e.com/a/b.html", "code, links and urls stay");
 eq(linkPaths("```\nsrc/a.ts\n```\nsrc/c.ts"), "```\nsrc/a.ts\n```\n[src/c.ts](devcat-file:src/c.ts)", "fenced");
 eq(linkPaths("a src/a.ts:12 b"), "a [src/a.ts:12](devcat-file:src/a.ts:12) b", "line number");
+eq(linkPaths("[open](src/a.ts) and [x](devcat-file:%E0)"), "[open](src/a.ts) and [x](devcat-file:%E0)", "a whole link stays");
+eq(linkPaths("para\n\n    src/a.ts\n    src/b.ts\n\nsrc/c.ts"), "para\n\n    src/a.ts\n    src/b.ts\n\n[src/c.ts](devcat-file:src/c.ts)", "indented code");
+eq(linkPaths("- item\n    - see src/a.ts"), "- item\n    - see [src/a.ts](devcat-file:src/a.ts)", "nested list item is not code");
+eq(linkPaths("x\n\n\tsrc/a.ts"), "x\n\n\tsrc/a.ts", "tab code");
+eq(resolvePath("~/a/b.ts", "/proj"), "~/a/b.ts", "home stays");
+eq(resolvePath("~", "/proj"), "~", "bare home stays");
+eq(asPath("~/a/b.ts"), "~/a/b.ts", "home is a path");
 console.log("filepaths ok");

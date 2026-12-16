@@ -9,11 +9,19 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+
+/** What the app's Rust side sends to `view`. */
+@InvokeArg
+class ViewArgs {
+    lateinit var path: String
+    var mime: String? = null
+}
 
 /** Starts and stops [KeepAliveService]; called from the app's Rust side (src/lib.rs). */
 @TauriPlugin
@@ -58,8 +66,9 @@ class KeepAlivePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun view(invoke: Invoke) {
         try {
-            val path = invoke.getString("path") ?: return invoke.reject("No file")
-            val mime = invoke.getString("mime") ?: "application/octet-stream"
+            val args = invoke.parseArgs(ViewArgs::class.java)
+            val path = args.path
+            val mime = args.mime ?: "application/octet-stream"
             val root = File(activity.cacheDir, "open").canonicalFile
             val file = File(path).canonicalFile
             if (!file.path.startsWith(root.path + File.separator) || !file.isFile) {
