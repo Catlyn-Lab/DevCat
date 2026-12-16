@@ -56,6 +56,48 @@ pub fn send(path: &Path) -> Sent {
     }
 }
 
+/// What happened to the copy for the phones (and browsers) connected to this computer.
+#[derive(Debug, PartialEq)]
+pub enum SentToPhones {
+    /// No phone is connected.
+    Nobody,
+    /// Sent to the phones of these names.
+    To(Vec<String>),
+    /// Phones are connected, but the file can't go there (why).
+    Refused(String),
+}
+
+/// Of the connected clients (is a computer), the indexes of the phones: every client that is not
+/// another computer. A phone needs no "driving" rule: it shows a banner, and the user taps it or not.
+pub fn pick_phones(clients: &[bool]) -> Vec<usize> {
+    clients.iter().enumerate().filter(|(_, computer)| !**computer).map(|(i, _)| i).collect()
+}
+
+/// Tell every connected phone about `path` as the event `phone-open-file` (same payload as
+/// `open-file`, built by `event_for`, so `paths::check` and the size limit apply first). The phone
+/// reads the file with `fs_preview` / `fs_download`, which check the path again. A computer never
+/// gets this event: it has `send`.
+pub fn send_to_phones(path: &Path) -> SentToPhones {
+    let clients = super::connected_clients();
+    let flags: Vec<bool> = clients.iter().map(|c| c.is_computer()).collect();
+    let idx = pick_phones(&flags);
+    if idx.is_empty() {
+        return SentToPhones::Nobody;
+    }
+    match event_for(path) {
+        Ok(payload) => {
+            for &i in &idx {
+                clients[i].send_event(PHONE_EVENT, payload.clone());
+            }
+            SentToPhones::To(idx.iter().map(|&i| clients[i].device.name.clone()).collect())
+        }
+        Err(why) => SentToPhones::Refused(why),
+    }
+}
+
+/// The event a phone gets for `devcat_open_file`.
+pub const PHONE_EVENT: &str = "phone-open-file";
+
 /// A path as people write it (no `\\?\` before a Windows drive path).
 fn plain(p: &Path) -> String {
     let s = p.to_string_lossy();
@@ -97,6 +139,37 @@ mod tests {
         // the most recent computer, a phone's later call notwithstanding
         assert_eq!(pick_driving(&[(true, now - 5_000), (false, now), (true, now - 1_000), (true, 0)], now), Some(2));
         assert_eq!(pick_driving(&[], now), None);
+    }
+
+    #[test]
+    fn only_phones_get_the_phone_event() {
+        assert_eq!(pick_phones(&[]), Vec::<usize>::new());
+        assert_eq!(pick_phones(&[true, true]), Vec::<usize>::new());
+        assert_eq!(pick_phones(&[true, false, true, false]), vec![1, 3]);
+        assert_eq!(PHONE_EVENT, "phone-open-file");
+        assert_ne!(PHONE_EVENT, "open-file");
+        // the computer rule is untouched: a phone never drives
+        assert_eq!(pick_driving(&[(false, 10)], 10), None);
+    }
+
+    #[test]
+    fn the_phone_event_has_the_same_checks_and_payload() {
+        let d = std::env::temp_dir().join(format!("devcat-openfile-ph-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("notes.md");
+        std::fs::write(&f, "hello").unwrap();
+        // a plain file: the payload the phone opens
+        let e = event_for(&f).unwrap();
+        assert_eq!((e["name"].as_str(), e["size"].as_u64()), (Some("notes.md"), Some(5)));
+        // nobody connected in a unit test
+        assert_eq!(send_to_phones(&f), SentToPhones::Nobody);
+        // a private place (DevCat's own data): refused before any phone sees it
+        let data = crate::remote::paths::app_data_for_test();
+        std::fs::create_dir_all(data.join("remote")).unwrap();
+        let key = data.join("remote").join("host.key");
+        std::fs::write(&key, "secret").unwrap();
+        assert!(event_for(&key).unwrap_err().contains("keys or credentials"));
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

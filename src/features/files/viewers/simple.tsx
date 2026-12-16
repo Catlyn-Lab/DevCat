@@ -6,8 +6,8 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { createPortal } from "react-dom";
 import { Button, IconButton } from "../../../components/ui";
 import type { FilePreview } from "../../../lib/types";
-import { fmtSize, openExternally } from "../format";
-import { downloadRemoteFile, useDownloads } from "../download";
+import { basename, fmtSize, openExternally } from "../format";
+import { downloadRemoteFile, saveLocalCopy, useDownloads } from "../download";
 import { MarkdownDoc } from "./MarkdownDoc";
 import { TruncatedBanner } from "./SheetViewer";
 import { isRemote } from "../../../lib/remotePath";
@@ -266,7 +266,9 @@ export function BinaryCard({ preview, copy = false }: ViewerProps & { copy?: boo
               {!downloading ? "Download" : pct === null ? "Connecting…" : `Downloading… ${pct}%`}
             </Button>
           )
-          : !copy && <Button className="mt-2" onClick={() => void openExternally(preview.path)}><ExternalLink className="size-3.5" /> Open externally</Button>}
+          : copy
+            ? <Button className="mt-2" onClick={() => void saveLocalCopy(preview.path, basename(preview.path))}><Download className="size-3.5" /> Download</Button>
+            : <Button className="mt-2" onClick={() => void openExternally(preview.path)}><ExternalLink className="size-3.5" /> Open externally</Button>}
       </div>
     </div>
   );

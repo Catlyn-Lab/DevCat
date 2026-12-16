@@ -2,9 +2,12 @@
 // navigation stack (mirrored into browser history so Android's back button works) and toasts.
 import { create } from "zustand";
 import { call, errMsg, onConn, onEvent, onPath, phone, type ConnPath, type ConnState, type Machine, type PhoneInfo } from "./rpc";
+import { resolvePath } from "./filepaths";
 import type { AgentChatInfo, AgentStatus, PtyInfo, Route, TabRoot } from "./types";
 
 export interface Toast { id: number; text: string; tone: "ok" | "err" | "info" }
+/** A file an agent opened with `devcat_open_file` on a computer: a banner with Open (`phone-open-file`). */
+export interface FileOffer { machine: string; path: string; name: string; size: number }
 
 interface State {
   info: PhoneInfo | null;
@@ -18,6 +21,7 @@ interface State {
   chats: AgentChatInfo[];
   stack: Route[];
   toasts: Toast[];
+  offer: FileOffer | null;
 }
 
 const LAST = "devcat.mobile.current";
@@ -32,6 +36,7 @@ export const useApp = create<State>(() => ({
   chats: [],
   stack: [{ s: "loading" }],
   toasts: [],
+  offer: null,
 }));
 
 const get = useApp.getState;
@@ -82,6 +87,19 @@ export function toast(text: string, tone: Toast["tone"] = "info") {
   set({ toasts: [...get().toasts, { id, text, tone }] });
   setTimeout(() => set({ toasts: get().toasts.filter((t) => t.id !== id) }), tone === "err" ? 5000 : 2800);
 }
+
+/** Open the file of a tapped path in FileView (`cwd`: the chat's folder, for a relative path). */
+export function openPath(path: string, cwd: string) {
+  nav.push({ s: "file", path: resolvePath(path, cwd), root: cwd || undefined });
+}
+
+/** Open the file of a banner (on its computer), and drop the banner. */
+export function openOffer(o: FileOffer) {
+  set({ offer: null });
+  if (o.machine !== get().current) selectMachine(o.machine);
+  nav.push({ s: "file", path: o.path });
+}
+
 export const toastErr = (e: unknown) => toast(errMsg(e), "err");
 
 // ------------------------------------------------------------------ computers
@@ -194,6 +212,11 @@ export function startStateEvents() {
   onEvent<{ id: string }>("pty-exit", (p, mid) => {
     if (mid !== get().current) return;
     set({ terms: get().terms.filter((t) => t.id !== p.id) });
+  });
+  // an agent on the computer opened a file for the user (src-tauri remote/open_file.rs): offer it
+  onEvent<{ path?: string; name?: string; size?: number }>("phone-open-file", (p, mid) => {
+    if (!p.path) return;
+    set({ offer: { machine: mid, path: p.path, name: p.name || p.path.split(/[\\/]/).pop() || p.path, size: p.size ?? 0 } });
   });
   onEvent<PtyInfo>("remote-pty-opened", (p, mid) => {
     if (mid !== get().current) return;

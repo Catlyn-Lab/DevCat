@@ -4,7 +4,7 @@
 // Turning the session into items is shared with the desktop (src/features/agent/model.ts).
 import clsx from "clsx";
 import {
-  ArrowDown, ArrowUp, Ban, BookOpen, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, File as FileIcon, FilePen, FolderOpen, Layers, MessageCircleQuestion, MoreVertical, Paperclip, Plug,
+  ArrowDown, ArrowUp, Ban, BookOpen, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, File as FileIcon, FilePen, FileText, FolderOpen, Layers, MessageCircleQuestion, MoreVertical, Paperclip, Plug,
   ClipboardList, Ghost, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, TriangleAlert, Webhook, X,
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -15,7 +15,7 @@ import {
 import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPolicy } from "../../../src/lib/types";
 import { errMsg, onEvent } from "../lib/rpc";
 import { asAgentImage } from "../lib/transfer";
-import { host, nav, toastErr, useApp } from "../lib/store";
+import { host, nav, openPath, toastErr, useApp } from "../lib/store";
 import { Btn, Confirm, Empty, ErrorBox, Item as Row, Loading, Screen, Sheet, Spinner, folderName } from "../ui";
 import { Markdown } from "./files";
 import { termSize } from "./agents";
@@ -408,7 +408,7 @@ export const ItemView = memo(function ItemView({ item, ctx, working }: { item: I
         </div>
       );
     case "answer":
-      return <Answer item={item} />;
+      return <Answer item={item} cwd={ctx.cwd} />;
     case "tool":
       if (item.status === "approval" && item.request) return <ApprovalCard item={item} ctx={ctx} />;
       if (item.status === "question" && item.question) return <QuestionCard item={item} ctx={ctx} />;
@@ -451,7 +451,7 @@ export function Chip({ path, onRemove }: { path: string; onRemove?: () => void }
   );
 }
 
-function Answer({ item }: { item: Extract<Item, { kind: "answer" }> }) {
+function Answer({ item, cwd }: { item: Extract<Item, { kind: "answer" }>; cwd: string }) {
   const [choice, setChoice] = useState<boolean | null>(null);
   const thinkingLive = item.streaming && !item.text;
   const open = choice ?? thinkingLive;
@@ -469,7 +469,7 @@ function Answer({ item }: { item: Extract<Item, { kind: "answer" }> }) {
           {open && <div className="selectable mt-1.5 max-h-64 overflow-y-auto border-l-2 border-line pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap text-muted">{thinking.trim()}</div>}
         </div>
       )}
-      {text.trim() && <Markdown text={text} className="text-[14px]" />}
+      {text.trim() && <Markdown text={text} cwd={cwd} className="text-[14px]" />}
     </div>
   );
 }
@@ -514,15 +514,26 @@ function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working:
 function ToolDetails({ item, cwd }: { item: ToolItem; cwd: string }) {
   const i = item.input ?? {};
   const file = item.name === "write" || item.name === "edit";
+  const filePath = ["read", "write", "edit", "devcat_open_file"].includes(item.name) ? str(i.path) : "";
   if (item.name === SUBAGENT) return <HelperDetails item={item} cwd={cwd} />;
   return (
     <div className="mt-1 ml-5 flex flex-col gap-1.5">
+      {filePath && <FileLink path={filePath} cwd={cwd} />}
       {item.name === "edit" && editChanges(i).map((c, n) => <Diff key={n} before={c.before} after={c.after} />)}
       {item.name === "write" && <Diff before="" after={str(i.content)} max={60} />}
       {item.name === "shell" && <Code>{`$ ${str(i.command)}`}</Code>}
       {item.output && !file && <Code tone={item.status === "error" ? "danger" : "muted"}>{item.output}</Code>}
       {item.output && file && (item.status === "error" || item.status === "denied") && <Code tone="danger">{item.output}</Code>}
     </div>
+  );
+}
+
+/** The file of a Read / Write / Edit card: a tap opens it (FileView). */
+export function FileLink({ path, cwd }: { path: string; cwd: string }) {
+  return (
+    <button type="button" onClick={() => openPath(path, cwd)} className="flex min-w-0 items-center gap-1.5 self-start rounded-lg border border-line px-2 py-1 text-left text-[12px] text-accent active:bg-hover">
+      <FileText className="size-3.5 shrink-0" /><span className="min-w-0 break-all font-mono">{path}</span>
+    </button>
   );
 }
 
@@ -543,7 +554,7 @@ function HelperDetails({ item, cwd }: { item: ToolItem; cwd: string }) {
       )}
       {item.output && (item.status === "error"
         ? <Code tone="danger">{item.output}</Code>
-        : <div className="rounded-lg border border-line bg-panel px-3 py-2"><Markdown text={item.output} className="text-[13px]" /></div>)}
+        : <div className="rounded-lg border border-line bg-panel px-3 py-2"><Markdown text={item.output} cwd={cwd} className="text-[13px]" /></div>)}
     </div>
   );
 }

@@ -3,7 +3,7 @@
 //!
 //! Commands (all errors are user-facing strings):
 //!   m_info, m_set_name, m_machines, m_pair, m_call, m_connect, m_disconnect, m_forget,
-//!   m_set_addrs, m_network_changed, m_resume, m_download, m_visible, m_background, m_background_set,
+//!   m_set_addrs, m_network_changed, m_resume, m_download, m_open_file, m_visible, m_background, m_background_set,
 //!   m_battery_settings
 //! Events: `m-conn` ({ id, state: connecting|online|offline, error? }),
 //!         `m-event` ({ id, event, payload }), `m-pair` ({ stage, hostName }),
@@ -195,7 +195,7 @@ async fn save_target(handle: &tauri::AppHandle, name: &str) -> Result<Option<(st
     let Some(dest) = rx.await.ok().flatten() else { return Ok(None) };
     let shown = match &dest {
         FilePath::Path(p) => p.display().to_string(),
-        FilePath::Url(_) => name.to_string(),
+        FilePath::Url(_) => format!("{name} in the place you chose"),
     };
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -203,26 +203,107 @@ async fn save_target(handle: &tauri::AppHandle, name: &str) -> Result<Option<(st
     Ok(Some((file, shown)))
 }
 
-/// Copy a file from a computer to the phone, piece by piece. Returns where it went (`None`:
-/// the user cancelled the save dialog).
-#[tauri::command]
-async fn m_download(app: State<'_, App>, handle: tauri::AppHandle, id: String, path: String, name: String) -> Result<Option<String>, String> {
+/// Read `path` on the computer piece by piece into `out`, sending `m-transfer` progress.
+async fn fetch(app: &App, handle: &tauri::AppHandle, id: &str, path: &str, out: &mut impl std::io::Write) -> Result<(), String> {
     use base64::Engine;
-    use std::io::Write;
-    let Some((mut out, place)) = save_target(&handle, &name).await? else { return Ok(None) };
     let mut offset = 0u64;
     loop {
-        let r = app.client.call(&id, "fs_download", json!({ "path": path, "offset": offset, "len": 1024 * 1024 })).await.map_err(|e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string()))?;
+        let r = app.client.call(id, "fs_download", json!({ "path": path, "offset": offset, "len": 1024 * 1024 })).await.map_err(|e| e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string()))?;
         let data = base64::engine::general_purpose::STANDARD.decode(r["data"].as_str().unwrap_or_default()).map_err(|_| "The download got garbled; try again".to_string())?;
         out.write_all(&data).map_err(|e| e.to_string())?;
         offset += data.len() as u64;
         let _ = handle.emit("m-transfer", json!({ "path": path, "done": offset, "total": r["size"].as_u64().unwrap_or(offset) }));
         if data.is_empty() || r["eof"].as_bool().unwrap_or(true) {
-            break;
+            return Ok(());
         }
     }
-    out.sync_all().map_err(|e| e.to_string())?;
+}
+
+/// Copy a file from a computer to the phone, piece by piece. Returns where it went (`None`:
+/// the user cancelled the save dialog).
+#[tauri::command]
+async fn m_download(app: State<'_, App>, handle: tauri::AppHandle, id: String, path: String, name: String) -> Result<Option<String>, String> {
+    let Some((mut out, place)) = save_target(&handle, &name).await? else { return Ok(None) };
+    fetch(&app, &handle, &id, &path, &mut out).await?;
+    // A content:// file (Android's save dialog) is a descriptor of another app's file: a sync may
+    // be refused there, though the data is written.
+    if let Err(e) = out.sync_all() {
+        if !cfg!(target_os = "android") {
+            return Err(e.to_string());
+        }
+    }
     Ok(Some(place))
+}
+
+/// The kind of file for the app that opens it (by the name's extension).
+fn mime_for(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
+        Some("pdf") => "application/pdf",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        Some("txt" | "log" | "md" | "rs" | "ts" | "tsx" | "js" | "py" | "go" | "toml" | "yaml" | "yml" | "sh") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("html" | "htm") => "text/html",
+        Some("json") => "application/json",
+        Some("xml") => "text/xml",
+        Some("zip") => "application/zip",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("mp4") => "video/mp4",
+        Some("mp3") => "audio/mpeg",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A file name that is safe as one path part (the page sends it; the computer's name for it).
+fn safe_name(name: &str) -> String {
+    let n: String = name.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|c| !c.is_control() && !matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+    let n = n.trim().trim_start_matches('.').to_string();
+    if n.is_empty() { "file".into() } else { n }
+}
+
+/// Delete what earlier opens left in `root` (`<cache>/open/`) when it is older than an hour.
+fn remove_old_opens(root: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    let limit = std::time::Duration::from_secs(3600);
+    for e in entries.flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > limit);
+        if old {
+            let p = e.path();
+            let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+        }
+    }
+}
+
+/// Save a file from a computer into the app's cache folder `open/` and open it with the app the
+/// user picks (Android: a FileProvider link, see the keepalive plugin). Each open has a folder of
+/// its own in `open/` (an earlier file may still be open in the other app); folders older than an
+/// hour are deleted first. Nothing is written outside the app's cache.
+#[tauri::command]
+async fn m_open_file(app: State<'_, App>, handle: tauri::AppHandle, id: String, path: String, name: String) -> Result<(), String> {
+    let ka = handle.keep_alive();
+    if !ka.supported() {
+        return Err("Opening a file in another app is for Android. Use Save to this phone.".into());
+    }
+    let root = handle.path().app_cache_dir().map_err(|e| e.to_string())?.join("open");
+    remove_old_opens(&root);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = root.join(stamp.to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name = safe_name(&name);
+    let file = dir.join(&name);
+    let mut out = std::fs::File::create(&file).map_err(|e| e.to_string())?;
+    let got = fetch(&app, &handle, &id, &path, &mut out).await;
+    drop(out);
+    if let Err(e) = got {
+        let _ = std::fs::remove_file(&file);
+        return Err(e);
+    }
+    ka.view_file(&file.to_string_lossy(), mime_for(&name))
 }
 
 /// The same commands without Tauri, for the browser bridge (examples/bridge.rs).
@@ -348,7 +429,7 @@ pub fn run() {
             app.manage(App { client, store });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![m_info, m_set_name, m_machines, m_pair, m_connect, m_call, m_disconnect, m_forget, m_set_addrs, m_network_changed, m_resume, m_download, m_visible, m_background, m_background_set, m_battery_settings])
+        .invoke_handler(tauri::generate_handler![m_info, m_set_name, m_machines, m_pair, m_connect, m_call, m_disconnect, m_forget, m_set_addrs, m_network_changed, m_resume, m_download, m_open_file, m_visible, m_background, m_background_set, m_battery_settings])
         .run(tauri::generate_context!())
         .expect("error while running DevCat Mobile");
 }

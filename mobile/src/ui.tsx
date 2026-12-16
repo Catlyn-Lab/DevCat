@@ -1,9 +1,9 @@
 // Phone UI primitives in DevCat's dark theme: screen with header + bottom tabs, list items,
 // cards, buttons, toggles, segmented controls, sheets and confirm dialogs.
 import clsx from "clsx";
-import { ChevronLeft, ChevronRight, FolderOpen, Loader2, MessageCircle, MoreHorizontal, TerminalSquare, Wrench } from "lucide-react";
+import { ChevronLeft, ChevronRight, FileText, FolderOpen, Loader2, MessageCircle, MoreHorizontal, TerminalSquare, Wrench, X } from "lucide-react";
 import { useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
-import { nav, useApp, waitingCount } from "./lib/store";
+import { nav, openOffer, useApp, waitingCount } from "./lib/store";
 import type { TabRoot } from "./lib/types";
 
 const TABS: { id: TabRoot; label: string; icon: ReactNode }[] = [
@@ -257,6 +257,30 @@ export function Toasts() {
           {t.text}
         </div>
       ))}
+    </div>
+  );
+}
+
+/** A file an agent opened on the computer: a banner with Open, until it is tapped, dismissed or replaced. */
+export function OpenOffer() {
+  const o = useApp((s) => s.offer);
+  useEffect(() => {
+    if (!o) return;
+    const t = setTimeout(() => { if (useApp.getState().offer === o) useApp.setState({ offer: null }); }, 30_000);
+    return () => clearTimeout(t);
+  }, [o]);
+  if (!o) return null;
+  return (
+    <div role="status" className="fixed inset-x-0 top-0 z-[61] flex justify-center px-3" style={{ paddingTop: "max(10px, env(safe-area-inset-top))" }}>
+      <div className="flex w-full max-w-md items-center gap-2 rounded-xl border border-accent/40 bg-raised/95 px-3 py-2 shadow-xl backdrop-blur">
+        <FileText className="size-4 shrink-0 text-accent" />
+        <div className="min-w-0 flex-1">
+          <div className="text-[11.5px] text-muted">An agent opened a file</div>
+          <div className="truncate text-[13px] font-semibold">{o.name}</div>
+        </div>
+        <button className="rounded-lg bg-accent px-3 py-1.5 text-[13px] font-semibold text-white active:opacity-80" onClick={() => openOffer(o)}>Open</button>
+        <button aria-label="Dismiss" className="rounded-lg p-1.5 text-muted active:bg-hover" onClick={() => useApp.setState({ offer: null })}><X className="size-4" /></button>
+      </div>
     </div>
   );
 }

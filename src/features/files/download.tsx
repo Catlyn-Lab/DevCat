@@ -2,13 +2,13 @@
 // SFTP transfer the SFTP tab uses. Progress shows in a toast, so it keeps going if the tab closes.
 import { listen } from "@tauri-apps/api/event";
 import { downloadDir, join } from "@tauri-apps/api/path";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { api, errMsg } from "../../lib/api";
 import { remoteParts } from "../../lib/remotePath";
 import { confirmDialog } from "../connections/dialogs";
-import { REVEAL_LABEL, basename, fmtSize, revealPath } from "./format";
+import { REVEAL_LABEL, basename, dirname, fmtSize, revealPath } from "./format";
 
 const LAST_DIR_KEY = "devcat.download.dir";
 
@@ -91,5 +91,24 @@ export async function downloadRemoteFile(path: string, size?: number): Promise<v
     offs.forEach((o) => void o.then((f) => f()));
     setActive(path, undefined);
     toast.error(errMsg(e), { id: t, description: undefined, action: undefined });
+  }
+}
+
+/** Save a read-only copy of another computer's file (Computers), which is already on this
+ *  computer, where the user picks: the Save dialog asks before it replaces a file. */
+export async function saveLocalCopy(src: string, name: string): Promise<void> {
+  let start: string | undefined;
+  try { start = localStorage.getItem(LAST_DIR_KEY) ?? (await downloadDir()); } catch { /* no default */ }
+  const dst = await save({ defaultPath: start ? await join(start, name) : name, title: `Download ${name} to…` });
+  if (!dst) return;
+  try { localStorage.setItem(LAST_DIR_KEY, dirname(dst)); } catch { /* not remembered */ }
+  try {
+    await api.fsSaveCopy(src, dst);
+    toast.success(`Downloaded ${basename(dst)}`, {
+      description: dirname(dst),
+      action: { label: REVEAL_LABEL, onClick: () => void revealPath(dst) },
+    });
+  } catch (e) {
+    toast.error(`Download of ${name} failed: ${errMsg(e)}`);
   }
 }

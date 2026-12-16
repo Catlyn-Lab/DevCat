@@ -178,6 +178,10 @@ Full, and a Read-only pairing can only watch.
   at most (`REMOTE_OPEN_MAX`), into `<data>/computers/files/`. On the host, `devcat_open_file` also sends the file
   to the one computer client with the most recent call in the last hour (`remote::driving_computer`; never a
   phone), as the event `open-file` to that client only (not in `BROADCAST_EVENTS`), after the same checks.
+  It also sends the event `phone-open-file` (same payload, same checks, `open_file::send_to_phones`) to every connected
+  phone or browser, never to a computer; the phone shows a banner with Open that opens the file in `FileView`.
+  On Android, Open and "Open in another app" save a copy in the app's cache folder `open/` and open it through a
+  FileProvider link (`m_open_file`, keepalive plugin `view`): `tauri-plugin-opener` `openPath` passes a bare path there and opens nothing.
 - **Notes from the other computer**: its `agent-notify` (already sent to every device) becomes a notification of
   this computer's OS (`computers::on_note`, `notify::desktop`: a Windows toast whose click opens that terminal;
   `notify-rust` elsewhere, never `tauri-plugin-notification`, whose page script would reach the review webview),

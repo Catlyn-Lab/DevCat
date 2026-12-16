@@ -416,6 +416,7 @@ pub fn run() {
             claude::clipboard::clipboard_write_text,
             claude::clipboard::clipboard_read_text,
             claude::clipboard::fs_paste,
+            claude::clipboard::fs_save_copy,
             claude::files::fs_delete,
             claude::git::git_status,
             claude::git::git_file_versions,

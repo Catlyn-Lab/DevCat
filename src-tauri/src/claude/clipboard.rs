@@ -236,9 +236,49 @@ fn file_uri(path: &str) -> String {
     out
 }
 
+/// Save a local file as `dst` (the path a Save dialog gave): "Download" of a read-only copy of
+/// another computer's file, which already sits on this computer. `dst` is replaced if it's there.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn fs_save_copy(src: String, dst: String) -> AppResult<()> {
+    let (from, to) = (PathBuf::from(&src), PathBuf::from(&dst));
+    if !from.is_absolute() || !to.is_absolute() {
+        return Err(AppError::msg("Path must be absolute"));
+    }
+    if !from.is_file() {
+        return Err(AppError::msg(format!("{src} isn't a file")));
+    }
+    if to.is_dir() {
+        return Err(AppError::msg(format!("{dst} is a folder")));
+    }
+    if from == to {
+        return Ok(());
+    }
+    tokio::fs::copy(&from, &to)
+        .await
+        .map(drop)
+        .map_err(|e| AppError::msg(format!("{dst}: {e}")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn saves_a_copy() {
+        let base = tmp();
+        let (src, dst) = (base.join("a.pdf"), base.join("out.pdf"));
+        std::fs::write(&src, "pdf").unwrap();
+        std::fs::write(&dst, "old").unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        fs_save_copy(s(&src), s(&dst)).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "pdf");
+        fs_save_copy(s(&src), s(&src)).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "pdf");
+        assert!(fs_save_copy(s(&base.join("gone")), s(&dst)).await.is_err());
+        assert!(fs_save_copy(s(&src), s(&base)).await.is_err());
+        assert!(fs_save_copy(s(&src), "rel.pdf".into()).await.is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn encodes_file_uris() {

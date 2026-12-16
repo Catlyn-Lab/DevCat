@@ -3,6 +3,9 @@
 //! otherwise freezes the app soon after it leaves the screen, and with it the connections to
 //! the computers. Elsewhere (iOS, desktop) there's nothing to start: `supported()` is false.
 //!
+//! It also opens a file with another app (`view_file`, a FileProvider link): `tauri-plugin-opener`'s
+//! `openPath` on Android passes a bare path to `ACTION_VIEW`, which no app accepts.
+//!
 //! Driven from the app's Rust side only; the web page gets no command of this plugin.
 #[cfg(target_os = "android")]
 use serde::Deserialize;
@@ -30,7 +33,12 @@ impl<R: Runtime> KeepAlive<R> {
 
     #[cfg(target_os = "android")]
     fn run<T: serde::de::DeserializeOwned>(&self, cmd: &str) -> Result<T, String> {
-        self.handle.run_mobile_plugin::<T>(cmd, serde_json::json!({})).map_err(|e| e.to_string())
+        self.run_with(cmd, serde_json::json!({}))
+    }
+
+    #[cfg(target_os = "android")]
+    fn run_with<T: serde::de::DeserializeOwned>(&self, cmd: &str, args: serde_json::Value) -> Result<T, String> {
+        self.handle.run_mobile_plugin::<T>(cmd, args).map_err(|e| e.to_string())
     }
 
     /// Start the service (call while the app is on screen: Android refuses to start one from
@@ -56,6 +64,18 @@ impl<R: Runtime> KeepAlive<R> {
         return self.run::<Battery>("battery").map(|b| b.unrestricted).unwrap_or(false);
         #[cfg(not(target_os = "android"))]
         true
+    }
+
+    /// Open `path` (a file in the app's cache folder `open/`) with the app the user picks, as a
+    /// `mime` file. Android only.
+    pub fn view_file(&self, path: &str, mime: &str) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        return self.run_with::<serde_json::Value>("view", serde_json::json!({ "path": path, "mime": mime })).map(|_| ());
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (path, mime);
+            Err("Opening a file in another app is for Android".into())
+        }
     }
 
     /// Open Android's battery optimization settings, where the user can exempt DevCat.

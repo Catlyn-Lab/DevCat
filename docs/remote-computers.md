@@ -264,7 +264,7 @@ tab. Each file's copy has a part file of its own while it downloads, so two fetc
 folder is `<data>/computers/files/<hash of computer>/<hash of path>/`. Copies older than a day are deleted at
 the next fetch and when DevCat starts, the oldest go first when all copies together pass 1 GB, and "Forget"
 on a computer deletes its copies. The copy is marked as from the internet (`Zone.Identifier` on Windows,
-`com.apple.quarantine` on macOS), and the tab has no "Copy file" or "Open with default app" for it. The tab shows the Mac's path and the
+`com.apple.quarantine` on macOS), and the tab has no "Copy file" or "Open with default app" for it. It has a "Download" button instead (also on the no-preview card): it saves the copy, which is already on the PC, to a path the user picks in a Save dialog (`fs_save_copy`). The default name is the copy's name. The tab shows the Mac's path and the
 computer's name, opens read-only (a banner says that edits are not saved to the Mac), and Refresh fetches
 the file again. Saving back to the Mac is out of scope.
 

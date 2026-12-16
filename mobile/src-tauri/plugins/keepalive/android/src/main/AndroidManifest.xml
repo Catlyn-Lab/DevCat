@@ -5,6 +5,16 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application>
+        <!-- links to the files DevCat saves in its cache folder open/, for the app that opens them -->
+        <provider
+            android:name="dev.devcat.keepalive.DevcatFileProvider"
+            android:authorities="${applicationId}.devcat.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/devcat_file_paths" />
+        </provider>
         <service
             android:name="dev.devcat.keepalive.KeepAliveService"
             android:exported="false"

@@ -59,6 +59,23 @@ export async function download(path: string, name: string, size: number, progres
   return "your browser's downloads";
 }
 
+/** The Android app can open a file in another app (m_open_file); iOS and the browser can't. */
+export const CAN_OPEN_EXTERNAL = !SAVES_IN_BROWSER && /android/i.test(navigator.userAgent);
+
+/** Android: fetch a file from the computer into the app's cache and open it with another app
+ *  (a PDF viewer, ...). Nothing is kept past the next one opened. */
+export async function openExternal(path: string, name: string, progress: Progress): Promise<void> {
+  const id = useApp.getState().current;
+  const un = await listen<{ path: string; done: number; total: number }>("m-transfer", (e) => {
+    if (e.payload.path === path) progress(e.payload.done, e.payload.total);
+  });
+  try {
+    await invoke<void>("m_open_file", { id, path, name });
+  } finally {
+    un();
+  }
+}
+
 /** Send a file from the phone into `dir` on the computer. Throws `EXISTS: …` if it's there
  *  already and `overwrite` isn't set. Returns false if stopped. */
 export async function upload(dir: string, file: File, overwrite: boolean, progress: Progress, stop: Stop): Promise<boolean> {

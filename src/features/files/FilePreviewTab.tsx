@@ -14,8 +14,8 @@ import { openGitRepo } from "../git/open";
 import { useRepoRoot } from "../git/repoOf";
 import { FileIcon } from "./FileIcon";
 import { isPinned, togglePin, usePins } from "./pins";
-import { downloadRemoteFile, useDownloads } from "./download";
-import { copyFile, copyText, fmtSize, openExternally, relPath, revealPath, REVEAL_LABEL } from "./format";
+import { downloadRemoteFile, saveLocalCopy, useDownloads } from "./download";
+import { basename, copyFile, copyText, fmtSize, openExternally, relPath, revealPath, REVEAL_LABEL } from "./format";
 import { CsvViewer, SheetViewer } from "./viewers/SheetViewer";
 import { BinaryCard, DocxViewer, ImageViewer, MarkdownViewer } from "./viewers/simple";
 import { TextEditor } from "./viewers/TextEditor";
@@ -150,7 +150,9 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
           </IconButton>
         ) : (
           <>
-            {/* a copy of the other computer's file stays in DevCat: no program of this computer runs it */}
+            {/* a copy of the other computer's file stays in DevCat: no program of this computer runs it,
+                but the user can save it to a folder here */}
+            {copy && <IconButton title="Download to this computer" onClick={() => void saveLocalCopy(tab.path, basename(tab.path))}><Download className="size-3.5" /></IconButton>}
             {!copy && <IconButton title="Copy file (paste in Slack, Explorer, Finder)" onClick={() => void copyFile(tab.path)}><Files className="size-3.5" /></IconButton>}
             {!copy && <IconButton title="Open with default app" onClick={() => void openExternally(tab.path)}><ExternalLink className="size-3.5" /></IconButton>}
             {!copy && <IconButton title={REVEAL_LABEL} onClick={() => void revealPath(tab.path)}><FolderSearch className="size-3.5" /></IconButton>}
