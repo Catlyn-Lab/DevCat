@@ -57,10 +57,14 @@ fn take_own_size(sized: &mut SizedMap, pty: &str, device: &str) -> Option<(u16, 
 }
 
 /// A device disconnected: every terminal it resized gets its own size back.
-pub async fn restore_sizes(device: &str) {
+/// `still_shown`: a terminal another live connection of the same device still shows (a reconnect
+/// made a new connection before the old one timed out): its size stays.
+pub async fn restore_sizes(device: &str, still_shown: impl Fn(&str) -> bool) {
     let ptys: Vec<String> = PHONE_SIZED.lock().iter().filter(|(_, (d, ..))| d == device).map(|(k, _)| k.clone()).collect();
     for p in ptys {
-        restore_size(&p, device).await;
+        if !still_shown(&p) {
+            restore_size(&p, device).await;
+        }
     }
 }
 
@@ -83,10 +87,11 @@ fn may_resize(computer: bool, device: &str, opened_by: Option<&str>) -> bool {
     computer || opened_by == Some(device)
 }
 
-/// What to remember when a device resizes a terminal: `Some` (its size before) for a terminal of
-/// the window (any other origin), none for one a device started (no window size to put back).
-fn own_size_to_keep(origin: &str, cols: u16, rows: u16) -> Option<(u16, u16)> {
-    (!origin.starts_with("phone:") && !origin.starts_with("computer:")).then_some((cols, rows))
+/// What to remember when a device resizes a terminal: `Some` (its size before) when the device
+/// did not start it (the window, or another device, shows it at that size and wants it back when
+/// the device leaves); none for the device's own terminal (it owns the size).
+fn own_size_to_keep(opener: bool, cols: u16, rows: u16) -> Option<(u16, u16)> {
+    (!opener).then_some((cols, rows))
 }
 
 /// A transcript entry without what a phone doesn't show: tool output (`toolUseResult`, and the
@@ -268,7 +273,12 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             if !may_resize(client.is_computer(), &client.device.id, opened_by.as_deref()) {
                 return Ok(json!({ "resized": false }));
             }
-            note_resize(&mut PHONE_SIZED.lock(), &id, &client.device.id, own_size_to_keep(&info.origin, info.cols, info.rows), (cols, rows));
+            let opener = opened_by.as_deref() == Some(client.device.id.as_str());
+            if opener {
+                // the device that started it sizes it again: that is its size now
+                window_resized(&id);
+            }
+            note_resize(&mut PHONE_SIZED.lock(), &id, &client.device.id, own_size_to_keep(opener, info.cols, info.rows), (cols, rows));
             crate::claude::pty::resize(&id, cols, rows).map_err(|e| json!(e.to_string()))?;
             Ok(json!({ "resized": true }))
         }
@@ -646,9 +656,8 @@ mod tests {
     fn the_windows_size_comes_back() {
         // a terminal of the window keeps its size to put back; a device's own terminals (also
         // the "phone:" ones older hosts gave a computer) have none
-        assert_eq!(own_size_to_keep("desktop", 120, 40), Some((120, 40)));
-        assert_eq!(own_size_to_keep("phone:Pixel", 60, 30), None);
-        assert_eq!(own_size_to_keep("computer:PC", 200, 50), None);
+        assert_eq!(own_size_to_keep(false, 120, 40), Some((120, 40)));
+        assert_eq!(own_size_to_keep(true, 60, 30), None);
 
         let mut sized = SizedMap::new();
         // the PC resizes the window's terminal: the window's 120x40 is kept, once
@@ -672,13 +681,33 @@ mod tests {
         note_resize(&mut sized, "t", "pc", Some((200, 50)), (120, 40));
         assert!(sized.is_empty());
         // a device's own terminal: nothing kept
-        note_resize(&mut sized, "p", "pc", own_size_to_keep("computer:PC", 80, 24), (200, 50));
+        note_resize(&mut sized, "p", "pc", own_size_to_keep(true, 80, 24), (200, 50));
         assert!(sized.is_empty());
 
         // the window resized it itself: its size now, nothing older comes back
         PHONE_SIZED.lock().insert("w".into(), ("pc".into(), 120, 40));
         window_resized("w");
         assert!(PHONE_SIZED.lock().get("w").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reconnected_device_keeps_the_size_it_shows() {
+        // the old connection times out after the PC reconnected and shows the terminal again
+        PHONE_SIZED.lock().insert("shown".into(), ("pc".into(), 120, 40));
+        restore_sizes("pc", |p| p == "shown").await;
+        assert!(PHONE_SIZED.lock().contains_key("shown"));
+        PHONE_SIZED.lock().remove("shown");
+    }
+
+    #[test]
+    fn a_tab_that_started_it_gets_its_size_back_from_another_screen() {
+        // the window's tab (or the PC that started it) lost the size to an attached PC: the PC leaves
+        let mut sized = SizedMap::new();
+        note_resize(&mut sized, "t", "pc2", own_size_to_keep(false, 120, 40), (200, 50));
+        assert_eq!(take_own_size(&mut sized, "t", "pc2"), Some((120, 40)));
+        // the starter never leaves a size to put back for itself
+        note_resize(&mut sized, "t", "pc1", own_size_to_keep(true, 120, 40), (90, 30));
+        assert!(sized.is_empty());
     }
 
     #[test]

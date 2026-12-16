@@ -496,7 +496,7 @@ const REDRAW_EVERY: Duration = Duration::from_secs(2);
 /// Make the program draw its screen again, soon: a viewer that attached has just shown the raw
 /// output so far, which was written at other sizes over time and leaves fragments behind. A
 /// program redraws when its size changes (SIGWINCH; Node, so Claude Code, only when the size
-/// really is different), so the pty gets one row less for a moment and then its size back. The
+/// really is different), so the pty gets one row less (more on Windows: ConPTY drops the top line) for a moment and then its size back. The
 /// viewers aren't told (no `pty-resize`): their size stays the same. Nothing happens when the size
 /// changed meanwhile (that change redraws already) or a redraw ran less than `REDRAW_EVERY` ago.
 pub(crate) fn redraw_soon(id: &str) {
@@ -521,7 +521,8 @@ pub(crate) fn redraw_soon(id: &str) {
             if (cols, rows) != seen {
                 return;
             }
-            let other = if rows > 1 { rows - 1 } else { rows + 1 };
+            // Windows (ConPTY) loses the top line when it gets fewer rows, one more keeps the screen
+            let other = if cfg!(windows) || rows <= 1 { rows.saturating_add(1) } else { rows - 1 };
             if master.resize(size(cols, other)).is_err() {
                 return;
             }

@@ -24,7 +24,9 @@ function b64ToBytes(s: string): Uint8Array {
   return out;
 }
 
-const fromPhone = (t: PtyInfo) => t.origin.startsWith("phone:");
+/** A terminal this phone started: "phone:<this phone's name>". An older computer also gave "phone:<its own name>"
+ *  to the terminals another computer started; those are not this phone's. */
+const fromPhone = (t: PtyInfo, own: string | undefined) => !!own && t.origin === `phone:${own}`;
 /** The device that started a terminal (a phone, or another computer's DevCat: "computer:"), or "" for the computer's window. */
 const startedFrom = (t: PtyInfo) => /^(phone|computer):/.exec(t.origin) ? t.origin.replace(/^(phone|computer):/, "") || "a device" : "";
 /** The smallest text a terminal of another size is shrunk to; below it, it scrolls sideways. */
@@ -84,6 +86,8 @@ export function Terminal({ id }: { id: string }) {
   const term = useApp((s) => s.terms.find((t) => t.id === id));
   const agent = useApp((s) => s.agents[id]);
   const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
+  const ownName = useRef<string | undefined>(undefined);
+  ownName.current = useApp((s) => s.info?.deviceName);
   const box = useRef<HTMLDivElement>(null);
   const xt = useRef<XTerm | null>(null);
   const [info, setInfo] = useState<PtyInfo | null>(null);
@@ -164,7 +168,7 @@ export function Terminal({ id }: { id: string }) {
         if (disposed) return;
         if (first) {
           first = false;
-          sizesIt.current = !readonlyRef.current && fromPhone(r.info);
+          sizesIt.current = !readonlyRef.current && fromPhone(r.info, ownName.current);
           setInfo(r.info);
         }
         // the screen at the size it was written in; then a terminal started here gets the phone's

@@ -20,7 +20,7 @@ export const claudeAsTerminal = () => { try { return localStorage.getItem(KEY_CL
 
 /** The project folder: where Claude says it works (hooks), else where the terminal started. */
 export const cwdOf = (t: PtyInfo | undefined, a: AgentStatus | undefined) => a?.cwd || t?.cwd || "";
-const by = (o: string) => (o.startsWith("phone:") ? `from ${o.slice(6)}` : "on the computer");
+const by = (o: string) => (o.startsWith("phone:") ? `from ${o.slice(6)}` : o.startsWith("computer:") ? `from ${o.slice(9) || "another computer"}` : "on the computer");
 
 /** Projects on the computer, most recent first (Claude Code's list). */
 export function useProjects() {

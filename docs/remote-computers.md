@@ -144,7 +144,7 @@ Small and additive:
   the device that resized it last), and a resize in the host's window wins over an older device size
   (`window_resized`). `pty_attach` takes an optional `redraw: true` (not from a read-only device): after
   the client shows the whole snapshot, the host gives the pty one row less for 150 ms and then its size
-  back, so the program draws its screen again (`pty::redraw_soon`, at most once per 2 s). Older clients
+  back (one row more on Windows: ConPTY drops the top line when it gets fewer rows), so the program draws its screen again (`pty::redraw_soon`, at most once per 2 s). A tab that started a terminal also follows `pty-resize` (no echo back) and claims its size on focus, key, paste and pane change; the size to put back is kept for every device that did not start the terminal. A closed connection does not restore a terminal that a live connection of the same device shows. Older clients
   send none of this and get what they got before.
 - Wording: refusals and the pairing prompt (`PairPrompt.tsx`, "Allow this phone…") say "phone"; say
   "device", or "computer" when the platform is windows / macos / linux, with its icon in DevCat → Mobile's list.
