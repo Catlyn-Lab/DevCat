@@ -41,7 +41,8 @@ pub struct PtyInfo {
     pub program: String,
     /// Runs Claude Code (gets the DevCat hooks: done / needs input notifications).
     pub agent: bool,
-    /// "desktop" or "phone:<device name>".
+    /// "desktop", "phone:<device name>" (a phone started it) or "computer:<device name>" (another
+    /// computer's DevCat started it, Computers; before 0.38 that was "phone:" too).
     pub origin: String,
     pub started_at: i64,
     pub cols: u16,
@@ -65,6 +66,8 @@ struct Pty {
     typed: std::sync::atomic::AtomicBool,
     /// The program has exited (set by the exit watcher).
     exited: Arc<std::sync::atomic::AtomicBool>,
+    /// When `redraw_soon` last made the program draw its screen again.
+    redrawn: Mutex<Option<Instant>>,
 }
 
 static PTYS: Lazy<Mutex<HashMap<String, Arc<Pty>>>> = Lazy::new(Default::default);
@@ -332,6 +335,7 @@ pub(crate) async fn open(
         sent: std::sync::atomic::AtomicU64::new(0),
         typed: std::sync::atomic::AtomicBool::new(false),
         exited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        redrawn: Mutex::new(None),
     });
     let exited = pty.exited.clone();
     PTYS.lock().insert(id.clone(), pty.clone());
@@ -460,17 +464,74 @@ pub async fn pty_write(id: String, data: String) -> AppResult<()> {
     Ok(())
 }
 
+/// The window resized one of its terminals: it keeps that size (a device that resized it
+/// earlier doesn't put an older size back when it leaves, `remote::dispatch::window_resized`).
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn pty_resize(id: String, cols: u16, rows: u16) -> AppResult<()> {
-    let pty = get(&id)?;
-    pty.master.lock().resize(size(cols, rows)).map_err(|e| AppError::msg(format!("resize: {e}")))?;
+    resize(&id, cols, rows)?;
+    crate::remote::dispatch::window_resized(&id);
+    Ok(())
+}
+
+/// Give the terminal a size and tell its viewers (`pty-resize`). The size and the pty change
+/// together under the `master` lock, so a redraw (`redraw_soon`) never puts an old size back.
+pub(crate) fn resize(id: &str, cols: u16, rows: u16) -> AppResult<()> {
+    let pty = get(id)?;
     let (cols, rows) = (cols.max(1), rows.max(1));
     {
+        let master = pty.master.lock();
+        master.resize(size(cols, rows)).map_err(|e| AppError::msg(format!("resize: {e}")))?;
         let mut info = pty.info.lock();
         (info.cols, info.rows) = (cols, rows);
     }
     crate::events::emit("pty-resize", json!({ "id": id, "cols": cols, "rows": rows }));
     Ok(())
+}
+
+/// How long the program gets to see the one-row-smaller size before it gets its own size back.
+const REDRAW_STEP: Duration = Duration::from_millis(150);
+/// At most one redraw per terminal in this time (a client that keeps falling behind re-attaches often).
+const REDRAW_EVERY: Duration = Duration::from_secs(2);
+
+/// Make the program draw its screen again, soon: a viewer that attached has just shown the raw
+/// output so far, which was written at other sizes over time and leaves fragments behind. A
+/// program redraws when its size changes (SIGWINCH; Node, so Claude Code, only when the size
+/// really is different), so the pty gets one row less for a moment and then its size back. The
+/// viewers aren't told (no `pty-resize`): their size stays the same. Nothing happens when the size
+/// changed meanwhile (that change redraws already) or a redraw ran less than `REDRAW_EVERY` ago.
+pub(crate) fn redraw_soon(id: &str) {
+    let Ok(pty) = get(id) else { return };
+    {
+        let mut last = pty.redrawn.lock();
+        if last.is_some_and(|t| t.elapsed() < REDRAW_EVERY) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
+    let seen = { let i = pty.info.lock(); (i.cols, i.rows) };
+    crate::rt::spawn(async move {
+        // the viewer's snapshot goes out first (its call's answer)
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if pty.exited.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        {
+            let master = pty.master.lock();
+            let (cols, rows) = { let i = pty.info.lock(); (i.cols, i.rows) };
+            if (cols, rows) != seen {
+                return;
+            }
+            let other = if rows > 1 { rows - 1 } else { rows + 1 };
+            if master.resize(size(cols, other)).is_err() {
+                return;
+            }
+        }
+        tokio::time::sleep(REDRAW_STEP).await;
+        // back to the size it has now (also when somebody resized it meanwhile)
+        let master = pty.master.lock();
+        let (cols, rows) = { let i = pty.info.lock(); (i.cols, i.rows) };
+        let _ = master.resize(size(cols, rows));
+    });
 }
 
 /// What a desktop tab needs to show a terminal somebody else opened (a phone): its info and screen

@@ -134,6 +134,18 @@ Small and additive:
 - `pty_attach` in the dispatcher also returns `end` (the desktop command does; the phone ignores it), so a
   re-attach doesn't repeat output.
 - PR 2: forward `pty-resize` to clients attached to that pty, so an attached tab follows the owner's size.
+- Terminal size with several viewers (0.38): the computer that shows a terminal keeps its size. A terminal
+  another computer starts has the origin `computer:<name>` (before: `phone:<name>`, so a phone took it for
+  its own and resized it to its screen). A phone may resize only a terminal it started itself
+  (`dispatch::may_resize`; any other gets `{ "resized": false }`, which phones since PR #170 read); it shows
+  the others at their size, with smaller text or sideways scroll, and follows `pty-resize`. An attached
+  tab here sends its fitted size when it opens, its pane changes, it gets focus or a key is typed; the
+  host's window gets its own size back when the tab leaves or the computer disconnects (`restore_size`,
+  the device that resized it last), and a resize in the host's window wins over an older device size
+  (`window_resized`). `pty_attach` takes an optional `redraw: true` (not from a read-only device): after
+  the client shows the whole snapshot, the host gives the pty one row less for 150 ms and then its size
+  back, so the program draws its screen again (`pty::redraw_soon`, at most once per 2 s). Older clients
+  send none of this and get what they got before.
 - Wording: refusals and the pairing prompt (`PairPrompt.tsx`, "Allow this phone…") say "phone"; say
   "device", or "computer" when the platform is windows / macos / linux, with its icon in DevCat → Mobile's list.
 

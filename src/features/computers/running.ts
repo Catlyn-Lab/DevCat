@@ -60,7 +60,9 @@ export function programLabel(program: string, kinds: Record<string, { label: str
 /** Who started a terminal: "its window" on the computer, or the device that opened it. */
 export function startedBy(origin: string, computerName: string): string {
   if (origin === "desktop") return `${computerName}'s window`;
-  if (origin.startsWith("phone:")) return origin.slice("phone:".length) || "a device";
+  // "computer:": another computer's DevCat (Computers); older hosts said "phone:" for those too
+  const m = /^(phone|computer):/.exec(origin);
+  if (m) return origin.slice(m[0].length) || "a device";
   return origin || "unknown";
 }
 

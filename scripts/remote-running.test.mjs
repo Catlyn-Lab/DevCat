@@ -49,6 +49,7 @@ test("who started a terminal", () => {
   assert.equal(startedBy("desktop", "akbars-macbook-pro"), "akbars-macbook-pro's window");
   assert.equal(startedBy("phone:Pixel 9", "x"), "Pixel 9");
   assert.equal(startedBy("phone:", "x"), "a device");
+  assert.equal(startedBy("computer:Akbar's PC", "x"), "Akbar's PC");
 });
 
 test("the list is newest first and does not change the input", () => {
