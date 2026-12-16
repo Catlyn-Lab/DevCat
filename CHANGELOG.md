@@ -12,6 +12,23 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.38.0 - 2026-12-16
+
+- **Remote computers: one terminal on several screens keeps the right size** (#280): when a terminal of another
+  computer shows on this computer and on the phone at the same time, opening it on the phone no longer narrows this
+  computer's tab to the phone's layout. The screen you use keeps its size: a click, a key or a pane resize takes it
+  back, and when the other screen leaves, the terminal gets back the size of the screen that started it. The phone
+  shows a terminal it didn't start at that size (smaller text, or a side scroll) and doesn't resize it. Coming back to
+  a terminal redraws it, so no stray characters stay under the prompt. When keys don't reach the other computer, the
+  tab says so once. Older phone builds don't follow a size another screen sets: update DevCat Mobile too.
+- **Remote computers: download a file of another computer** (#281): a file of another computer that opens here as a
+  read-only copy has a **Download** button in its toolbar (and on the "No preview" card). It saves the file where
+  you pick.
+- **DevCat Mobile: open and save files from a chat** (#281): file paths in an agent's answer and in Read, Write and
+  Edit steps are links that open the file. When an agent opens a file with `devcat_open_file`, the phone shows a
+  banner with **Open**. On Android, **Open** shows the file (a PDF, for example) in another app, and **Save to this
+  phone** saves it where you pick.
+
 ## 0.37.0 - 2026-12-15
 
 - **Remote computers: a terminal on another computer, as a tab** (#271): Sidebar → **Computers** → **Add a computer**
