@@ -24,7 +24,13 @@ function b64ToBytes(s: string): Uint8Array {
   return out;
 }
 
-const fromPhone = (t: PtyInfo) => t.origin.startsWith("phone:");
+/** A terminal this phone started: "phone:<this phone's name>". An older computer also gave "phone:<its own name>"
+ *  to the terminals another computer started; those are not this phone's. */
+const fromPhone = (t: PtyInfo, own: string | undefined) => !!own && t.origin === `phone:${own}`;
+/** The device that started a terminal (a phone, or another computer's DevCat: "computer:"), or "" for the computer's window. */
+const startedFrom = (t: PtyInfo) => /^(phone|computer):/.exec(t.origin) ? t.origin.replace(/^(phone|computer):/, "") || "a device" : "";
+/** The smallest text a terminal of another size is shrunk to; below it, it scrolls sideways. */
+const MIN_FONT = 5;
 /** The project folder: where Claude says it works (hooks), else where the terminal started. */
 const cwdOf = (t: PtyInfo | undefined, a: AgentStatus | undefined) => a?.cwd || t?.cwd || "";
 // ------------------------------------------------------------------ terminal
@@ -80,6 +86,8 @@ export function Terminal({ id }: { id: string }) {
   const term = useApp((s) => s.terms.find((t) => t.id === id));
   const agent = useApp((s) => s.agents[id]);
   const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
+  const ownName = useRef<string | undefined>(undefined);
+  ownName.current = useApp((s) => s.info?.deviceName);
   const box = useRef<HTMLDivElement>(null);
   const xt = useRef<XTerm | null>(null);
   const [info, setInfo] = useState<PtyInfo | null>(null);
@@ -89,25 +97,44 @@ export function Terminal({ id }: { id: string }) {
   const [menu, setMenu] = useState(false);
   const [stop, setStop] = useState(false);
   const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem("devcat.mobile.termFont")) || 11);
-  /** The terminal takes the phone's width at normal text size, so the program wraps its lines
-   *  there (no sideways scrolling); on unless turned off. A terminal started on the computer
-   *  gets its own size back when this screen closes (`computerSize`). */
+  /** A terminal this phone started wraps its lines at the phone's width. Any other one keeps the
+   *  size the computer gives it (the computer that shows it keeps its size): with "fit" on (the
+   *  default) its text gets smaller so its lines fit the phone's width, else they're read by
+   *  scrolling sideways. */
   const [fitWidth, setFitWidthState] = useState(() => localStorage.getItem("devcat.mobile.termFit") !== "0");
   const setFitWidth = (on: boolean) => { setFitWidthState(on); localStorage.setItem("devcat.mobile.termFit", on ? "1" : "0"); };
   const fitRef = useRef(fitWidth);
   fitRef.current = fitWidth;
+  const fontRef = useRef(fontSize);
+  fontRef.current = fontSize;
   const readonlyRef = useRef(readonly);
   readonlyRef.current = readonly;
-  /** A computer-started terminal's size before this phone resized it (the computer puts it
-   *  back when this screen closes or the phone disconnects: dispatch.rs `restore_size`). */
-  const computerSize = useRef<{ cols: number; rows: number } | null>(null);
-  /** The computer doesn't resize its own terminals for phones (DevCat before PR #170). */
-  const noResize = useRef(false);
-  /** Ask the computer for this size; the view follows only if it did (a terminal started here
-   *  always does), so lines are never cut off by a view narrower than the program writes. */
-  const resizeTo = async (t: XTerm, want: { cols: number; rows: number }, fromHere: boolean): Promise<boolean> => {
-    const r = await host<{ resized?: boolean } | null>("pty_resize", { id, cols: want.cols, rows: want.rows }).catch(() => null);
-    if (!fromHere && !r?.resized) { noResize.current = true; return false; }
+  /** This phone sizes the terminal: one it started ("phone:"). A guess until the computer answers:
+   *  one that says `resized: false` sizes it itself (DevCat since 0.38 lets a phone size only what it
+   *  started; before, a terminal another computer started said "phone:" too). */
+  const sizesIt = useRef(false);
+  /** The text size at which the terminal's lines fit the phone's width (not below `MIN_FONT`). */
+  const fitView = (t: XTerm) => {
+    const el = box.current?.parentElement;
+    if (!el) return;
+    let size = fontRef.current;
+    if (!sizesIt.current && fitRef.current && el.clientWidth > 0 && t.cols > 0) {
+      const fits = Math.floor(((el.clientWidth - 10) / (t.cols * CELL)) * 2) / 2;
+      size = Math.max(MIN_FONT, Math.min(size, fits));
+    }
+    if (t.options.fontSize !== size) t.options.fontSize = size;
+  };
+  /** Ask the computer for this size; the view follows only if it did, so lines are never cut off
+   *  by a view narrower than the program writes. */
+  const resizeTo = async (t: XTerm, want: { cols: number; rows: number }): Promise<boolean> => {
+    const r = await host<{ resized?: boolean } | null>("pty_resize", { id, cols: want.cols, rows: want.rows }).then((v) => v, () => undefined);
+    if (r === undefined) return false;
+    // `resized: false`: not this phone's to size; null: a computer before PR #170 (it resized it)
+    if (r && r.resized === false) {
+      sizesIt.current = false;
+      if (xt.current === t) fitView(t);
+      return false;
+    }
     if (xt.current === t) t.resize(want.cols, want.rows);
     return true;
   };
@@ -132,26 +159,29 @@ export function Terminal({ id }: { id: string }) {
     const unTheme = useTheme.subscribe((s, prev) => { if (s.light !== prev.light) t.options.theme = termTheme(s.light); });
     t.onData((d) => write(d));
     t.onScroll(() => { const b = t.buffer.active; setScrolledUp(b.viewportY < b.baseY); });
+    let first = true;
     const attach = async () => {
       try {
-        const r = await host<{ info: PtyInfo; data: string }>("pty_attach", { id });
+        // `redraw`: the whole output so far is shown below, written at other sizes over time; the
+        // program draws its screen again after it (older computers ignore it)
+        const r = await host<{ info: PtyInfo; data: string }>("pty_attach", { id, redraw: true });
         if (disposed) return;
-        setInfo(r.info);
-        let cols = r.info.cols, rows = r.info.rows;
-        const fromHere = r.info.origin.startsWith("phone:");
-        // Terminals started here follow the phone's screen; the computer's ones too while "fit"
-        // is on, once the computer has resized them (below)
-        const size = box.current ? phoneSize(box.current, fontSize) : null;
-        if (size && fromHere && (size.cols !== cols || size.rows !== rows)) {
-          ({ cols, rows } = size);
-          void host("pty_resize", { id, cols, rows }).catch(() => {});
+        if (first) {
+          first = false;
+          sizesIt.current = !readonlyRef.current && fromPhone(r.info, ownName.current);
+          setInfo(r.info);
         }
-        t.resize(cols, rows);
+        // the screen at the size it was written in; then a terminal started here gets the phone's
+        // size (the program draws again at it); any other keeps its size and only the text fits
+        t.resize(r.info.cols, r.info.rows);
         if (!t.element && box.current) t.open(box.current);
         t.reset();
         t.write(b64ToBytes(r.data), rescan);
         t.scrollToBottom();
         setKeys(t, keyboardRef.current);
+        fitView(t);
+        const size = box.current ? phoneSize(box.current, fontRef.current) : null;
+        if (size && sizesIt.current && (size.cols !== t.cols || size.rows !== t.rows)) void resizeTo(t, size);
       } catch (e) {
         if (!disposed) setError(typeof e === "string" ? e : String(e));
       }
@@ -163,6 +193,12 @@ export function Terminal({ id }: { id: string }) {
     };
     const offOut = onEvent<{ id: string; data: string }>("pty-output", (p) => { if (p.id === id) t.write(b64ToBytes(p.data), rescan); });
     const offLag = onEvent<{ id: string }>("pty-lagged", (p) => { if (p.id === id) void attach(); });
+    // the computer (or the computer that shows it) gave it another size: draw at that size
+    const offSize = onEvent<{ id: string; cols: number; rows: number }>("pty-resize", (p) => {
+      if (p.id !== id || xt.current !== t || typeof p.cols !== "number" || typeof p.rows !== "number") return;
+      if (p.cols !== t.cols || p.rows !== t.rows) t.resize(Math.max(p.cols, 2), Math.max(p.rows, 2));
+      fitView(t);
+    });
     const offExit = onEvent<{ id: string }>("pty-exit", (p) => { if (p.id === id) setExited(true); });
     void attach();
     const onVis = () => { if (!document.hidden) void attach(); };
@@ -208,13 +244,11 @@ export function Terminal({ id }: { id: string }) {
       disposed = true;
       unTheme();
       if (scan) clearTimeout(scan);
-      offOut(); offLag(); offExit();
+      offOut(); offLag(); offExit(); offSize();
       document.removeEventListener("visibilitychange", onVis);
       area?.removeEventListener("touchstart", onTouchStart);
       area?.removeEventListener("touchmove", onTouchMove);
       area?.removeEventListener("touchend", onTouchEnd);
-      // leaving it: the computer gives a terminal of its own its size back
-      computerSize.current = null;
       void host("pty_detach", { id }).catch(() => {});
       t.dispose();
       xt.current = null;
@@ -236,25 +270,17 @@ export function Terminal({ id }: { id: string }) {
   };
 
   // text size, and the phone's width: again when the text size changes and when the phone turns
+  // (or the keyboard opens). Only a terminal started here is resized; any other keeps its size.
   useEffect(() => {
     const t = xt.current;
     const el = box.current;
     if (!t || !info || !el) return;
     const apply = () => {
+      if (!sizesIt.current) return fitView(t);
       t.options.fontSize = fontSize;
       if (el.clientWidth === 0) return;
-      const fromHere = info.origin.startsWith("phone:");
-      if (fromHere || (fitWidth && !readonly && !noResize.current)) {
-        const want = phoneSize(el, fontSize);
-        if (want.cols === t.cols && want.rows === t.rows) return;
-        const own = { cols: t.cols, rows: t.rows };
-        void resizeTo(t, want, fromHere).then((ok) => { if (ok && !fromHere) computerSize.current ??= own; });
-      } else if (computerSize.current) {
-        // "fit" turned off: the computer's size again (scroll sideways to read it)
-        const own = computerSize.current;
-        computerSize.current = null;
-        void resizeTo(t, own, false);
-      }
+      const want = phoneSize(el, fontSize);
+      if (want.cols !== t.cols || want.rows !== t.rows) void resizeTo(t, want);
     };
     apply();
     localStorage.setItem("devcat.mobile.termFont", String(fontSize));
@@ -365,9 +391,10 @@ export function Terminal({ id }: { id: string }) {
         </>
       )}
       <Sheet open={menu} onClose={() => setMenu(false)} title={folderName(cwdOf(term ?? info ?? undefined, agent))}>
-        <div className="text-[12px] text-muted">{cwdOf(term ?? info ?? undefined, agent)} · {info?.program} · {info && (fromPhone(info) ? `started from ${info.origin.slice(6)}` : "started on the computer")}{info ? ` ${ago(info.startedAt)}` : ""}</div>
-        <Item onClick={() => { setFitWidth(!fitWidth); setMenu(false); }} title={fitWidth ? "Use the computer's width" : "Wrap lines to the phone's width"}
-          meta={fitWidth ? "Wider lines, scroll sideways to read them" : "Normal text size, no sideways scrolling"} />
+        <div className="text-[12px] text-muted">{cwdOf(term ?? info ?? undefined, agent)} · {info?.program} · {info && (startedFrom(info) ? `started from ${startedFrom(info)}` : "started on the computer")}{info ? ` ${ago(info.startedAt)}` : ""}</div>
+        {/* a terminal started elsewhere keeps the computer's size: its text fits the width, or scrolls */}
+        {!sizesIt.current && <Item onClick={() => { setFitWidth(!fitWidth); setMenu(false); }} title={fitWidth ? "Normal text size" : "Fit lines to the phone's width"}
+          meta={fitWidth ? "Scroll sideways to read long lines" : "Smaller text, no sideways scrolling"} />}
         <div className="flex items-center gap-2 rounded-xl bg-raised px-3 py-2">
           <span className="flex-1 font-semibold">Text size</span>
           <Btn size="sm" onClick={() => setFontSize((s) => Math.max(7, s - 1))}>A−</Btn>
@@ -383,7 +410,7 @@ export function Terminal({ id }: { id: string }) {
       <Confirm open={stop} danger title={term?.agent ? "Stop this agent?" : "Close this terminal?"} confirm="Stop"
         onCancel={() => setStop(false)}
         onConfirm={() => { setStop(false); void host("pty_close", { id }).then(() => nav.back()).catch(toastErr); }}>
-        {info && !fromPhone(info) ? <>It was started on the computer; it closes there too.</> : <>The program is ended on the computer.</>}
+        {info && !startedFrom(info) ? <>It was started on the computer; it closes there too.</> : <>The program is ended on the computer.</>}
       </Confirm>
     </Screen>
   );

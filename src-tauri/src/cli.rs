@@ -541,7 +541,8 @@ async fn serve(o: Opts, approve: String, interactive: bool, dir: PathBuf) -> i32
             Some((event, payload)) = ev_rx.recv() => {
                 if event == "remote-pty-opened" {
                     let cwd = payload.get("cwd").and_then(Value::as_str).unwrap_or("");
-                    let who = payload.get("origin").and_then(Value::as_str).unwrap_or("").trim_start_matches("phone:");
+                    let origin = payload.get("origin").and_then(Value::as_str).unwrap_or("");
+                    let who = origin.strip_prefix("phone:").or_else(|| origin.strip_prefix("computer:")).unwrap_or(origin);
                     println!("{who} opened a terminal in {cwd}");
                     continue;
                 }

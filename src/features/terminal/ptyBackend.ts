@@ -31,7 +31,9 @@ export interface PtyBackend {
   /** Await before `open` / `attach` so no output is lost. */
   ready(): Promise<void>;
   open(cwd: string, program: string | null, args: string[], cols: number, rows: number, providerId?: string | null): Promise<string>;
-  attach(id: string): Promise<PtyAttached>;
+  /** `redraw`: the tab shows the whole snapshot, so the program should draw its screen again
+   *  (output written at other sizes leaves fragments). Another computer's only; older ones ignore it. */
+  attach(id: string, opts?: { redraw?: boolean }): Promise<PtyAttached>;
   write(id: string, data: string): Promise<void>;
   resize(id: string, cols: number, rows: number): Promise<void>;
   /** Ends the program (closing a tab that started it). */
@@ -216,7 +218,7 @@ export function remotePty(computer: string, name?: string): PtyBackend {
       link(computer).up = true;
       return info.id;
     },
-    attach: (id) => call<PtyAttached>("pty_attach", { id }).catch((e) => { throw new Error(callError(e)); }),
+    attach: (id, opts) => call<PtyAttached>("pty_attach", { id, ...(opts?.redraw ? { redraw: true } : {}) }).catch((e) => { throw new Error(callError(e)); }),
     write: (id, data) => {
       const l = link(computer);
       // nothing is typed into a connection that is down (it would only queue connects)

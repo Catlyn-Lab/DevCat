@@ -32,7 +32,7 @@ export const useMobile = create<MobileStore>((set) => ({
  *  window isn't raised): the same live program, so the work can go on at the computer. Closing the
  *  tab only stops showing it; the program belongs to the phone's session. */
 export function showPhoneTerminal(p: PtyInfo) {
-  const who = p.origin.replace(/^phone:/, "");
+  const who = p.origin.replace(/^(phone|computer):/, "");
   useTabs.getState().openBackground(
     { type: "terminal", cwd: p.cwd, program: p.program, attach: p.id },
     `${p.agent ? p.program : "Terminal"} · ${basename(p.cwd)} (${who})`,
@@ -63,7 +63,7 @@ export function startMobileStatus() {
   void listen<PtyInfo>("remote-pty-opened", (e) => {
     if (!main) return;
     const p = e.payload;
-    const who = p.origin.replace(/^phone:/, "");
+    const who = p.origin.replace(/^(phone|computer):/, "");
     const folder = p.cwd.split(/[\\/]/).filter(Boolean).pop() ?? p.cwd;
     showPhoneTerminal(p);
     toast.info(`${who} started ${p.agent ? "an agent" : p.program} in ${folder}`, { description: "It's open in a tab here too. It runs on this computer and keeps running if the phone disconnects or you close the tab." });

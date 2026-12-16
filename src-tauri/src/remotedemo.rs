@@ -356,7 +356,7 @@ impl Backend for Arc<Demo> {
                 Value::Null
             }
             "pty_resize" => {
-                let _ = crate::claude::pty::pty_resize(s("id"), args["cols"].as_u64().unwrap_or(60) as u16, args["rows"].as_u64().unwrap_or(30) as u16).await;
+                let _ = crate::claude::pty::resize(&s("id"), args["cols"].as_u64().unwrap_or(60) as u16, args["rows"].as_u64().unwrap_or(30) as u16);
                 Value::Null
             }
             "pty_close" => {

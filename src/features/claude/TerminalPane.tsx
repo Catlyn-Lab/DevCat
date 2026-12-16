@@ -119,6 +119,12 @@ export interface TerminalPaneProps {
   computerName?: string;
 }
 
+/** What xterm sends by itself, not the user: focus in / out, and answers to the program's queries
+ *  (device attributes, cursor position, mode and colour reports). */
+export function isTerminalReport(d: string): boolean {
+  return /^\x1b\[(?:[IO]|[?>]?[\d;]*[cRn]|[\d;?]*\$y)$/.test(d) || /^\x1b[\]P]/.test(d);
+}
+
 export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onTitle, beforeRestart, shiftEnterNewline, activityId, attachId, computer, computerName }: TerminalPaneProps) {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
@@ -142,6 +148,47 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
   const where = computerName || "the other computer";
   const focusRef = useRef(focus);
   focusRef.current = focus;
+  /** Set while the tab takes a size the terminal got from elsewhere (`follow`): xterm's onResize then
+   *  sends nothing back (the host would take it for this screen's own size and drop the size to restore). */
+  const following = useRef(false);
+  /** Show the size the terminal has now (a `pty-resize` event, a snapshot). Never sent back. */
+  const follow = (cols: number, rows: number) => {
+    const t = termRef.current;
+    if (!t) return;
+    const c = Math.max(cols, 2), r = Math.max(rows, 2);
+    if (c === t.term.cols && r === t.term.rows) return;
+    following.current = true;
+    try { t.term.resize(c, r); } finally { following.current = false; }
+  };
+  /** The user is at this screen (it opens, its pane changes, it gets focus, a key is typed): the
+   *  terminal gets this screen's size, so it fills the pane even if another screen sized it before.
+   *  A tab that started the terminal resizes itself (xterm's onResize sends it); a tab attached to
+   *  another computer's terminal sends its fitted size and shows the size the event brings back. The
+   *  host puts the previous size back when the other screen leaves (dispatch.rs `restore_size`). */
+  const claimSize = () => {
+    const t = termRef.current;
+    const id = ptyRef.current;
+    const b = backendRef.current;
+    if (!t || !id || exitedRef.current) return;
+    if (attachRef.current && !b.remote) return; // a terminal of this computer another tab started: follows it
+    if (!host.current || host.current.offsetWidth === 0 || host.current.offsetHeight === 0) return;
+    const d = t.fit.proposeDimensions();
+    if (!d || !Number.isFinite(d.cols) || !Number.isFinite(d.rows) || d.cols < 2 || d.rows < 2) return;
+    if (d.cols === t.term.cols && d.rows === t.term.rows) return;
+    if (!attachRef.current) return void t.term.resize(d.cols, d.rows);
+    // the view follows the pty-resize event (a read-only pairing is refused: it keeps following)
+    void b.resize(id, d.cols, d.rows).catch(() => {});
+  };
+  /** A key that didn't reach the other computer is said once (until a key gets through again). */
+  const writeFailed = useRef(false);
+  const sendKeys = (id: string, data: string) => {
+    const b = backendRef.current;
+    void b.write(id, data).then(() => { writeFailed.current = false; }).catch((e) => {
+      if (!b.remote || writeFailed.current) return;
+      writeFailed.current = true;
+      toast.error(`Keys didn't reach ${where}: ${errMsg(e)}`);
+    });
+  };
   // Latest callbacks without re-running effects.
   const cb = useRef({ getArgs, onPty, onTitle, beforeRestart, cwd });
   cb.current = { getArgs, onPty, onTitle, beforeRestart, cwd };
@@ -220,7 +267,10 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       // Shift+Enter → newline in claude's prompt (same as iTerm2 after /terminal-setup).
       if (shiftEnterNewline && e.key === "Enter" && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        if (ptyRef.current) void backendRef.current.write(ptyRef.current, "\x1b\r").catch(() => {});
+        if (ptyRef.current) {
+          claimSize();
+          sendKeys(ptyRef.current, "\x1b\r");
+        }
         return false;
       }
       // Other ⌘ combos are app shortcuts (⌘W, ⌘T, …).
@@ -328,21 +378,29 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         return;
       }
       if (heldInput.current) return void heldInput.current.push(d);
-      if (ptyRef.current) void backendRef.current.write(ptyRef.current, d).catch(() => {});
+      if (ptyRef.current) {
+        // a key or a paste is the user at this screen; a focus report or an answer to the program is not
+        if (!isTerminalReport(d)) claimSize();
+        sendKeys(ptyRef.current, d);
+      }
     });
     const resize = term.onResize(({ cols, rows }) => {
       activity.current?.resize();
       // an attached terminal has the size of whoever opened it: it follows it, never sets it
-      if (ptyRef.current && !attachRef.current) void backendRef.current.resize(ptyRef.current, cols, rows).catch(() => {});
+      if (ptyRef.current && !attachRef.current && !following.current) void backendRef.current.resize(ptyRef.current, cols, rows).catch(() => {});
     });
     const ro = new ResizeObserver(() => {
       if (!attachRef.current && host.current && host.current.offsetWidth > 0 && host.current.offsetHeight > 0) {
         try { fit.fit(); } catch { /* not attached yet */ }
-      }
+      } else claimSize();
     });
+    // focus in the terminal (a click, the window coming back): the user is here
+    const onFocus = () => claimSize();
+    term.textarea?.addEventListener("focus", onFocus);
     ro.observe(host.current!);
     return () => {
       ro.disconnect();
+      term.textarea?.removeEventListener("focus", onFocus);
       hostEl.removeEventListener("paste", onPaste, true);
       offCopy();
       offOsc52();
@@ -367,6 +425,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     const b = backendRef.current;
     let cancelled = false;
     let off: (() => void) | null = null;
+    let offSize: (() => void) | null = null;
     let myId: string | null = null;
     const isRestart = enterRestart.current;
     enterRestart.current = false;
@@ -374,7 +433,6 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     if (attachId) {
       // Show a running terminal: subscribe first (output is held), then take its screen so far and
       // play what came after it, so nothing is lost or doubled.
-      let offSize: (() => void) | null = null;
       (async () => {
         await b.ready();
         if (cancelled) return;
@@ -393,14 +451,14 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         // a size from the owner that arrived while the snapshot was on its way: applied after it
         let pendingSize: [number, number] | null = null;
         const applyPending = () => {
-          if (pendingSize) t.term.resize(Math.max(pendingSize[0], 2), Math.max(pendingSize[1], 2));
+          if (pendingSize) follow(pendingSize[0], pendingSize[1]);
           pendingSize = null;
         };
         const resync = async (note: string | null) => {
           if (held || ptyRef.current !== attachId) return;
           held = [];
           try {
-            const a = await b.attach(attachId);
+            const a = await b.attach(attachId, { redraw: true });
             if (cancelled || ptyRef.current !== attachId) return;
             t.term.resize(Math.max(a.info.cols, 2), Math.max(a.info.rows, 2));
             const snap = b64ToBytes(a.data);
@@ -411,6 +469,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
             for (const [bytes, end] of held ?? []) if (end === undefined || end > last) show(bytes, end);
             applyPending();
             if (note) t.term.write(`\r\n\x1b[2m${note}\x1b[0m\r\n`);
+            claimSize();
           } catch (e) {
             if (cancelled || ptyRef.current !== attachId) return;
             if (/is closed/.test(errMsg(e))) endLine();
@@ -452,10 +511,11 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
               t.term.write(`\r\n\x1b[2m[${detail === FORGOTTEN ? `this computer forgot ${where}` : `${where} removed this computer${detail ? `: ${detail.replace(/\n/g, " ")}` : ""}`}. Pair it again under Computers.]\x1b[0m\r\n`);
             }
           } : undefined,
-          b.remote ? (cols, rows) => { if (held) pendingSize = [cols, rows]; else t.term.resize(Math.max(cols, 2), Math.max(rows, 2)); } : undefined,
+          b.remote ? (cols, rows) => { if (held) pendingSize = [cols, rows]; else follow(cols, rows); } : undefined,
         );
         try {
-          const a = await b.attach(attachId);
+          // the whole screen so far is shown: the program draws it again after (`redraw`)
+          const a = await b.attach(attachId, { redraw: true });
           if (cancelled) return;
           t.term.resize(Math.max(a.info.cols, 2), Math.max(a.info.rows, 2));
           t.term.write(b64ToBytes(a.data));
@@ -467,10 +527,11 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
           if (exitedRef.current) { endLine(); return; }
           ptyRef.current = attachId;
           cb.current.onPty?.(attachId);
+          claimSize();
           // a terminal of this computer: follow the size its owner gives it
           if (!b.remote) {
             offSize = await listen<{ id: string; cols: number; rows: number }>("pty-resize", (e) => {
-              if (e.payload.id === attachId) t.term.resize(Math.max(e.payload.cols, 2), Math.max(e.payload.rows, 2));
+              if (e.payload.id === attachId) follow(e.payload.cols, e.payload.rows);
             }).catch(() => null);
             if (cancelled) offSize?.();
           }
@@ -532,7 +593,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
           if (held || ptyRef.current !== id) return;
           held = [];
           try {
-            const a = await b.attach(id);
+            const a = await b.attach(id, { redraw: true });
             if (cancelled || ptyRef.current !== id) return;
             const snap = b64ToBytes(a.data);
             const tail = missedTail(snap, a.end, shown);
@@ -576,7 +637,15 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
               t.term.write(`\r\n\x1b[2m[${detail === FORGOTTEN ? `this computer forgot ${where}` : `${where} removed this computer${detail ? `: ${detail.replace(/\n/g, " ")}` : ""}`}. Pair it again under Computers.]\x1b[0m\r\n`);
             }
           } : undefined,
+          // another screen (an attached PC tab, the phone) gave it a size: show it, send nothing back
+          b.remote ? (cols, rows) => follow(cols, rows) : undefined,
         );
+        if (!b.remote) {
+          const un = await listen<{ id: string; cols: number; rows: number }>("pty-resize", (e) => {
+            if (e.payload.id === id) follow(e.payload.cols, e.payload.rows);
+          }).catch(() => null);
+          if (cancelled) un?.(); else offSize = un;
+        }
         if (focusRef.current) t.term.focus();
       } catch (e) {
         if (cancelled) return;
@@ -587,6 +656,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     return () => {
       cancelled = true;
       off?.();
+      offSize?.();
       if (myId) {
         void b.close(myId).catch(() => {});
         if (ptyRef.current === myId) {
@@ -608,7 +678,10 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     if (!visible) return;
     requestAnimationFrame(() => {
       try { if (!attachRef.current) t?.fit.fit(); } catch { /* ignore */ }
-      if (focus) t?.term.focus();
+      if (focus) {
+        t?.term.focus();
+        claimSize();
+      }
     });
   }, [visible, focus]);
 

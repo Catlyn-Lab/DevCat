@@ -344,7 +344,12 @@ impl Backend for AppBackend {
             let _ = crate::infra::k8s::streams::k8s_stream_stop(s).await;
         }
         // desktop terminals it showed at its size: their own size back
-        dispatch::restore_sizes(&client.device.id).await;
+        // (not one a live connection of the same device shows: it reconnected before this one timed out)
+        let me = client.clone();
+        dispatch::restore_sizes(&client.device.id, |pty| {
+            REMOTE.get().is_some_and(|rm| rm.host.clients().iter().any(|c| !Arc::ptr_eq(c, &me) && c.device.id == me.device.id && c.is_attached(pty)))
+        })
+        .await;
         // The phone's ghost chats end if it doesn't come back soon (a dropped connection or a
         // phone put away for a moment shouldn't lose the chat; a phone gone for good shouldn't
         // leave one running).
