@@ -157,18 +157,18 @@ pub fn remove(dir: &Path) -> AppResult<()> {
 }
 
 #[cfg(unix)]
-fn link_dir(target: &Path, at: &Path) -> std::io::Result<()> {
+pub(crate) fn link_dir(target: &Path, at: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, at)
 }
 
 #[cfg(unix)]
-fn link_file(target: &Path, at: &Path) -> std::io::Result<()> {
+pub(crate) fn link_file(target: &Path, at: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, at)
 }
 
 /// A symlink needs Developer Mode on Windows: else a junction, which doesn't.
 #[cfg(windows)]
-fn link_dir(target: &Path, at: &Path) -> std::io::Result<()> {
+pub(crate) fn link_dir(target: &Path, at: &Path) -> std::io::Result<()> {
     if std::os::windows::fs::symlink_dir(target, at).is_ok() {
         return Ok(());
     }
@@ -190,7 +190,7 @@ fn link_dir(target: &Path, at: &Path) -> std::io::Result<()> {
 
 /// A symlink, else a hard link (same drive; an editor that replaces the file breaks it).
 #[cfg(windows)]
-fn link_file(target: &Path, at: &Path) -> std::io::Result<()> {
+pub(crate) fn link_file(target: &Path, at: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_file(target, at).or_else(|_| std::fs::hard_link(target, at))
 }
 

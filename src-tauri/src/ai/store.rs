@@ -86,20 +86,36 @@ impl AiStore {
         Ok(all)
     }
 
-    /// Where a Claude Code connection with its own login keeps it (None: it uses the main login).
+    /// Where a Claude Code or Antigravity (OAuth) connection with its own login keeps it
+    /// (None: it uses the main login).
     pub fn account_dir(&self, p: &AiProvider) -> Option<PathBuf> {
-        let own = p.kind == AiKind::Claude && p.own_login && p.id != BUILTIN_ID && valid_id(&p.id);
-        own.then(|| self.path.with_file_name("claude-accounts").join(&p.id))
-    }
-
-    /// The email a Claude Code connection is logged in with (reads its `.claude.json`, which can
-    /// be large: only for what the window shows).
-    pub fn login_of(&self, p: &AiProvider) -> Option<String> {
-        if p.kind != AiKind::Claude {
+        if !p.own_login || !valid_id(&p.id) {
             return None;
         }
-        let dir = self.account_dir(p).unwrap_or_else(super::claude_account::main_dir);
-        super::claude_account::email(&dir)
+        match p.kind {
+            AiKind::Claude if p.id != BUILTIN_ID => Some(self.path.with_file_name("claude-accounts").join(&p.id)),
+            AiKind::Antigravity if p.effective_antigravity_auth(p.has_api_key) == super::AntigravityAuth::Oauth => {
+                Some(self.path.with_file_name("antigravity-accounts").join(&p.id))
+            }
+            _ => None,
+        }
+    }
+
+    /// The email a Claude Code or own-login Antigravity connection is logged in with (reads its
+    /// state/token file: only for what the window and phone show).
+    pub fn login_of(&self, p: &AiProvider) -> Option<String> {
+        match p.kind {
+            AiKind::Claude => {
+                let dir = self.account_dir(p).unwrap_or_else(super::claude_account::main_dir);
+                super::claude_account::email(&dir)
+            }
+            AiKind::Antigravity => {
+                let dir = self.account_dir(p)?;
+                let program = p.command.as_deref().filter(|c| !c.trim().is_empty()).unwrap_or("agy");
+                super::antigravity_account::email(&dir, program)
+            }
+            _ => None,
+        }
     }
 
     pub fn get(&self, id: &str) -> AppResult<AiProvider> {
@@ -150,8 +166,9 @@ impl AiStore {
             (AiKind::Antigravity, ag) => Some(ag.unwrap_or_default().cleaned()?),
             _ => None,
         };
-        // the built-in profile is the main login; other types log in their own way
-        p.own_login &= p.kind == AiKind::Claude && p.id != BUILTIN_ID;
+        // the built-in Claude profile is the main login; Antigravity own_login is for Google OAuth mode
+        p.own_login &= (p.kind == AiKind::Claude && p.id != BUILTIN_ID)
+            || (p.kind == AiKind::Antigravity && p.antigravity.as_ref().is_none_or(|a| a.auth == super::AntigravityAuth::Oauth));
         p.login = None;
         p.args.retain(|a| !a.is_empty());
         p.env.retain(|e| !e.key.trim().is_empty());
@@ -186,11 +203,18 @@ impl AiStore {
     }
 
     /// Delete a profile and its key. The built-in Claude Code profile is reset instead.
-    /// A Claude Code connection with its own login: that login (its config folder) goes too.
+    /// A Claude Code or Antigravity connection with its own login: that login folder goes too.
     pub fn delete(&self, id: &str) -> AppResult<()> {
         let mut all = self.load_saved()?;
-        if let Some(dir) = all.iter().find(|p| p.id == id).and_then(|p| self.account_dir(&AiProvider { own_login: true, ..p.clone() })) {
-            super::claude_account::remove(&dir)?;
+        if let Some(p) = all.iter().find(|p| p.id == id) {
+            if p.kind == AiKind::Claude
+                && let Some(dir) = self.account_dir(&AiProvider { own_login: true, ..p.clone() })
+            {
+                super::claude_account::remove(&dir)?;
+            } else if p.kind == AiKind::Antigravity && valid_id(&p.id) {
+                let dir = self.path.with_file_name("antigravity-accounts").join(&p.id);
+                super::antigravity_account::remove(&dir)?;
+            }
         }
         all.retain(|p| p.id != id);
         self.write_all(&all)?;
@@ -363,6 +387,41 @@ mod tests {
         other.antigravity = saved.antigravity;
         let saved_other = store.save(other).unwrap();
         assert!(saved_other.antigravity.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn antigravity_accounts_get_a_folder_of_their_own() {
+        let dir = tmp();
+        let store = AiStore::new(dir.clone(), Box::new(MemSecrets::default()));
+
+        // OAuth own_login gets an isolated folder under antigravity-accounts/<id>
+        let mut ag1 = provider(AiKind::Antigravity);
+        ag1.own_login = true;
+        ag1.login = Some("forged@x.y".into());
+        let ag1 = store.save(ag1).unwrap();
+        assert!(ag1.own_login && ag1.login.is_none());
+        let folder = store.account_dir(&ag1).unwrap();
+        assert_eq!(folder, dir.join("antigravity-accounts").join(&ag1.id));
+        assert!(!std::fs::read_to_string(dir.join("ai_providers.json")).unwrap().contains("forged"));
+
+        // Writing a token file exposes the logged-in email
+        let tok = super::super::antigravity_account::token_file(&folder);
+        std::fs::create_dir_all(tok.parent().unwrap()).unwrap();
+        std::fs::write(&tok, r#"{"email":"agy-work@example.com"}"#).unwrap();
+        assert_eq!(store.login_of(&store.get(&ag1.id).unwrap()).as_deref(), Some("agy-work@example.com"));
+
+        // Non-OAuth auth modes clear own_login
+        let mut adc = provider(AiKind::Antigravity);
+        adc.own_login = true;
+        adc.antigravity = Some(crate::ai::AntigravitySettings { auth: crate::ai::AntigravityAuth::Adc, ..Default::default() });
+        assert!(!store.save(adc).unwrap().own_login);
+
+        // Turning off own_login then deleting still cleans up the account folder
+        store.save(AiProvider { own_login: false, ..ag1.clone() }).unwrap();
+        assert!(folder.exists());
+        store.delete(&ag1.id).unwrap();
+        assert!(!folder.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

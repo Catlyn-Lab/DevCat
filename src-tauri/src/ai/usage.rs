@@ -62,8 +62,8 @@ pub struct AiUsage {
 enum Account {
     /// A Claude Code config folder (None: the main one, as Claude Code in a terminal finds it).
     Claude(Option<PathBuf>),
-    /// The `agy` program and ADC env vars a connection runs with.
-    Antigravity { program: String, env: Vec<(String, String)> },
+    /// The `agy` program, ADC env vars, and optional isolated account folder (`own_login`).
+    Antigravity { program: String, env: Vec<(String, String)>, account_dir: Option<PathBuf> },
 }
 
 #[derive(Debug, Clone)]
@@ -110,7 +110,7 @@ fn account_of(p: &AiProvider, dir: Option<PathBuf>) -> Option<Account> {
             } else {
                 vec![]
             };
-            Some(Account::Antigravity { program, env })
+            Some(Account::Antigravity { program, env, account_dir: dir })
         }
         _ => None,
     }
@@ -144,7 +144,7 @@ async fn read(account: &Account, max_age: Duration) -> Read {
             Ok((plan, windows)) => Read { plan, windows, error: None, at },
             Err(e) => Read { plan: None, windows: vec![], error: Some(e.to_string()), at },
         },
-        Account::Antigravity { program, env } => match antigravity(program, env).await {
+        Account::Antigravity { program, env, account_dir } => match antigravity(program, env, account_dir.as_deref()).await {
             Ok(windows) => Read { plan: None, windows, error: None, at },
             Err(e) => Read { plan: None, windows: vec![], error: Some(e.to_string()), at },
         },
@@ -247,7 +247,12 @@ fn claude_windows(v: &serde_json::Value) -> Vec<UsageWindow> {
 
 // ---------------------------------------------------------------- Antigravity
 
-async fn antigravity(program: &str, env: &[(String, String)]) -> AppResult<Vec<UsageWindow>> {
+async fn antigravity(program: &str, env: &[(String, String)], account_dir: Option<&Path>) -> AppResult<Vec<UsageWindow>> {
+    if let Some(dir) = account_dir
+        && !super::antigravity_account::token_file(dir).is_file()
+    {
+        return Err(AppError::msg("Not logged in yet: start a chat with this connection and agy asks you to sign in"));
+    }
     let bin = crate::claude::locate::find_program(program).await.ok_or_else(|| AppError::msg(format!("{program} not found. Install it with: {}", AiKind::Antigravity.install_hint().unwrap_or_default())))?;
     let mut cmd = crate::claude::locate::tool_command(&bin.to_string_lossy()).await;
     cmd.args(["--print", "/usage"])
@@ -256,6 +261,11 @@ async fn antigravity(program: &str, env: &[(String, String)]) -> AppResult<Vec<U
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    if let Some(dir) = account_dir {
+        for (k, v) in super::antigravity_account::env_vars(dir) {
+            cmd.env(k, v);
+        }
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -399,8 +409,12 @@ mod tests {
         assert!(!shows_usage(&legacy_api));
 
         let k_oauth = account_of(&oauth, None).unwrap();
+        let k_own1 = account_of(&oauth, Some(PathBuf::from("/tmp/agy-1"))).unwrap();
+        let k_own2 = account_of(&oauth, Some(PathBuf::from("/tmp/agy-2"))).unwrap();
         let k_adc1 = account_of(&adc1, None).unwrap();
         let k_adc2 = account_of(&adc2, None).unwrap();
+        assert_ne!(k_oauth, k_own1);
+        assert_ne!(k_own1, k_own2);
         assert_ne!(k_oauth, k_adc1);
         assert_ne!(k_adc1, k_adc2);
     }

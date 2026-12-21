@@ -196,7 +196,7 @@ Full, and a Read-only pairing can only watch.
   `cargo test --no-default-features --lib computers` pairs, calls, gets events and is revoked against the host's
   `TestBackend`; `node --experimental-strip-types --test scripts/remote-queue.test.mjs` checks the write queue.
 
-## Several Claude Code accounts
+## Several Claude Code and Antigravity accounts
 
 A Claude Code AI connection with "its own login" (`AiProvider::own_login`, never the built-in one) runs with
 `CLAUDE_CONFIG_DIR=<data>/claude-accounts/<id>` (`ai::launch`, `ai/claude_account.rs`), where Claude Code keeps that
@@ -209,11 +209,21 @@ must still find the transcripts under the main `projects`. The account's email (
 the window and the phone (`ai_providers_list`); DevCat's own lookups use `ai::providers()`. On SSH hosts the host's
 own login is used (only `DEVCAT_` variables go there).
 
+An Antigravity (`agy`) OAuth connection with "its own login" (`AiProvider::own_login`, `ai/antigravity_account.rs`) runs
+with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` and `HOME=<data>/antigravity-accounts/<id>` (plus `USERPROFILE` on Windows),
+bypassing the global OS keyring so several Google accounts can run side by side with separate tokens and local CLI
+servers. The folder links the user's top-level home entries (except `.gemini`) and shared Antigravity customizations
+and settings (`~/.gemini/config`, `settings.json`, `antigravity-cli/{settings.json,mcp_config.json,skills,rules,agents,plugins,hooks,…}`),
+leaving `antigravity-unified-session` and `antigravity-oauth-token` isolated per account. Deleting the connection
+unlinks every symlink first and refuses a real shared directory (`antigravity_account::remove`), so nothing in `$HOME`
+or `~/.gemini` can go with it. On SSH hosts the host's own login is used.
+
 Plan usage (`ai/usage.rs`, `ai_usage`: the title bar, the AI connections list and the phone) reads each Claude Code
 account's OAuth login where Claude Code keeps it (the keychain entry named after the config folder, through
 `/usr/bin/security`; `.credentials.json` elsewhere) and only reads it: it never refreshes or writes a token back, so
-Claude Code stays the login's one writer. Antigravity's (`agy`) comes from `agy --print /usage`. The phone gets the
-percentages only, never a token or an email beyond what `ai_providers_list` already shows.
+Claude Code stays the login's one writer. Antigravity's (`agy`) comes from `agy --print /usage` (with each own-login
+account's isolated `HOME` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`). The phone gets the percentages only, never a token
+or an email beyond what `ai_providers_list` already shows.
 
 ## Claude Code as a chat on the phone
 
