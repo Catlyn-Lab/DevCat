@@ -12,6 +12,17 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.39.0 - 2026-12-21
+
+- **Antigravity: multiple accounts with their own logins and cloning** (#284): an Antigravity (OAuth) AI connection
+  can now keep its own login (**Its own login (another Google account)**), running `agy` in an isolated folder with
+  file-based token storage (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`) so several Google accounts work side by side with
+  separate 5-hour and weekly quotas instead of overwriting the single OS keyring slot. Global rules, skills, plugins,
+  MCP config and settings stay shared, each account's email shows in pickers and connection lists, and **AI
+  connections** adds a **Clone** button for Claude Code and Antigravity profiles.
+- **Page review: highlight the element a note is being written on** (#279): while writing a review note, the target
+  element gets a green frame (blue is hover, amber is the note picked in the panel) and the hover frame stays off it.
+
 ## 0.38.0 - 2026-12-16
 
 - **Remote computers: one terminal on several screens keeps the right size** (#280): when a terminal of another
