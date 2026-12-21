@@ -43,16 +43,22 @@ export const KIND_ORDER: AiKind[] = ["claude", "agent", "cursor", "codex", "gemi
 
 export const builtinClaude = (): AiProvider => ({ id: CLAUDE_PROVIDER_ID, name: "Claude Code", kind: "claude", args: [], env: [], builtin: true });
 
-export const blankProvider = (kind: AiKind): AiProvider => ({
-  id: "", name: KINDS[kind].label, kind, command: null, args: [], env: [],
-  ...(kind === "agent" ? { agent: { ...AGENT_PRESETS[0].settings } } : {}),
-  ...(kind === "antigravity" ? { antigravity: { auth: "oauth", credentialsFile: "", project: "", location: "", baseUrl: "" } } : {}),
-  // another Claude Code connection is nearly always for another account
-  ...(kind === "claude" ? { name: "Claude Code (another account)", ownLogin: true } : {}),
-});
+export const blankProvider = (kind: AiKind, existing?: AiProvider[]): AiProvider => {
+  const hasAntigravity = kind === "antigravity" && (existing ?? useProviders.getState().providers).some((p) => p.kind === "antigravity");
+  return {
+    id: "", name: KINDS[kind].label, kind, command: null, args: [], env: [],
+    ...(kind === "agent" ? { agent: { ...AGENT_PRESETS[0].settings } } : {}),
+    ...(kind === "antigravity" ? {
+      antigravity: { auth: "oauth", credentialsFile: "", project: "", location: "", baseUrl: "" },
+      ...(hasAntigravity ? { name: "Antigravity (another account)", ownLogin: true } : {}),
+    } : {}),
+    // another Claude Code connection is nearly always for another account
+    ...(kind === "claude" ? { name: "Claude Code (another account)", ownLogin: true } : {}),
+  };
+};
 
-/** A provider's label in pickers: its name, and for Claude Code the account it's logged in with. */
-export const providerLabel = (p: AiProvider): string => (p.kind === "claude" && p.login ? `${p.name} · ${p.login}` : p.name);
+/** A provider's label in pickers: its name, and for Claude Code / Antigravity the account it's logged in with. */
+export const providerLabel = (p: AiProvider): string => ((p.kind === "claude" || p.kind === "antigravity") && p.login ? `${p.name} · ${p.login}` : p.name);
 
 /** Model APIs offered when setting up DevCat Agent (all editable afterwards). */
 export const AGENT_PRESETS: { label: string; settings: AgentSettings; keyHint: string }[] = [

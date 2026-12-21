@@ -29,9 +29,9 @@ export function defaultProfile(list: AiProvider[]): string {
   return list.find((p) => p.id === "claude")?.id ?? list[0]?.id ?? "";
 }
 
-/** What a profile is called in pickers and tab titles: its name, and for Claude Code the account. */
+/** What a profile is called in pickers and tab titles: its name, and for Claude Code / Antigravity the account. */
 export function profileName(p: AiProvider): string {
-  return p.kind === "claude" && p.login ? `${p.name} · ${p.login}` : p.name;
+  return (p.kind === "claude" || p.kind === "antigravity") && p.login ? `${p.name} · ${p.login}` : p.name;
 }
 
 /** The program a profile runs, for a tab's own title check: its command, else the kind's binary. */

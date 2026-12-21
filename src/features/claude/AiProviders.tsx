@@ -39,6 +39,7 @@ function StatusDot({ state, className }: { state: InstallState; className?: stri
 /** Menu items to pick a provider (current one checked) + add / manage. */
 export function providerMenu(currentId: string, onPick: (p: AiProvider) => void): MenuItem[] {
   const { providers, detect } = useProviders.getState();
+  const hasAntigravity = providers.some((p) => p.kind === "antigravity");
   return [
     ...providers.map((p): MenuItem => {
       const st = installState(p, detect);
@@ -53,7 +54,7 @@ export function providerMenu(currentId: string, onPick: (p: AiProvider) => void)
       label: "Add AI connection",
       icon: <Plus className="size-3.5" />,
       submenu: KIND_ORDER.map((k): MenuItem => ({
-        label: k === "claude" ? "Claude Code (another account)" : KINDS[k].label,
+        label: k === "claude" ? "Claude Code (another account)" : k === "antigravity" && hasAntigravity ? "Antigravity (another account)" : KINDS[k].label,
         icon: <StatusDot state={k === "custom" ? "unknown" : detect[k] ? (detect[k]!.path ? "installed" : "missing") : "unknown"} className="mx-1" />,
         onClick: () => openManageProviders("", k),
       })),
@@ -116,7 +117,7 @@ interface Form {
   hermes: HermesSettings;
   /** Antigravity: authentication mode and settings. */
   antigravity: AntigravitySettings;
-  /** Claude Code: a login of its own (another account). */
+  /** Claude Code / Antigravity (OAuth): a login of its own (another account). */
   ownLogin: boolean;
   /** Read-only: the account it's logged in with. */
   login: string | null;
@@ -165,7 +166,7 @@ const fromForm = (f: Form): AiProvider => ({
     location: f.antigravity.auth === "adc" ? f.antigravity.location.trim() : "",
     baseUrl: f.antigravity.auth === "api-key" ? f.antigravity.baseUrl.trim() : "",
   } : null,
-  ownLogin: f.kind === "claude" && !f.builtin && f.ownLogin,
+  ownLogin: ((f.kind === "claude" && !f.builtin) || (f.kind === "antigravity" && f.antigravity.auth === "oauth")) && f.ownLogin,
 });
 
 /** The models an API offers (reloaded when the API, the connection or the typed key changes). */
@@ -366,12 +367,32 @@ export function AiConnectionsDialog() {
       // A newly added connection is what the user wants to chat with next.
       if (!form.id) selectProvider(saved.id);
       setForm(toForm(saved));
-      toast.success(`Saved ${saved.name}`, saved.ownLogin && !saved.login ? { description: "Start a new chat with it: Claude Code asks you to log in with the other account." } : undefined);
+      const cli = saved.kind === "antigravity" ? "Antigravity" : "Claude Code";
+      toast.success(`Saved ${saved.name}`, saved.ownLogin && !saved.login ? { description: `Start a new chat with it: ${cli} asks you to log in with the other account.` } : undefined);
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
       setSaving(false);
     }
+  };
+
+  const cloneCurrent = () => {
+    if (!form) return;
+    const separate = form.kind === "claude" || (form.kind === "antigravity" && form.antigravity.auth === "oauth");
+    setForm({
+      ...form,
+      id: "",
+      builtin: false,
+      name: `${form.name.trim() || KINDS[form.kind].label} (another account)`,
+      apiKey: "",
+      hasApiKey: false,
+      replaceKey: false,
+      clearKey: false,
+      ownLogin: separate ? true : false,
+      login: null,
+    });
+    setTest(null);
+    setShowKey(false);
   };
 
   const remove = async () => {
@@ -380,7 +401,7 @@ export function AiConnectionsDialog() {
       title: form.builtin ? "Reset Claude Code" : "Delete AI connection",
       message: form.builtin
         ? <>Reset <b>{form.name}</b> to its defaults? Its arguments, environment and stored API key are removed.</>
-        : <>Delete <b>{form.name}</b> and its stored API key?{form.ownLogin && <> Its Claude login{form.login ? <> (<b>{form.login}</b>)</> : null} is removed from DevCat too; its chats stay in your Sessions.</>} Open chats keep running until they're restarted.</>,
+        : <>Delete <b>{form.name}</b> and its stored API key?{form.ownLogin && <> Its {form.kind === "antigravity" ? "Antigravity" : "Claude"} login{form.login ? <> (<b>{form.login}</b>)</> : null} is removed from DevCat too{form.kind === "claude" ? "; its chats stay in your Sessions" : ""}.</>} Open chats keep running until they're restarted.</>,
       confirmLabel: form.builtin ? "Reset" : "Delete",
       danger: true,
     });
@@ -405,6 +426,8 @@ export function AiConnectionsDialog() {
     }
   };
 
+  const hasAntigravity = providers.some((p) => p.kind === "antigravity");
+
   return (
     <Dialog
       open
@@ -414,9 +437,16 @@ export function AiConnectionsDialog() {
       footer={
         <>
           {form?.id && (
-            <Button variant="ghost" className="mr-auto text-danger" onClick={() => void remove()}>
-              <Trash2 className="size-3.5" />{form.builtin ? "Reset to defaults" : "Delete"}
-            </Button>
+            <div className="mr-auto flex items-center gap-1">
+              <Button variant="ghost" className="text-danger" onClick={() => void remove()}>
+                <Trash2 className="size-3.5" />{form.builtin ? "Reset to defaults" : "Delete"}
+              </Button>
+              {(form.kind === "claude" || form.kind === "antigravity") && (
+                <Button variant="ghost" onClick={cloneCurrent} title="Create another connection from this one with its own login">
+                  <Copy className="size-3.5" />Clone
+                </Button>
+              )}
+            </div>
           )}
           <Button variant="ghost" onClick={closeManageProviders}>Close</Button>
           {form && form.id && form.id !== selectedId && (
@@ -445,7 +475,7 @@ export function AiConnectionsDialog() {
                         ? (p.antigravity.project ? `ADC · ${p.antigravity.project}` : "ADC")
                         : p.antigravity?.auth === "api-key"
                           ? "API key"
-                          : KINDS[p.kind].label
+                          : p.login ?? (p.ownLogin ? "Separate account" : KINDS[p.kind].label)
                       : KINDS[p.kind].label}
                   {p.id === selectedId ? " · default" : ""}<UsagePercent providerId={p.id} />
                 </div>
@@ -459,10 +489,14 @@ export function AiConnectionsDialog() {
           <Select
             className="mt-2 h-7 text-xs"
             value=""
-            onChange={(e) => { if (e.target.value) pick(blankProvider(e.target.value as AiKind)); }}
+            onChange={(e) => { if (e.target.value) pick(blankProvider(e.target.value as AiKind, providers)); }}
           >
             <option value="">+ Add connection…</option>
-            {KIND_ORDER.map((k) => <option key={k} value={k}>{k === "claude" ? "Claude Code (another account)" : KINDS[k].label}</option>)}
+            {KIND_ORDER.map((k) => (
+              <option key={k} value={k}>
+                {k === "claude" ? "Claude Code (another account)" : k === "antigravity" && hasAntigravity ? "Antigravity (another account)" : KINDS[k].label}
+              </option>
+            ))}
           </Select>
         </div>
         {form && kind && (
@@ -471,8 +505,11 @@ export function AiConnectionsDialog() {
               <Field label="Type">
                 <Select value={form.kind} disabled={form.builtin} onChange={(e) => {
                   const k = e.target.value as AiKind;
+                  const ownLogin = !form.id
+                    ? (k === "claude" && !form.builtin) || (k === "antigravity" && hasAntigravity)
+                    : form.ownLogin && (k === "claude" || k === "antigravity");
                   // the key's variable belongs to the type: the new one starts from its own default
-                  set({ kind: k, name: form.name === kind.label || !form.name.trim() ? KINDS[k].label : form.name, apiKeyEnv: "" });
+                  set({ kind: k, name: form.name === kind.label || !form.name.trim() ? KINDS[k].label : form.name, apiKeyEnv: "", ownLogin });
                 }}>
                   {KIND_ORDER.map((k) => <option key={k} value={k}>{KINDS[k].label}</option>)}
                 </Select>
@@ -489,7 +526,7 @@ export function AiConnectionsDialog() {
             </>}
             {form.kind === "hermes" && <HermesFields key={form.id || "new"} value={form.hermes} onChange={(hermes) => set({ hermes })} />}
             {form.kind === "claude" && <ClaudeLogin form={form} onOwnLogin={(ownLogin) => set({ ownLogin })} />}
-            {form.kind === "antigravity" && <AntigravityFields value={form.antigravity} onChange={(antigravity) => set({ antigravity })} />}
+            {form.kind === "antigravity" && <AntigravityFields form={form} value={form.antigravity} onChange={(antigravity) => set({ antigravity })} onOwnLogin={(ownLogin) => set({ ownLogin })} />}
             {form.id && !(form.kind === "antigravity" && form.antigravity.auth === "api-key") && <ConnectionUsage providerId={form.id} />}
 
             {!(form.kind === "antigravity" && form.antigravity.auth !== "api-key") && <div className="flex flex-col gap-1">
@@ -599,8 +636,11 @@ function ClaudeLogin({ form, onOwnLogin }: { form: Form; onOwnLogin: (v: boolean
   );
 }
 
-/** Antigravity (`agy`) authentication mode: shared Google OAuth, Google Cloud ADC, or Gemini API key. */
-function AntigravityFields({ value, onChange }: { value: AntigravitySettings; onChange: (v: AntigravitySettings) => void }) {
+/** Antigravity (`agy`) authentication mode: Google OAuth (shared or its own login), Google Cloud ADC, or Gemini API key. */
+function AntigravityFields({ form, value, onChange, onOwnLogin }: { form: Form; value: AntigravitySettings; onChange: (v: AntigravitySettings) => void; onOwnLogin: (v: boolean) => void }) {
+  const saved = useProviders((s) => s.providers.find((p) => p.id === form.id));
+  const savedOwn = !!saved?.ownLogin;
+  const own = form.ownLogin;
   const pickCredentials = async () => {
     const selected = await openDialog({ multiple: false, filters: [{ name: "JSON", extensions: ["json"] }] });
     if (typeof selected === "string" && selected) {
@@ -617,9 +657,25 @@ function AntigravityFields({ value, onChange }: { value: AntigravitySettings; on
         </Select>
       </Field>
       {value.auth === "oauth" && (
-        <span className="text-[11px] text-faint">
-          Uses the shared Google account <code>agy</code> is signed in with on this computer (OS keyring; run <code>agy</code> once to sign in, <code>/logout</code> in it to switch). Its 5-hour and weekly limits show below and in the title bar.
-        </span>
+        <div className="flex flex-col gap-1">
+          <Checkbox label="Its own login (another Google account)" checked={form.ownLogin} onChange={onOwnLogin} />
+          <span className="text-[11px] text-faint">
+            {own !== savedOwn || !form.id
+              ? own
+                ? "Save, then start a new chat with this connection: agy asks you to log in with the other Google account."
+                : <>Uses the shared Google account <code>agy</code> is signed in with on this computer (OS keyring; run <code>agy</code> once to sign in, <code>/logout</code> in it to switch). Its 5-hour and weekly limits show below and in the title bar.</>
+              : form.login
+                ? <>Logged in as <b className="text-muted">{form.login}</b>{own ? <>. Run <code>/logout</code> in a chat to switch it to another account.</> : null}</>
+                : own
+                  ? "Not logged in yet: start a new chat with this connection and agy asks you to sign in with the other Google account."
+                  : <>Uses the shared Google account <code>agy</code> is signed in with on this computer (OS keyring; run <code>agy</code> once to sign in, <code>/logout</code> in it to switch). Its 5-hour and weekly limits show below and in the title bar.</>}
+          </span>
+          {own && (
+            <span className="text-[11px] text-faint">
+              Stores this account's OAuth token in its own folder (<code>AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1</code>) so multiple Google accounts run side by side with separate quotas. Global rules, skills, plugins, MCP config and settings are shared. Folders on SSH hosts use the host's own login.
+            </span>
+          )}
+        </div>
       )}
       {value.auth === "adc" && (
         <>

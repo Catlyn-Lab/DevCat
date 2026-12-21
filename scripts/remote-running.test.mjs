@@ -25,8 +25,9 @@ test("the first choice is the built-in Claude Code, else the first profile", () 
   assert.equal(defaultProfile([]), "");
 });
 
-test("a profile is named by its own name, a Claude Code one with its account", () => {
+test("a profile is named by its own name, a Claude Code or Antigravity one with its account", () => {
   assert.equal(profileName(prov("p2", "antigravity")), "Antigravity");
+  assert.equal(profileName(prov("p2b", "antigravity", { name: "Antigravity Work", login: "me@work.com" })), "Antigravity Work · me@work.com");
   assert.equal(profileName(prov("c2", "claude", { login: "me@example.com" })), "Claude Code · me@example.com");
   assert.equal(profileName(prov("p3", "codex", { name: "Codex (work)", login: "x" })), "Codex (work)");
 });

@@ -513,9 +513,9 @@ export interface AiProvider {
   hermes?: HermesSettings | null;
   /** Antigravity only. */
   antigravity?: AntigravitySettings | null;
-  /** Claude Code only (not the built-in one): a login of its own, for another Claude account. */
+  /** Claude Code (not the built-in one) and Antigravity (OAuth): a login of its own, for another account. */
   ownLogin?: boolean;
-  /** Read-only: the email a Claude Code connection is logged in with. */
+  /** Read-only: the email a Claude Code or own-login Antigravity connection is logged in with. */
   login?: string | null;
 }
 /** One plan limit (mirror src-tauri/src/ai/usage.rs). */

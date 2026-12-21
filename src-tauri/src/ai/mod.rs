@@ -2,6 +2,7 @@
 //! the workspace terminal (Claude Code, Cursor, Codex, Gemini, Antigravity, Copilot, Aider, opencode, Command Code, Hermes or a
 //! custom command). `pty_open(provider_id)` resolves program / args / env here, so API keys go
 //! from the keychain straight into the child's environment and never reach the frontend.
+pub mod antigravity_account;
 pub mod claude_account;
 pub mod store;
 pub mod usage;
@@ -157,11 +158,13 @@ pub struct AiProvider {
     /// Antigravity only: authentication mode (Google OAuth, Google Cloud ADC, or Gemini API key).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity: Option<AntigravitySettings>,
-    /// Claude Code only (not the built-in one): a login of its own, kept in its own config folder
-    /// ([`claude_account`]), so several Claude accounts can be used side by side.
+    /// Claude Code (not the built-in one) and Antigravity (OAuth): a login of its own, kept in its
+    /// own folder ([`claude_account`] / [`antigravity_account`]), so several accounts can be used
+    /// side by side.
     #[serde(default)]
     pub own_login: bool,
-    /// Read-only: the account a Claude Code connection is logged in with (its email).
+    /// Read-only: the account a Claude Code or own-login Antigravity connection is logged in with
+    /// (its email).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
 }
@@ -577,11 +580,24 @@ async fn launch_at(provider_id: &str, extra_args: Vec<String>, on_host: bool) ->
     let st = store()?;
     let p = st.get(provider_id)?;
     let mut l = plan(&p, st.api_key(&p.id), extra_args)?;
-    if let Some(dir) = st.account_dir(&p) {
-        let main = claude_account::main_dir();
-        { let dir = dir.clone(); tokio::task::spawn_blocking(move || claude_account::prepare(&dir, &main)).await.map_err(|e| AppError::msg(e.to_string()))??; }
-        // first, so a CLAUDE_CONFIG_DIR row the user added still wins
-        l.env.insert(0, ("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned()));
+    if !on_host && let Some(dir) = st.account_dir(&p) {
+        match p.kind {
+            AiKind::Claude => {
+                let main = claude_account::main_dir();
+                { let dir = dir.clone(); tokio::task::spawn_blocking(move || claude_account::prepare(&dir, &main)).await.map_err(|e| AppError::msg(e.to_string()))??; }
+                // first, so a CLAUDE_CONFIG_DIR row the user added still wins
+                l.env.insert(0, ("CLAUDE_CONFIG_DIR".into(), dir.to_string_lossy().into_owned()));
+            }
+            AiKind::Antigravity => {
+                let home = dirs::home_dir().ok_or_else(|| AppError::msg("Can't find your home folder"))?;
+                { let dir = dir.clone(); tokio::task::spawn_blocking(move || antigravity_account::prepare(&dir, &home)).await.map_err(|e| AppError::msg(e.to_string()))??; }
+                // first, so any HOME / AGY_CLI_FORCE_FILE_TOKEN_STORAGE row the user added still wins
+                for (i, pair) in antigravity_account::env_vars(&dir).into_iter().enumerate() {
+                    l.env.insert(i, pair);
+                }
+            }
+            _ => {}
+        }
     }
     if on_host {
         return Ok(l);
@@ -608,7 +624,13 @@ pub async fn claude_launch(provider_id: &str) -> AppResult<Option<Launch>> {
 /// started (Sync MCP writes DevCat's server into each one's `.claude.json` too).
 pub fn claude_account_dirs() -> Vec<PathBuf> {
     let Ok(st) = store() else { return vec![] };
-    st.list().unwrap_or_default().iter().filter_map(|p| st.account_dir(p)).filter(|d| d.is_dir()).collect()
+    st.list()
+        .unwrap_or_default()
+        .iter()
+        .filter(|p| p.kind == AiKind::Claude)
+        .filter_map(|p| st.account_dir(p))
+        .filter(|d| d.is_dir())
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
