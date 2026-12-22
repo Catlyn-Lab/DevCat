@@ -16,8 +16,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   their configs too, edited in place so comments and your other servers stay. If you already synced, DevCat only offers
   them: tick the ones you want in Sync MCP. **Copy config** gives the entry for any other agent.
 - **Sync MCP keeps configs right** (#18): while DevCat (or `devcat serve`) is open, an entry that was removed or changed
-  comes back in the agents you ticked. An agent installed later is offered first. What you added to DevCat's entry
-  (environment, timeouts, switched off in OpenCode) stays, and so does a `devcat mcp` server you added under another name.
+  comes back in the agents you ticked. An agent installed later is offered first; after this update, so is one that
+  doesn't have DevCat's entry yet. **Sync Claude memory to all agents** writes into the ticked agents only, and before
+  your first sync only into Claude Code, Codex, Cursor, Gemini, Command Code and OpenCode. What you added to DevCat's
+  entry (environment, timeouts, switched off in OpenCode) stays, and so does a `devcat mcp` server you added under
+  another name.
 - **Pause AI access** (#18): a switch in Sync MCP, or `devcat mcp off` / `on`. While paused every DevCat tool an agent
   calls is refused.
 - **Ask before an agent changes data** (#18): a connection with AI access Full has a new option, **Ask me before an

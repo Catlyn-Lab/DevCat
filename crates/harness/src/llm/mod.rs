@@ -230,7 +230,17 @@ impl Llm {
             keys
         };
         let (here, new_here) = (of(req.messages), of(&req.messages[fresh..]));
-        let doubted: Vec<u64> = if blind { vec![] } else { locked(&self.doubted).iter().copied().filter(|k| here.contains(k) && !refused.contains(k)).collect() };
+        let doubted: Vec<u64> = if blind {
+            vec![]
+        } else {
+            let mut held = locked(&self.doubted);
+            // one of them left the history: it may have been the bad one, so the others aren't
+            // suspects any more (a request without them would pass and they'd stay refused)
+            if held.iter().any(|k| !here.contains(k)) {
+                held.clear();
+            }
+            held.iter().copied().filter(|k| !refused.contains(k)).collect()
+        };
         let known = |k: u64, out: &[u64]| blind || refused.contains(&k) || out.contains(&k);
         let note = if blind { UNSEEN } else { REFUSED };
         let sent_without = |out: &[u64]| without_images(req.messages, note, |b| known(image_key(b), out));
