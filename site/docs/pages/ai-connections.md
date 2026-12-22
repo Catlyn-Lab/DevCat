@@ -47,7 +47,7 @@ DevCat starts it as `hermes chat --model=… --provider=…`, so a connection's 
 Hermes's other settings (tools, skills, memory) are its own, in `~/.hermes`.
 
 It can also be your agent in a room (macOS and Linux): choose the connection in **Room settings → AI connection**.
-There it gets only the room's tools, and of `~/.hermes` only your login, API keys and model.
+There it gets only the room's tools, and of `~/.hermes` only your login, the model and its provider's API key.
 
 ## DevCat Agent
 

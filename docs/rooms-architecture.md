@@ -333,8 +333,12 @@ that Hermes's own tools don't exist for it:
 - a `HERMES_HOME` of its own for each run, deleted after it, with a `config.yaml` DevCat writes: one MCP server
   (`devcat mcp --room <id>`, only the room agent's tools of that moment), `-t mcp-devcat`, every built-in toolset and
   tool search off, 30 turns, the room agent's prompt as `agent.system_prompt`;
-- of the user's `~/.hermes`: `auth.json` (linked, so a renewed login is kept), the providers' keys of `.env`, and the
-  `model` section if the connection names no provider. No other variable or setting;
+- of the user's `~/.hermes`: `auth.json` (linked, so a renewed login is kept), the chosen provider's key of `.env`, and
+  the `model` section if the connection names no provider: only values that name a model reached over HTTP, since
+  `api_mode: codex_app_server` and some providers start another agent. A provider DevCat doesn't know is refused
+  (`rooms_hermes_model.rs`). No other variable or setting;
+- Hermes replaces `${NAME}` in its config with the variable's value, and the system prompt there names the room and its
+  members: each `$` in it is broken, and taken out of the answer again;
 - `@file:`, `@url:`, `@diff` and the like in room text are broken before Hermes sees them: it would fill them in itself;
 - Hermes does the work in a background gateway that outlives `hermes chat`. DevCat starts that gateway, in a process
   group with a watchdog, and ends the group (and what it started in others) after the answer, on Stop, at the time
@@ -342,8 +346,10 @@ that Hermes's own tools don't exist for it:
 - installs are off (`HERMES_DISABLE_LAZY_INSTALLS`), and the run uses the Python environments the user's Hermes has
   (`installs`, linked): in a new home Hermes would download hundreds of MB and leave a detached installer running;
 - before the first run of each Hermes version (while DevCat is open), the same setup runs against a model DevCat
-  plays on 127.0.0.1: the tools offered must be exactly the room's, and calls to its shell, file and other tools must
-  leave nothing behind. Otherwise DevCat refuses to run it in rooms.
+  plays on 127.0.0.1: the tools offered must be exactly the room's, calls to its shell, file and other tools must
+  leave nothing behind, and a variable named in its prompts must not reach the model. Otherwise DevCat refuses to run it
+  in rooms. The version is read again right before the chat (Hermes updates itself), without a look for updates;
+- a run locks its folder. DevCat deletes the ones nobody has locked when it starts.
 
 ### 6.2 Between a room and the rest of DevCat (built)
 

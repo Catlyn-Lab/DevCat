@@ -54,6 +54,7 @@ mod rooms;
 mod rooms_agent;
 mod rooms_github;
 mod rooms_hermes;
+mod rooms_hermes_model;
 mod rooms_memory;
 mod rooms_tools;
 mod rt;
@@ -140,6 +141,8 @@ fn init_backend(dir: std::path::PathBuf) {
     // agents' MCP configs point at this program: right again if DevCat moved, and kept so
     mcp_sync::watch();
     rooms::init(dir);
+    // run folders of a DevCat that was killed
+    rooms_hermes::init();
 }
 
 /// Stop what must not outlive DevCat (VPNs, the remote server, agent runs, keep-awake).

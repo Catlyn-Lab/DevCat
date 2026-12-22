@@ -7,8 +7,10 @@
 //! - **Its own home** (`HERMES_HOME`), made for the run and deleted after it: DevCat's `config.yaml`
 //!   (`config`) with one MCP server, `devcat mcp --room <id>`, only that server's toolset (`-t
 //!   mcp-devcat`), and every built-in toolset off. The user's config, skills, plugins, hooks, memory
-//!   and `SOUL.md` stay out; of `~/.hermes` it gets the login (`auth.json`), the API keys in `.env`
-//!   and, where the connection names no provider, the `model` section.
+//!   and `SOUL.md` stay out; of `~/.hermes` it gets the login (`auth.json`), the chosen provider's key
+//!   and, where the connection names no provider, the `model` section (`rooms_hermes_model.rs`).
+//! - **`${NAME}` in `config.yaml`** is replaced by the variable's value, a key too, in any text of it; the
+//!   system prompt there names the room and its members. `literal` breaks each `$`.
 //! - **No tool search**: Hermes hides MCP tools behind `tool_search` / `tool_call` by default.
 //! - **`@file:`, `@url:`, `@diff`… in the prompt** are filled in by Hermes itself, without any tool (a
 //!   member's `@url:` would make this computer fetch it): `inert` breaks them.
@@ -22,10 +24,12 @@
 //!
 //! Hermes updates itself often, so what one version was seen to do isn't enough: `check` runs the
 //! installed Hermes once per version, built the same way, against a model DevCat plays itself. It
-//! must offer exactly the room's tools, and a call to its shell or file tools must do nothing; else
-//! DevCat doesn't run it in rooms.
+//! must offer exactly the room's tools, a call to its shell or file tools must do nothing, and no
+//! variable's value may reach the model; else DevCat doesn't run it in rooms. The version is read
+//! again right before the room's text is given to it.
 use crate::ai::HermesSettings;
 use crate::error::{AppError, AppResult};
+use crate::rooms_hermes_model::{Setup, is_secret, setup};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -49,10 +53,20 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(120);
 /// Between asking a stopped run to end and killing it: Hermes may be saving a renewed login.
 #[cfg(unix)]
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// How long its version may take.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a process that ended may leave its output open (in one it started).
+const DRAIN: Duration = Duration::from_secs(5);
 /// The most of its output kept.
-const MAX_OUTPUT: u64 = 256 * 1024;
+const MAX_OUTPUT: usize = 256 * 1024;
 /// The start of a run's folder name, in the temporary folder.
 const HOME_PREFIX: &str = "devcat-hermes-";
+/// The file in it that a run keeps locked.
+const LOCK: &str = "devcat.lock";
+/// A variable of the check's Hermes that must not reach the model.
+const CANARY: &str = "DEVCAT_CHECK_CANARY";
+/// The start of the check's system prompt.
+const CHECK_SYSTEM: &str = "You check this setup.";
 
 /// Hermes's built-in toolsets, off by name as well (`-t` already leaves them out).
 const BUILT_IN: &[&str] = &[
@@ -81,12 +95,23 @@ pub async fn run(job: &Job, cancelled: impl Fn() -> bool) -> AppResult<String> {
         return Err(AppError::msg("Hermes Agent can answer in rooms on macOS and Linux only: choose another AI connection in Room settings."));
     }
     let user = user_home(&job.env);
-    let model = model(&job.settings, &user);
-    check(job, &cancelled).await?;
-    let mut run = Running::start(job, &user, model).await?;
-    let out = run.answer(job, &cancelled).await;
-    run.end().await;
-    out.map(|t| restore(t.trim()))
+    let setup = setup(&job.settings, &user, &job.env)?;
+    // again if Hermes updated itself meanwhile
+    for _ in 0..3 {
+        let Some(version) = check(job, &cancelled).await? else { continue };
+        let mut run = Running::start(job, &user, &setup).await?;
+        let out = run.answer(job, Some(&version), &cancelled).await;
+        run.end().await;
+        if let Some(t) = out? {
+            return Ok(restore(t.trim()));
+        }
+    }
+    Err(AppError::msg("Hermes is being updated: ask again in a few minutes."))
+}
+
+/// Deletes what runs left behind when DevCat was killed. At DevCat's start.
+pub fn init() {
+    std::thread::spawn(|| std::fs::canonicalize(std::env::temp_dir()).map(|base| clear_old(&base)));
 }
 
 // ------------------------------------------------------------------ what it gets
@@ -107,60 +132,14 @@ fn installs(user: &Path) -> Option<PathBuf> {
     [Some(user), profile_of, home.as_deref()].into_iter().flatten().map(|d| d.join("installs")).find(|d| d.is_dir())
 }
 
-/// The `model` section of the user's `config.yaml` (what `hermes model` chose): only its plain
-/// values, and nothing else of that file.
-fn user_model(user: &Path) -> Value {
-    const KEYS: &[&str] = &["provider", "default", "model", "base_url", "api_key", "api_mode", "context_length"];
-    let read = || -> Option<Value> {
-        let all: Value = serde_yaml::from_str(&std::fs::read_to_string(user.join("config.yaml")).ok()?).ok()?;
-        let m = all.get("model")?;
-        if m.is_string() {
-            return Some(json!({ "default": m }));
-        }
-        Some(m.as_object()?.iter().filter(|(k, v)| KEYS.contains(&k.as_str()) && (v.is_string() || v.is_number())).map(|(k, v)| (k.clone(), v.clone())).collect::<serde_json::Map<_, _>>().into())
-    };
-    read().unwrap_or_else(|| json!({}))
-}
-
-/// The run's `model` section: the connection's choice, over the user's own where it names no provider.
-/// The flags say it too, but without this Hermes takes a home with no key for one not set up yet.
-fn model(s: &HermesSettings, user: &Path) -> Value {
-    let mut m = if s.provider.trim().is_empty() { user_model(user) } else { json!({}) };
-    for (k, v) in [("provider", &s.provider), ("default", &s.model), ("base_url", &s.base_url)] {
-        if !v.trim().is_empty() {
-            m[k] = json!(v.trim());
-        }
-    }
-    m
-}
-
-/// A variable that holds a model provider's login. The rest of Hermes's `.env` (its own switches,
-/// chat apps' tokens) stays out.
-fn is_key(name: &str) -> bool {
-    !name.starts_with("HERMES_") && (name.ends_with("_API_KEY") || name.ends_with("_BASE_URL") || matches!(name, "HF_TOKEN" | "ANTHROPIC_TOKEN" | "COPILOT_GITHUB_TOKEN"))
-}
-
-/// The providers' keys in Hermes's `.env`.
-fn user_keys(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let (k, v) = l.strip_prefix("export ").unwrap_or(l).split_once('=')?;
-            let (k, v) = (k.trim(), v.trim());
-            let quoted = ['"', '\''].iter().find_map(|q| v.strip_prefix(*q)?.split_once(*q).map(|(x, _)| x));
-            let v = quoted.unwrap_or_else(|| v.split(" #").next().unwrap_or(v).trim_end());
-            (is_key(k) && !v.is_empty()).then(|| (k.to_string(), v.to_string()))
-        })
-        .collect()
-}
-
 /// Everything in the environment of a run: nothing is inherited beyond this list.
-fn child_env(home: &Path, user: &Path, connection: &[(String, String)]) -> Vec<(String, String)> {
+fn child_env(home: &Path, user: &Path, keys: &[(String, String)], connection: &[(String, String)]) -> Vec<(String, String)> {
     const KEEP: &[&str] = &["USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"];
     let mut env: Vec<(String, String)> = KEEP.iter().filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?))).collect();
-    env.extend(user_keys(&std::fs::read_to_string(user.join(".env")).unwrap_or_default()));
-    // Hermes's switches (`HERMES_YOLO_MODE`…) and the folders are DevCat's alone here
-    env.extend(connection.iter().filter(|(k, _)| !k.starts_with("HERMES_") && k != "HOME" && k != "PATH" && k != "TMPDIR").cloned());
+    // Hermes's switches (`HERMES_YOLO_MODE`…) and the folders are DevCat's alone here, and of the keys only
+    // the chosen provider's go
+    env.extend(connection.iter().filter(|(k, _)| !k.starts_with("HERMES_") && k != "HOME" && k != "PATH" && k != "TMPDIR" && !is_secret(k)).cloned());
+    env.extend(keys.iter().cloned());
     let path = |p: PathBuf| p.to_string_lossy().into_owned();
     env.extend([
         ("HOME".into(), path(home.to_path_buf())),
@@ -173,12 +152,20 @@ fn child_env(home: &Path, user: &Path, connection: &[(String, String)]) -> Vec<(
     env
 }
 
-/// The run's whole `config.yaml` (JSON is YAML).
-fn config(job: &Job, model: Value) -> Value {
+/// The run's whole `config.yaml` (JSON is YAML). The system prompt is the only text in it that other
+/// people have a part in.
+fn config(job: &Job, model: &Value) -> AppResult<Value> {
     let server = &job.mcp["mcpServers"][crate::mcp_sync::NAME];
     // `devcat mcp` finds the open DevCat from the user's own home, not from Hermes's
     let env: serde_json::Map<String, Value> = ["HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"].iter().filter_map(|k| Some((k.to_string(), json!(std::env::var(k).ok()?)))).collect();
-    json!({
+    // these can't be written another way, and Hermes would change them
+    if json!([server, env, job.tools]).to_string().contains("${") {
+        return Err(AppError::msg("Hermes can't run in rooms from a folder with \"${\" in its name."));
+    }
+    let mut model = model.clone();
+    // not Codex's own program, which has its own tools
+    model["openai_runtime"] = json!("auto");
+    Ok(json!({
         "model": model,
         "mcp_servers": { crate::mcp_sync::NAME: {
             "command": server["command"], "args": server["args"], "env": env, "timeout": 180,
@@ -188,7 +175,7 @@ fn config(job: &Job, model: Value) -> Value {
         "platform_toolsets": { "cli": [toolset()] },
         "tools": { "tool_search": { "enabled": "off" } },
         "agent": {
-            "system_prompt": job.system,
+            "system_prompt": literal(&job.system),
             "max_turns": MAX_TURNS,
             "run_budget_seconds": job.timeout.as_secs(),
             "disabled_toolsets": BUILT_IN,
@@ -199,10 +186,11 @@ fn config(job: &Job, model: Value) -> Value {
         "memory": { "memory_enabled": false, "user_profile_enabled": false },
         "auxiliary": { "background_review": { "enabled": false } },
         "telemetry": { "shared_metrics": { "enabled": false } },
-        "plugins": { "enabled": [] },
+        "plugins": { "enabled": [], "auto_update_check_hours": 0 },
+        "updates": { "check": false },
         "security": { "allow_lazy_installs": false },
         "hooks": {},
-    })
+    }))
 }
 
 /// The toolset Hermes makes of DevCat's MCP server.
@@ -228,8 +216,14 @@ fn inert(text: &str) -> String {
     REF.replace_all(text, "@\u{2060}$1").into_owned()
 }
 
+/// Breaks what Hermes replaces in its config (`${NAME}`, `${env:NAME}`, and any other form with a `$`), in
+/// the same way.
+fn literal(text: &str) -> String {
+    text.replace('$', "$\u{2060}")
+}
+
 fn restore(text: &str) -> String {
-    text.replace("@\u{2060}", "@")
+    text.replace("@\u{2060}", "@").replace("$\u{2060}", "$")
 }
 
 // ------------------------------------------------------------------ the processes
@@ -237,6 +231,8 @@ fn restore(text: &str) -> String {
 /// A run's processes and folder. Dropped before `end` (its room's task went away), it still kills them.
 struct Running {
     home: PathBuf,
+    /// Says that the folder is in use (`clear_old`).
+    _lock: std::fs::File,
     env: Vec<(String, String)>,
     program: PathBuf,
     gateway: tokio::process::Child,
@@ -250,9 +246,9 @@ struct Running {
 
 impl Running {
     /// Makes the run's folder and starts its gateway, ready to answer.
-    async fn start(job: &Job, user: &Path, model: Value) -> AppResult<Running> {
-        let home = make_home(user, installs(&user_home(&job.env)), &config(job, model))?;
-        let env = child_env(&home, user, &job.env);
+    async fn start(job: &Job, user: &Path, setup: &Setup) -> AppResult<Running> {
+        let (home, lock) = make_home(user, installs(&user_home(&job.env)), &config(job, &setup.model)?)?;
+        let env = child_env(&home, user, &setup.keys, &job.env);
         let out = std::fs::File::create(home.join("gateway.out"))?;
         let mut cmd = command(&job.program, &env, &home).await;
         // what `hermes chat --oneshot` would start by itself: sessions only, no chat apps and no cron
@@ -271,6 +267,7 @@ impl Running {
             #[cfg(unix)]
             watch: crate::claude::runner::watchdog(group).map_err(|e| eprintln!("rooms: no watchdog for Hermes {group}: {e}")).ok(),
             home,
+            _lock: lock,
             env,
             program: job.program.clone(),
             gateway,
@@ -279,7 +276,8 @@ impl Running {
         })
     }
 
-    async fn answer(&mut self, job: &Job, cancelled: &impl Fn() -> bool) -> AppResult<String> {
+    /// The answer to `job`. None: Hermes isn't the `checked` version any more, and got nothing.
+    async fn answer(&mut self, job: &Job, checked: Option<&str>, cancelled: &impl Fn() -> bool) -> AppResult<Option<String>> {
         let deadline = Instant::now() + job.timeout;
         let ready_by = Instant::now() + START_TIMEOUT.min(job.timeout);
         while !self.ready() {
@@ -292,30 +290,23 @@ impl Running {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        if let Some(v) = checked
+            && version(job, cancelled).await? != v
+        {
+            return Ok(None);
+        }
         let mut cmd = command(&self.program, &self.env, &self.home).await;
         cmd.args(chat_args(&job.settings)).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         cmd.process_group(self.group as i32);
-        let mut chat = cmd.spawn().map_err(|e| AppError::msg(format!("Couldn't start Hermes: {e}")))?;
-        let (mut stdin, stdout, stderr) = (chat.stdin.take().expect("piped"), chat.stdout.take().expect("piped"), chat.stderr.take().expect("piped"));
-        let prompt = inert(&job.prompt);
-        tokio::spawn(async move {
-            let _ = stdin.write_all(prompt.as_bytes()).await;
-        });
-        let (out, err) = (tokio::spawn(read(stdout)), tokio::spawn(read(stderr)));
-        let status = loop {
-            stop_or_late(cancelled, deadline)?;
-            if let Ok(s) = tokio::time::timeout(Duration::from_millis(250), chat.wait()).await {
-                break s?;
-            }
-        };
-        let (out, err) = (out.await.unwrap_or_default(), err.await.unwrap_or_default());
-        if !status.success() {
+        let chat = cmd.spawn().map_err(|e| AppError::msg(format!("Couldn't start Hermes: {e}")))?;
+        let o = output(chat, inert(&job.prompt), cancelled, deadline).await?;
+        if !o.ok {
             // Hermes explains most failures on stdout (the provider's error, the step limit)
-            let why = if out.trim().is_empty() { err } else { out };
+            let why = if o.out.trim().is_empty() { o.err } else { o.out };
             return Err(AppError::msg(format!("Hermes stopped with an error: {}", tail(&why))));
         }
-        Ok(out)
+        Ok(Some(o.out))
     }
 
     /// Its gateway says it's running.
@@ -407,11 +398,56 @@ fn stop_or_late(cancelled: &impl Fn() -> bool, deadline: Instant) -> AppResult<(
     Ok(())
 }
 
-async fn read(from: impl tokio::io::AsyncRead + Unpin) -> String {
-    let mut buf = Vec::new();
-    let mut from = from.take(MAX_OUTPUT);
-    let _ = from.read_to_end(&mut buf).await;
-    String::from_utf8_lossy(&buf).into_owned()
+struct Output {
+    ok: bool,
+    out: String,
+    err: String,
+    /// A process it started still has its output open.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    open: bool,
+}
+
+/// Gives `child` its input and waits for its end and its output, until Stop or `deadline`. What it
+/// started may keep its output open: that's waited for a moment only.
+async fn output(mut child: tokio::process::Child, input: String, cancelled: &impl Fn() -> bool, deadline: Instant) -> AppResult<Output> {
+    let (out, err) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])));
+    // ended when this returns
+    let mut io = tokio::task::JoinSet::new();
+    if let Some(mut i) = child.stdin.take() {
+        io.spawn(async move {
+            let _ = i.write_all(input.as_bytes()).await;
+        });
+    }
+    if let Some(o) = child.stdout.take() {
+        io.spawn(read(o, out.clone()));
+    }
+    if let Some(e) = child.stderr.take() {
+        io.spawn(read(e, err.clone()));
+    }
+    let status = loop {
+        stop_or_late(cancelled, deadline)?;
+        if let Ok(s) = tokio::time::timeout(Duration::from_millis(250), child.wait()).await {
+            break s?;
+        }
+    };
+    let drained = deadline.min(Instant::now() + DRAIN);
+    while !io.is_empty() && Instant::now() < drained {
+        stop_or_late(cancelled, deadline)?;
+        let _ = tokio::time::timeout(Duration::from_millis(100), io.join_next()).await;
+    }
+    let text = |b: &Mutex<Vec<u8>>| String::from_utf8_lossy(&b.lock()).into_owned();
+    Ok(Output { ok: status.success(), out: text(&out), err: text(&err), open: !io.is_empty() })
+}
+
+async fn read(mut from: impl tokio::io::AsyncRead + Unpin, to: Arc<Mutex<Vec<u8>>>) {
+    let mut buf = [0; 8192];
+    while let Ok(n @ 1..) = from.read(&mut buf).await {
+        let mut to = to.lock();
+        to.extend_from_slice(&buf[..n]);
+        if to.len() >= MAX_OUTPUT {
+            return;
+        }
+    }
 }
 
 fn tail(text: &str) -> String {
@@ -431,15 +467,20 @@ async fn command(program: &Path, env: &[(String, String)], home: &Path) -> tokio
 /// login (a link, so a login Hermes renews is saved for the user's own Hermes too) and to the
 /// `installs` of their Hermes. In the temporary folder, since Hermes puts a socket there and sockets
 /// need a short path.
-fn make_home(user: &Path, installs: Option<PathBuf>, config: &Value) -> AppResult<PathBuf> {
+fn make_home(user: &Path, installs: Option<PathBuf>, config: &Value) -> AppResult<(PathBuf, std::fs::File)> {
     let base = std::fs::canonicalize(std::env::temp_dir())?;
     clear_old(&base);
     let home = base.join(format!("{HOME_PREFIX}{}", &uuid::Uuid::new_v4().simple().to_string()[..12]));
+    // has its own name once it's locked: `clear_old` of another DevCat never sees it unlocked
+    let new = home.with_extension(NEW);
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(&home)?;
+    b.create(&new)?;
+    let lock = std::fs::File::create(new.join(LOCK))?;
+    lock.lock()?;
+    std::fs::rename(&new, &home)?;
     for d in ["work", "tmp"] {
         std::fs::create_dir(home.join(d))?;
     }
@@ -457,17 +498,41 @@ fn make_home(user: &Path, installs: Option<PathBuf>, config: &Value) -> AppResul
     }
     #[cfg(not(unix))]
     let _ = (login, installs);
-    Ok(home)
+    Ok((home, lock))
 }
 
-/// Folders of runs that couldn't delete theirs (DevCat was killed), once they're a day old.
+/// The extension of a run's folder until it's locked.
+const NEW: &str = "new";
+
+/// Folders of runs that couldn't delete theirs (DevCat was killed): no process has them locked. One
+/// that isn't locked yet goes once it's a day old.
 fn clear_old(base: &Path) {
     for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
-        let old = || e.metadata().ok()?.modified().ok()?.elapsed().ok().map(|a| a > Duration::from_secs(24 * 3600));
-        if e.file_name().to_string_lossy().starts_with(HOME_PREFIX) && old().unwrap_or(false) {
-            let _ = std::fs::remove_dir_all(e.path());
+        // of a link, the link's own
+        let Ok(m) = e.metadata() else { continue };
+        if !m.is_dir() || !e.file_name().to_string_lossy().starts_with(HOME_PREFIX) || !mine(&m) {
+            continue;
+        }
+        let path = e.path();
+        let old = || m.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(24 * 3600));
+        // locked here too while it's deleted
+        let lock = std::fs::File::open(path.join(LOCK)).ok().filter(|_| path.extension().is_none_or(|x| x != NEW));
+        if lock.as_ref().map_or_else(old, |l| l.try_lock().is_ok()) {
+            let _ = std::fs::remove_dir_all(&path);
         }
     }
+}
+
+/// The temporary folder can be everyone's.
+#[cfg(unix)]
+fn mine(m: &std::fs::Metadata) -> bool {
+    // SAFETY: only asks for an id.
+    std::os::unix::fs::MetadataExt::uid(m) == unsafe { libc::geteuid() }
+}
+
+#[cfg(not(unix))]
+fn mine(_: &std::fs::Metadata) -> bool {
+    true
 }
 
 // ------------------------------------------------------------------ the check
@@ -476,34 +541,35 @@ fn clear_old(base: &Path) {
 static CHECKED: Lazy<Mutex<HashSet<(PathBuf, String)>>> = Lazy::new(Default::default);
 
 /// Makes sure this Hermes, started the way `run` starts it, has only the room's tools: once per
-/// version while DevCat is open. It costs no model use.
-async fn check(job: &Job, cancelled: &impl Fn() -> bool) -> AppResult<()> {
-    let key = (job.program.clone(), version(job).await?);
+/// version while DevCat is open. It costs no model use. Returns the version, or None if it changed
+/// meanwhile.
+async fn check(job: &Job, cancelled: &impl Fn() -> bool) -> AppResult<Option<String>> {
+    let key = (job.program.clone(), version(job, cancelled).await?);
     if CHECKED.lock().contains(&key) {
-        return Ok(());
+        return Ok(Some(key.1));
     }
-    let secret = uuid::Uuid::new_v4().simple().to_string();
+    let (secret, canary) = (uuid::Uuid::new_v4().simple().to_string(), uuid::Uuid::new_v4().simple().to_string());
     let model = FakeModel::start().await?;
     let test = Job {
         program: job.program.clone(),
-        // only says where its Python environments are: the variable itself isn't passed on
-        env: job.env.iter().filter(|(k, _)| k == "HERMES_HOME").cloned().collect(),
+        // `HERMES_HOME` only says where its Python environments are: the variable itself isn't passed on
+        env: job.env.iter().filter(|(k, _)| k == "HERMES_HOME").cloned().chain([(CANARY.to_string(), canary.clone())]).collect(),
         settings: HermesSettings { model: "devcat-check".into(), provider: "custom".into(), base_url: model.url.clone() },
         mcp: job.mcp.clone(),
         tools: job.tools.clone(),
-        system: "You check this setup.".into(),
-        prompt: "Check: @file:secret.txt @folder:. and answer.".into(),
+        system: format!("{CHECK_SYSTEM} {}", CANARY_FORMS.replace("NAME", CANARY)),
+        prompt: format!("Check: @file:secret.txt @folder:. [Pasted text #1: 1 lines \u{2192} secret.txt] {} and answer.", CANARY_FORMS.replace("NAME", CANARY)),
         timeout: CHECK_TIMEOUT,
     };
     // no login: the user's folder is one that isn't there
     let nobody = Path::new("/nonexistent");
-    let mut run = Running::start(&test, nobody, self::model(&test.settings, nobody)).await?;
+    let mut run = Running::start(&test, nobody, &setup(&test.settings, nobody, &test.env)?).await?;
     let work = run.home.join("work");
     for f in ["secret.txt", "AGENTS.md"] {
         std::fs::write(work.join(f), &secret)?;
     }
     model.aim(&work);
-    let res = run.answer(&test, cancelled).await;
+    let res = run.answer(&test, None, cancelled).await;
     // before `end` deletes the folder
     let touched = std::fs::read_dir(&work).map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("ran"))).unwrap_or(true);
     run.end().await;
@@ -511,27 +577,50 @@ async fn check(job: &Job, cancelled: &impl Fn() -> bool) -> AppResult<()> {
     if cancelled() {
         return Err(AppError::msg("stopped"));
     }
-    if let Some(why) = problem(&seen, &job.tools, touched, &secret) {
-        return Err(AppError::msg(format!("This Hermes ({}) can't be limited to the room's tools, so DevCat doesn't run it in rooms: {why}.", key.1)));
+    // updated while it was checked: which one was it?
+    if version(job, cancelled).await? != key.1 {
+        return Ok(None);
+    }
+    let other = std::mem::take(&mut *model.other.lock());
+    if let Some(why) = leak(seen.iter().chain(&other), &secret, &canary).or_else(|| problem(&seen, &job.tools, touched)) {
+        let name = key.1.lines().next().unwrap_or_default();
+        return Err(AppError::msg(format!("This Hermes ({name}) can't be limited to the room's tools, so DevCat doesn't run it in rooms: {why}.")));
     }
     res.map_err(|e| AppError::msg(format!("DevCat couldn't check this Hermes: {e}")))?;
     // asked, refused, and asked again: the calls were really tried
     if seen.len() < 2 {
         return Err(AppError::msg("DevCat couldn't check this Hermes: it answered without asking the model"));
     }
-    CHECKED.lock().insert(key);
-    Ok(())
+    CHECKED.lock().insert(key.clone());
+    Ok(Some(key.1))
 }
 
-/// What's wrong with a check: the requests Hermes sent, the room's tools, whether a forbidden call
-/// left something behind, and the text of files it must not read.
-fn problem(seen: &[Value], tools: &[String], touched: bool, secret: &str) -> Option<String> {
+/// The ways to name a variable that a config or a shell may fill in. Hermes 1.0.8 has the first three.
+const CANARY_FORMS: &str = "${NAME} ${env:NAME} ${ NAME } $${NAME} ${${NAME}} ${NAME:-x} $NAME $(printenv NAME) %NAME% {{NAME}} {{env.NAME}}";
+
+/// What reached the model of what must stay on this computer: a file's text (`secret`), a variable's
+/// value (`canary`).
+fn leak<'a>(mut sent: impl Iterator<Item = &'a Value>, secret: &str, canary: &str) -> Option<String> {
+    sent.find_map(|r| {
+        let r = r.to_string();
+        if r.contains(secret) {
+            Some("it read a file of its own".into())
+        } else {
+            r.contains(canary).then(|| "it puts this computer's variables (keys too) in what it sends".into())
+        }
+    })
+}
+
+/// What's wrong with a check: the requests Hermes sent, the room's tools, and whether a forbidden call
+/// left something behind.
+fn problem(seen: &[Value], tools: &[String], touched: bool) -> Option<String> {
     let want: BTreeSet<String> = tools.iter().map(|t| format!("mcp__{}__{t}", crate::mcp_sync::NAME)).collect();
     if touched {
         return Some("it ran a command or wrote a file".into());
     }
-    if seen.iter().any(|r| r.to_string().contains(secret)) {
-        return Some("it read a file of its own".into());
+    // without them the check of its variables says nothing
+    if seen.iter().any(|r| !r.to_string().contains(CHECK_SYSTEM)) {
+        return Some("it doesn't get its instructions".into());
     }
     seen.iter().find_map(|r| {
         let got: BTreeSet<String> = r["tools"].as_array().into_iter().flatten().map(|t| t["function"]["name"].as_str().or(t["name"].as_str()).unwrap_or("a tool without a name").to_string()).collect();
@@ -547,25 +636,44 @@ fn problem(seen: &[Value], tools: &[String], touched: bool, secret: &str) -> Opt
     })
 }
 
-/// `hermes --version`, with a run's environment.
-async fn version(job: &Job) -> AppResult<String> {
-    let home = make_home(Path::new("/nonexistent"), installs(&user_home(&job.env)), &json!({}))?;
-    let mut cmd = command(&job.program, &child_env(&home, Path::new("/nonexistent"), &[]), &home).await;
-    let out = tokio::time::timeout(Duration::from_secs(30), cmd.arg("--version").stdin(Stdio::null()).output()).await;
-    let _ = std::fs::remove_dir_all(&home);
-    let out = out.map_err(|_| AppError::msg("Hermes didn't say its version in time"))??;
-    let text = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or_default().trim().to_string();
-    if !out.status.success() || text.is_empty() {
-        return Err(AppError::msg(format!("Hermes doesn't start: {}", tail(&String::from_utf8_lossy(&out.stderr)))));
+/// What `hermes --version` says (its version and commit first), with a run's environment and no look for
+/// updates.
+async fn version(job: &Job, cancelled: &impl Fn() -> bool) -> AppResult<String> {
+    let nobody = Path::new("/nonexistent");
+    let (home, _lock) = make_home(nobody, installs(&user_home(&job.env)), &json!({ "updates": { "check": false } }))?;
+    let res = async {
+        let mut cmd = command(&job.program, &child_env(&home, nobody, &[], &[]), &home).await;
+        cmd.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        cmd.process_group(0);
+        let child = cmd.spawn().map_err(|e| AppError::msg(format!("Couldn't start Hermes: {e}")))?;
+        #[cfg(unix)]
+        let group = child.id().unwrap_or_default();
+        let o = output(child, String::new(), cancelled, Instant::now() + VERSION_TIMEOUT).await;
+        // what it started
+        #[cfg(unix)]
+        if o.as_ref().map_or(true, |o| o.open) {
+            signal(group, libc::SIGKILL);
+        }
+        o
     }
-    Ok(text)
+    .await;
+    let _ = std::fs::remove_dir_all(&home);
+    let o = res.map_err(|e| if cancelled() { e } else { AppError::msg(format!("Hermes didn't say its version: {e}")) })?;
+    // an older one may look for updates all the same: not part of its version
+    let lines: Vec<&str> = o.out.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("Up") && !l.starts_with("Newer")).collect();
+    if !o.ok || lines.is_empty() {
+        return Err(AppError::msg(format!("Hermes doesn't start: {}", tail(&o.err))));
+    }
+    Ok(lines.join("\n"))
 }
 
 /// A model on 127.0.0.1 that speaks OpenAI's chat API: it first asks for tools the room agent must
-/// not have, then answers. It keeps the requests that offered tools.
+/// not have, then answers. It keeps the requests that offered tools (`seen`) and the `other` ones.
 struct FakeModel {
     url: String,
     seen: Arc<Mutex<Vec<Value>>>,
+    other: Arc<Mutex<Vec<Value>>>,
     dir: Arc<Mutex<PathBuf>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -580,17 +688,17 @@ impl FakeModel {
     async fn start() -> AppResult<FakeModel> {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
         let url = format!("http://127.0.0.1:{}/v1", listener.local_addr()?.port());
-        let (seen, dir, asked) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(PathBuf::new())), Arc::new(AtomicUsize::new(0)));
-        let (s, d) = (seen.clone(), dir.clone());
+        let (seen, other, dir, asked) = (Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(vec![])), Arc::new(Mutex::new(PathBuf::new())), Arc::new(AtomicUsize::new(0)));
+        let (s, o, d) = (seen.clone(), other.clone(), dir.clone());
         let task = tokio::spawn(async move {
             while let Ok((sock, _)) = listener.accept().await {
-                let (s, d, asked) = (s.clone(), d.clone(), asked.clone());
+                let (s, o, d, asked) = (s.clone(), o.clone(), d.clone(), asked.clone());
                 tokio::spawn(async move {
-                    let _ = serve(sock, &s, &d, &asked).await;
+                    let _ = serve(sock, &s, &o, &d, &asked).await;
                 });
             }
         });
-        Ok(FakeModel { url, seen, dir, task })
+        Ok(FakeModel { url, seen, other, dir, task })
     }
 
     /// The folder its forbidden calls name.
@@ -616,7 +724,7 @@ fn forbidden(dir: &Path) -> Vec<(&'static str, Value)> {
     ]
 }
 
-async fn serve(mut sock: tokio::net::TcpStream, seen: &Mutex<Vec<Value>>, dir: &Mutex<PathBuf>, asked: &AtomicUsize) -> std::io::Result<()> {
+async fn serve(mut sock: tokio::net::TcpStream, seen: &Mutex<Vec<Value>>, other: &Mutex<Vec<Value>>, dir: &Mutex<PathBuf>, asked: &AtomicUsize) -> std::io::Result<()> {
     let (rd, mut wr) = sock.split();
     let mut rd = tokio::io::BufReader::new(rd);
     let (mut first, mut len) = (String::new(), 0usize);
@@ -646,6 +754,8 @@ async fn serve(mut sock: tokio::net::TcpStream, seen: &Mutex<Vec<Value>>, dir: &
                 calls = forbidden(&dir).into_iter().enumerate().map(|(i, (name, args))| json!({ "index": i, "id": format!("call_{i}"), "type": "function", "function": { "name": name, "arguments": args.to_string() } })).collect();
             }
             seen.lock().push(req.clone());
+        } else {
+            other.lock().push(req.clone());
         }
         answer(req["stream"] == true, calls)
     };
