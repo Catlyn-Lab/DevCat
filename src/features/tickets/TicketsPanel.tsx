@@ -2,7 +2,7 @@
 // Clicking one shows it in the Tickets tab. In focus mode only the focused project's boards and
 // the ones in no project are listed.
 import clsx from "clsx";
-import { Eye, ListTodo, Pencil, Plus, Square, Trash2 } from "lucide-react";
+import { Eye, Pencil, Plus, Square, Ticket, Trash2 } from "lucide-react";
 import { useEffect, useMemo } from "react";
 import { toast } from "sonner";
 import { Button, Spinner } from "../../components/ui";
@@ -76,7 +76,7 @@ export default function TicketsPanel() {
             title={job ? `Working on ${runs.map((r) => r.key ?? r.ticketId).join(", ") || "a ticket"}${runs.length === 1 && runs[0].title ? `: ${runs[0].title}` : ""}` : undefined}
             className={clsx("group flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left", b.id === selected && tabOpen ? "bg-hover text-fg" : "text-muted hover:bg-hover/60")}
           >
-            <ListTodo className="size-4 shrink-0" style={{ color: project?.color ?? "var(--color-accent)" }} />
+            <Ticket className="size-4 shrink-0" style={{ color: project?.color ?? "var(--color-accent)" }} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[13px]">{b.name}</span>
               <span className="block truncate text-[11px] text-faint">

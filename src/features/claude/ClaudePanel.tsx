@@ -210,6 +210,9 @@ function useSharedGit(cwd: string | null): GitStatus | null {
   return cwd && gitCache?.cwd === cwd ? gitCache.status : null;
 }
 
+/** The height of the sessions list over the file tree, as the user left it. */
+const SESSIONS_SIZE_KEY = "devcat.claude.sessionsSize";
+
 function Workspace({ cwd }: { cwd: string }) {
   const sessionsOpen = useWorkspace((s) => s.sessionsOpen);
   const setSessionsOpen = useWorkspace((s) => s.setSessionsOpen);
@@ -275,13 +278,14 @@ function Workspace({ cwd }: { cwd: string }) {
     <Group orientation="vertical" className="min-h-0 flex-1">
       <Panel
         panelRef={sessPanel}
-        defaultSize="38%"
+        defaultSize={localStorage.getItem(SESSIONS_SIZE_KEY) ?? "60%"}
         minSize="90px"
         collapsible
         collapsedSize="28px"
-        onResize={() => {
+        onResize={(size) => {
           const open = !(sessPanel.current?.isCollapsed() ?? false);
           if (open !== sessionsOpen) setSessionsOpen(open);
+          if (open) localStorage.setItem(SESSIONS_SIZE_KEY, `${size.asPercentage.toFixed(1)}%`);
         }}
       >
         <div className="flex h-full flex-col">

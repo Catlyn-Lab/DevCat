@@ -1072,7 +1072,7 @@ function EditedFiles({ items, tabId, cwd, onReview }: { items: Item[]; tabId: st
 }
 
 /** How full the context window is (ring + %), with the details on click. */
-function ContextMeter({ tabId, models, open, setOpen }: { tabId: string; models: AgentModel[]; open: boolean; setOpen: (open: boolean) => void }) {
+function ContextMeter({ tabId, models, open, setOpen, hint }: { tabId: string; models: AgentModel[]; open: boolean; setOpen: (open: boolean) => void; hint: string }) {
   const chat = useAgent((s) => s.chats[tabId])!;
   const win = contextWindow(chat.model, models);
   const used = chat.contextTokens;
@@ -1088,7 +1088,7 @@ function ContextMeter({ tabId, models, open, setOpen }: { tabId: string; models:
   );
   return (
     <span className="relative">
-      <button onClick={() => setOpen(!open)} title="Context used: click for details" className={clsx("flex h-7 items-center gap-1.5 rounded-full px-2 hover:bg-hover", tone)}>
+      <button onClick={() => setOpen(!open)} title={`Context used: click for details${hint ? `\n${hint}` : ""}`} className={clsx("flex h-7 items-center gap-1.5 rounded-full px-2 hover:bg-hover", tone)}>
         <svg viewBox="0 0 16 16" className="size-3.5 -rotate-90">
           <circle cx="8" cy="8" r={r} fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.2" />
           <circle cx="8" cy="8" r={r} fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeDasharray={`${(circ * pct) / 100} ${circ}`} />
@@ -1422,6 +1422,11 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
   const cacheRate = chat.usage.input_tokens ? Math.round((chat.usage.cache_read_tokens / chat.usage.input_tokens) * 100) : null;
   const price = models.find((m) => m.id === chat.model)?.price ?? null;
   const cost = tokens > 0 ? chatCost(chat.usage, price) : null;
+  // the context meter's tooltip: what came from the cache, and roughly what the chat cost
+  const spent = [
+    tokens > 0 && cacheRate !== null && cacheRate > 0 ? `${cacheRate}% of this chat's input was read from the provider's cache` : "",
+    cost !== null && price ? `≈${fmtCost(cost)}, estimated at ${chat.model}'s list price: $${price.input.toFixed(2)} in, $${price.output.toFixed(2)} out${price.cacheRead !== null ? `, $${price.cacheRead.toFixed(2)} cached` : ""} per million tokens (OpenRouter's catalog when the provider doesn't say)` : "",
+  ].filter(Boolean).join("\n");
   const policy = POLICIES.find((p) => p.id === chat.policy)!;
   const PolicyIcon = chat.policy === "bypass" ? ShieldOff : chat.policy === "auto-edit" ? ShieldCheck : chat.policy === "plan" ? ClipboardList : Shield;
   // plan mode, after an answer in a chat without a plan card (a model that doesn't call plan_ready,
@@ -1516,8 +1521,8 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
           style={{ outline: "none", boxShadow: "none" }}
         />
         <div className="@container">
-        {/* wide: one row, the model's name gives way; narrow (a ghost window): the row wraps */}
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-1 pb-2.5 @min-[640px]:flex-nowrap">
+        {/* one row where it fits, else the row wraps: the model's name is never cut to make room */}
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-1 pb-2.5">
           <button title="Attach files (or drop them here, or paste an image)" aria-label="Attach files"
             onClick={async () => {
               const picked = await pickFiles({ multiple: true, title: "Attach files" }).catch(() => null);
@@ -1536,8 +1541,8 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
           </label>
           {!isRemote(cwd) && <SandboxChip tabId={tabId} />}
           <EffortPicker tabId={tabId} off={!!provider.agent?.thinkingOff && provider.agent.protocol === "anthropic" && !alwaysThinks(chat.model)} />
-          <label className="relative flex h-7 max-w-[240px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full bg-hover/70 px-2.5 text-[12px] text-muted hover:text-fg"
-            title={models.length ? `Model for the next messages (${chat.providerName})` : `${chat.providerName}: ${chat.model}`}>
+          <label className="relative flex h-7 max-w-[240px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-hover/70 px-2.5 text-[12px] text-muted hover:text-fg"
+            title={models.length ? `${chat.model}\nModel for the next messages (${chat.providerName})` : `${chat.providerName}: ${chat.model}`}>
             <Cpu className="size-3.5 shrink-0" /><span className="truncate">{chat.model}</span>
             {models.length > 0 && <ChevronDown className="size-3 shrink-0 opacity-60" />}
             {models.length > 0 && (
@@ -1550,11 +1555,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <span className="flex items-center gap-2 text-[11px] whitespace-nowrap text-faint">
             <button type="button" title={`${SHORTCUT_TEXT}\n\nClick for the commands too`} aria-label={`Commands and keyboard shortcuts. ${SHORTCUT_TEXT}`} onClick={() => setDialog({ kind: "help" })} className="flex size-5 items-center justify-center rounded-full hover:bg-hover hover:text-fg"><CircleHelp className="size-3.5" /></button>
-            <ContextMeter tabId={tabId} models={models} open={meter} setOpen={setMeter} />
-            {tokens > 0 && cacheRate !== null && cacheRate > 0 && <span title="Share of this chat's input the provider read from its cache">{cacheRate}% cached</span>}
-            {cost !== null && price && (
-              <span title={`Estimated at ${chat.model}'s list price: $${price.input.toFixed(2)} in, $${price.output.toFixed(2)} out${price.cacheRead !== null ? `, $${price.cacheRead.toFixed(2)} cached` : ""} per million tokens (OpenRouter's catalog when the provider doesn't say)`}>≈{fmtCost(cost)}</span>
-            )}
+            <ContextMeter tabId={tabId} models={models} open={meter} setOpen={setMeter} hint={spent} />
           </span>
           {chat.busy && (
             <button onClick={(e) => {

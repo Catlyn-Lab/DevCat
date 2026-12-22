@@ -1,7 +1,7 @@
 // Small set of shared UI primitives. Keep them dumb and composable.
 import clsx from "clsx";
 import { Loader2, X, type LucideIcon } from "lucide-react";
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type Ref, type PointerEvent as ReactPointerEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type Ref, type PointerEvent as ReactPointerEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 
 type Variant = "primary" | "ghost" | "danger" | "default";
 
@@ -116,9 +116,66 @@ export function ErrorBox({ error }: { error: string }) {
 }
 
 /** Open dialogs, innermost last — only the topmost one reacts to Escape. */
-const dialogStack: { saved: (value?: unknown) => void }[] = [];
+const dialogStack: { saved: (value?: unknown) => void; overlay: HTMLElement }[] = [];
 /** Whether a dialog is open: it takes Esc, whatever has the focus behind it. */
 export const dialogOpen = () => dialogStack.length > 0;
+
+// While a dialog shows, everything else in the window is inert: no clicks, no focus, hidden from screen
+// readers. Menus and popups that appear later stay usable, and so do toasts.
+
+/** The innermost dialog on screen (one in a hidden tab doesn't count). */
+const shownDialog = () => [...dialogStack].reverse().find(({ overlay }) => overlay.getClientRects().length > 0 && getComputedStyle(overlay).visibility !== "hidden")?.overlay ?? null;
+
+let inertFor: HTMLElement | null = null;
+let inerted: HTMLElement[] = [];
+/** A tab switched can hide a dialog or show one again: the hosts' `inert` says when (Workspace.tsx). */
+let tabWatch: MutationObserver | null = null;
+
+function updateInert(changed = false) {
+  const top = shownDialog();
+  if (top !== inertFor || changed) {
+    for (const el of inerted) el.inert = false;
+    inerted = [];
+    inertFor = top;
+    for (let el = top; el && el !== document.body; el = el.parentElement) {
+      for (const s of el.parentElement!.children) {
+        // (tab hosts are Workspace's to set)
+        if (s === el || !(s instanceof HTMLElement) || s.inert || s.matches('[data-tab-host], section[aria-label^="Notifications"]')) continue;
+        s.inert = true;
+        inerted.push(s);
+      }
+    }
+  }
+  // drop the records of what was just set here
+  tabWatch?.takeRecords();
+}
+
+function watchTabs() {
+  if (!dialogStack.length) {
+    tabWatch?.disconnect();
+    tabWatch = null;
+  } else if (!tabWatch) {
+    tabWatch = new MutationObserver(() => updateInert());
+    tabWatch.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["inert"] });
+  }
+}
+
+/** Tab and Shift+Tab go round inside the dialog. (Bubble phase: an editor that uses Tab keeps it.) */
+function trapTab(e: KeyboardEvent) {
+  if (e.key !== "Tab" || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+  const panel = shownDialog()?.firstElementChild as HTMLElement | null | undefined;
+  if (!panel) return;
+  const at = document.activeElement;
+  // in a menu or popup outside the dialog: leave it to that
+  if (at && at !== document.body && !panel.contains(at)) return;
+  const stops = [...panel.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]')]
+    .filter((el) => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length > 0);
+  const [first, last] = [stops[0], stops[stops.length - 1]];
+  const outside = !at || at === document.body || at === panel;
+  if (!outside && at !== (e.shiftKey ? first : last)) return;
+  e.preventDefault();
+  ((e.shiftKey ? last : first) ?? panel).focus();
+}
 
 /** Call after a save (or a discard) that keeps the dialog open: what was typed isn't at risk any more.
  *  With `value` (what was saved), only the fields that hold it are forgotten. */
@@ -140,11 +197,19 @@ export function Dialog({ open, onClose, title, children, footer, width = 560, di
   };
   const dismissRef = useRef(dismiss);
   dismissRef.current = dismiss;
+  const overlay = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  // what had the focus before it opened (read while rendering: an autoFocus inside takes it right after)
+  const opener = useRef<HTMLElement | null>(null);
+  if (!open) opener.current = null;
+  else opener.current ??= document.activeElement as HTMLElement | null;
   // A dialog opened from another one (e.g. "Delete?" from a settings dialog) goes on top of it.
   const [depth, setDepth] = useState(0);
   useEffect(() => {
     if (!open) return;
+    const el = overlay.current!;
     const me = {
+      overlay: el,
       saved: (value?: unknown) => {
         if (value === undefined) return typed.current.clear();
         const saved = JSON.stringify(value);
@@ -159,9 +224,18 @@ export function Dialog({ open, onClose, title, children, footer, width = 560, di
       if (e.key === "Escape" && dialogStack[dialogStack.length - 1] === me) dismissRef.current();
     };
     window.addEventListener("keydown", h);
+    if (dialogStack.length === 1) window.addEventListener("keydown", trapTab);
+    updateInert(true);
+    watchTabs();
+    if (shownDialog() === el && !el.contains(document.activeElement)) (el.firstElementChild as HTMLElement).focus({ preventScroll: true });
     return () => {
       window.removeEventListener("keydown", h);
       dialogStack.splice(dialogStack.indexOf(me), 1);
+      if (!dialogStack.length) window.removeEventListener("keydown", trapTab);
+      updateInert(true);
+      watchTabs();
+      // back to where the user was, unless something else took the focus meanwhile
+      if (!document.activeElement || document.activeElement === document.body) opener.current?.focus({ preventScroll: true });
     };
     // only `open`: pushing again on each new `onClose` would put this dialog above the ones it opened
   }, [open]);
@@ -195,9 +269,13 @@ export function Dialog({ open, onClose, title, children, footer, width = 560, di
   return (
     <>
     {/* preventDefault: the click must not take the focus from the question it opens */}
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" style={{ zIndex: 50 + depth }} onMouseDown={(e) => { e.preventDefault(); dismiss(); }}>
+    <div ref={overlay} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" style={{ zIndex: 50 + depth }} onMouseDown={(e) => { e.preventDefault(); dismiss(); }}>
       <div
-        className="flex max-h-[88vh] flex-col rounded-lg border border-line bg-panel shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="flex max-h-[88vh] flex-col rounded-lg border border-line bg-panel shadow-2xl outline-none"
         style={{ width, transform: offset.x || offset.y ? `translate(${offset.x}px, ${offset.y}px)` : undefined }}
         onMouseDown={(e) => e.stopPropagation()}
         onInput={(e) => {
@@ -208,7 +286,7 @@ export function Dialog({ open, onClose, title, children, footer, width = 560, di
         }}
       >
         <div className="flex h-10 cursor-move select-none items-center justify-between border-b border-line px-4" onPointerDown={startDrag}>
-          <div className="font-semibold">{title}</div>
+          <div id={titleId} className="font-semibold">{title}</div>
           <IconButton title="Close" onClick={onClose}><X className="size-4" /></IconButton>
         </div>
         <div className="min-h-0 flex-1 overflow-auto p-4">{children}</div>

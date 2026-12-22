@@ -9,8 +9,8 @@
   --color-hover: #232730;
   --color-line: #2a2f39;
   --color-fg: #e6e8ec;
-  --color-muted: #8b93a3;
-  --color-faint: #5c6370;
+  --color-muted: #a3a9b6;
+  --color-faint: #8f949e;
   --color-accent: #f5a524;
   --color-accent-fg: #1a1205;
   --color-ok: #4ade80;
@@ -50,12 +50,13 @@ html.glass .glass-work, html.glass .glass-side {
 }
 html.glass .glass-work { background-color: var(--glass-work-tint) !important; }
 html.glass .glass-side { background-color: var(--glass-side-tint) !important; }
-/* xterm.css paints the terminal's viewport #000 under the (clear) theme background. */
-html.glass .xterm .xterm-viewport { background-color: transparent; }
 html.glass .solid, html.glass .sticky, html.glass [class*="shadow-lg"], html.glass [class*="shadow-xl"], html.glass [class*="shadow-2xl"] {
   --color-app: var(--solid-app); --color-panel: var(--solid-panel); --color-raised: var(--solid-raised); --color-hover: var(--solid-hover);
 }
 ::-webkit-scrollbar-corner { background: transparent; }
+/* xterm.css paints the terminal's viewport #000 under the (clear) theme background, which leaves dark text on
+   black in a light theme. `html` outranks xterm.css whatever order the two load in. */
+html .xterm .xterm-viewport { background-color: transparent; }
 
 /* Native <select> popups: WebView2 (Windows) draws the options on white, in the field's light text
    color, unless told otherwise; inside glass regions the field itself is transparent. Solid theme
@@ -64,7 +65,10 @@ html.glass .solid, html.glass .sticky, html.glass [class*="shadow-lg"], html.gla
 select { color-scheme: dark; }
 html.light select { color-scheme: light; }
 select option, select optgroup { background-color: var(--solid-panel, var(--color-panel)); color: var(--color-fg); }
-*:focus-visible { outline: 1px solid var(--color-accent); outline-offset: -1px; }
+/* In the base layer, so `outline-none` can switch it off (an unlayered rule beats every utility). */
+@layer base {
+  *:focus-visible { outline: 1px solid var(--color-accent); outline-offset: -1px; }
+}
 
 /* Git blame gutter (src/features/git/BlameView.tsx): the line-number column holds "sha author age  n". */
 .blame-editor .margin-view-overlays .line-numbers { white-space: pre; text-align: left; cursor: pointer; padding-left: 8px; color: var(--color-faint); }
