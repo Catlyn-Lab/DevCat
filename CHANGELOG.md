@@ -12,6 +12,18 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **DevCat Mobile: Claude Code chats say when they need you**: a chat you started on the phone now shows on the Chats
+  tab while it runs, with "needs you" (card, badge and notification) when it asks for a permission. It waits 12 hours
+  for your answer, not 10 minutes. Update DevCat on the computer too.
+- **DevCat Mobile: easier to use** (the computer can stay as it is, but for the History folders):
+  - An empty **Send** in a terminal no longer presses Enter while a menu is on screen, which approved it.
+  - An **Allow** or **Deny** that doesn't get through brings its card back with the error.
+  - With the keyboard open, the newest text and its buttons stay in view; a terminal's choices fold away while you type.
+  - A terminal attaches again after a reconnect, and terminals and chats say when you're offline.
+  - **Enter** adds a new line in the Chats tab's box. The folder and agent chips are readable on small phones.
+  - The system back button closes an open sheet. What you typed, and the History filters, stay when you go elsewhere.
+  - **Session history** also lists the folders of your projects and of other agents (those: full access only).
+  - The key row starts with ↑ ↓ ⏎ ^C, in bigger buttons. No more "No agents running" while it loads.
 - **Light themes: terminals are readable again**: a terminal no longer draws dark text on a black background.
 - **Setup guide**: **Use …** and **Skip this step** stay in the bottom bar on smaller screens, and the step numbers in
   the header match the headings.

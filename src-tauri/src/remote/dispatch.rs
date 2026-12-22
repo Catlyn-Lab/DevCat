@@ -187,8 +187,9 @@ pub const WRITES: &[&str] = &[
 ];
 
 /// Reads that a read-only device is refused too: every coding agent's past conversations of a folder
-/// (`ai/history.rs`). Full access only is the owner's rule for these two (AGENTS.md, "Remote computers").
-pub const FULL_ONLY: &[&str] = &["ai_sessions", "ai_conversation"];
+/// (`ai/history.rs`), and the folders they are in. Full access only is the owner's rule for these
+/// (AGENTS.md, "Remote computers").
+pub const FULL_ONLY: &[&str] = &["ai_sessions", "ai_conversation", "ai_folders"];
 
 /// Whether a device with this access may make the call at all.
 fn may_call(readonly: bool, cmd: &str) -> bool {
@@ -248,6 +249,8 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             "terminals": terminals_for(client),
             "agents": crate::notify::hooks::all(),
             "chats": crate::agent::list(),
+            // Claude Code chats phones started (claude_chat.rs)
+            "claude": super::claude_chat::list(&client.device.id),
         })),
         "pty_open" => {
             let cwd: String = a!("cwd");
@@ -385,6 +388,8 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 }
             }
         }
+        // the folders any coding agent has past chats in, for the phone's History (FULL_ONLY)
+        "ai_folders" => out(crate::ai::history::folders_for_device().await),
         // Past chats of every coding agent, and one as text with its secrets hidden (here, before it
         // is sent). Full access only (FULL_ONLY); never a folder on an SSH host.
         "ai_sessions" => out(crate::ai::history::list_for_device(local_folder(a!("cwd"))?).await),
@@ -699,7 +704,7 @@ mod tests {
             // anything that isn't "full" is read-only
             for access in ["readonly", ""] {
                 let c = Client::for_test(access, platform, kind);
-                for (cmd, args) in [("ai_sessions", &list), ("ai_conversation", &one)] {
+                for (cmd, args) in [("ai_sessions", &list), ("ai_conversation", &one), ("ai_folders", &json!({}))] {
                     let e = call(&c, cmd, args).await.unwrap_err();
                     assert!(e.as_str().unwrap().contains("read-only access"), "{platform} {cmd}: {e}");
                 }
@@ -723,6 +728,15 @@ mod tests {
             assert!(e.as_str().unwrap().contains("Invalid session id"), "{e}");
         }
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The phone's Claude Code chats come with the `agents` answer, for read-only phones too.
+    #[tokio::test]
+    async fn agents_lists_claude_chats() {
+        for access in ["full", "readonly"] {
+            let c = Client::for_test(access, "android", "app");
+            assert!(call(&c, "agents", &json!({})).await.unwrap()["claude"].is_array(), "{access}");
+        }
     }
 
     #[test]

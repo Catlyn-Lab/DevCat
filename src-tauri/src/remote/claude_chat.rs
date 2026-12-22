@@ -14,14 +14,18 @@
 //! - A permission answer can only save the permission rules Claude Code itself suggested for that
 //!   prompt, and only changes a tool's input to give `AskUserQuestion` its answers.
 //! - A run stops once it's idle and no phone follows it (`super::reap_claude_run`): a minute after
-//!   its phone leaves the chat, or `PHONE_GHOST_GRACE` after the phone disconnects. Its session stays
-//!   on disk and can be resumed.
+//!   its phone leaves the chat, or `PHONE_GHOST_GRACE` after the phone disconnects. One that waits for
+//!   a permission answer stays much longer (`ASKING_GRACE`), so the notification can be answered.
+//!   Its session stays on disk and can be resumed.
+//! - Phones list these runs (`list`, in the `agents` answer; `claude-chat` / `claude-chat-gone`
+//!   follow them), and are told when one waits for an answer.
 use super::dispatch::{CallResult, arg, expand_home, local_folder};
 use super::server::Client;
 use crate::claude::StartOptions;
 use crate::claude::runner::{self, phone_owner};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 /// The calls this file serves.
@@ -68,6 +72,123 @@ pub(super) enum Access {
     Watch,
     /// Send, answer, interrupt, change, stop.
     Control,
+}
+
+/// What a phone's list shows of a run, beyond what the runner knows.
+#[derive(Debug, Clone, Default)]
+struct Meta {
+    provider_id: String,
+    /// The first message sent to it ("" before one).
+    title: String,
+    /// When the last message went to it (ms since the epoch).
+    since: i64,
+}
+
+/// Run id → what `list` shows; gone when the run ends.
+static META: LazyLock<parking_lot::Mutex<HashMap<String, Meta>>> = LazyLock::new(Default::default);
+
+/// A phone's Claude Code chat run, as the phone's list shows it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatRow {
+    pub run_id: String,
+    pub session_id: Option<String>,
+    pub cwd: String,
+    pub provider_id: String,
+    pub title: String,
+    pub busy: bool,
+    /// What it asks, while it waits for a permission answer.
+    pub waiting: Option<String>,
+    pub since: i64,
+    /// This phone started it: only it can answer.
+    pub mine: bool,
+}
+
+/// What the pending permission prompts ask, in one line (None: it isn't waiting).
+fn asking(pending: &HashMap<String, Value>) -> Option<String> {
+    let request = pending.iter().min_by(|a, b| a.0.cmp(b.0))?.1;
+    Some(ask_line(request))
+}
+
+fn ask_line(request: &Value) -> String {
+    let tool = request.get("tool_name").and_then(Value::as_str).unwrap_or("a tool");
+    let input = |k: &str| request.pointer(&format!("/input/{k}")).and_then(Value::as_str);
+    let line = match tool {
+        "AskUserQuestion" => request.pointer("/input/questions/0/question").and_then(Value::as_str).unwrap_or("Claude Code asks you a question").to_string(),
+        "ExitPlanMode" => "Has a plan for you to read".to_string(),
+        _ => match ["command", "file_path", "notebook_path", "url", "query", "path"].into_iter().find_map(input) {
+            Some(what) => format!("Allow {tool}? {what}"),
+            None => format!("Allow {tool}?"),
+        },
+    };
+    line.chars().take(300).collect()
+}
+
+/// The row of one run, or None for one that was never used (a restart nothing was sent to).
+fn row(run_id: String, owner: Option<&str>, info: &runner::RunInfo, meta: &Meta, device: &str) -> Option<ChatRow> {
+    let waiting = asking(&info.pending_permissions);
+    if meta.title.is_empty() && !info.busy && waiting.is_none() {
+        return None;
+    }
+    Some(ChatRow {
+        run_id,
+        session_id: info.session_id.clone(),
+        cwd: info.cwd.clone(),
+        provider_id: meta.provider_id.clone(),
+        title: meta.title.clone(),
+        busy: info.busy,
+        waiting,
+        since: meta.since,
+        mine: owner == Some(phone_owner(device).as_str()),
+    })
+}
+
+/// The runs phones started, as the phone `device` sees them (a read: read-only phones too).
+pub fn list(device: &str) -> Vec<ChatRow> {
+    let runs = runner::runs_where(|o| o.starts_with("phone:"));
+    let meta = META.lock();
+    let mut out: Vec<ChatRow> = runs.into_iter().filter_map(|(id, owner, info)| row(id.clone(), owner.as_deref(), &info, meta.get(&id)?, device)).collect();
+    out.sort_by(|a, b| b.since.cmp(&a.since));
+    out
+}
+
+/// Tell the connected phones how a run is now.
+fn changed(run_id: &str) {
+    for c in super::connected_clients() {
+        if let Some(r) = list(&c.device.id).into_iter().find(|r| r.run_id == run_id) {
+            c.send_event("claude-chat", json!(r));
+        }
+    }
+}
+
+/// A run's `claude-msg` / `claude-exit`: keeps the phones' lists current, and tells the phone
+/// (and the notification channels) when one waits for an answer. Other runs are left alone.
+pub(super) fn on_event(event: &str, payload: &Value) {
+    let Some(run_id) = payload.get("runId").and_then(Value::as_str) else { return };
+    if event == "claude-exit" {
+        if META.lock().remove(run_id).is_some() {
+            for c in super::connected_clients() {
+                c.send_event("claude-chat-gone", json!({ "runId": run_id }));
+            }
+        }
+        return;
+    }
+    if event != "claude-msg" {
+        return;
+    }
+    let kind = payload.pointer("/msg/type").and_then(Value::as_str).unwrap_or("");
+    if !matches!(kind, "control_request" | "control_cancel_request" | "result") {
+        return;
+    }
+    let Some(meta) = META.lock().get(run_id).cloned() else { return };
+    changed(run_id);
+    if kind != "control_request" || payload.pointer("/msg/request/subtype").and_then(Value::as_str) != Some("can_use_tool") {
+        return;
+    }
+    let Some((_, _, info)) = runner::runs_where(|o| o.starts_with("phone:")).into_iter().find(|(id, ..)| id == run_id) else { return };
+    let body = ask_line(payload.pointer("/msg/request").unwrap_or(&Value::Null));
+    let open = json!({ "kind": "claude", "runId": run_id, "sessionId": info.session_id, "cwd": info.cwd, "providerId": meta.provider_id });
+    crate::rt::spawn(async move { crate::notify::needs_you(&info.cwd, body, open).await });
 }
 
 /// May the phone `device` do this with a run owned by `owner` (`runner::owner_of`: None = not running)?
@@ -166,8 +287,10 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                     return out(runner::claude_run_info(id.clone()).await.map(|info| json!({ "runId": id, "info": info, "reused": true, "optionsIgnored": ignored })));
                 }
             }
-            let opts = StartOptions { model, permission_mode, resume, fork, provider_id: s("providerId") };
+            let provider_id = s("providerId");
+            let opts = StartOptions { model, permission_mode, resume, fork, provider_id: provider_id.clone() };
             let id = runner::start(&cwd, opts, &me).await.map_err(|e| json!(e.to_string()))?;
+            META.lock().insert(id.clone(), Meta { provider_id: provider_id.unwrap_or_default(), title: String::new(), since: super::server::now_ms() });
             client.attach(&id);
             out(runner::claude_run_info(id.clone()).await.map(|info| json!({ "runId": id, "info": info })))
         }
@@ -209,14 +332,30 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                     super::paths::check_within(p, &pasted).map_err(|e| json!(e))?;
                 }
             }
-            out(runner::claude_send(run, arg(args, "text")?, Some(images)).await)
+            let text: String = arg(args, "text")?;
+            let title: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+            let sent = runner::claude_send(run.clone(), text, Some(images)).await;
+            if sent.is_ok() {
+                {
+                    let mut meta = META.lock();
+                    let m = meta.entry(run.clone()).or_default();
+                    if m.title.is_empty() {
+                        m.title = if title.is_empty() { "Image".into() } else { title };
+                    }
+                    m.since = super::server::now_ms();
+                }
+                changed(&run);
+            }
+            out(sent)
         }
         "claude_permission" => {
             let run = run_for(client, args, Access::Control)?;
             let request_id: String = arg(args, "requestId")?;
             let request = runner::pending_permission(&run, &request_id).ok_or_else(|| json!("That question was already answered."))?;
             let decision = phone_decision(&request, &arg::<Value>(args, "decision")?).map_err(|e| json!(e))?;
-            out(runner::claude_permission(run, request_id, decision).await)
+            let answered = runner::claude_permission(run.clone(), request_id, decision).await;
+            changed(&run);
+            out(answered)
         }
         "claude_control" => {
             let run = run_for(client, args, Access::Control)?;
@@ -307,6 +446,31 @@ mod tests {
         assert!(check_session("0b4c3e1e-2f1a-4c55-9d7e-1f0a2b3c4d5e").is_ok());
         assert!(check_session("--fork-session").is_err());
         assert!(check_session("../x").is_err());
+    }
+
+    #[test]
+    fn a_waiting_run_shows_what_it_asks() {
+        let info = |busy: bool, pending: Value| runner::RunInfo {
+            session_id: Some("S".into()),
+            cwd: "/p/app".into(),
+            model: None,
+            permission_mode: None,
+            busy,
+            pending_permissions: serde_json::from_value(pending).unwrap(),
+        };
+        let meta = Meta { provider_id: "claude".into(), title: "Fix it".into(), since: 7 };
+        let owner = phone_owner(ME);
+        let asks = info(true, json!({ "R1": { "tool_name": "Bash", "input": { "command": "npm test" } } }));
+        let mine = row("run".into(), Some(&owner), &asks, &meta, ME).unwrap();
+        assert!(mine.mine && mine.busy);
+        assert_eq!(mine.waiting.as_deref(), Some("Allow Bash? npm test"));
+        // another phone sees it, and that it isn't its own to answer
+        assert!(!row("run".into(), Some(&owner), &asks, &meta, "dev-2").unwrap().mine);
+        assert_eq!(ask_line(&json!({ "tool_name": "AskUserQuestion", "input": { "questions": [{ "question": "Which one?" }] } })), "Which one?");
+        assert_eq!(ask_line(&json!({ "tool_name": "mcp__x__y", "input": {} })), "Allow mcp__x__y?");
+        // a run nothing was sent to isn't listed
+        assert!(row("run".into(), Some(&owner), &info(false, json!({})), &Meta::default(), ME).is_none());
+        assert!(row("run".into(), Some(&owner), &info(false, json!({})), &meta, ME).unwrap().waiting.is_none());
     }
 
     #[test]

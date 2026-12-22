@@ -50,6 +50,17 @@ const SCREEN = [
 
 const projects = ["storefront", "api-gateway", "ui", "payments-worker"].map((n, i) => ({ cwd: P(n), sessionCount: 14 - i * 3, lastActive: new Date(NOW - i * 3_600_000).toISOString() }));
 
+// a Claude Code chat this phone started, waiting for an OK
+const PENDING = { R1: { subtype: "can_use_tool", tool_name: "Bash", tool_use_id: "toolu_1", input: { command: "npm test -- checkout", description: "Run the checkout tests" } } };
+const claudeRun = { runId: "run-1", sessionId: "s1", cwd: P("payments-worker"), providerId: "", title: "Run the checkout tests and fix what fails", busy: true, waiting: "Allow Bash? npm test -- checkout", since: NOW - 3 * 60_000, mine: true };
+const runInfo = { sessionId: claudeRun.sessionId, cwd: claudeRun.cwd, model: "claude-sonnet", permissionMode: "default", busy: true, pendingPermissions: PENDING };
+
+/** From the browser's console: `__mock.fail.add("agent_approve")` makes a call fail,
+ *  `__mock.conn("offline")` drops the computer. */
+const fail = new Set<string>();
+const calls: string[] = [];
+(window as unknown as { __mock: unknown }).__mock = { fail, calls, conn: (state: string) => emit("m-conn", { id: MACHINE, state }), event: fromComputer };
+
 function files(dir: string) {
   const f = (name: string, isDir: boolean, size = 0, git: string | null = null) => ({ name, path: `${dir}/${name}`, isDir, size, modified: new Date(NOW - 3_600_000).toISOString(), git, ignored: false });
   return [f("src", true), f("tests", true), f("README.md", false, 2_310), f("package.json", false, 1_204, "modified"), f("tsconfig.json", false, 512)];
@@ -57,7 +68,11 @@ function files(dir: string) {
 
 function phone(cmd: string, args: Record<string, unknown>): unknown {
   switch (cmd) {
-    case "agents": return { terminals, agents: statuses, chats };
+    case "agents": return { terminals, agents: statuses, chats, claude: [claudeRun] };
+    case "claude_runs": return [{ runId: claudeRun.runId, mine: true, info: runInfo }];
+    case "claude_attach": case "claude_run_info": return runInfo;
+    case "claude_detach": case "claude_permission": case "claude_send": return null;
+    case "ai_folders": return [{ cwd: P("codex-only"), lastActive: new Date(NOW - 30 * 60_000).toISOString() }, { cwd: P("ui"), lastActive: new Date(NOW).toISOString() }];
     case "host_info": return { id: MACHINE, name: "Ava's MacBook Pro", os: "macos", appVersion: "0.26.0", addrs: ["192.168.1.20:47199"] };
     case "keep_awake_status": return { on: true, until: null };
     case "keep_awake_set": return null;
@@ -75,7 +90,8 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
       notes: [{ kind: "cursor", why: "Cursor doesn't document how its CLI keeps chats, so DevCat can't list them.", failed: false }],
     };
     case "ai_conversation": return { markdown: "# Speed up the product search\n\nCodex in `~/Projects/storefront`\n\n## User\n\nWhy is the search slow? The key is token=[hidden]\n\n## Codex\n\nThe query has no index on `products.name`. I added one: 840 ms to 12 ms.\n", messages: 2, hidden: true };
-    case "claude_transcript": return [
+    case "claude_transcript": {
+      const entries = [
       ...Array.from({ length: 6 }, (_, i) => [
         { type: "user", message: { role: "user", content: `Step ${i + 1}: look at the checkout flow and tell me what's slow` } },
         { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Here's what I found in step ${i + 1}:\n\n- The **cart total** is computed twice per render\n- \`getShipping()\` calls the API without a cache\n- Images load at full size on mobile` }, { type: "tool_use", name: "Read", input: { file_path: "src/checkout/Cart.tsx" } }] } },
@@ -83,6 +99,8 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
       { type: "user", message: { role: "user", content: "Run the checkout tests and fix what fails" } },
       { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "I'll run the test suite first." }, { type: "tool_use", name: "Bash", input: { command: "npm test -- checkout" } }] } },
     ];
+      return args.from == null ? entries : { total: entries.length, entries: entries.slice(Number(args.from)) };
+    }
     case "home_dir": return HOME;
     case "fs_list": return files(String(args.dir ?? HOME));
     case "pty_attach": {
@@ -118,13 +136,13 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
       if (args.ghost) return { ...(demoInvoke("agent_open", { ghostWindow: "mock" }, fromComputer) as object), sessionId: "mock-ghost" };
       // `mock-long`: the demo chat four times over, longer than the screen
       if (args.sessionId === "mock-long") {
-        const r = demoInvoke("agent_open", args, fromComputer) as { events: { event: string }[] } & Record<string, unknown>;
+        const r = demoInvoke("agent_open", { ...args, sessionId: "demo-chat" }, fromComputer) as { events: { event: string }[] } & Record<string, unknown>;
         const body = r.events.filter((e) => e.event !== "meta" && e.event !== "title");
         return { ...r, sessionId: "mock-long", events: [r.events[0], ...body, ...body, ...body, ...body] };
       }
       // `mock-wait`: the demo chat stopped at the database dump, waiting for an OK
       if (args.sessionId !== "mock-wait") return undefined;
-      const r = demoInvoke("agent_open", args, fromComputer) as { events: { event: string }[] } & Record<string, unknown>;
+      const r = demoInvoke("agent_open", { ...args, sessionId: "demo-chat" }, fromComputer) as { events: { event: string }[] } & Record<string, unknown>;
       const cut = r.events.findIndex((e) => e.event === "approval");
       return {
         ...r, sessionId: "mock-wait", busy: true, events: r.events.slice(0, cut),
@@ -136,6 +154,8 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
 }
 
 function call(cmd: string, args: Record<string, unknown>): unknown {
+  calls.push(cmd);
+  if (fail.has(cmd)) throw `Mock: ${cmd} failed`;
   const mine = phone(cmd, args);
   if (mine !== undefined) return mine;
   const demo = demoInvoke(cmd, args, fromComputer);

@@ -11,10 +11,10 @@ import { basename, editChanges, str, toBlocks } from "../../../src/features/agen
 import type { AiProvider, ClaudeRunInfo } from "../../../src/lib/types";
 import { CLAUDE_MODES, applyClaude, emptyChat, fromTranscript, questionsOf, withRunInfo, type ClaudeAsk, type ClaudeChatState } from "../lib/claudechat";
 import { errMsg, onEvent } from "../lib/rpc";
-import { host, nav, toastErr, top, useApp } from "../lib/store";
+import { host, moveKept, nav, toastErr, top, useApp, useKept } from "../lib/store";
 import { uploadPasteImage } from "../lib/transfer";
 import type { PtyInfo } from "../lib/types";
-import { Btn, Confirm, Empty, Item as Row, Loading, Screen, Sheet, Spinner, folderName, useLoad } from "../ui";
+import { Btn, Confirm, Empty, Item as Row, Loading, OfflineNote, Screen, Sheet, Spinner, folderName, useLoad, useResize } from "../ui";
 import { Chip, Code, Diff, EditedFiles, FileLink, ItemView, Steps, Working, type ItemCtx } from "./agentchat";
 import type { AgentChoice } from "./chats";
 import { termSize } from "./agents";
@@ -31,11 +31,14 @@ function savedMode(): string {
   }
 }
 
+const NO_PATHS: string[] = [];
+
 type RunRow = { runId: string; mine: boolean; info: ClaudeRunInfo };
 type Started = { runId: string; info: ClaudeRunInfo; /** The session was already running: that run was attached. */ reused?: boolean; /** ...and the account, model or mode picked here were not applied. */ optionsIgnored?: boolean };
 
-/** Open the run (one already running on the session, else a new one) and follow it. */
-function useClaudeRun(cwd: string, providerId: string, initialSession: string | null, readonly: boolean) {
+/** Open the run (one already running on the session, else a new one) and follow it. `wanted`: the
+ *  run picked from the list (it may have no session id yet). */
+function useClaudeRun(cwd: string, providerId: string, initialSession: string | null, readonly: boolean, wanted?: string) {
   const [chat, setChat] = useState<ClaudeChatState | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** The run is another phone's: watch only. */
@@ -62,8 +65,8 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
   const connect = async (start: boolean, permissionMode: string = mode.current): Promise<ClaudeRunInfo | null> => {
     let id = run.current;
     let mine = true;
-    if (!id && session.current) {
-      const r = (await host<RunRow[]>("claude_runs").catch(() => [] as RunRow[])).find((x) => x.info.sessionId === session.current);
+    if (!id && (session.current || wanted)) {
+      const r = (await host<RunRow[]>("claude_runs").catch(() => [] as RunRow[])).find((x) => x.runId === wanted || (!!session.current && x.info.sessionId === session.current));
       if (r) { id = r.runId; mine = r.mine; }
     }
     if (id) {
@@ -154,16 +157,19 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
   return { chat, setChat, error, setError, run, session, mode, theirs, connect, note, setNote };
 }
 
-export function ClaudeChat({ cwd, providerId, sessionId, first, firstFiles }: { cwd: string; providerId: string; sessionId: string | null; first?: string; firstFiles?: File[] }) {
+export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFiles }: { cwd: string; providerId: string; sessionId: string | null; runId?: string; first?: string; firstFiles?: File[] }) {
   const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
-  const { chat, setChat, error, setError, run, session, mode, theirs, connect, note, setNote } = useClaudeRun(cwd, providerId, sessionId, readonly);
+  const { chat, setChat, error, setError, run, session, mode, theirs, connect, note, setNote } = useClaudeRun(cwd, providerId, sessionId, readonly, runId);
   const providers = useLoad(() => host<AiProvider[]>("ai_providers_list"), []);
   const account = (providers.data ?? []).find((p) => p.id === providerId);
   const accountName = account ? (account.login ? `${account.name} · ${account.login}` : account.name) : "Claude Code";
   const [menu, setMenu] = useState(false);
   const [end, setEnd] = useState(false);
   const [bypass, setBypass] = useState(false);
-  const [images, setImages] = useState<string[]>([]);
+  // what's typed stays when this screen is left (one name while it's open: a send still on its way
+  // clears what it sent)
+  const [draft] = useState(() => `claude:${sessionId ?? `new:${cwd}:${providerId}`}`);
+  const [images, setImages] = useKept(`${draft}:images`, NO_PATHS);
   const sent = useRef(false);
   const watchOnly = readonly || theirs;
   // This screen's place in the stack: it learns the session id (a new chat's comes with its first
@@ -174,6 +180,12 @@ export function ClaudeChat({ cwd, providerId, sessionId, first, firstFiles }: { 
     const r = self.current;
     if (r.s === "claudechat" && chat?.sessionId) r.sessionId = chat.sessionId;
   }, [chat?.sessionId]);
+  // leaving a new chat: what was typed goes to the session it became
+  useEffect(() => () => {
+    const r = self.current;
+    if (r.s !== "claudechat" || !r.sessionId) return;
+    for (const part of ["text", "images"]) moveKept(`${draft}:${part}`, `claude:${r.sessionId}:${part}`);
+  }, [draft]);
 
   /** A live run to send to: the one open, else this session resumed (it stopped while idle). */
   const live = async (): Promise<string> => {
@@ -226,7 +238,17 @@ export function ClaudeChat({ cwd, providerId, sessionId, first, firstFiles }: { 
       ...c, asks: c.asks.filter((a) => a.requestId !== ask.requestId),
       items: c.items.map((i) => (i.kind === "tool" && i.id === ask.toolUseId ? { ...i, status: denied ? "denied" : "running" } : i)),
     });
-    void host("claude_permission", { runId: run.current, requestId: ask.requestId, decision }).catch((e) => setError(errMsg(e)));
+    const id = run.current;
+    void host("claude_permission", { runId: id, requestId: ask.requestId, decision }).catch(async (e) => {
+      setError(errMsg(e));
+      // it didn't get there: the card comes back, unless the computer no longer waits for it (answered
+      // elsewhere) or the run ended
+      const info = await host<ClaudeRunInfo>("claude_run_info", { runId: id }).catch(() => null);
+      if (run.current !== id || (info && !(ask.requestId in info.pendingPermissions))) return;
+      setChat((c) => c && !c.asks.some((a) => a.requestId === ask.requestId)
+        ? { ...c, asks: [...c.asks, ask], items: c.items.map((i) => (i.kind === "tool" && i.id === ask.toolUseId ? { ...i, status: "running" } : i)) }
+        : c);
+    });
   };
   const interrupt = () => {
     if (!run.current) return;
@@ -287,6 +309,7 @@ export function ClaudeChat({ cwd, providerId, sessionId, first, firstFiles }: { 
   return (
     <Screen title={folderName(cwd) || "Claude Code"} sub={sub} scroll={false} className="flex flex-col"
       right={<button aria-label="Chat menu" className="flex size-9 items-center justify-center text-muted" onClick={() => setMenu(true)}><MoreVertical className="size-5" /></button>}>
+      <OfflineNote className="mx-3 mt-2" />
       {!chat ? (
         error ? <div className="p-3"><Empty icon={<Bot className="size-8" />} title="Claude Code couldn't start"><span className="text-danger">{error}</span></Empty></div> : <Loading text="Opening Claude Code…" />
       ) : (
@@ -310,11 +333,11 @@ export function ClaudeChat({ cwd, providerId, sessionId, first, firstFiles }: { 
           )}
           <EditedFiles items={chat.items} cwd={cwd} />
           {watchOnly ? (
-            <div className="mx-3 mb-2 rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted" style={{ marginBottom: "max(8px, env(safe-area-inset-bottom))" }}>
+            <div className="mx-3 mb-2 rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted">
               {readonly ? "Read-only access: you can watch but not reply." : "Another phone started this chat: you can watch it here."}
             </div>
           ) : (
-            <Composer chat={chat} images={images} setImages={setImages} onSend={send} onInterrupt={interrupt} onMode={(m) => void setMode(m)} onError={setError} />
+            <Composer draft={`${draft}:text`} chat={chat} images={images} setImages={setImages} onSend={send} onInterrupt={interrupt} onMode={(m) => void setMode(m)} onError={setError} />
           )}
         </>
       )}
@@ -356,9 +379,18 @@ function Conversation({ chat, cwd, watchOnly, onAnswer, onSend }: {
     const el = scroller.current;
     if (el && stick.current && !touching.current) el.scrollTop = el.scrollHeight;
   }, [chat.items, chat.asks]);
-  const onScroll = () => {
+  // the keyboard opens: the newest text and its Allow / Deny stay in view
+  const height = useRef(0);
+  useResize(scroller, () => {
     const el = scroller.current;
     if (!el) return;
+    height.current = el.clientHeight;
+    if (stick.current && !touching.current) el.scrollTop = el.scrollHeight;
+  });
+  const onScroll = () => {
+    const el = scroller.current;
+    // a scroll that comes of the list's new height isn't the user's (the observer follows it)
+    if (!el || (height.current && el.clientHeight !== height.current)) return;
     const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     stick.current = atEnd;
     setAway(!atEnd);
@@ -521,10 +553,10 @@ function QuestionCard({ ask, watchOnly, onAnswer }: { ask: ClaudeAsk; watchOnly:
 
 // ------------------------------------------------------------------ composer
 
-function Composer({ chat, images, setImages, onSend, onInterrupt, onMode, onError }: {
-  chat: ClaudeChatState; images: string[]; setImages: (f: (a: string[]) => string[]) => void; onSend: (t: string) => Promise<boolean>; onInterrupt: () => void; onMode: (m: string) => void; onError: (e: string) => void;
+function Composer({ draft, chat, images, setImages, onSend, onInterrupt, onMode, onError }: {
+  draft: string; chat: ClaudeChatState; images: string[]; setImages: (f: (a: string[]) => string[]) => void; onSend: (t: string) => Promise<boolean>; onInterrupt: () => void; onMode: (m: string) => void; onError: (e: string) => void;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useKept(draft, "");
   const [uploading, setUploading] = useState(0);
   const box = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -558,7 +590,7 @@ function Composer({ chat, images, setImages, onSend, onInterrupt, onMode, onErro
   const ModeIcon = chat.mode === "bypassPermissions" ? ShieldOff : chat.mode === "acceptEdits" ? ShieldCheck : chat.mode === "plan" ? ClipboardList : Shield;
   const waiting = chat.asks.length > 0;
   return (
-    <div className="px-3 pt-2" style={{ paddingBottom: "max(10px, env(safe-area-inset-bottom))" }}>
+    <div className="px-3 pt-2 pb-2.5">
       {waiting && (
         <button onClick={() => document.querySelector("[data-needs]")?.scrollIntoView({ behavior: "smooth", block: "center" })}
           className="mb-1.5 flex w-full items-center gap-2 rounded-xl bg-warn/15 px-3 py-2 text-left text-[13px] font-semibold text-warn active:bg-warn/25">

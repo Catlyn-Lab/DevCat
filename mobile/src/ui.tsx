@@ -2,8 +2,8 @@
 // cards, buttons, toggles, segmented controls, sheets and confirm dialogs.
 import clsx from "clsx";
 import { ChevronLeft, ChevronRight, FileText, FolderOpen, Loader2, MessageCircle, MoreHorizontal, TerminalSquare, Wrench, X } from "lucide-react";
-import { useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
-import { nav, openOffer, useApp, waitingCount } from "./lib/store";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type RefObject, type TextareaHTMLAttributes } from "react";
+import { holdBack, nav, openOffer, useApp, waitingCount } from "./lib/store";
 import type { TabRoot } from "./lib/types";
 
 const TABS: { id: TabRoot; label: string; icon: ReactNode }[] = [
@@ -35,7 +35,7 @@ export function Screen({ title, sub, back: backProp, right, children, tab, scrol
   // A tab's own screen has no back arrow (switching computers is in More).
   const back = backProp ?? !tab;
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col" style={tab ? undefined : { paddingBottom: "env(safe-area-inset-bottom)" }}>
       <header className="flex shrink-0 items-center gap-1 border-b border-line px-2 pb-2" style={{ paddingTop: "max(10px, env(safe-area-inset-top))" }}>
         {back ? (
           <button aria-label="Back" onClick={() => nav.back()} className="-ml-0.5 flex size-9 items-center justify-center rounded-full text-muted active:bg-hover"><ChevronLeft className="size-6" /></button>
@@ -50,6 +50,31 @@ export function Screen({ title, sub, back: backProp, right, children, tab, scrol
       {tab && <TabBar active={tab} />}
     </div>
   );
+}
+
+/** Says so while the computer isn't reachable (a terminal or chat then shows what it had). */
+export function OfflineNote({ className }: { className?: string }) {
+  const conn = useApp((s) => s.conn[s.current ?? ""]);
+  if (!conn || conn.state === "online") return null;
+  return (
+    <div role="status" className={clsx("shrink-0 rounded-lg bg-warn/15 px-3 py-1.5 text-center text-[12px] font-semibold text-warn", className)}>
+      {conn.state === "connecting" ? "Reconnecting to the computer…" : "Offline: not connected to the computer"}
+    </div>
+  );
+}
+
+/** Call `onResize` when `el`'s own size changes (the keyboard opens, the message box grows): a
+ *  list or terminal at its newest line stays there. `deps`: when `el` is another element. */
+export function useResize(el: RefObject<HTMLElement | null>, onResize: () => void, deps: unknown[] = []) {
+  const run = useRef(onResize);
+  run.current = onResize;
+  useEffect(() => {
+    if (!el.current) return;
+    const o = new ResizeObserver(() => run.current());
+    o.observe(el.current);
+    return () => o.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
 }
 
 export function Section({ children, right }: { children: ReactNode; right?: ReactNode }) {
@@ -207,8 +232,16 @@ export function Dot({ tone }: { tone: "ok" | "off" | "warn" | "danger" }) {
   return <span className={clsx("inline-block size-2 shrink-0 rounded-full", tone === "ok" ? "bg-ok" : tone === "warn" ? "bg-warn" : tone === "danger" ? "bg-danger" : "bg-faint")} />;
 }
 
+/** While open, the system back button closes it instead of leaving the screen. */
+function useBackClose(open: boolean, onClose: () => void) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => (open ? holdBack(() => close.current()) : undefined), [open]);
+}
+
 /** Bottom sheet over the current screen. */
 export function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode }) {
+  useBackClose(open, onClose);
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-40 flex flex-col justify-end bg-black/55" onClick={onClose}>
@@ -227,6 +260,7 @@ export function Confirm({ open, title, children, confirm = "Confirm", danger, ty
 }) {
   const [typed, setTyped] = useState("");
   useEffect(() => { if (open) setTyped(""); }, [open]);
+  useBackClose(open, onCancel);
   if (!open) return null;
   const ok = !typeToConfirm || typed.trim() === typeToConfirm;
   return (

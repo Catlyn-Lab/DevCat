@@ -166,7 +166,8 @@ Full, and a Read-only pairing can only watch.
   of them as Markdown. Any paired device with **Full** access may call them, a computer or a phone. A Read-only
   device is refused (`dispatch::FULL_ONLY`, `may_call`), SSH folders are refused, and secrets in titles, prompts
   and text are hidden on the host before they are sent (`chat_search::redact`). The host does all of this; never
-  move a check to the client. The exception covers these two commands only. The test
+  move a check to the client. `ai_folders` (23 Dec 2026) has the same
+  rule: it lists the folders that hold those sessions. The exception covers these three commands only. The test
   `past_conversations_need_full_access` guards it.
 - **`computers_call` has its own allowlist** (`computers::CALLS`: `pty_*`, `agents`, `home_dir`,
   `list_projects`, `claude_projects`, `claude_sessions`, `ai_sessions`, `ai_conversation`, `fs_list`,
@@ -262,7 +263,8 @@ DevCat Mobile drives Claude Code through the same stream-json runner as the desk
 
 - **A run belongs to the phone that started it** (`runner::phone_owner`): only it sends, answers, interrupts, changes
   the mode or stops; other phones and read-only ones only watch; the computer's own runs (reviews, jobs) aren't
-  reachable at all. `claude-msg` / `claude-exit` go only to phones attached to that run id.
+  reachable at all. `claude-msg` / `claude-exit` go only to phones attached to that run id. A run that waits for an
+  answer notifies the phone and stays up to 12 hours while its phone is paired with full access (`remote::reap_now`).
 - **Permissions**: a read-only phone can't start or answer anything. Bypass permissions is a full-access phone's choice,
   as with DevCat Agent chats; a connection's own arguments never choose the mode (`runner::without_permission_args`).
   A permission answer saves only rules Claude Code suggested for that prompt, and changes a tool's input only to give
