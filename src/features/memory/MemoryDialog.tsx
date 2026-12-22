@@ -165,7 +165,8 @@ function ClaudeSync({ onClose, onDone }: { onClose: () => void; onDone: () => vo
           <Checkbox label={`Also tell agents about the memory in ${plan.rulesFiles.join(" and ")}`} checked={rules} onChange={setRules} />
         )}
         <span className="pl-5 text-[11px] text-faint">
-          Syncing also adds DevCat's MCP server to Claude Code, Codex, Cursor, Gemini and Command Code (as Sync MCP does). Start a new agent session to pick it up.
+          Syncing also adds DevCat's MCP server to the agents you accepted in Sync MCP. If you never synced there, it adds it to Claude Code,
+          Codex, Cursor, Gemini, Command Code and OpenCode, where found. Start a new agent session to pick it up.
         </span>
       </div>
       <div className="flex justify-end gap-2 border-t border-line pt-3">

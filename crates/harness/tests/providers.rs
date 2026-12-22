@@ -517,6 +517,33 @@ async fn older_images_left_out_with_a_bad_one_come_back() {
     assert_eq!(seen.lock().unwrap().len(), 13);
 }
 
+/// The bad image leaves the history (a summary) while it's in doubt with a good one: the good one
+/// goes again.
+#[tokio::test]
+async fn a_doubted_image_goes_again_once_another_suspect_left_the_history() {
+    use devcat_harness::Role;
+    let image = |data: &str| Block::Image { media_type: "image/png".into(), data: data.into() };
+    let messages = |images: &[&str]| {
+        [
+            Message { role: Role::User, content: images.iter().map(|d| image(d)).collect() },
+            Message { role: Role::Assistant, content: vec![Block::Text { text: "ok".into() }] },
+            Message { role: Role::User, content: vec![Block::Text { text: "go on".into() }] },
+        ]
+    };
+    let refusal = (400, json!({ "error": { "message": "Could not process image" } }).to_string());
+    let answer = (200, sse(&chat_answer()) + "data: [DONE]\n\n");
+    // all, each alone, then without any: both are in doubt
+    let (base, seen) = server(vec![refusal.clone(), refusal.clone(), refusal, answer.clone(), answer]).await;
+    let llm = quick(Protocol::OpenaiChat, base);
+    for images in [&["BAD", "GOOD"][..], &["GOOD"]] {
+        llm.step(&Request { system: "s", messages: &messages(images), tools: &[], cache_key: None }, &mut |_| {}).await.unwrap();
+    }
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 5);
+    let last = seen[4].body.to_string();
+    assert!(last.contains("base64,GOOD"), "{last}");
+}
+
 /// A refusal that has nothing to do with the images: two more requests, however many there are.
 #[tokio::test]
 async fn a_refusal_without_a_word_about_images_is_settled_in_three_requests() {
