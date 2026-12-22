@@ -19,13 +19,14 @@ export interface CellEditorProps {
 
 export default function CellEditorDialog({ column, typeName, value, readOnly, onSave, onClose }: CellEditorProps) {
   const isJson = (value !== null && typeof value === "object") || isJsonType(typeName) || looksJson(value);
-  const [text, setText] = useState(() => {
+  const [initial] = useState(() => {
     if (value === undefined || value === null) return "";
     if (isJson && typeof value === "string") {
       try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
     }
     return editText(value);
   });
+  const [text, setText] = useState(initial);
   const [lang, setLang] = useState(isJson ? "json" : "plaintext");
 
   const save = () => {
@@ -48,6 +49,7 @@ export default function CellEditorDialog({ column, typeName, value, readOnly, on
     <Dialog
       open
       width={760}
+      dirty={!readOnly && text !== initial}
       onClose={onClose}
       title={
         <span className="flex items-center gap-2">

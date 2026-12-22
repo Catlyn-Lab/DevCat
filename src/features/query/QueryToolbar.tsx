@@ -58,6 +58,7 @@ export default function QueryToolbar(p: Props) {
     <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line bg-panel px-2">
       <Labeled icon={<KindIcon kind={p.kind} className="size-3.5" />}>
         <MiniSelect className="w-40 pl-6" value={p.tab.connId} onChange={(e) => p.onConnection(e.target.value)} title="Connection">
+          {!current && <option value={p.tab.connId}>Pick a connection…</option>}
           {dbConns.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </MiniSelect>
       </Labeled>
@@ -81,10 +82,10 @@ export default function QueryToolbar(p: Props) {
 
       <div className="mx-1 h-4 w-px bg-line" />
 
-      <Button size="sm" variant="primary" onClick={p.onRun} disabled={p.running} title={`Run statement under cursor or selection (${MOD}↵)`}>
+      <Button size="sm" variant="primary" onClick={p.onRun} disabled={p.running || !current} title={`Run statement under cursor or selection (${MOD}↵)`}>
         <Play className="size-3.5 fill-current" /> Run
       </Button>
-      <IconButton title={`Run all (${MOD}⇧↵)`} onClick={p.onRunAll} disabled={p.running}><PlaySquare className="size-4" /></IconButton>
+      <IconButton title={`Run all (${MOD}⇧↵)`} onClick={p.onRunAll} disabled={p.running || !current}><PlaySquare className="size-4" /></IconButton>
       <IconButton title="Stop" onClick={p.onStop} disabled={!p.running} className={p.running ? "text-danger" : ""}>
         <Square className="size-3.5 fill-current" />
       </IconButton>
@@ -92,7 +93,7 @@ export default function QueryToolbar(p: Props) {
         <Button
           size="sm"
           variant="ghost"
-          disabled={p.running}
+          disabled={p.running || !current}
           title={`Explain (${MOD}E)`}
           onClick={(e) => hasAnalyze
             ? dropdown(e, [
@@ -110,7 +111,7 @@ export default function QueryToolbar(p: Props) {
         </Button>
       )}
       <div className="flex items-center">
-        <Button size="sm" variant="ghost" onClick={p.onSave} title={`Save to saved queries (${MOD}S)`} className="rounded-r-none pr-1.5">
+        <Button size="sm" variant="ghost" onClick={p.onSave} disabled={!current} title={`Save to saved queries (${MOD}S)`} className="rounded-r-none pr-1.5">
           <Save className="size-3.5" /> Save
         </Button>
         <Button
@@ -118,6 +119,7 @@ export default function QueryToolbar(p: Props) {
           variant="ghost"
           className="rounded-l-none px-1"
           aria-label="More save options"
+          disabled={!current}
           onClick={(e) => dropdown(e, [
             { label: "Save", shortcut: `${MOD}S`, onClick: p.onSave },
             { label: "Save as new…", onClick: p.onSaveAs },

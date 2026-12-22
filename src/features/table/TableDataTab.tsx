@@ -15,7 +15,7 @@ import { useConnections } from "../../store/connections";
 import { useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
 import { useContextMenu } from "../connections/ContextMenu";
-import { confirmDialog } from "../connections/dialogs";
+import { confirmDialog, useCloseConfirm } from "../connections/dialogs";
 import { openDataTransfer, openTableDesign } from "../connections/openers";
 import DataGrid from "../grid/DataGrid";
 import { useGridController } from "../grid/useGridController";
@@ -72,6 +72,7 @@ export default function TableDataTab({ tab }: { tab: TableDataT }) {
   const update = useTabs((s) => s.update);
   const dirty = ctl.pendingCount > 0;
   useEffect(() => { update(tab.id, { dirty }); }, [dirty, tab.id, update]);
+  useCloseConfirm(tab.id, dirty, { title: "Unsaved changes", message: "The pending changes to this table will be lost.", confirmLabel: "Discard & close", danger: true });
 
   const load = useCallback(async () => {
     const seq = ++reqSeq.current;
@@ -103,8 +104,11 @@ export default function TableDataTab({ tab }: { tab: TableDataT }) {
     }).then((ok) => ok && fn());
   };
 
+  // a second Cmd+S before the first is done would insert the new rows twice
+  const inFlight = useRef(false);
   const commit = async (changes: RowChange[] = ctl.buildChanges()) => {
-    if (!changes.length) return;
+    if (!changes.length || inFlight.current) return;
+    inFlight.current = true;
     setCommitting(true);
     try {
       const n = await api.applyChanges(tab.connId, table, changes);
@@ -113,6 +117,7 @@ export default function TableDataTab({ tab }: { tab: TableDataT }) {
     } catch (e) {
       toast.error("Commit failed", { description: errMsg(e), duration: 8000 });
     } finally {
+      inFlight.current = false;
       setCommitting(false);
     }
   };

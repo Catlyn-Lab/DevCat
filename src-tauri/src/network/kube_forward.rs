@@ -118,6 +118,7 @@ async fn connect(id: String, generation: u64, profile: NetProfile) -> AppResult<
         drop(stale); // disconnected while we were connecting
         return Ok(());
     }
+    registry::set_forwards(&id, generation, &profile.forwards, &ports);
     registry::set_connected(&id, generation, Some(details.join(", ")), ports);
     Ok(())
 }

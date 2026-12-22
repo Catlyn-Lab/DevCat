@@ -91,7 +91,7 @@ export async function deleteProfile(p: Pick<NetProfile, "id" | "name">): Promise
     if (isUp(st?.state)) await useNet.getState().disconnect(p.id).catch(() => {});
     await useNet.getState().remove(p.id);
     const tabs = useTabs.getState();
-    tabs.tabs.filter((t) => t.type === "network" && t.profileId === p.id).forEach((t) => tabs.close(t.id));
+    tabs.tabs.filter((t) => t.type === "network" && t.profileId === p.id).forEach((t) => tabs.close(t.id, true));
     toast.success(`Deleted "${p.name}"`);
     return true;
   } catch (e) {

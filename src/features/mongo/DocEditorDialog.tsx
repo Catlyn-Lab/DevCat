@@ -49,7 +49,7 @@ export function DocEditorDialog({ title, initial, onClose, onSave, idLocked }: {
   useEffect(() => () => actionRef.current?.dispose(), []);
 
   return (
-    <Dialog open onClose={onClose} title={title} width={760}
+    <Dialog open onClose={onClose} title={title} width={760} dirty={text !== initial}
       footer={<>
         <span className="mr-auto flex min-w-0 items-center gap-1.5 truncate text-xs text-danger" title={saveError ?? parsed.error}>
           {(saveError || parsed.error) && <AlertTriangle className="size-3.5 shrink-0" />}{saveError ?? parsed.error}

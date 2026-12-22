@@ -30,7 +30,7 @@ pub mod session;
 pub mod tools;
 
 pub use agent::{Agent, AgentEvent, Cancel, Inbox, MAX_STEPS, Model, TurnEnd, answer_of};
-pub use approval::{Approver, Decision, Policy};
+pub use approval::{Approver, Decision, LivePolicy, Policy};
 pub use llm::{Effort, Llm, LlmConfig, Protocol};
 pub use message::{Block, Message, Role, Usage};
 pub use session::{Session, SessionEvent};
@@ -44,6 +44,9 @@ pub enum Error {
     Io(String),
     /// The session file is unreadable or from an unknown format version.
     Session(String),
+    /// The answer hit the output limit (this many tokens; 0 when it isn't known) again and again,
+    /// so the turn ended without a finished one.
+    OutputLimit(u64),
     /// The turn was stopped by the user.
     Cancelled,
     /// A hook stopped it (a blocked prompt, `continue: false`), with its reason.
@@ -56,6 +59,10 @@ impl std::fmt::Display for Error {
             Error::Provider(m) => write!(f, "model provider: {m}"),
             Error::Io(m) => write!(f, "{m}"),
             Error::Session(m) => write!(f, "session: {m}"),
+            Error::OutputLimit(max) => {
+                let limit = if *max > 0 { format!(" (max_tokens {max})") } else { String::new() };
+                write!(f, "stopped at the output limit{limit} before the answer was finished. Give it a smaller task, or raise the connection's output limit")
+            }
             Error::Cancelled => write!(f, "stopped"),
             Error::Hook(m) => write!(f, "{m}"),
         }

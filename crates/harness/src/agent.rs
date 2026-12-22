@@ -1,7 +1,7 @@
 //! The agent loop. One user message is a *turn*: the model takes steps, each step may ask for
 //! tool calls, the calls go through the pipeline (approval → timeout → truncation → event) and
 //! their results go back to the model, until it answers without a tool call.
-use crate::approval::{ApprovalRequest, Approver, Decision, DenyAll, Kind, Policy, Question};
+use crate::approval::{ApprovalRequest, Approver, Decision, DenyAll, Kind, LivePolicy, Policy, Question};
 use crate::hooks::{self, Hooks, Outcome};
 use crate::llm::{Delta, Llm, Reply, Request, UNPARSED, is_overflow};
 use crate::message::{Block, Message, Role, ToolSpec, Usage};
@@ -96,6 +96,8 @@ const EMPTY_REPLY: &str = "Your last message was empty. If the task is done, say
 
 const CUT_OFF: &str = "Your message was cut off at the output limit. Go on exactly where it stopped, without repeating what you already wrote.";
 
+const CUT_OFF_THINKING: &str = "Your message was cut off at the output limit while you were still thinking, so nothing came of it: no text, no tool call. Don't repeat your reasoning. Think briefly and act now: take the next step with a tool call (write a long file in parts), or answer.";
+
 const REPEATING: &str = "Your last message got stuck repeating the same text over and over until it hit the output limit. Don't continue it. Say in a sentence or two what you were doing, then go on with the next step or answer.";
 
 const CUT_OFF_CALL: &str = "Not run: your message hit the output limit before this call's arguments were complete. Make the call smaller: write a long file in parts (`write` the first part, then add the rest with `edit`), and put a long script in a file instead of the command line.";
@@ -103,6 +105,9 @@ const CUT_OFF_CALL: &str = "Not run: your message hit the output limit before th
 const EMPTY_SUMMARY: &str = "\n\nYour last reply had no text. Write the summary now, as plain text, without calling a tool.";
 
 const MID_TURN: &str = "\n\nThe conversation was summarized while you were working. Nothing else changed: go on now with what is still open (the user's latest message, if you hadn't finished with it), without starting over and without asking the user to repeat anything.";
+
+/// The result of a call plan mode doesn't run.
+const PLANNING: &str = "Not run: plan mode is on, so nothing is changed or run yet. Look around as much as you need, then answer with your plan; the user starts it.";
 
 /// Added to the system prompt while the user plans (see [`Policy::Plan`]).
 const PLAN_MODE: &str = "\
@@ -246,7 +251,7 @@ pub fn answer_of(events: &[SessionEvent]) -> String {
     let Some(mut at) = events.iter().rposition(|e| said(e).is_some_and(|t| !t.trim().is_empty())) else { return String::new() };
     let mut parts = vec![said(&events[at]).unwrap_or_default()];
     while at >= 2
-        && matches!(&events[at - 1], SessionEvent::User { hook: Some(h), text, .. } if h == NOTE && text == CUT_OFF)
+        && matches!(&events[at - 1], SessionEvent::User { hook: Some(h), text, .. } if h == NOTE && (text == CUT_OFF || text == CUT_OFF_THINKING))
         && let Some(before) = said(&events[at - 2])
     {
         parts.push(before);
@@ -490,7 +495,8 @@ impl Cancel {
 pub struct Agent {
     pub model: Arc<dyn Model>,
     pub tools: Registry,
-    pub policy: Policy,
+    /// Read before every step and call; the app keeps a clone to change it while a turn runs.
+    pub policy: LivePolicy,
     pub approver: Arc<dyn Approver>,
     pub system: String,
     /// The model's context window in tokens; when known, the conversation is summarized at
@@ -538,7 +544,7 @@ pub struct Agent {
 
 impl Agent {
     pub fn new(model: Arc<dyn Model>, tools: Registry, policy: Policy, approver: Arc<dyn Approver>, system: String) -> Agent {
-        Agent { model, tools, policy, approver, system, context_window: None, hooks: Arc::default(), sandbox: false, inbox: Inbox::default(), checkpoints: None, checkpointed: false, told_no_checkpoint: false, only: None, seen: Default::default(), rules_given: Default::default(), max_steps: MAX_STEPS, allowed: HashSet::new(), helper: None, started: false, halt: None }
+        Agent { model, tools, policy: LivePolicy::new(policy), approver, system, context_window: None, hooks: Arc::default(), sandbox: false, inbox: Inbox::default(), checkpoints: None, checkpointed: false, told_no_checkpoint: false, only: None, seen: Default::default(), rules_given: Default::default(), max_steps: MAX_STEPS, allowed: HashSet::new(), helper: None, started: false, halt: None }
     }
 
     /// Run the hooks of `event` (see [`Hooks::run`]); what they say to the user is sent on. Stop
@@ -563,7 +569,7 @@ impl Agent {
             session_id: &session.id,
             transcript: session.path(),
             cwd: Path::new(&session.cwd),
-            permission_mode: match self.policy {
+            permission_mode: match self.policy_now() {
                 Policy::Ask => "default",
                 Policy::AutoEdit => "acceptEdits",
                 Policy::Bypass => "bypassPermissions",
@@ -861,7 +867,6 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox };
         // what stops a model that's stuck (see `guard.rs`)
         let mut guard = crate::guard::Guard::default();
-        let system = self.system_now();
         // a Stop hook already sent the agent back to work this turn
         let mut stop_hook_active = false;
         let mut steps = 0u32;
@@ -880,6 +885,8 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             // the tools this step declares: with many MCP tools, the ones found so far (see
             // `Registry::declared`)
             let specs = self.tools.declared(&active_tools(session));
+            // (each step: the user may have switched plan mode on or off since the last one)
+            let system = self.system_now();
             let overhead = system.len() + specs_chars(&specs);
             if self.max_steps > 0 && steps >= self.max_steps {
                 // A helper's answer is all its caller gets: at the limit it's asked for what it
@@ -1012,11 +1019,21 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 let answer: String = reply.content.iter().filter_map(|b| if let Block::Text { text } = b { Some(text.as_str()) } else { None }).collect();
                 // The answer stopped at the output limit: it isn't finished, so the model goes on
                 // with it (a few times: a model that never ends would otherwise never stop).
-                // (An answer with no text has nothing to go on from: that's the empty one below.)
-                if reply.truncated && !answer.trim().is_empty() && cut_off < MAX_CUT_OFF {
+                // Still cut off after that, the turn didn't end with an answer, and says so.
+                if reply.truncated {
+                    if cut_off >= MAX_CUT_OFF {
+                        return Err(Error::OutputLimit(self.model.max_output()));
+                    }
                     cut_off += 1;
+                    // it was all reasoning: there's no text to go on from
+                    let ask = if answer.trim().is_empty() {
+                        CUT_OFF_THINKING
                     // an answer that ran to the limit repeating itself isn't one to go on with
-                    let ask = if crate::guard::repeating(&answer) { REPEATING } else { CUT_OFF };
+                    } else if crate::guard::repeating(&answer) {
+                        REPEATING
+                    } else {
+                        CUT_OFF
+                    };
                     self.nudge(session, ask, on).await?;
                     continue;
                 }
@@ -1183,9 +1200,17 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         Ok(())
     }
 
-    /// The system prompt for this turn: plan mode adds what it means.
+    /// The policy right now. Plan mode is about the user's plan; a helper's limits are its own.
+    fn policy_now(&self) -> Policy {
+        match self.policy.get() {
+            Policy::Plan if self.helper.is_some() => Policy::Ask,
+            p => p,
+        }
+    }
+
+    /// The system prompt right now: plan mode adds what it means.
     fn system_now(&self) -> String {
-        if self.policy == Policy::Plan { format!("{}\n\n{PLAN_MODE}", self.system) } else { self.system.clone() }
+        if self.policy_now() == Policy::Plan { format!("{}\n\n{PLAN_MODE}", self.system) } else { self.system.clone() }
     }
 
     /// Run `subagent` calls (id, input), up to [`MAX_HELPERS`] at a time, each in its own session
@@ -1272,8 +1297,9 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             let mut helper = Agent {
                 model: self.model.clone(),
                 tools: self.tools.without(HELPER_HIDDEN),
-                // plan mode's prompt is about the user's plan; a helper's limits are its own
-                policy: if self.policy == Policy::Plan { Policy::Ask } else { self.policy },
+                // shared: a stricter mode the user switches to counts for the helpers at work too
+                // (see `policy_now` for plan mode)
+                policy: self.policy.clone(),
                 approver: Arc::new(DenyAll),
                 system: format!("{}\n\n{HELPER}", self.system),
                 context_window: self.context_window,
@@ -1463,13 +1489,13 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         if self.helper.is_some() && (confirm.is_some() || matches!(kind, Kind::Edit | Kind::EditOutside | Kind::Exec)) {
             return Ok(Prepared::Done(ToolOutput::err("Not run: a helper only looks; it doesn't change files or run commands. If this needs doing, say so in your answer.")));
         }
-        if self.policy.refuses(kind) {
-            return Ok(Prepared::Done(ToolOutput::err("Not run: plan mode is on, so nothing is changed or run yet. Look around as much as you need, then answer with your plan; the user starts it.")));
+        if self.policy_now().refuses(kind) {
+            return Ok(Prepared::Done(ToolOutput::err(PLANNING)));
         }
         // 2. approval (fail closed); a hook can allow it or make it ask, PermissionRequest hooks
         // can answer for the user, and a helper can't ask. A call with `confirm` always asks the
         // user: no policy, hook or earlier "always allow" answers for them.
-        let mut ask = (self.policy.needs_approval(kind) && !self.allowed.contains(name) && !pre.allow) || pre.ask || confirm.is_some() || warning.is_some();
+        let mut ask = (self.policy_now().needs_approval(kind) && !self.allowed.contains(name) && !pre.allow) || pre.ask || confirm.is_some() || warning.is_some();
         if ask {
             let o = self.hook(session, "PermissionRequest", Some(&names), foreign(&input), cancel, on).await;
             let allow = o.allow && confirm.is_none() && warning.is_none();
@@ -1510,6 +1536,10 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 }
                 _ => {}
             }
+        }
+        // the user switched to plan mode while a hook or the approval was pending
+        if self.policy_now().refuses(kind) {
+            return Ok(Prepared::Done(ToolOutput::err(PLANNING)));
         }
         on(AgentEvent::ToolCall { id: id.to_string(), name: name.to_string(), summary, input: input.clone() });
         Ok(Prepared::Run(Ready { id: id.to_string(), name: name.to_string(), tool, input, kind, context: pre.context }))

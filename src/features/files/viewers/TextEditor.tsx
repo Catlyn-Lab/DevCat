@@ -141,6 +141,10 @@ export function TextEditor({ preview, root, slot, tabId, hidden, reload, onDirty
     reload();
   };
 
+  const confirmRevert = async () => {
+    if (await confirmDialog({ title: "Revert file?", message: <>Discard your changes to <b>{basename(path)}</b> and reload it from disk?</>, confirmLabel: "Revert", danger: true })) revert();
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "s") {
       e.preventDefault();
@@ -159,7 +163,7 @@ export function TextEditor({ preview, root, slot, tabId, hidden, reload, onDirty
               {dirty && <span className="text-[11px] text-warn">Modified</span>}
               {preview.encoding && <span className="font-mono text-[11px] text-faint" title="Saved as UTF-16, as the file is">UTF-16</span>}
               {preview.lineEnding === "crlf" && <span className="font-mono text-[11px] text-faint" title="Line endings are kept as CRLF">CRLF</span>}
-              <Button size="sm" variant="ghost" disabled={!dirty || saving} onClick={revert} title="Discard changes and reload from disk"><Undo2 className="size-3.5" />Revert</Button>
+              <Button size="sm" variant="ghost" disabled={!dirty || saving} onClick={() => void confirmRevert()} title="Discard changes and reload from disk"><Undo2 className="size-3.5" />Revert</Button>
               <Button size="sm" variant={dirty ? "primary" : "default"} disabled={!dirty && !conflict} loading={saving} onClick={() => void save()} title="Save (⌘S)">
                 {!saving && <Save className="size-3.5" />}Save
               </Button>

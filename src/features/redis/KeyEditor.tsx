@@ -42,10 +42,12 @@ function fromDraft(type: string, d: Draft, originalText: string): unknown {
   }
 }
 
-export function KeyEditor({ connId, db, keyName, readOnly, onRenamed, onDeleted, onDirty }: {
+export function KeyEditor({ connId, db, keyName, active, readOnly, onRenamed, onDeleted, onDirty }: {
   connId: string;
   db: string;
   keyName: string;
+  /** The tab is on screen and has the focus: Cmd+S is meant for it. */
+  active: boolean;
   readOnly?: boolean;
   onRenamed: (newKey: string) => void;
   onDeleted: () => void;
@@ -150,7 +152,7 @@ export function KeyEditor({ connId, db, keyName, readOnly, onRenamed, onDeleted,
   // Ctrl/Cmd+S to save
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && dirty && editable) {
+      if (active && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && dirty && editable) {
         e.preventDefault();
         save();
       }

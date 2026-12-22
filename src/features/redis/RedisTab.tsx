@@ -3,8 +3,9 @@ import { useCallback, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Button, Empty } from "../../components/ui";
 import { useConnections } from "../../store/connections";
-import { useTabs } from "../../store/tabs";
+import { useTabs, useTabVisible } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
+import { confirmDialog, useCloseConfirm } from "../connections/dialogs";
 import { KeyBrowser } from "./KeyBrowser";
 import { KeyEditor } from "./KeyEditor";
 import { NewKeyDialog } from "./NewKeyDialog";
@@ -28,8 +29,14 @@ export default function RedisTab({ tab }: { tab: RedisTabT }) {
     updateTab(tab.id, { dirty: d });
   }, [tab.id, updateTab]);
 
-  const guard = (fn: () => void) => {
-    if (dirty.current && !window.confirm("Discard unsaved changes to this key?")) return;
+  // Cmd+S saves only the tab the user is in: hidden tabs stay mounted.
+  const visible = useTabVisible(tab.id);
+  const focused = useTabs((s) => s.activeId === tab.id) && visible;
+  useCloseConfirm(tab.id, !!tab.dirty, { title: "Unsaved changes", message: "Discard your changes to this key?", confirmLabel: "Discard & close", danger: true });
+
+  // (`window.confirm` doesn't block here: tauri-plugin-dialog makes it a promise)
+  const guard = async (fn: () => void) => {
+    if (dirty.current && !(await confirmDialog({ title: "Discard changes?", message: "Discard unsaved changes to this key?", confirmLabel: "Discard", danger: true }))) return;
     onDirty(false);
     fn();
   };
@@ -60,6 +67,7 @@ export default function RedisTab({ tab }: { tab: RedisTabT }) {
                   connId={tab.connId}
                   db={db}
                   keyName={selected}
+                  active={focused}
                   readOnly={conn?.readOnly}
                   onDirty={onDirty}
                   onRenamed={(k) => { onDirty(false); setSelected(k); setBrowserToken((n) => n + 1); }}

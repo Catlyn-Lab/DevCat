@@ -4,6 +4,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -44,10 +45,48 @@ impl Policy {
         !matches!((self, kind), (_, Kind::Read) | (Policy::Bypass, _) | (Policy::AutoEdit, Kind::Edit | Kind::Query))
     }
 
+    /// How much runs without asking: the lower, the stricter.
+    fn freedom(self) -> u8 {
+        match self {
+            Policy::Plan => 0,
+            Policy::Ask => 1,
+            Policy::AutoEdit => 2,
+            Policy::Bypass => 3,
+        }
+    }
+
     /// Calls this policy doesn't run at all, not even with a yes: in plan mode, anything that
     /// changes something.
     pub fn refuses(self, kind: Kind) -> bool {
         self == Policy::Plan && matches!(kind, Kind::Edit | Kind::EditOutside | Kind::Exec)
+    }
+}
+
+/// The policy a running agent goes by. Shared: the app keeps a clone, so a mode the user switches to
+/// while the agent works counts from its next tool call on, not from the next message.
+#[derive(Debug, Clone, Default)]
+pub struct LivePolicy(Arc<Mutex<Policy>>);
+
+impl LivePolicy {
+    pub fn new(policy: Policy) -> LivePolicy {
+        LivePolicy(Arc::new(Mutex::new(policy)))
+    }
+    pub fn get(&self) -> Policy {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn set(&self, policy: Policy) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = policy;
+    }
+    /// Switch to `policy` only if it allows less than the one now: what a message sent while the
+    /// agent works may do (it can come from a phone or a chat app, with that place's own mode).
+    /// True when it switched.
+    pub fn tighten(&self, policy: Policy) -> bool {
+        let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let stricter = policy.freedom() < now.freedom();
+        if stricter {
+            *now = policy;
+        }
+        stricter
     }
 }
 
@@ -126,6 +165,22 @@ impl Approver for DenyAll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queued_message_only_makes_the_policy_stricter() {
+        let p = LivePolicy::new(Policy::AutoEdit);
+        p.clone().tighten(Policy::Bypass);
+        assert_eq!(p.get(), Policy::AutoEdit);
+        p.clone().tighten(Policy::Ask);
+        assert_eq!(p.get(), Policy::Ask);
+        p.clone().tighten(Policy::Plan);
+        assert_eq!(p.get(), Policy::Plan);
+        p.clone().tighten(Policy::Ask);
+        assert_eq!(p.get(), Policy::Plan);
+        // the user's own switch goes both ways
+        p.clone().set(Policy::Bypass);
+        assert_eq!(p.get(), Policy::Bypass);
+    }
 
     #[test]
     fn policy_table() {

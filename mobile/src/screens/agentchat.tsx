@@ -128,7 +128,9 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
   const { chat, setChat, error, setError } = useChat(cwd, providerId, sessionId, ghost);
   const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
   const info = useApp((s) => s.chats.find((c) => c.sessionId === chat?.sessionId));
-  const [policy, setPolicyState] = useState(savedPolicy);
+  const [chosenPolicy, setPolicyState] = useState(savedPolicy);
+  // a queued message may have made the running turn stricter (`chat.policy`, from its event)
+  const policy = chat?.policy ?? chosenPolicy;
   const [models, setModels] = useState<AgentModel[]>([]);
   const [menu, setMenu] = useState(false);
   const [end, setEnd] = useState(false);
@@ -140,6 +142,9 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
   const setPolicy = (p: AgentPolicy) => {
     try { localStorage.setItem(KEY_POLICY, p); } catch { /* private mode */ }
     setPolicyState(p);
+    setChat((c) => c && { ...c, policy: undefined });
+    // a running turn follows at once; otherwise the next message brings it
+    if (chat?.busy) void host("agent_policy", { sessionId: chat.sessionId, policy: p }).catch((e) => setError(errMsg(e)));
   };
 
   /** `files`: paths to attach instead of the composer's (the first message's images). */

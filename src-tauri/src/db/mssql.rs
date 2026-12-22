@@ -49,6 +49,9 @@ struct Pool {
     /// Connect via SQL Browser resolution (`host\\INSTANCE`); plain TCP otherwise
     /// (connect_named falls back to host:port when no instance is configured).
     use_browser: bool,
+    /// The local end of the tunnel it goes through. `config` keeps the server's own name: that's
+    /// what the certificate is checked against.
+    dial: Option<std::net::SocketAddr>,
     idle: parking_lot::Mutex<Vec<Conn>>,
     sem: Semaphore,
 }
@@ -94,9 +97,12 @@ fn recoverable(e: &tiberius::error::Error) -> bool {
 impl Pool {
     async fn open(&self) -> AppResult<Conn> {
         let mut config = self.config.clone();
+        let mut dial = self.dial;
         let mut client = loop {
             let connecting = async {
-                if self.use_browser {
+                if let Some(at) = dial {
+                    TcpStream::connect(at).await.map_err(AppError::from)
+                } else if self.use_browser {
                     TcpStream::connect_named(&config).await.map_err(AppError::from)
                 } else {
                     TcpStream::connect(config.get_addr()).await.map_err(AppError::from)
@@ -112,6 +118,7 @@ impl Pool {
                 Err(tiberius::error::Error::Routing { host, port }) => {
                     config.host(&host);
                     config.port(port);
+                    dial = None;
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -152,6 +159,7 @@ pub struct MssqlDriver {
     /// SPIDs of connections currently running `execute` (for `cancel`).
     running: parking_lot::Mutex<HashSet<i32>>,
     _tunnel: Option<SshTunnel>,
+    through: Option<crate::network::Through>,
 }
 
 // ---------------------------------------------------------------------------
@@ -370,7 +378,6 @@ struct StructRows {
 
 impl MssqlDriver {
     pub async fn connect(cfg: &ConnectionConfig) -> AppResult<Self> {
-        let ssh_on = cfg.ssh.as_ref().map(|s| s.enabled).unwrap_or(false);
         let mut config = match cfg.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
             Some(url) if url.to_lowercase().starts_with("jdbc:") => Config::from_jdbc_string(url)?,
             Some(url) => Config::from_ado_string(url)?,
@@ -383,26 +390,25 @@ impl MssqlDriver {
             None => (cfg.host.clone(), None),
         };
         let has_url = cfg.url.as_deref().map(str::trim).is_some_and(|u| !u.is_empty());
-        let mut tunnel = None;
-        if !has_url || ssh_on {
-            let mut c = cfg.clone();
-            c.host = host.clone();
-            if has_url {
-                // Tunnel to the server named in the connection string.
-                if let Some((h, p)) = config.get_addr().rsplit_once(':') {
-                    c.host = h.to_string();
-                    c.port = p.parse().ok();
-                }
+        let mut c = cfg.clone();
+        c.host = host.clone();
+        if has_url {
+            // Tunnel to the server named in the connection string.
+            if let Some((h, p)) = config.get_addr().rsplit_once(':') {
+                c.host = h.to_string();
+                c.port = p.parse().ok();
             }
-            let ep = open_endpoint(&c, 1433).await?;
-            config.host(&ep.host);
-            if ep.tunnel.is_none() && instance.is_some() && cfg.port.is_none() && !has_url {
+        }
+        let ep = open_endpoint(&c, 1433).await?;
+        let dial = ep.dial();
+        if !has_url {
+            config.host(&ep.server);
+            if dial.is_none() && instance.is_some() && cfg.port.is_none() {
                 // Resolve the port through SQL Browser (UDP 1434).
                 config.instance_name(instance.clone().unwrap_or_default());
             } else {
-                config.port(ep.port);
+                config.port(cfg.port.unwrap_or(1433));
             }
-            tunnel = ep.tunnel;
         }
         if !has_url {
             if !cfg.user.is_empty() {
@@ -430,7 +436,7 @@ impl MssqlDriver {
         config.application_name("DevCat");
 
         let size = cfg.options.get("poolSize").and_then(|s| s.parse().ok()).unwrap_or(4usize).clamp(1, 16);
-        let pool = Pool { config, use_browser: tunnel.is_none(), idle: parking_lot::Mutex::new(Vec::new()), sem: Semaphore::new(size) };
+        let pool = Pool { config, use_browser: dial.is_none(), dial, idle: parking_lot::Mutex::new(Vec::new()), sem: Semaphore::new(size) };
         // Fail fast on bad credentials.
         let first = pool.open().await?;
         pool.idle.lock().push(first);
@@ -439,7 +445,8 @@ impl MssqlDriver {
             default_db: cfg.database.clone().filter(|d| !d.is_empty()),
             read_only: cfg.read_only,
             running: parking_lot::Mutex::new(HashSet::new()),
-            _tunnel: tunnel,
+            _tunnel: ep.tunnel,
+            through: ep.through,
         })
     }
 
@@ -947,6 +954,10 @@ fn value_sql(v: &Value, col_type: Option<&str>) -> String {
 impl Driver for MssqlDriver {
     fn kind(&self) -> ConnectionKind {
         ConnectionKind::Mssql
+    }
+
+    fn through(&self) -> Option<&crate::network::Through> {
+        self.through.as_ref()
     }
 
     fn dialect(&self) -> Dialect {

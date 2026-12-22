@@ -826,18 +826,27 @@ impl Tool for Delegate {
             Ok(r) => r,
             Err(e) => ("error".into(), Some(e.to_string())),
         };
-        let head = match (end.as_str(), &error) {
-            ("answered", _) => format!("{} finished in {took} s.", p.name),
-            ("stepLimit", _) => format!("{} stopped at its step limit after {took} s without finishing.", p.name),
-            ("stopped", _) => format!("{} was stopped.", p.name),
-            (_, Some(e)) => format!("{} failed: {e}", p.name),
-            _ => format!("{} didn't finish ({end}).", p.name),
-        };
-        let files = if changed.is_empty() { "Files changed: none.".to_string() } else { format!("Files changed: {}.", changed.join(", ")) };
-        let body = if answer.is_empty() { "(No answer.)".to_string() } else { clip(&answer, MAX_DELEGATE_ANSWER) };
-        let out = format!("{head} {files}\n\n{body}");
-        if end == "answered" { ToolOutput::ok(out) } else { ToolOutput::err(out) }
+        delegate_result(&p.name, &end, error.as_deref(), took, &changed, &answer)
     }
+}
+
+/// What the caller hears of a delegated task: how it ended, the files it changed and its answer. A
+/// run that left neither is a failure, however it ended.
+fn delegate_result(name: &str, end: &str, error: Option<&str>, took: u64, changed: &[String], answer: &str) -> ToolOutput {
+    if end == "answered" && changed.is_empty() && answer.trim().is_empty() {
+        return ToolOutput::err(format!("{name} wrote nothing: it ended after {took} s without an answer and changed no file, so the task isn't done. Do it yourself, or give it a smaller, more concrete one."));
+    }
+    let head = match (end, error) {
+        ("answered", _) => format!("{name} finished in {took} s."),
+        ("stepLimit", _) => format!("{name} stopped at its step limit after {took} s without finishing."),
+        ("stopped", _) => format!("{name} was stopped."),
+        (_, Some(e)) => format!("{name} failed after {took} s: {}.", e.trim_end_matches('.')),
+        _ => format!("{name} didn't finish ({end})."),
+    };
+    let files = if changed.is_empty() { "Files changed: none.".to_string() } else { format!("Files changed: {}.", changed.join(", ")) };
+    let body = if answer.trim().is_empty() { "(No answer.)".to_string() } else { clip(answer, MAX_DELEGATE_ANSWER) };
+    let out = format!("{head} {files}\n\n{body}");
+    if end == "answered" { ToolOutput::ok(out) } else { ToolOutput::err(out) }
 }
 
 // ---------- scheduled jobs
@@ -1608,6 +1617,22 @@ mod tests {
         assert_eq!(v["savedQueryId"], Value::Null);
         assert_eq!(v["run"], "read-only", "openedFiles.ts reads full / read-only");
         assert_eq!(serde_json::to_value(AutoRun::Full).unwrap(), "full");
+    }
+
+    #[test]
+    fn a_delegate_that_wrote_nothing_is_a_failure() {
+        let files = vec!["src/a.rs".to_string()];
+        let empty = delegate_result("GLM", "answered", None, 288, &[], " \n");
+        assert!(empty.is_error && empty.content.contains("GLM wrote nothing"), "{}", empty.content);
+        // either one is something
+        let quiet = delegate_result("GLM", "answered", None, 9, &files, "");
+        assert!(!quiet.is_error && quiet.content.contains("Files changed: src/a.rs."), "{}", quiet.content);
+        let said = delegate_result("GLM", "answered", None, 9, &[], "It's in b.rs.");
+        assert!(!said.is_error && said.content.ends_with("It's in b.rs."), "{}", said.content);
+        // cut off at the output limit: the caller hears that, not "No answer" alone
+        let why = devcat_harness::Error::OutputLimit(16_000).to_string();
+        let cut = delegate_result("GLM", "error", Some(&why), 275, &[], "");
+        assert!(cut.is_error && cut.content.contains("GLM failed after 275 s: stopped at the output limit (max_tokens 16000)"), "{}", cut.content);
     }
 
     #[test]

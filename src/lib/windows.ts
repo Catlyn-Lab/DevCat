@@ -31,7 +31,7 @@ let launchTabRaw = params.get("tab");
 if (location.search) history.replaceState(null, "", location.pathname + location.hash);
 
 /** A tab to move / copy into another window. */
-export type TabTransfer = TabSpec & { title: string };
+export type TabTransfer = TabSpec & { title: string; dirty?: boolean };
 
 /** The tab this window was opened with (once), if any. */
 export function takeLaunchTab(): TabTransfer | null {

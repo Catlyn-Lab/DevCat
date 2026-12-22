@@ -50,8 +50,8 @@ impl AppState {
         if cfg.read_only {
             return self.driver(conn_id).await;
         }
-        if let Some(d) = self.read_only_sessions.read().await.get(conn_id) {
-            return Ok(d.clone());
+        if let Some(d) = cached(&self.read_only_sessions, conn_id).await {
+            return Ok(d);
         }
         cfg.read_only = true;
         crate::network::ensure_for(&cfg).await?;
@@ -76,8 +76,8 @@ impl AppState {
 
     /// Get an open session, connecting lazily if the profile exists but is not open yet.
     pub async fn driver(&self, conn_id: &str) -> AppResult<DynDriver> {
-        if let Some(d) = self.sessions.read().await.get(conn_id) {
-            return Ok(d.clone());
+        if let Some(d) = cached(&self.sessions, conn_id).await {
+            return Ok(d);
         }
         let cfg = self.store.get(conn_id).map_err(|_| AppError::NotConnected(conn_id.into()))?;
         crate::network::ensure_for(&cfg).await?;
@@ -85,6 +85,25 @@ impl AppState {
         self.sessions.write().await.insert(conn_id.to_string(), d.clone());
         Ok(d)
     }
+}
+
+/// The open session of `conn_id`. Not one whose tunnel went down or reconnected since (often on
+/// another local port): that one is dead, so it's dropped and the caller connects anew.
+pub(crate) async fn cached(sessions: &RwLock<HashMap<String, DynDriver>>, conn_id: &str) -> Option<DynDriver> {
+    let d = sessions.read().await.get(conn_id).cloned()?;
+    if d.through().is_none_or(|t| t.alive()) {
+        return Some(d);
+    }
+    {
+        let mut open = sessions.write().await;
+        match open.get(conn_id) {
+            Some(now) if !std::sync::Arc::ptr_eq(now, &d) => return Some(now.clone()),
+            _ => open.remove(conn_id),
+        };
+    }
+    // in the background: a query still waiting on the dead tunnel would hold it up
+    tokio::spawn(async move { d.close().await });
+    None
 }
 
 static STATE: once_cell::sync::OnceCell<AppState> = once_cell::sync::OnceCell::new();

@@ -10,11 +10,12 @@ import {
   Terminal,
   Sparkle,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button, Dialog, Empty, IconButton, Input, Select, Spinner, Spin } from "../../components/ui";
 import type { AiProvider, ClaudePermissionMode } from "../../lib/types";
 import { useContextMenu } from "../connections/ContextMenu";
+import { confirmDialog, useCloseConfirm } from "../connections/dialogs";
 import { providerMenu } from "./AiProviders";
 import { openGhostChat } from "../agent/ghost";
 import { useTabVisible, useTabs } from "../../store/tabs";
@@ -326,6 +327,8 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
   const active = useTabVisible(tabId);
   const focused = useTabs((s) => s.activeId === tabId) && active;
   const activity = useTabActivity(tabId);
+  const working = isAgent ? agentBusy : activity.working;
+  useCloseConfirm(tabId, working, { title: "Close while it's working?", message: "Closing the tab stops the agent in the middle of its work.", confirmLabel: "Stop & close", danger: true });
   // "Seen" = the tab is shown in a focused window; clears the finished marker / Dock badge.
   useEffect(() => {
     setTabVisible(tabId, active);
@@ -336,6 +339,8 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
   const views = useMemo(() => VIEWS.filter((v) => !(remote && (v.id === "diff" || v.id === "review")) && (isClaude || v.id !== "review") && (isAgent || v.id !== "trace")), [isClaude, isAgent, remote]);
   const wanted: ClaudeView = tab.view ?? "chat";
   const view: ClaudeView = views.some((v) => v.id === wanted) ? wanted : "chat";
+  const diffOpened = useRef(false);
+  if (view === "diff") diffOpened.current = true;
   const info = useClaude((s) => s.info);
   const infoLoaded = useClaude((s) => s.infoLoaded);
   const infoError = useClaude((s) => s.infoError);
@@ -459,7 +464,8 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
             <ScanSearch className="size-3.5" /><span className="@max-7xl:hidden">Review</span>
           </Button>
         )}
-        <Button size="sm" variant="ghost" className="shrink-0" disabled={!provider} title={`Start a new ${agent} session`} onClick={() => {
+        <Button size="sm" variant="ghost" className="shrink-0" disabled={!provider} title={`Start a new ${agent} session`} onClick={async () => {
+          if (working && !(await confirmDialog({ title: "Start a new session?", message: `${agent} is working: a new session stops it.`, confirmLabel: "Stop & start new", danger: true }))) return;
           setView("chat");
           if (isAgent) void closeChat(tabId).then(() => useTabs.getState().update(tabId, { sessionId: null } as never));
           else newSession(tabId);
@@ -496,7 +502,12 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
             )
           )}
         </div>
-        {view === "diff" && <div className="absolute inset-0 bg-panel"><DiffView tabId={tabId} cwd={tab.cwd} active={active} onReview={reviewNow} agent={agent} /></div>}
+        {/* kept once opened: the commit message and the ticked files stay */}
+        {diffOpened.current && (
+          <div className={clsx("absolute inset-0 bg-panel", view !== "diff" && "hidden")}>
+            <DiffView tabId={tabId} cwd={tab.cwd} active={active && view === "diff"} onReview={reviewNow} agent={agent} />
+          </div>
+        )}
         {isAgent && view === "trace" && <div className="absolute inset-0 bg-panel"><TraceView tabId={tabId} cwd={tab.cwd} active={active} /></div>}
         {isClaude && (
           <div className={clsx("absolute inset-0 bg-panel", view !== "review" && "hidden")}>

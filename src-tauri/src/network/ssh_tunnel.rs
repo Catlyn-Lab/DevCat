@@ -77,6 +77,7 @@ pub async fn connect(id: String, generation: u64, profile: NetProfile) -> AppRes
         drop(stale); // disconnected while we were connecting
         return Ok(());
     }
+    registry::set_forwards(&id, generation, &profile.forwards, &ports);
     registry::set_connected(&id, generation, Some(detail), ports);
     Ok(())
 }
