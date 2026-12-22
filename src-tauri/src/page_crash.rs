@@ -9,7 +9,11 @@
 //! - Linux: not covered (Tauri has no hook for it).
 //!
 //! A page that only doesn't answer is left alone: it may come back, and loading it again would throw
-//! away unsaved edits.
+//! away unsaved edits. But closing its window would end the terminals (often the only thing left to do
+//! with it), so `on_close` asks first, in a dialog of the OS: keep them, and a new window takes them
+//! over, or end them. That is also the way out for a page that crashed on Linux.
+//!
+//! The terminals live in this process, so quitting DevCat, or DevCat itself dying, still ends them.
 use crate::claude::pty::{self, PtyInfo};
 use crate::error::AppResult;
 use once_cell::sync::Lazy;
@@ -24,8 +28,19 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct Crashes {
     at: Vec<Instant>,
-    /// The page that loads next should say that the last one crashed.
-    tell: bool,
+    /// What the page that loads next should say about the last one.
+    tell: Option<Lost>,
+}
+
+/// Why a window's terminals are shown by another page than the one that started them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Lost {
+    /// The page crashed.
+    Crashed,
+    /// The page didn't answer, and the user closed its window but kept the terminals.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    Frozen,
 }
 
 static CRASHES: Lazy<Mutex<HashMap<String, Crashes>>> = Lazy::new(Default::default);
@@ -45,7 +60,7 @@ fn gone(label: &str, reload: impl FnOnce() + Send + 'static) {
     let wait = {
         let mut all = CRASHES.lock();
         let c = all.entry(label.to_string()).or_default();
-        c.tell = true;
+        c.tell = Some(Lost::Crashed);
         wait_before_reload(&mut c.at, Instant::now())
     };
     eprintln!("The page of window {label} crashed: loading it again in {} s", wait.as_secs());
@@ -122,7 +137,7 @@ pub fn watch<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
                 }
                 Recovery::NewWindow => {
                     let (app, old) = (app.clone(), label.clone());
-                    gone(&label, move || replace(&app, &old));
+                    gone(&label, move || replace(&app, &old, Lost::Crashed));
                 }
                 Recovery::Nothing => {}
             }
@@ -140,19 +155,18 @@ pub fn watch<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
     }
 }
 
-/// Open a window in place of `old`, whose web view is dead. It owns the terminals before its page
-/// asks for them, and before `old` closes (which ends the terminals `old` owns).
-#[cfg(all(feature = "gui", windows))]
-fn replace<R: tauri::Runtime>(app: &tauri::AppHandle<R>, old: &str) {
+/// Open a window in place of `old`, whose page is dead or doesn't answer. It owns the terminals before
+/// its page asks for them, and before `old` closes (which ends the terminals `old` owns).
+#[cfg(feature = "gui")]
+fn replace<R: tauri::Runtime>(app: &tauri::AppHandle<R>, old: &str, why: Lost) {
     use tauri::Manager;
-    let Some(window) = app.get_webview_window(old) else { return };
+    // (not `get_webview_window`: it doesn't know a window with a Review page in it)
+    let Some(window) = app.get_window(old) else { return };
     let new = crate::windows::next_label(app);
     pty::hand_over(old, &new);
-    CRASHES.lock().entry(new.clone()).or_default().tell = true;
+    CRASHES.lock().entry(new.clone()).or_default().tell = Some(why);
     match crate::windows::create_labelled(app, &new, None, None, None) {
-        Ok(()) => {
-            let _ = window.destroy();
-        }
+        Ok(()) => discard(&window),
         Err(e) => {
             pty::hand_over(&new, old);
             eprintln!("Couldn't open a window in place of {old}: {e}");
@@ -160,11 +174,156 @@ fn replace<R: tauri::Runtime>(app: &tauri::AppHandle<R>, old: &str) {
     }
 }
 
+/// Close a window whose page is dead or stuck (`on_close` isn't asked again).
+#[cfg(feature = "gui")]
+fn discard<R: tauri::Runtime>(window: &tauri::Window<R>) {
+    // WebKit leaves the process of a page that is stuck in a loop running, at 100% of a core, after its
+    // window is gone.
+    #[cfg(target_os = "macos")]
+    if let Some(page) = tauri::Manager::get_webview(window, window.label()) {
+        let _ = page.with_webview(|view| {
+            let view = view.inner().cast::<objc2::runtime::AnyObject>();
+            // SAFETY: the live WKWebView, on the main thread, and only if this WebKit has the call (it
+            // isn't public): it takes no arguments and returns a pid_t, 0 without a process.
+            let pid: libc::pid_t = unsafe {
+                let has: bool = objc2::msg_send![view, respondsToSelector: objc2::sel!(_webProcessIdentifier)];
+                if has { objc2::msg_send![view, _webProcessIdentifier] } else { 0 }
+            };
+            // (`_killWebContentProcess` doesn't end one that is stuck)
+            if pid > 1 {
+                // SAFETY: a plain system call, on the process this web view runs in right now.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        });
+    }
+    let _ = window.destroy();
+}
+
+/// How long a page gets to answer when its window is closed.
+#[cfg(feature = "gui")]
+const ANSWER: Duration = Duration::from_secs(3);
+
+/// The windows `on_close` holds open while it finds out what to do.
+#[cfg(feature = "gui")]
+static CLOSING: Lazy<Mutex<std::collections::HashSet<String>>> = Lazy::new(Default::default);
+
+/// What the user wants with the terminals of a window whose page doesn't answer.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Keep,
+    End,
+    /// Leave the window open.
+    Cancel,
+}
+
+/// What closing a window that has terminals does: nothing special (None) when its page answers, else
+/// what the user says.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+fn closing(crashed: bool, answers: impl FnOnce() -> bool, ask: impl FnOnce() -> Choice) -> Option<Choice> {
+    // (a crashed page that loads again just now would answer, without the terminals in it yet)
+    if !crashed && answers() { None } else { Some(ask()) }
+}
+
+/// The dialog's text for these terminals.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+fn question(terminals: &[PtyInfo]) -> String {
+    let n = terminals.len();
+    let agents = terminals.iter().filter(|t| t.agent).count();
+    let with = match agents {
+        0 => String::new(),
+        _ if agents == n => " with Claude Code".into(),
+        _ => format!(" ({agents} with Claude Code)"),
+    };
+    format!(
+        "{} still running in it. DevCat can close this window and show {} in a new one. Edits that were not saved in this window are lost.",
+        if n == 1 { format!("A terminal{with} is") } else { format!("{n} terminals{with} are") },
+        if n == 1 { "it" } else { "them" },
+    )
+}
+
+/// The user closes a window. True: not now, `on_close` closes it itself once it knows whether its page
+/// answers. A window without terminals closes at once.
+#[cfg(feature = "gui")]
+pub fn on_close<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
+    use tauri::Manager;
+    let label = window.label().to_string();
+    if pty::owned_by(&label).is_empty() {
+        return false;
+    }
+    // (closed again meanwhile: it's being looked at)
+    if !CLOSING.lock().insert(label.clone()) {
+        return true;
+    }
+    let window = window.clone();
+    std::thread::spawn(move || {
+        let app = window.app_handle();
+        let crashed = CRASHES.lock().get(&label).is_some_and(|c| c.tell.is_some());
+        match closing(crashed, || answers(app, &label), || ask(&window, &pty::owned_by(&label))) {
+            None => {
+                let _ = window.destroy();
+            }
+            Some(Choice::Cancel) => {}
+            // (nothing to keep when they ended while the dialog was open)
+            Some(Choice::Keep) if !pty::owned_by(&label).is_empty() => replace(app, &label, if crashed { Lost::Crashed } else { Lost::Frozen }),
+            Some(Choice::Keep | Choice::End) => discard(&window),
+        }
+        CLOSING.lock().remove(&label);
+    });
+    true
+}
+
+/// Does the window's page still run JavaScript?
+#[cfg(feature = "gui")]
+fn answers<R: tauri::Runtime>(app: &tauri::AppHandle<R>, label: &str) -> bool {
+    use tauri::Manager;
+    let Some(page) = app.get_webview(label) else { return false };
+    let (tx, rx) = std::sync::mpsc::channel();
+    // (an error comes back as another text, or not at all)
+    let asked = page.eval_with_callback("1 + 1", move |r| {
+        let _ = tx.send(r);
+    });
+    asked.is_ok() && rx.recv_timeout(ANSWER).is_ok_and(|r| r == "2")
+}
+
+/// A dialog of the OS: the page can't show one.
+#[cfg(feature = "gui")]
+fn ask<R: tauri::Runtime>(window: &tauri::Window<R>, terminals: &[PtyInfo]) -> Choice {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    if terminals.is_empty() {
+        return Choice::End; // they ended while the page had its time to answer
+    }
+    let buttons = MessageDialogButtons::YesNoCancelCustom(KEEP.into(), END.into(), "Cancel".into());
+    let dialog = window.dialog().message(question(terminals)).title("This window does not answer").kind(MessageDialogKind::Warning).buttons(buttons);
+    // (macOS: on the window. Without one the system shows it, and it stays when DevCat quits.)
+    #[cfg(target_os = "macos")]
+    let dialog = dialog.parent(window);
+    chosen(dialog.blocking_show_with_result())
+}
+
+#[cfg(feature = "gui")]
+const KEEP: &str = "Keep running";
+#[cfg(feature = "gui")]
+const END: &str = "End and close";
+
+/// Only a clear "end" ends anything.
+#[cfg(feature = "gui")]
+fn chosen(r: tauri_plugin_dialog::MessageDialogResult) -> Choice {
+    use tauri_plugin_dialog::MessageDialogResult as R;
+    match r {
+        R::Yes => Choice::Keep,
+        R::No => Choice::End,
+        R::Custom(b) if b == KEEP => Choice::Keep,
+        R::Custom(b) if b == END => Choice::End,
+        _ => Choice::Cancel,
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Recovered {
-    /// The window's last page crashed (said once).
-    crashed: bool,
+    /// The window's last page was lost (said once).
+    lost: Option<Lost>,
     /// The window's terminals that still run, oldest first.
     terminals: Vec<PtyInfo>,
 }
@@ -173,8 +332,8 @@ pub struct Recovered {
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn page_recover(window: crate::events::Owner) -> AppResult<Recovered> {
     let label = window.label();
-    let crashed = CRASHES.lock().get_mut(label).is_some_and(|c| std::mem::take(&mut c.tell));
-    Ok(Recovered { crashed, terminals: pty::owned_by(label) })
+    let lost = CRASHES.lock().get_mut(label).and_then(|c| c.tell.take());
+    Ok(Recovered { lost, terminals: pty::owned_by(label) })
 }
 
 #[cfg(test)]
@@ -205,7 +364,39 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         gone("crash-test", move || tx.send(()).unwrap());
         rx.recv_timeout(Duration::from_secs(10)).expect("loaded again");
-        assert!(page_recover(owner()).await.unwrap().crashed);
-        assert!(!page_recover(owner()).await.unwrap().crashed);
+        assert_eq!(page_recover(owner()).await.unwrap().lost, Some(Lost::Crashed));
+        assert_eq!(page_recover(owner()).await.unwrap().lost, None);
+    }
+
+    #[test]
+    fn closing_a_window_asks_only_when_its_page_is_lost() {
+        let never = || -> Choice { panic!("asked") };
+        assert_eq!(closing(false, || true, never), None, "a page that answers closes as always");
+        for c in [Choice::Keep, Choice::End, Choice::Cancel] {
+            assert_eq!(closing(false, || false, || c), Some(c));
+            // crashed and about to load again: not taken for a page that answers
+            assert_eq!(closing(true, || true, || c), Some(c));
+        }
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn only_a_clear_end_ends_the_terminals() {
+        use tauri_plugin_dialog::MessageDialogResult as R;
+        assert_eq!((chosen(R::Yes), chosen(R::Custom(KEEP.into()))), (Choice::Keep, Choice::Keep));
+        assert_eq!((chosen(R::No), chosen(R::Custom(END.into()))), (Choice::End, Choice::End));
+        // Esc, the dialog's own close button, a label of the OS's
+        for r in [R::Cancel, R::Ok, R::Custom("Cancel".into()), R::Custom(String::new())] {
+            assert_eq!(chosen(r), Choice::Cancel);
+        }
+    }
+
+    #[test]
+    fn the_question_counts_the_terminals() {
+        let t = |agent| PtyInfo { id: "x".into(), cwd: "/".into(), program: "p".into(), agent, origin: "desktop".into(), started_at: 0, cols: 80, rows: 24, session: None };
+        assert!(question(&[t(false)]).starts_with("A terminal is still running in it. DevCat can close this window and show it"));
+        assert!(question(&[t(true)]).starts_with("A terminal with Claude Code is still"));
+        assert!(question(&[t(true), t(false), t(true)]).starts_with("3 terminals (2 with Claude Code) are still"));
+        assert!(question(&[t(true), t(true)]).starts_with("2 terminals with Claude Code are still"));
     }
 }

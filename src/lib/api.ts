@@ -423,7 +423,7 @@ export const api = {
   /** The window for what belongs to none in particular: see `isFallbackWindow`. */
   fallbackWindow: () => invoke<string | null>("fallback_window"),
   /** Asked once as the page starts: did the window's last page crash, and which of its terminals still run? */
-  pageRecover: () => invoke<{ crashed: boolean; terminals: { id: string; cwd: string; program: string; agent: boolean }[] }>("page_recover"),
+  pageRecover: () => invoke<{ lost: "crashed" | "frozen" | null; terminals: { id: string; cwd: string; program: string; agent: boolean }[] }>("page_recover"),
   /** End the process a "memory-guard" event was about. */
   memoryGuardEnd: (ptyId: string, pid: number, started: string) => invoke<void>("memory_guard_end", { ptyId, pid, started }),
   ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),

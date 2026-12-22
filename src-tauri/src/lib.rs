@@ -227,9 +227,12 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // A closed window takes its terminals, Claude runs and k8s streams with it.
-            if let tauri::WindowEvent::Destroyed = event {
-                windows::on_destroyed(window.label());
+            match event {
+                // …unless its page doesn't answer and the user keeps its terminals
+                tauri::WindowEvent::CloseRequested { api, .. } if page_crash::on_close(window) => api.prevent_close(),
+                // A closed window takes its terminals, Claude runs and k8s streams with it.
+                tauri::WindowEvent::Destroyed => windows::on_destroyed(window.label()),
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
