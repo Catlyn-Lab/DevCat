@@ -217,9 +217,11 @@ fn inert(text: &str) -> String {
 }
 
 /// Breaks what Hermes replaces in its config (`${NAME}`, `${env:NAME}`, and any other form with a `$`), in
-/// the same way.
+/// the same way. Characters that its config reader refuses or takes as a line break (a member's name
+/// may hold one) become spaces: with them it can't read its config at all.
 fn literal(text: &str) -> String {
-    text.replace('$', "$\u{2060}")
+    let odd = |c: char| (c.is_control() && c != '\n') || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}');
+    text.replace(odd, " ").replace('$', "$\u{2060}")
 }
 
 fn restore(text: &str) -> String {

@@ -426,3 +426,9 @@ async fn real_hermes_keeps_to_the_rooms_tools() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_name_with_odd_characters_keeps_the_config_readable() {
+    let text = literal("a\u{ffff}b\u{2028}--- c\u{7f}d\u{85}e\nf $X");
+    assert_eq!(text, "a b --- c d e\nf $\u{2060}X");
+}
