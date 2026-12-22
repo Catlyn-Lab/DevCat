@@ -12,6 +12,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Images from MCP tools reach the model** (#225): a screenshot or chart an MCP tool returns now goes to the DevCat
+  Agent's model, and shows as a thumbnail under the tool call in the chat (desktop and phone; click for full size).
+  `devcat mcp` passes images on to the agent that asked, also through the running app. PNG, JPEG, GIF and WebP, up to
+  5 MB and 8 per call; larger ones than 2000 pixels are scaled down. A model that can't see images gets a note
+  instead, and the chat says so.
 - **DevCat Agent connections: max output tokens and thinking off** (#180): AI connections → a DevCat Agent connection
   has **Max output tokens** (empty: 16000, as before) and, for Anthropic-style APIs, **Thinking: Off**. A level picked
   in a chat still applies. Claude 5.5 and later (Haiku apart) can't turn thinking off, so nothing is sent for them.

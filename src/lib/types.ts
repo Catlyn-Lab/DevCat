@@ -636,7 +636,8 @@ export type AgentSessionEvent =
   | { event: "user"; text: string; images?: AgentBlock[]; context?: string[]; hook?: string }
   | { event: "assistant"; content: AgentBlock[]; model: string; usage: AgentUsage }
   /** `usage`: tokens the calls used themselves (helpers started with `subagent`); `took_ms`: how long each call took. */
-  | { event: "tool_results"; results: AgentBlock[]; usage?: AgentUsage; took_ms?: number[] }
+  /** `image_of`: the call each image block in `results` came from (older sessions don't say). */
+  | { event: "tool_results"; results: AgentBlock[]; usage?: AgentUsage; took_ms?: number[]; image_of?: string[] }
   | { event: "approval"; tool_use_id: string; tool: string; allowed: boolean; by: string }
   | { event: "interrupted"; reason: string }
   | { event: "title"; title: string }
@@ -720,7 +721,9 @@ export type AgentLiveEvent =
   | { type: "retry"; attempt: number; of: number; reason: string }
   | { type: "approval"; request: AgentApprovalRequest }
   | { type: "toolCall"; id: string; name: string; summary: string; input: Record<string, unknown> }
-  | { type: "toolResult"; id: string; content: string; is_error: boolean }
+  | { type: "toolResult"; id: string; content: string; is_error: boolean; images?: AgentBlock[] }
+  /** The model's provider doesn't take images: it got a note in their place. */
+  | { type: "imagesRefused" }
   /** The helper started by `subagent` call `id` made a tool call / finished a step. */
   | { type: "helperTool"; id: string; name: string; input: Record<string, unknown> }
   | { type: "helperStep"; id: string; usage: AgentUsage }

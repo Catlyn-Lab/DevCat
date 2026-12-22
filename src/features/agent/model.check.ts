@@ -154,4 +154,24 @@ eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ bus
   eq(approvalTitle("web_search", "fetch", { query: "q" }), "Search the web?", "a web search isn't a page fetch");
 }
 
+// --- images a call brought: under that call, live and from the saved log
+{
+  const png = (data: string) => ({ type: "image" as const, media_type: "image/png", data });
+  const tools = (v: { items: Item[] }) => v.items.filter((i): i is ToolItem => i.kind === "tool");
+  const live = play([{ type: "turnStart", text: "look" }, { type: "toolStart", id: "s", name: "mcp__browser__take_screenshot" }, { type: "toolStart", id: "r", name: "read" }, { type: "toolResult", id: "s", content: "[image 1×1 png]", is_error: false, images: [png("AAAA")] }, { type: "toolResult", id: "r", content: "x", is_error: false }]);
+  eq(tools(live).map((t) => t.images ?? null), [["data:image/png;base64,AAAA"], null], "live: under the call that brought it");
+  const blind = applyAll(live, [{ type: "imagesRefused" }]);
+  eq([tools(blind).map((t) => !!t.unseen), shape(blind.items).slice(-1)[0]], [[true, false], "hook"], "a model that can't see them: said, and the thumbnail no longer claims it did");
+  const log = itemsFromLog([
+    { event: "assistant", model: "m", usage, content: [{ type: "tool_use", id: "r", name: "read", input: {} }, { type: "tool_use", id: "s", name: "shot", input: {} }] },
+    { event: "tool_results", results: [{ type: "tool_result", tool_use_id: "r", content: "x" }, { type: "tool_result", tool_use_id: "s", content: "two" }, png("AAAA"), png("BBBB")], image_of: ["s", "s"] },
+  ]);
+  eq(tools({ items: log }).map((t) => t.images ?? null), [null, ["data:image/png;base64,AAAA", "data:image/png;base64,BBBB"]], "a saved chat shows them again");
+  const old = itemsFromLog([
+    { event: "assistant", model: "m", usage, content: [{ type: "tool_use", id: "s", name: "shot", input: {} }] },
+    { event: "tool_results", results: [{ type: "tool_result", tool_use_id: "s", content: "x" }, png("AAAA")] },
+  ]);
+  eq(tools({ items: old }).map((t) => t.images ?? null), [null], "an older log doesn't say which call: it still opens");
+}
+
 console.log("agent model: ok");

@@ -4,7 +4,7 @@
 // carries the permission mode, model and token use.
 import clsx from "clsx";
 import {
-  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, CircleHelp, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
+  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, CircleHelp, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X, ImageOff,
 } from "lucide-react";
 import { Fragment, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button, Dialog, Empty, Spinner, dialogOpen } from "../../components/ui";
@@ -15,7 +15,7 @@ import { Markdown } from "../claude/Markdown";
 import { openManageProviders } from "../claude/providers";
 import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
-import { GHOST_SUGGESTIONS, HARNESS, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
+import { GHOST_SUGGESTIONS, HARNESS, IMAGES, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
 import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
 import { composing, escape, nextPolicy, numberKey, tooSoon } from "./keys";
@@ -343,7 +343,7 @@ const ItemView = memo(function ItemView({ item, tabId, cwd, working }: { item: I
 function HookNote({ item }: { item: Extract<Item, { kind: "hook" }> }) {
   return (
     <div className="flex items-start gap-2 px-1 text-[12px] text-muted">
-      {item.event === HARNESS ? <Bot className="mt-0.5 size-3.5 shrink-0" /> : <Webhook className="mt-0.5 size-3.5 shrink-0" />}
+      {item.event === HARNESS ? <Bot className="mt-0.5 size-3.5 shrink-0" /> : item.event === IMAGES ? <ImageOff className="mt-0.5 size-3.5 shrink-0" /> : <Webhook className="mt-0.5 size-3.5 shrink-0" />}
       <span className="min-w-0 whitespace-pre-wrap"><span className="text-fg">{hookLabel(item.event)}</span> · {item.text.replace(/^\w+ hook feedback:\n/, "")}</span>
     </div>
   );
@@ -481,6 +481,27 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
         <pre aria-hidden className="mt-0.5 ml-[22px] flex h-[4.6em] flex-col justify-end overflow-hidden border-l border-line pl-2.5 font-mono text-[11px] leading-snug whitespace-pre text-faint">{item.progress.preview.split("\n").slice(-4).join("\n")}</pre>
       )}
       {open && <ToolDetails item={item} cwd={cwd} />}
+      {item.images && <ToolImages images={item.images} unseen={!!item.unseen} />}
+    </div>
+  );
+}
+
+/** The images a call brought (a screenshot), under its row; a click shows one full size. */
+function ToolImages({ images, unseen }: { images: string[]; unseen: boolean }) {
+  const [big, setBig] = useState<string | null>(null);
+  return (
+    <div className="mt-1 mb-0.5 ml-[22px] flex flex-wrap items-end gap-1.5">
+      {images.map((src, n) => (
+        <button key={n} type="button" onClick={() => setBig(src)} title="Open full size" className="overflow-hidden rounded-md border border-line bg-panel hover:border-faint">
+          <img src={src} alt={`Image ${n + 1} from this call`} className="max-h-28 max-w-[220px] cursor-zoom-in object-contain" />
+        </button>
+      ))}
+      <span className="text-[11px] text-faint">{unseen ? `this model couldn't see ${images.length > 1 ? "them" : "it"}` : "shown to the model"}</span>
+      {big && (
+        <Dialog open onClose={() => setBig(null)} title="Image" width={900}>
+          <img src={big} alt="The image, full size" className="mx-auto max-h-[70vh] max-w-full object-contain" />
+        </Dialog>
+      )}
     </div>
   );
 }

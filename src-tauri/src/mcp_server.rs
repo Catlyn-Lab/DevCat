@@ -308,7 +308,12 @@ async fn handle(server: &Server, msg: Value) -> Option<Value> {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let input = params.get("arguments").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
             let out = logged(server, name, name, input).await;
-            result(id, json!({ "content": [{ "type": "text", "text": out.content }], "isError": out.is_error }))
+            let mut content = vec![json!({ "type": "text", "text": out.content })];
+            content.extend(out.images.iter().filter_map(|b| match b {
+                devcat_harness::Block::Image { media_type, data } => Some(json!({ "type": "image", "data": data, "mimeType": media_type })),
+                _ => None,
+            }));
+            result(id, json!({ "content": content, "isError": out.is_error }))
         }
         "resources/list" => result(id, json!({ "resources": resources(server) })),
         "resources/templates/list" => result(id, json!({ "resourceTemplates": [] })),
@@ -408,7 +413,11 @@ fn resource_call(server: &Server, uri: &str) -> Option<(&'static str, Value)> {
 async fn call(t: Arc<dyn Tool>, input: Value) -> ToolOutput {
     let ctx = ToolCtx::at(std::env::current_dir().unwrap_or_default());
     match tokio::time::timeout(t.timeout(&input), t.run(input, &ctx)).await {
-        Ok(out) => ToolOutput { content: devcat_harness::tools::truncate(&out.content), ..out },
+        Ok(out) => {
+            let out = ToolOutput { content: devcat_harness::tools::truncate(&out.content), ..out };
+            // (checking and scaling images takes a while: not on the runtime's own threads)
+            tokio::task::spawn_blocking(move || devcat_harness::images::limit(out)).await.unwrap_or_else(|e| ToolOutput::err(format!("Couldn't read the result: {e}")))
+        }
         Err(_) => ToolOutput::err(format!("Timed out after {} s.", t.timeout(&Value::Null).as_secs())),
     }
 }

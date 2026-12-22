@@ -891,7 +891,7 @@ mod tests {
         for i in 0..100 {
             events.push(SessionEvent::user(format!("message number {i}"), vec![]));
         }
-        events.push(SessionEvent::ToolResults { results: vec![Block::ToolResult { tool_use_id: "t".into(), content: "x".repeat(5_000), is_error: false }], usage: Usage::default(), took_ms: vec![] });
+        events.push(SessionEvent::ToolResults { results: vec![Block::ToolResult { tool_use_id: "t".into(), content: "x".repeat(5_000), is_error: false }], usage: Usage::default(), took_ms: vec![], image_of: vec![] });
         events.push(SessionEvent::user("y".repeat(5_000), vec![]));
         chat(&d.0, "long", PROJ, events).await;
         let t = tool(&d.0, None);

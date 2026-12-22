@@ -102,7 +102,7 @@ async fn edits_a_file_after_approval_and_answers() {
     assert_eq!(*approver.1.lock().unwrap(), vec!["edit: notes.txt"]);
     // each step saw the growing conversation
     assert_eq!(*model.seen.lock().unwrap(), vec![1, 3, 5]);
-    assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolResult { id, is_error: false, content } if id == "t1" && content.contains("version = 1"))));
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolResult { id, is_error: false, content, .. } if id == "t1" && content.contains("version = 1"))));
 
     // the log has everything, and resumes into the same conversation
     let resumed = Session::open(session.path()).await.unwrap();
@@ -688,7 +688,7 @@ async fn helpers_run_at_the_same_time_only_look_and_count_for_the_chat() {
     assert_eq!(end, TurnEnd::Answered);
 
     let results: Vec<(String, String, bool)> = events.iter().filter_map(|e| match e {
-        AgentEvent::ToolResult { id, content, is_error } => Some((id.clone(), content.clone(), *is_error)),
+        AgentEvent::ToolResult { id, content, is_error, .. } => Some((id.clone(), content.clone(), *is_error)),
         _ => None,
     }).collect();
     assert_eq!(results.len(), 2, "one result per helper: {results:?}");
@@ -1018,7 +1018,18 @@ async fn a_tools_image_goes_to_the_model_after_the_tool_results() {
     let mut tools = Registry::standard();
     tools.add(Picture);
     let mut agent = Agent::new(model, tools, Policy::Ask, Arc::new(DenyAll), "s".into());
-    agent.turn(&mut session, "what's in the picture?", &Cancel::default(), &mut |_| {}).await.unwrap();
+    let mut shown = Vec::new();
+    agent.turn(&mut session, "what's in the picture?", &Cancel::default(), &mut |e| if let AgentEvent::ToolResult { id, images, .. } = e { shown.push((id, images.len())) }).await.unwrap();
+    // the chat hears which call brought the image, live and from the session file
+    shown.sort();
+    assert_eq!(shown, [("p".to_string(), 1), ("r".to_string(), 0)]);
+    let of = |s: &Session| s.events().iter().find_map(|e| match e { SessionEvent::ToolResults { image_of, .. } => Some(image_of.clone()), _ => None });
+    assert_eq!(of(&session), Some(vec!["p".to_string()]));
+    let reopened = Session::open(session.path()).await.unwrap();
+    assert_eq!(of(&reopened), Some(vec!["p".to_string()]));
+    // a session saved before this has no `image_of`: it still opens
+    let old: SessionEvent = serde_json::from_value(json!({ "event": "tool_results", "results": [{ "type": "tool_result", "tool_use_id": "p", "content": "x" }, { "type": "image", "media_type": "image/png", "data": "AAAA" }] })).unwrap();
+    assert!(matches!(old, SessionEvent::ToolResults { ref image_of, ref results, .. } if image_of.is_empty() && results.len() == 2));
     let msgs = session.messages();
     let results = &msgs[2];
     assert_eq!(results.role, Role::User);
@@ -1140,7 +1151,7 @@ async fn a_helper_out_of_steps_answers_with_what_it_found() {
     let end = agent.turn(&mut session, "where is the version?", &Cancel::default(), &mut |e| events.push(e)).await.unwrap();
     assert_eq!(end, TurnEnd::Answered);
     let result = events.iter().find_map(|e| match e {
-        AgentEvent::ToolResult { id, content, is_error } if id == "h1" => Some((content.clone(), *is_error)),
+        AgentEvent::ToolResult { id, content, is_error, .. } if id == "h1" => Some((content.clone(), *is_error)),
         _ => None,
     }).unwrap();
     // its work comes back as an answer, marked as partial: not an error that sends the caller
@@ -2555,7 +2566,7 @@ async fn writing_over_a_file_it_hasnt_seen_is_refused() {
     ]);
     let mut agent = Agent::new(model, Registry::standard(), Policy::AutoEdit, Arc::new(DenyAll), "s".into());
     let mut results = HashMap::new();
-    agent.turn(&mut session, "rewrite", &Cancel::default(), &mut |e| if let AgentEvent::ToolResult { id, content, is_error } = e { results.insert(id, (content, is_error)); }).await.unwrap();
+    agent.turn(&mut session, "rewrite", &Cancel::default(), &mut |e| if let AgentEvent::ToolResult { id, content, is_error, .. } = e { results.insert(id, (content, is_error)); }).await.unwrap();
     assert!(results["w1"].1 && results["w1"].0.contains("haven't read it"), "{:?}", results["w1"]);
     assert!(!results["w2"].1 && !results["w3"].1, "{results:?}");
     assert_eq!(std::fs::read_to_string(dir.join("proj/notes.txt")).unwrap(), "new\n");

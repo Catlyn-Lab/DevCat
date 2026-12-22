@@ -386,3 +386,38 @@ async fn a_call_being_written_says_its_path_and_grows_with_every_protocol() {
         assert!(matches!(deltas[0], Delta::ToolStart { .. }));
     }
 }
+
+// ------------------------------------------------------------------ models that can't see
+
+#[tokio::test]
+async fn a_model_that_cant_see_images_gets_a_note_and_is_remembered() {
+    let refusal = json!({ "error": { "message": "unknown variant `image_url`, expected `text`" } }).to_string();
+    let answer = sse(&chat_answer()) + "data: [DONE]\n\n";
+    let (base, seen) = server(vec![(400, refusal), (200, answer.clone()), (200, answer)]).await;
+    let llm = quick(Protocol::OpenaiChat, base);
+    let msgs = [Message { role: devcat_harness::Role::User, content: vec![Block::Text { text: "what's this?".into() }, Block::Image { media_type: "image/png".into(), data: "AAAA".into() }] }];
+    for _ in 0..2 {
+        let mut deltas = Vec::new();
+        llm.step(&Request { system: "s", messages: &msgs, tools: &[], cache_key: None }, &mut |d| deltas.push(d)).await.unwrap();
+        assert!(deltas.contains(&Delta::ImagesRefused), "the chat is told");
+    }
+    let seen = seen.lock().unwrap();
+    // refused once, then without the image; the next step doesn't try it again
+    assert_eq!(seen.len(), 3);
+    assert!(seen[0].body.to_string().contains("image_url"));
+    for s in &seen[1..] {
+        let body = s.body.to_string();
+        assert!(!body.contains("image_url") && body.contains("this model can't see images"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_that_isnt_about_images_is_still_an_error() {
+    let refusal = json!({ "error": { "message": "invalid tool schema" } }).to_string();
+    let (base, seen) = server(vec![(400, refusal.clone()), (400, refusal)]).await;
+    let llm = quick(Protocol::OpenaiChat, base);
+    let msgs = [Message { role: devcat_harness::Role::User, content: vec![Block::Image { media_type: "image/png".into(), data: "AAAA".into() }] }];
+    let err = llm.step(&Request { system: "s", messages: &msgs, tools: &[], cache_key: None }, &mut |_| {}).await.unwrap_err();
+    assert_eq!(err.to_string(), "model provider: 400 invalid tool schema");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}

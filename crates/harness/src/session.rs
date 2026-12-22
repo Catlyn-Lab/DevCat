@@ -41,6 +41,10 @@ pub enum SessionEvent {
         /// How long each call took in milliseconds, in the same order (for the trace).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         took_ms: Vec<u64>,
+        /// The call each image in `results` came from, in the images' order (for the chat, which
+        /// shows them under that call). Absent in older sessions.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        image_of: Vec<String>,
     },
     /// A decision on a tool call that needed approval (kept for the audit trail).
     Approval { tool_use_id: String, tool: String, allowed: bool, by: String },
@@ -669,7 +673,7 @@ mod tests {
         s.append(SessionEvent::user("list files", vec![])).await.unwrap();
         let call = Block::ToolUse { id: "t1".into(), name: "glob".into(), input: json!({ "pattern": "*" }) };
         s.append(SessionEvent::Assistant { content: vec![call], model: "m".into(), usage: Usage { input_tokens: 10, output_tokens: 2, cache_read_tokens: 0 } }).await.unwrap();
-        s.append(SessionEvent::ToolResults { results: vec![Block::ToolResult { tool_use_id: "t1".into(), content: "a.rs".into(), is_error: false }], usage: Usage::default(), took_ms: vec![5] }).await.unwrap();
+        s.append(SessionEvent::ToolResults { results: vec![Block::ToolResult { tool_use_id: "t1".into(), content: "a.rs".into(), is_error: false }], usage: Usage::default(), took_ms: vec![5], image_of: vec![] }).await.unwrap();
         s.append(SessionEvent::Assistant { content: vec![Block::Text { text: "One file.".into() }], model: "m".into(), usage: Usage { input_tokens: 20, output_tokens: 3, cache_read_tokens: 0 } }).await.unwrap();
 
         let r = Session::open(s.path()).await.unwrap();
@@ -753,7 +757,7 @@ mod tests {
         let dir = tmp();
         let mut s = Session::create(&dir, "/proj").await.unwrap();
         let step = |id: &str| SessionEvent::Assistant { content: vec![Block::ToolUse { id: id.into(), name: "read".into(), input: json!({ "path": id }) }], model: "m".into(), usage: Usage { input_tokens: 50, output_tokens: 5, cache_read_tokens: 0 } };
-        let done = |id: &str, out: &str| SessionEvent::ToolResults { results: vec![Block::ToolResult { tool_use_id: id.into(), content: out.into(), is_error: false }], usage: Usage::default(), took_ms: vec![] };
+        let done = |id: &str, out: &str| SessionEvent::ToolResults { results: vec![Block::ToolResult { tool_use_id: id.into(), content: out.into(), is_error: false }], usage: Usage::default(), took_ms: vec![], image_of: vec![] };
         s.append(SessionEvent::user("the task", vec![])).await.unwrap();
         // nothing but the first step: there'd be nothing left to summarize
         s.append(step("a")).await.unwrap();
@@ -816,7 +820,7 @@ mod tests {
         assert_eq!(s.events().len(), 7);
         // cut while the agent worked: the model hears that its work stopped there
         s.append(SessionEvent::Assistant { content: vec![Block::ToolUse { id: "t".into(), name: "read".into(), input: json!({}) }], model: "m".into(), usage: Usage::default() }).await.unwrap();
-        s.append(SessionEvent::ToolResults { results: vec![Block::ToolResult { tool_use_id: "t".into(), content: "x".into(), is_error: false }], usage: Usage::default(), took_ms: vec![] }).await.unwrap();
+        s.append(SessionEvent::ToolResults { results: vec![Block::ToolResult { tool_use_id: "t".into(), content: "x".into(), is_error: false }], usage: Usage::default(), took_ms: vec![], image_of: vec![] }).await.unwrap();
         s.append(SessionEvent::user("sent while it worked", vec![])).await.unwrap();
         let mut f = s.fork(&dir, 9, "").await.unwrap();
         f.append(SessionEvent::user("something else", vec![])).await.unwrap();

@@ -6,6 +6,7 @@
 //! Configs are read where other agents keep them: `.mcp.json` and `.cursor/mcp.json` in the
 //! project, `~/.claude.json` (user and per-project servers) and `~/.cursor/mcp.json`.
 use crate::approval::Kind;
+use crate::images::Images;
 use crate::message::ToolSpec;
 use crate::tools::{Tool, ToolCtx, ToolOutput};
 use async_trait::async_trait;
@@ -352,29 +353,41 @@ impl Server {
         }
     }
 
-    /// Call one of its tools; the content comes back as text.
+    /// Call one of its tools; the content comes back as text, its images beside it.
     pub async fn call(&self, tool: &str, args: Value) -> ToolOutput {
         match self.request("tools/call", json!({ "name": tool, "arguments": args }), CALL_TIMEOUT).await {
             Err(e) => ToolOutput::err(format!("MCP {}: {e}", self.name)),
-            Ok(r) => {
-                let text = r
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .map(|c| match c.get("type").and_then(Value::as_str) {
-                        Some("text") => c.get("text").and_then(Value::as_str).unwrap_or_default().to_string(),
-                        Some("resource") => c.pointer("/resource/text").and_then(Value::as_str).unwrap_or("[resource]").to_string(),
-                        Some(other) => format!("[{other} content]"),
-                        None => String::new(),
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let text = if text.is_empty() { r.get("structuredContent").map(Value::to_string).unwrap_or_else(|| "(no output)".into()) } else { text };
-                ToolOutput { content: text, images: vec![], usage: Default::default(), is_error: r.get("isError").and_then(Value::as_bool).unwrap_or(false) }
-            }
+            // checking and scaling images takes a while: not on the runtime's own threads
+            Ok(r) => tokio::task::spawn_blocking(move || output_of(&r)).await.unwrap_or_else(|e| ToolOutput::err(format!("MCP {}: couldn't read the result ({e})", self.name))),
         }
     }
+}
+
+/// A `tools/call` result as the model gets it: the text, a line in it for each image, and the
+/// images themselves (checked and limited, see [`crate::images`]).
+fn output_of(r: &Value) -> ToolOutput {
+    let mut images = Images::default();
+    let str_at = |v: &Value, at: &str| v.pointer(at).and_then(Value::as_str).unwrap_or_default().to_string();
+    let text = r
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|c| match c.get("type").and_then(Value::as_str) {
+            Some("text") => str_at(c, "/text"),
+            Some("image") => images.add(&str_at(c, "/mimeType"), &str_at(c, "/data")),
+            // an embedded file that is a picture
+            Some("resource") if str_at(c, "/resource/mimeType").starts_with("image/") && c.pointer("/resource/blob").is_some() => {
+                images.add(&str_at(c, "/resource/mimeType"), &str_at(c, "/resource/blob"))
+            }
+            Some("resource") => c.pointer("/resource/text").and_then(Value::as_str).unwrap_or("[resource]").to_string(),
+            Some(other) => format!("[{other} content]"),
+            None => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = if text.is_empty() { r.get("structuredContent").map(Value::to_string).unwrap_or_else(|| "(no output)".into()) } else { text };
+    ToolOutput { content: text, images: images.0, usage: Default::default(), is_error: r.get("isError").and_then(Value::as_bool).unwrap_or(false) }
 }
 
 /// Start every configured server (in parallel). Servers that fail are reported, not fatal.

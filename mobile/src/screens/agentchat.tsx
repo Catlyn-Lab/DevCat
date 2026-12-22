@@ -538,6 +538,27 @@ function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working:
         <div className="ml-[22px] truncate text-[12px] text-faint">{helperProgress(item.helper, cwd)}</div>
       )}
       {open && <ToolDetails item={item} cwd={cwd} />}
+      {item.images && <ToolImages images={item.images} unseen={!!item.unseen} />}
+    </div>
+  );
+}
+
+/** The images a call brought, under its row; a tap shows one full screen. */
+function ToolImages({ images, unseen }: { images: string[]; unseen: boolean }) {
+  const [big, setBig] = useState<string | null>(null);
+  return (
+    <div className="mt-1 mb-0.5 ml-[22px] flex flex-wrap items-end gap-1.5">
+      {images.map((src, n) => (
+        <button key={n} type="button" onClick={() => setBig(src)} aria-label={`Open image ${n + 1} full screen`} className="overflow-hidden rounded-lg border border-line bg-panel">
+          <img src={src} alt="" className="max-h-28 max-w-[200px] object-contain" />
+        </button>
+      ))}
+      <span className="text-[11px] text-faint">{unseen ? `this model couldn't see ${images.length > 1 ? "them" : "it"}` : "shown to the model"}</span>
+      {big && (
+        <button type="button" onClick={() => setBig(null)} aria-label="Close the image" className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-3">
+          <img src={big} alt="The image, full size" className="max-h-full max-w-full object-contain" />
+        </button>
+      )}
     </div>
   );
 }

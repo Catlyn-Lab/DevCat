@@ -111,6 +111,8 @@ pub enum Delta {
     /// The step is tried again (`attempt` of `of`): the provider was busy, or the connection broke
     /// (`reason`). Whatever was streamed for this step so far is void and comes again.
     Retry { attempt: u32, of: u32, reason: String },
+    /// The provider doesn't take images: the model got a note in place of the new ones.
+    ImagesRefused,
 }
 
 /// The finished assistant message of one step.
@@ -132,6 +134,8 @@ pub struct Llm {
     quiet_end: AtomicBool,
     /// This server has said "done" at the end of a stream: one that just ends is a broken one.
     says_done: AtomicBool,
+    /// Its model can't see images (it refused a request for them): they're sent as a note.
+    blind: AtomicBool,
 }
 
 /// Retries of one step: for an overloaded, rate-limited or unreachable provider, and for a stream
@@ -178,7 +182,7 @@ impl Llm {
             .tcp_keepalive(Duration::from_secs(30))
             .build()
             .unwrap_or_default();
-        Llm { config, http, backoff: Duration::from_secs(2), quiet_end: AtomicBool::new(false), says_done: AtomicBool::new(false) }
+        Llm { config, http, backoff: Duration::from_secs(2), quiet_end: AtomicBool::new(false), says_done: AtomicBool::new(false), blind: AtomicBool::new(false) }
     }
 
     /// The same, waiting `first` before the first retry (tests don't wait seconds).
@@ -187,11 +191,44 @@ impl Llm {
         self
     }
 
+    /// One model step ([`Llm::attempts`]), for a model that may not see images: a request with
+    /// images that the provider refuses is sent again with a note in their place, so the turn
+    /// goes on. A provider that says it was the images is remembered, and isn't asked again.
+    pub async fn step(&self, req: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> Result<Reply> {
+        let images = |m: &Message| m.content.iter().any(|b| matches!(b, Block::Image { .. }));
+        if !req.messages.iter().any(images) {
+            return self.attempts(req, on).await;
+        }
+        // whether the newest message brought some: the user hears that those weren't seen
+        let new = req.messages.last().is_some_and(images);
+        let mut refused = None;
+        if !self.blind.load(Ordering::Relaxed) {
+            match self.attempts(req, on).await {
+                Err(e) if refuses_input(&e) => refused = Some(e),
+                other => return other,
+            }
+        }
+        let messages = without_images(req.messages);
+        match self.attempts(&Request { messages: &messages, ..*req }, on).await {
+            Ok(reply) => {
+                if refused.as_ref().is_some_and(names_images) {
+                    self.blind.store(true, Ordering::Relaxed);
+                }
+                if refused.is_some() || new {
+                    on(Delta::ImagesRefused);
+                }
+                Ok(reply)
+            }
+            // it wasn't the images
+            Err(e) => Err(refused.unwrap_or(e)),
+        }
+    }
+
     /// Run one model step, calling `on` for every streamed piece. A step that fails in a way
     /// another try can fix (the provider is busy, the connection broke, the stream stopped in the
     /// middle of the answer) is tried again up to [`RETRIES`] times; `on` hears of each retry
     /// ([`Delta::Retry`]), since what it streamed before is void.
-    pub async fn step(&self, req: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> Result<Reply> {
+    async fn attempts(&self, req: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> Result<Reply> {
         let mut attempt = 0;
         let started = std::time::Instant::now();
         // a stream already ended without its end once in this step
@@ -250,6 +287,30 @@ impl Llm {
             tokio::time::sleep(wait).await;
         }
     }
+}
+
+/// What stands for an image in a request to a model that can't see it.
+const UNSEEN: &str = "[an image was here: this model can't see images]";
+
+fn without_images(messages: &[Message]) -> Vec<Message> {
+    let note = |b: &Block| match b {
+        Block::Image { .. } => Block::Text { text: UNSEEN.into() },
+        other => other.clone(),
+    };
+    messages.iter().map(|m| Message { role: m.role, content: m.content.iter().map(note).collect() }).collect()
+}
+
+/// Whether the provider turned the request itself down (not busy, not the key, not its size):
+/// with images in it, they may be why.
+fn refuses_input(e: &Error) -> bool {
+    let Error::Provider(m) = e else { return false };
+    ["400 ", "404 ", "415 ", "422 "].iter().any(|s| m.starts_with(s)) && !is_overflow(e)
+}
+
+/// Whether it says images were why (`unknown variant image_url`, "does not support vision"…).
+fn names_images(e: &Error) -> bool {
+    let m = e.to_string().to_lowercase();
+    ["image", "vision", "multimodal", "multi-modal"].iter().any(|w| m.contains(w))
 }
 
 /// Whether `e` is the provider saying the conversation doesn't fit the model's context window

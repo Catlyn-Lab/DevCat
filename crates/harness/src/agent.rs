@@ -456,7 +456,16 @@ pub enum AgentEvent {
     Retry { attempt: u32, of: u32, reason: String },
     /// A tool call is about to run (after approval, if it needed one).
     ToolCall { id: String, name: String, summary: String, input: Value },
-    ToolResult { id: String, content: String, is_error: bool },
+    ToolResult {
+        id: String,
+        content: String,
+        is_error: bool,
+        /// Images it brought, which the model sees with the result.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Block>,
+    },
+    /// The model's provider doesn't take images: it got a short note in their place.
+    ImagesRefused,
     /// The helper started by `subagent` call `id` made a tool call.
     HelperTool { id: String, name: String, input: Value },
     /// The helper started by `subagent` call `id` finished a step; its tokens count for the chat.
@@ -1012,6 +1021,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                     Delta::ToolStart { id, name } => AgentEvent::ToolStart { id, name },
                     Delta::ToolInput { id, input, bytes, preview } => AgentEvent::ToolInput { id, input, bytes, preview },
                     Delta::Retry { attempt, of, reason } => AgentEvent::Retry { attempt, of, reason },
+                    Delta::ImagesRefused => AgentEvent::ImagesRefused,
                 })
             };
             let reply = tokio::select! {
@@ -1152,6 +1162,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             let mut usage = Usage::default();
             let mut took_ms = Vec::new();
             let mut images = Vec::new();
+            let mut image_of = Vec::new();
             // Calls that only look (read, glob, grep, read-only git, web pages) and stand next to
             // each other run at the same time: one after the other, a step that reads ten files
             // waits for each. Each starts as soon as it may: hooks and questions to the user go one
@@ -1187,6 +1198,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                         noted(&id, &mut out);
                         usage += out.usage;
                         took_ms.push(took);
+                        image_of.extend(out.images.iter().map(|_| id.clone()));
                         results.push(Block::ToolResult { tool_use_id: id, content: out.content, is_error: out.is_error });
                         images.extend(out.images);
                     }
@@ -1207,13 +1219,14 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 };
                 usage += out.usage;
                 took_ms.push(started.elapsed().as_millis() as u64);
-                on(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error });
+                on(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error, images: out.images.clone() });
+                image_of.extend(out.images.iter().map(|_| id.clone()));
                 results.push(Block::ToolResult { tool_use_id: id, content: out.content, is_error: out.is_error });
                 images.extend(out.images);
             }
             // Tools' images go after all the results (Anthropic wants the results first).
             results.extend(images);
-            session.append(SessionEvent::ToolResults { results, usage, took_ms }).await?;
+            session.append(SessionEvent::ToolResults { results, usage, took_ms, image_of }).await?;
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -1360,7 +1373,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                         on(e);
                     }
                     let out = fit(session, &id, SUBAGENT, out).await;
-                    on(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error });
+                    on(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error, images: out.images.clone() });
                     done.insert(id, (out, usage, took));
                 }
             }
@@ -1550,7 +1563,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                         None => self.execute(session, ctx, ready, cancel, &mut say).await,
                     },
                 };
-                say(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error });
+                say(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error, images: out.images.clone() });
                 (id, out, started.elapsed().as_millis() as u64)
             }
         }));
