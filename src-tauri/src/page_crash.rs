@@ -207,6 +207,18 @@ const ANSWER: Duration = Duration::from_secs(3);
 #[cfg(feature = "gui")]
 static CLOSING: Lazy<Mutex<std::collections::HashSet<String>>> = Lazy::new(Default::default);
 
+/// Takes its window out of `CLOSING` however the closing thread ends: after a panic left it there,
+/// every later close of the window would do nothing.
+#[cfg(feature = "gui")]
+struct Closing(String);
+
+#[cfg(feature = "gui")]
+impl Drop for Closing {
+    fn drop(&mut self) {
+        CLOSING.lock().remove(&self.0);
+    }
+}
+
 /// What the user wants with the terminals of a window whose page doesn't answer.
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -243,12 +255,13 @@ fn question(terminals: &[PtyInfo]) -> String {
 }
 
 /// The user closes a window. True: not now, `on_close` closes it itself once it knows whether its page
-/// answers. A window without terminals closes at once.
+/// answers and, if it does, whether the user means it (close_guard.rs). A window with nothing to lose
+/// closes at once.
 #[cfg(feature = "gui")]
 pub fn on_close<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
     use tauri::Manager;
     let label = window.label().to_string();
-    if pty::owned_by(&label).is_empty() {
+    if pty::owned_by(&label).is_empty() && !crate::close_guard::busy(&label) {
         return false;
     }
     // (closed again meanwhile: it's being looked at)
@@ -257,18 +270,21 @@ pub fn on_close<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
     }
     let window = window.clone();
     std::thread::spawn(move || {
+        let _closing = Closing(label.clone());
         let app = window.app_handle();
         let crashed = CRASHES.lock().get(&label).is_some_and(|c| c.tell.is_some());
         match closing(crashed, || answers(app, &label), || ask(&window, &pty::owned_by(&label))) {
+            // a page that answers: ask what would be lost (a lost one with nothing running is never kept open)
             None => {
-                let _ = window.destroy();
+                if crate::close_guard::may_close(&window, pty::owned_by(&label).len()) {
+                    let _ = window.destroy();
+                }
             }
             Some(Choice::Cancel) => {}
             // (nothing to keep when they ended while the dialog was open)
             Some(Choice::Keep) if !pty::owned_by(&label).is_empty() => replace(app, &label, if crashed { Lost::Crashed } else { Lost::Frozen }),
             Some(Choice::Keep | Choice::End) => discard(&window),
         }
-        CLOSING.lock().remove(&label);
     });
     true
 }
@@ -377,6 +393,18 @@ mod tests {
             // crashed and about to load again: not taken for a page that answers
             assert_eq!(closing(true, || true, || c), Some(c));
         }
+    }
+
+    #[cfg(feature = "gui")]
+    #[test]
+    fn a_panic_while_closing_leaves_the_window_closeable() {
+        CLOSING.lock().insert("panic-test".into());
+        let died = std::thread::spawn(|| {
+            let _closing = Closing("panic-test".into());
+            panic!("test");
+        });
+        assert!(died.join().is_err());
+        assert!(!CLOSING.lock().contains("panic-test"));
     }
 
     #[cfg(feature = "gui")]

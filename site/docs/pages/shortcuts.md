@@ -10,6 +10,17 @@ Every shortcut in one place. On Windows and Linux, ⌘ is Ctrl and ⌥ is Alt.
 | New window | <kbd>⇧⌘N</kbd> | <kbd>Ctrl+Shift+N</kbd> |
 | Go to File (search the folder's files by name) | <kbd>⌘P</kbd> | <kbd>Ctrl+P</kbd> (not inside a terminal) |
 
+## Tabs
+
+| Action | macOS | Windows, Linux |
+| --- | --- | --- |
+| Close the tab (asks as the ✕ does) | <kbd>⌘W</kbd> | <kbd>Ctrl+W</kbd> (not inside a terminal) |
+| Close the window | <kbd>⇧⌘W</kbd> | the window's close button |
+| Reopen the last closed tab | <kbd>⇧⌘T</kbd> | <kbd>Ctrl+Shift+T</kbd> |
+| Next tab that needs you, else one that finished | <kbd>⇧⌘J</kbd> | <kbd>Ctrl+Shift+J</kbd> |
+| Next / previous tab | <kbd>⇧⌘]</kbd> <kbd>⇧⌘[</kbd> or <kbd>⌃Tab</kbd> <kbd>⌃⇧Tab</kbd> | <kbd>Ctrl+Tab</kbd> <kbd>Ctrl+Shift+Tab</kbd> |
+| Tab 1 to 8, or the last one (9) | <kbd>⌘1</kbd> … <kbd>⌘9</kbd> | <kbd>Ctrl+1</kbd> … <kbd>Ctrl+9</kbd> (not inside a terminal) |
+
 ## AI workspace
 
 | Action | macOS | Windows, Linux |

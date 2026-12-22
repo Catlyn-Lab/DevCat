@@ -12,6 +12,18 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Tabs say when they need you**: an amber **needs you** on an AI workspace, DevCat Agent or terminal tab while the
+  agent waits for a permission, an answer or your OK for a plan (terminal agents: Claude Code on macOS and Linux). DevCat
+  Agent tabs also show **working** and finished now.
+- **Notifications on this computer**: when a window isn't focused, a system notification says which tab needs you or
+  finished (only the tab's title). It follows the notification settings, and has its own switch there.
+- **Tab shortcuts**: ⌘W (Ctrl+W) closes the tab, asking as the ✕ does; ⇧⌘T reopens the last closed one; ⇧⌘J jumps to
+  the next tab that needs you, else one that finished; ⇧⌘] / ⇧⌘[ or Ctrl+Tab and ⌘1–⌘9 switch tabs.
+- **macOS: ⌘W no longer closes the window** and ends its terminals. **Close Window** is ⇧⌘W.
+- **Closing a window or quitting asks first** while agents work, terminals run or tabs have unsaved edits. Updates and
+  their restart don't ask.
+- **Without the main window** (it closed, or was replaced after not answering), another window takes over the update
+  checks, remote computers' notes and room mentions.
 - **Rooms: Hermes Agent as your room agent** (#217): **Room settings → AI connection** also lists your Hermes Agent
   connections, so a free model can answer in a room. Hermes gets only the room's tools: no shell, files, web, browser,
   memory or skills, and none of your Hermes setup but its login and model. The first answer with a new Hermes version

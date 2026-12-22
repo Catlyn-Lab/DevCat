@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { create } from "zustand";
 import { api, errMsg } from "../../lib/api";
 import type { UpdateInfo } from "../../lib/types";
+import { isFallbackWindow } from "../../lib/windows";
 
 const KEY_SKIP = "devcat.update.skip";
 const FIRST_CHECK_MS = 8_000;
@@ -84,8 +85,10 @@ let started = false;
 export function startUpdateChecks() {
   if (started) return;
   started = true;
-  setTimeout(() => void useUpdate.getState().check(), FIRST_CHECK_MS);
-  setInterval(() => void useUpdate.getState().check(), EVERY_MS);
+  // one window checks: asked each time, since the main one may close (or be replaced) meanwhile
+  const check = () => void isFallbackWindow().then((yes) => { if (yes) void useUpdate.getState().check(); });
+  setTimeout(check, FIRST_CHECK_MS);
+  setInterval(check, EVERY_MS);
 }
 
 // macOS app menu → "Check for Updates…": sent to one window only (the focused one).

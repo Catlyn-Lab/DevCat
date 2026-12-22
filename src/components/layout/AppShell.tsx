@@ -51,7 +51,9 @@ import ComputersPanel, { AddComputerDialog } from "../../features/computers/Comp
 import FolderDialog from "../../features/computers/FolderDialog";
 import { startComputers, useComputers } from "../../features/computers/store";
 import { startUpdateChecks, useUpdate } from "../../features/update/store";
-import { IS_MAC, IS_MAIN_WINDOW, NEW_WINDOW_SHORTCUT, openNewWindow, takeLaunchTab } from "../../lib/windows";
+import { startAttention } from "../../features/attention/report";
+import { installTabShortcuts } from "../../features/attention/shortcuts";
+import { IS_MAC, NEW_WINDOW_SHORTCUT, openNewWindow, takeLaunchTab } from "../../lib/windows";
 import "../../store/projectFolders";
 import "../../features/files/openedFiles";
 import { recoverPage } from "../../features/terminal/recover";
@@ -94,6 +96,8 @@ export default function AppShell() {
     return () => window.removeEventListener("keydown", h, true);
   }, []);
 
+  useEffect(() => startAttention(), []);
+  useEffect(() => installTabShortcuts(), []);
   useEffect(() => startMobileStatus(), []);
   useEffect(() => startComputers(), []);
   useEffect(() => {
@@ -431,8 +435,8 @@ function StatusBar() {
   const [version, setVersion] = useState<string | null>(null);
   useEffect(() => {
     getVersion().then(setVersion).catch(() => {});
-    // One window checks for updates in the background.
-    if (IS_MAIN_WINDOW) startUpdateChecks();
+    // One window checks for updates in the background (update/store.ts picks it).
+    startUpdateChecks();
   }, []);
   return (
     <div className="glass-side flex h-6 shrink-0 items-center justify-between gap-3 border-t border-line bg-app px-3 text-[11px] text-muted">

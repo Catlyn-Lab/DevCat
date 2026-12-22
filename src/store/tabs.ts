@@ -60,6 +60,13 @@ export function setCloseGuard(id: string, guard: CloseGuard | null): () => void 
   return () => { if (closeGuards.get(id) === guard) closeGuards.delete(id); };
 }
 
+/** Told of each tab the user closes (not one that moved to another window: that closes with `force`). */
+let onClosed: ((tab: Tab) => void) | null = null;
+export function setClosedListener(listener: typeof onClosed) {
+  onClosed = listener;
+}
+const closed = (tabs: Tab[], id: string) => { const t = tabs.find((x) => x.id === id); if (t) onClosed?.(t); };
+
 async function mayClose(id: string): Promise<boolean> {
   const guard = closeGuards.get(id);
   return !guard || (await guard());
@@ -100,9 +107,14 @@ export const useTabs = create<TabsState>((set, get) => ({
   },
   close: (id, force) => {
     if (!force && closeGuards.has(id)) {
-      void mayClose(id).then((ok) => ok && get().close(id, true));
+      void mayClose(id).then((ok) => {
+        if (!ok) return;
+        closed(get().tabs, id);
+        get().close(id, true);
+      });
       return;
     }
+    if (!force) closed(get().tabs, id);
     closeGuards.delete(id);
     set((s) => {
       if (!s.tabs.some((t) => t.id === id)) return s;
@@ -118,7 +130,7 @@ export const useTabs = create<TabsState>((set, get) => ({
       if (closeGuards.has(t)) get().activate(t); // show the tab being asked about
       if (await mayClose(t)) doomed.add(t);
     }
-    doomed.forEach((d) => closeGuards.delete(d));
+    doomed.forEach((d) => { closed(get().tabs, d); closeGuards.delete(d); });
     set((s) => {
       let p = panesOf(s);
       let ids = idsOf(s.tabs);

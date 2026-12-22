@@ -21,6 +21,7 @@ import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearChat, clearDr
 import { composing, escape, nextPolicy, numberKey, tooSoon } from "./keys";
 import { useClaude } from "../claude/store";
 import { isRemote } from "../../lib/remotePath";
+import { IS_MAC } from "../../lib/windows";
 import { PermissionsDialog } from "./Permissions";
 import { historyFor, remember } from "./history";
 import { useStepsView } from "./prefs";
@@ -1137,6 +1138,8 @@ const SHORTCUTS = [
   "@: name a file or folder, and the agent gets what's in it",
   "! first: run a command in this folder yourself; the agent sees its output with your next message",
   "1 – 9: pick an answer; 1 / 2 / 3: Allow, Always allow, Deny",
+  IS_MAC ? "Tabs: ⌘W close · ⇧⌘T reopen · ⇧⌘J next that needs you · ⇧⌘[ / ⇧⌘] or ⌃Tab previous / next · ⌘1 – ⌘9"
+    : "Tabs: Ctrl+W close · Ctrl+Shift+T reopen · Ctrl+Shift+J next that needs you · Ctrl+Tab / Ctrl+Shift+Tab next / previous · Ctrl+1 – 9",
 ];
 const SHORTCUT_TEXT = SHORTCUTS.join("\n");
 

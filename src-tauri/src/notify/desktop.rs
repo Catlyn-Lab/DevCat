@@ -8,7 +8,8 @@
 use serde_json::Value;
 
 /// Show `title` / `body`. A click brings the window to the front and sends it `computer-note-open`
-/// with `click` ({ computer, open }), which opens that terminal.
+/// with `click` ({ computer, open }), which opens that terminal; `click` { window } (a tab of this
+/// computer, `notify_tab`) only brings that window to the front.
 #[cfg(feature = "gui")]
 pub fn show(title: String, body: String, click: Value) {
     let Some(app) = crate::events::app().cloned() else { return };
@@ -67,6 +68,15 @@ fn from_target() -> bool {
 #[cfg(all(feature = "gui", windows))]
 fn clicked(app: &tauri::AppHandle, click: &Value) {
     use tauri::{Emitter, Manager};
+    // a note about a tab of this computer: its window, and nothing to open
+    if let Some(label) = click["window"].as_str() {
+        if let Some(w) = app.get_window(label) {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+        return;
+    }
     if let Some(w) = app.get_webview_window("main").or_else(|| app.webview_windows().into_values().next()) {
         let _ = w.unminimize();
         let _ = w.show();

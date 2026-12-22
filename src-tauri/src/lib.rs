@@ -42,6 +42,8 @@ mod models;
 mod network;
 mod notes;
 mod page_crash;
+#[cfg(feature = "gui")]
+mod close_guard;
 mod notify;
 mod focus_folders;
 #[cfg(feature = "gui")]
@@ -425,6 +427,7 @@ pub fn run() {
             claude::pty::pty_ack,
             claude::pty::pty_hidden,
             page_crash::page_recover,
+            close_guard::window_busy,
             memory_guard::memory_guard_end,
             claude::pty::pty_write,
             claude::pty::pty_resize,
@@ -473,6 +476,7 @@ pub fn run() {
             focus_folders::focus_folders_save,
             notify::notify_save,
             notify::notify_test,
+            notify::notify_tab,
             notify::agents_status,
             // remote access from the mobile app
             remote::remote_status,

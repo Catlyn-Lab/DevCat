@@ -122,7 +122,8 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
   const goTo = async (cur: State, url: string) => {
     if (await api.reviewNav(cur.id, { url })) return;
     openReview({ url }, link.session ? { tab: link.session.tabId } : undefined);
-    if (cur.doc.notes.length === 0) useTabs.getState().close(tab.id);
+    // (forced: it has no notes to ask about, and the user didn't close it)
+    if (cur.doc.notes.length === 0) useTabs.getState().close(tab.id, true);
   };
   const toggleInspect = () => {
     if (!st) return;

@@ -400,7 +400,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     });
     const bell = term.onBell(() => activity.current?.bell());
     const input = term.onData((d) => {
-      activity.current?.input();
+      activity.current?.input(d);
       if (exitedRef.current) {
         if (d === "\r" && canRestart.current) {
           enterRestart.current = true;

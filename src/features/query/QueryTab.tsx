@@ -12,6 +12,7 @@ import { useConnections } from "../../store/connections";
 import { useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
 import { confirmDialog, promptDialog, useCloseConfirm } from "../connections/dialogs";
+import { noteQueryText } from "../attention/closedTabs";
 import { notifyHistoryChanged } from "../history/useHistoryData";
 import { defaultSchema, formatterLanguage, isSqlKind } from "../table/sqlDialect";
 import { invalidateCompletion, prefetchCompletion, registerCompletion, setModelContext } from "./completion";
@@ -77,6 +78,7 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
   const onChange = (value: string | undefined) => {
     // the dot and the close confirm don't wait for the debounce
     const changed = (value ?? "") !== baseline.current;
+    noteQueryText(tab.id, value ?? "");
     if (changed !== !!tab.dirty) update(tab.id, { dirty: changed });
     window.clearTimeout(persistTimer.current);
     persistTimer.current = window.setTimeout(() => {

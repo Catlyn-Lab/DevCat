@@ -126,45 +126,82 @@ pub fn on_destroyed(label: &str) {
     crate::review::on_window_destroyed(label);
     // (terminals on other computers keep running: this only stops showing them)
     crate::computers::on_window_destroyed(label);
+    crate::close_guard::forget(label);
     let label = label.to_string();
     crate::rt::spawn(async move { crate::claude::runner::stop_owned_by(&label).await });
 }
 
-/// macOS: add "New Window ⇧⌘N" to the File menu of the default app menu (Edit stays intact).
+/// The focused app window (`windows`: one with a Review page in it is left out of `webview_windows`).
+#[cfg(target_os = "macos")]
+fn focused<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::Window<R>> {
+    app.windows().into_values().find(|w| w.is_focused().unwrap_or(false))
+}
+
+/// macOS: the default app menu (Edit stays intact) with "New Window ⇧⌘N", and with its own Close and
+/// Quit items: the default ones close the window on ⌘W, ending its terminals, and quit without asking.
+/// ⌘W is "Close Tab" here; ⇧⌘W and Quit ask first when there's something to lose (close_guard.rs).
+/// (Quit from the Dock and a log-out don't pass through the menu.)
 #[cfg(target_os = "macos")]
 pub fn install_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, WINDOW_SUBMENU_ID};
     let menu = Menu::default(app)?;
-    // The app menu ("DevCat", the first submenu): Check for Updates… right after About.
-    if let Some(app_menu) = menu.items()?.into_iter().find_map(|i| i.as_submenu().cloned()) {
+    let submenus: Vec<_> = menu.items()?.into_iter().filter_map(|i| i.as_submenu().cloned()).collect();
+    // the last item of a submenu of `Menu::default`, and `extra` separators above it
+    let drop_last = |m: &tauri::menu::Submenu<R>, extra: usize| -> tauri::Result<()> {
+        for _ in 0..=extra {
+            let n = m.items()?.len();
+            if n > 0 {
+                m.remove_at(n - 1)?;
+            }
+        }
+        Ok(())
+    };
+    // The app menu ("DevCat", the first submenu): Check for Updates… right after About, its own Quit.
+    if let Some(app_menu) = submenus.first() {
         let item = MenuItem::with_id(app, CHECK_UPDATES_MENU_ID, "Check for Updates…", true, None::<&str>)?;
         app_menu.insert(&item, 1)?;
         app_menu.insert(&PredefinedMenuItem::separator(app)?, 2)?;
+        drop_last(app_menu, 0)?;
+        app_menu.append(&MenuItem::with_id(app, QUIT_MENU_ID, "Quit DevCat", true, Some("CmdOrCtrl+Q"))?)?;
     }
-    let file = menu.items()?.into_iter().filter_map(|i| i.as_submenu().cloned()).find(|s| s.text().is_ok_and(|t| t == "File"));
-    if let Some(file) = file {
-        let item = MenuItem::with_id(app, NEW_WINDOW_MENU_ID, "New Window", true, Some("CmdOrCtrl+Shift+N"))?;
-        file.insert(&item, 0)?;
+    if let Some(file) = submenus.iter().find(|s| s.text().is_ok_and(|t| t == "File")) {
+        drop_last(file, 0)?; // Close Window
+        file.append(&MenuItem::with_id(app, NEW_WINDOW_MENU_ID, "New Window", true, Some("CmdOrCtrl+Shift+N"))?)?;
+        file.append(&PredefinedMenuItem::separator(app)?)?;
+        file.append(&MenuItem::with_id(app, CLOSE_TAB_MENU_ID, "Close Tab", true, Some("CmdOrCtrl+W"))?)?;
+        file.append(&MenuItem::with_id(app, CLOSE_WINDOW_MENU_ID, "Close Window", true, Some("CmdOrCtrl+Shift+W"))?)?;
+    }
+    if let Some(window) = submenus.iter().find(|s| s.id() == WINDOW_SUBMENU_ID) {
+        drop_last(window, 1)?; // Close Window and its separator
     }
     app.set_menu(menu)?;
     app.on_menu_event(|app, e| {
+        use tauri::{Emitter, EventTarget};
         if e.id() == NEW_WINDOW_MENU_ID {
             if let Err(err) = create(app, None, None, None) {
                 eprintln!("{err}");
             }
         } else if e.id() == CHECK_UPDATES_MENU_ID {
             // Only one window shows the update dialog: the focused one (else the main window).
-            use tauri::{Emitter, EventTarget, Manager};
-            let windows = app.webview_windows();
-            let label = windows
-                .iter()
-                .find(|(_, w)| w.is_focused().unwrap_or(false))
-                .map(|(l, _)| l.clone())
+            let windows = app.windows();
+            let label = focused(app)
+                .map(|w| w.label().to_string())
                 .or_else(|| windows.contains_key("main").then(|| "main".to_string()))
                 .or_else(|| windows.keys().next().cloned());
             if let Some(label) = label {
                 let _ = app.emit_to(EventTarget::webview_window(label), "menu-check-updates", ());
             }
+        } else if e.id() == CLOSE_TAB_MENU_ID {
+            if let Some(w) = focused(app) {
+                let _ = app.emit_to(EventTarget::webview_window(w.label()), "menu-close-tab", ());
+            }
+        } else if e.id() == CLOSE_WINDOW_MENU_ID {
+            // as the red button does (`page_crash::on_close`)
+            if let Some(w) = focused(app) {
+                let _ = w.close();
+            }
+        } else if e.id() == QUIT_MENU_ID {
+            crate::close_guard::quit(app);
         }
     });
     Ok(())
@@ -174,6 +211,12 @@ pub fn install_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 const NEW_WINDOW_MENU_ID: &str = "devcat-new-window";
 #[cfg(target_os = "macos")]
 const CHECK_UPDATES_MENU_ID: &str = "devcat-check-updates";
+#[cfg(target_os = "macos")]
+const CLOSE_TAB_MENU_ID: &str = "devcat-close-tab";
+#[cfg(target_os = "macos")]
+const CLOSE_WINDOW_MENU_ID: &str = "devcat-close-window";
+#[cfg(target_os = "macos")]
+const QUIT_MENU_ID: &str = "devcat-quit";
 
 #[cfg(test)]
 mod tests {

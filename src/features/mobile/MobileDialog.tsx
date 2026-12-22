@@ -358,6 +358,7 @@ function NotifyTab() {
             seconds
           </label>
           <Checkbox label="An agent needs input (permission prompts, questions)" checked={s.onInput} onChange={(v) => void save({ ...s, onInput: v })} />
+          <Checkbox label="Show a notification on this computer for a tab, while its window isn't focused" checked={s.desktop} onChange={(v) => void save({ ...s, desktop: v })} />
           <Checkbox label="Only when I'm away (not while DevCat is the active app)" checked={s.onlyWhenAway} onChange={(v) => void save({ ...s, onlyWhenAway: v })} />
         </div>
         <div className="text-[11px] text-faint">Agent status comes from Claude Code hooks DevCat adds to the terminals it starts (macOS and Linux). Agents started before turning this on report after their next restart.</div>
