@@ -78,7 +78,7 @@ fn counts(l: &Listed, accepted: &[String]) -> bool {
 }
 
 /// Read the rules for `cwd` again into `live`. Returns what to tell the user: files that couldn't be
-/// read, and how many allow rules wait for them.
+/// read (the rules they had last still count), and how many allow rules wait for them.
 pub fn refresh(live: &LiveRules, how: Use, cwd: &str) -> (Vec<String>, usize) {
     if how == Use::Off {
         return Default::default();
@@ -236,6 +236,13 @@ mod tests {
         accepted.change(&cwd, &["Bash(make:*)".into()], false).unwrap();
         refresh(Use::Full);
         assert_eq!(is("make x"), Verdict::None);
+        // a file someone broke meanwhile still refuses what it did, and the chat hears of it
+        std::fs::write(proj.join(".claude/settings.json"), r#"{"permissions":{"deny":["Bash(rm:*)",]}}"#).unwrap();
+        for how in [Use::Full, Use::Strict] {
+            let (problems, _) = refresh(how);
+            assert!(problems.len() == 1 && problems[0].contains(".claude/settings.json"), "{problems:?}");
+            assert!(matches!(is("rm x"), Verdict::Deny(_)));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

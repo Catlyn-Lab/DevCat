@@ -654,6 +654,8 @@ export interface AgentContext {
   hooksReview?: { files: string[]; commands: string[]; skipped: string[]; digest: string } | null;
   /** Allow rules in the project's own files the user hasn't accepted yet: they don't count. */
   rulesWaiting?: number;
+  /** What's wrong with permission files that can't be read now. */
+  rulesProblems?: string[];
   /** The folder is on an SSH host (its name): the agent's files and commands are there. */
   host?: string | null;
   /** That folder as the host resolved it (`ssh://…/home/me/app` for `ssh://…/~/app`). */

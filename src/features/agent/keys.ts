@@ -25,10 +25,24 @@ export function numberKey(e: Key, count: number, typing: boolean): number | null
   return n < count ? n : null;
 }
 
-/** What Esc does in a chat, when nothing in it took the key: stop the agent; twice in a row with
- *  nothing going on, go back to an earlier message. `last`: when the Esc before it was (0 = none). */
-export function escape(e: Key, chat: { busy: boolean; empty: boolean }, last: number, now: number): { act: "stop" | "back" | null; last: number } {
+/** How long a card that just came up leaves the keys that answer it alone. */
+export const FRESH_MS = 500;
+
+/** Whether a key came too soon to be meant for a card: a second press for the card before it would
+ *  answer this one unseen. `since`: when the card showed up, or took the keyboard by itself. */
+export function tooSoon(e: Key, since: number, now: number): boolean {
+  if (now - since >= FRESH_MS || composing(e)) return false;
+  // (these press the focused button with any modifier)
+  if (e.key === "Enter" || e.key === " ") return true;
+  return !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "Escape" || /^[1-9]$/.test(e.key));
+}
+
+/** What Esc does in a chat, when nothing in it took the key: refuse the call that waits for a yes
+ *  (`waiting`), else stop the agent; twice in a row with nothing going on, go back to an earlier
+ *  message. `last`: when the Esc before it was (0 = none). */
+export function escape(e: Key, chat: { busy: boolean; empty: boolean; waiting?: boolean }, last: number, now: number): { act: "deny" | "stop" | "back" | null; last: number } {
   if (e.key !== "Escape" || composing(e) || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return { act: null, last };
+  if (chat.waiting) return { act: "deny", last: 0 };
   if (chat.busy) return { act: "stop", last: 0 };
   if (!chat.empty) return { act: null, last: 0 };
   return last && now - last <= TWICE_MS ? { act: "back", last: 0 } : { act: null, last: now };

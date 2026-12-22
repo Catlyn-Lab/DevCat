@@ -82,17 +82,51 @@ pub(crate) fn invisible(c: char) -> bool {
 
 /// Every command `command` runs, also inside others (`bash -c`, `$( … )`, `find -exec`), as its
 /// words, once from each place that can name a program: `sudo rm x` is `sudo rm x` and `rm x`. And
-/// whether some of it can't be known (a program in a variable, a quote that isn't closed). For the
-/// deny rules (`rules.rs`).
-pub(crate) fn commands(command: &str) -> (Vec<Vec<String>>, bool) {
+/// whether some of it can't be known (a program in a variable, a quote that isn't closed, a script a
+/// shell reads from a pipe). For the deny rules (`rules.rs`).
+pub(crate) fn commands(command: &str) -> (Vec<Vec<Arg>>, bool) {
     let mut all = All::default();
     let read = run(&visible(command), &mut all);
     (all.commands, all.unclear || read.is_err())
 }
 
+/// A word of a command, for a rule to compare with its own.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Arg {
+    pub text: String,
+    /// What it can turn into when the shell fills some of it in, `*` standing for anything.
+    pub open: Option<String>,
+    /// It holds a variable or a substitution: it can be any word, several, or none.
+    pub any: bool,
+}
+
+impl Arg {
+    /// A word no shell reads: it is what it says.
+    pub fn plain(text: &str) -> Arg {
+        Arg { text: text.to_string(), ..Arg::default() }
+    }
+    fn of(w: &Word) -> Arg {
+        let t = &w.text;
+        let var = t.char_indices().find(|&(i, c)| c == '$' && t[i + 1..].starts_with(|n: char| n.is_alphanumeric() || "_{@*#?!-$".contains(n))).map(|(i, _)| i);
+        // (`{a,{b,c}}`, which [`braces`] leaves alone)
+        let brace = t.find('{').filter(|&i| t[i..].contains('}') && (t[i..].contains(',') || t[i..].contains("..")));
+        if !w.subs.is_empty() {
+            // (its text lacks what's substituted, so it must not pass for the word)
+            Arg { text: format!("{t}$()"), open: Some("*".into()), any: true }
+        } else if let Some(i) = var.into_iter().chain(brace).min() {
+            Arg { text: t.clone(), open: Some(format!("{}*", &t[..i])), any: true }
+        } else {
+            Arg { text: t.clone(), open: t.contains(['*', '?', '[']).then(|| GLOB.replace_all(t, "*").into_owned()), any: false }
+        }
+    }
+}
+
+/// What a file pattern leaves open.
+static GLOB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]|\?|\[").unwrap());
+
 #[derive(Default)]
 struct All {
-    commands: Vec<Vec<String>>,
+    commands: Vec<Vec<Arg>>,
     unclear: bool,
 }
 
@@ -100,11 +134,13 @@ impl Visit for All {
     fn command(&mut self, words: &[Word]) {
         let at = unwrap(words).at;
         for from in 0..=at.min(words.len().saturating_sub(1)) {
-            self.commands.extend((!words.is_empty()).then(|| words[from..].iter().map(|w| w.text.clone()).collect()));
+            self.commands.extend((!words.is_empty()).then(|| words[from..].iter().map(Arg::of).collect()));
         }
-        self.unclear |= words.get(at).is_some_and(|w| !w.subs.is_empty() || w.text.contains(['$', '*', '?', '[']));
+        // (`{}` is a word `xargs -I{}` or `parallel` fills in)
+        self.unclear |= words.get(at).is_some_and(|w| !w.subs.is_empty() || w.text.contains(['$', '*', '?', '[', '{']));
     }
-    fn pipeline(&mut self, _: &[Prog]) -> Option<&'static str> {
+    fn pipeline(&mut self, progs: &[Prog]) -> Option<&'static str> {
+        self.unclear |= progs.iter().any(Prog::hides_script);
         None
     }
 }
@@ -129,6 +165,8 @@ struct Word {
     subs: Vec<Script>,
     /// Some of it was quoted or escaped: no brace expansion, and it isn't a file descriptor.
     quoted: bool,
+    /// An empty `()` belongs to it: the word names a function (`f()`), or stands after the name.
+    parens: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -215,9 +253,9 @@ fn visit(progs: &[Prog], b: &mut Budget, depth: usize, v: &mut dyn Visit) -> Fou
                 return Ok(Some(r));
             }
         }
-        if let Some(words) = p.find_exec() {
-            v.command(words);
-            if let Some(r) = visit(&[Prog::from_words(words, &[])], b, depth + 1, v)? {
+        for words in p.find_exec() {
+            v.command(&words);
+            if let Some(r) = visit(&[Prog::from_words(&words, &[])], b, depth + 1, v)? {
                 return Ok(Some(r));
             }
         }
@@ -388,7 +426,11 @@ fn lex(s: &[char], i: &mut usize, b: &mut Budget, depth: usize, closer: Option<c
                 // PowerShell's `iex (iwr …)`: a command whose output is the argument
                 *i += 1;
                 let sub = lex(s, i, b, depth + 1, Some(')'))?;
-                w.word().subs.push(sub);
+                if sub.pipelines.is_empty() {
+                    w.word().parens = true;
+                } else {
+                    w.word().subs.push(sub);
+                }
             }
             ')' => {
                 w.end_pipeline(b)?;
@@ -594,7 +636,10 @@ const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "ash", "mksh", "fi
 const DOWNLOADERS: &[&str] = &["curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"];
 /// Words in front of a command that don't change which program it is.
 const KEYWORDS: &[&str] = &["if", "then", "do", "else", "elif", "while", "until", "!", "{", "}"];
-const WRAPPERS: &[&str] = &["sudo", "doas", "env", "nice", "ionice", "timeout", "nohup", "command", "exec", "builtin", "time", "xargs", "stdbuf", "busybox"];
+const WRAPPERS: &[&str] = &[
+    "sudo", "doas", "env", "nice", "ionice", "timeout", "nohup", "command", "exec", "builtin", "time", "xargs", "stdbuf", "busybox",
+    "setsid", "npx", "pnpx", "bunx", "flock", "caffeinate", "script", "coproc", "gtimeout", "gnice", "genv", "gxargs", "gstdbuf", "gnohup", "gtime",
+];
 
 /// Program names something here looks for, to pick between readings of a backslash (see
 /// [`prog_name`]).
@@ -669,26 +714,59 @@ fn flags(args: &[Word], valued: &str, valued_long: &[&str]) -> Flags {
 struct Unwrapped {
     at: usize,
     sudo_stdin: bool,
-    /// `env -S '…'`: a command line to read on its own.
+    /// `sudo -s`: a shell, when no command follows.
+    sudo_shell: bool,
+    /// `env -S '…'`, `flock f -c '…'`: a command line to read on its own.
     split: Option<String>,
 }
 
+/// How many words in front of a function's body name it: `f()`, `f ()`, `function f`.
+fn function_header(words: &[Word]) -> usize {
+    let named = usize::from(words.first().is_some_and(|w| w.text == "function"));
+    match (words.get(named), words.get(named + 1)) {
+        (Some(name), _) if name.parens && !name.text.is_empty() => named + 1,
+        (Some(_), Some(w)) if w.parens && matches!(w.text.as_str(), "" | "{") => named + 2,
+        _ => named * 2,
+    }
+}
+
+/// The value of an option of `words` (`-c x`, `-qc x`, `-cx`, `--command x`, `--command=x`).
+fn value_of(words: &[Word], letter: char, long: &str) -> Option<String> {
+    words.iter().enumerate().find_map(|(k, w)| {
+        let next = || words.get(k + 1).map(|w| w.text.clone()).unwrap_or_default();
+        if let Some(l) = w.text.strip_prefix("--") {
+            return match l.split_once('=') {
+                Some((name, v)) => (name == long).then(|| v.to_string()),
+                None => (l == long).then(next),
+            };
+        }
+        let (_, v) = w.text.strip_prefix('-')?.split_once(letter)?;
+        Some(if v.is_empty() { next() } else { v.to_string() })
+    })
+}
+
 fn unwrap(words: &[Word]) -> Unwrapped {
-    let mut u = Unwrapped { at: 0, sudo_stdin: false, split: None };
+    let mut u = Unwrapped { at: 0, sudo_stdin: false, sudo_shell: false, split: None };
     for _ in 0..32 {
-        while words.get(u.at).is_some_and(|w| is_assignment(&w.text) || KEYWORDS.contains(&w.text.as_str())) {
-            u.at += 1;
+        while let Some(w) = words.get(u.at) {
+            let skip = if is_assignment(&w.text) || KEYWORDS.contains(&w.text.as_str()) { 1 } else { function_header(&words[u.at..]) };
+            if skip == 0 {
+                break;
+            }
+            u.at += skip;
         }
         let Some(w) = words.get(u.at) else { break };
         let rest = &words[u.at + 1..];
+        let mut line = None;
         let skip = match prog_name(&w.text).as_str() {
             "sudo" => {
                 let f = flags(rest, "ughpCDrtUTR", &["user", "group", "host", "prompt", "close-from", "chdir", "role", "type", "other-user", "command-timeout", "chroot"]);
                 u.sudo_stdin |= f.letters.contains('S') || f.longs.iter().any(|l| l == "--stdin");
+                u.sudo_shell |= f.letters.contains(['s', 'i']) || f.longs.iter().any(|l| l == "--shell" || l == "--login");
                 f.next
             }
             "doas" => flags(rest, "uC", &[]).next,
-            "env" => match env_args(rest) {
+            "env" | "genv" => match env_args(rest) {
                 (_, Some(split)) => {
                     u.split = Some(split);
                     u.at = words.len();
@@ -696,9 +774,9 @@ fn unwrap(words: &[Word]) -> Unwrapped {
                 }
                 (k, None) => k,
             },
-            "nice" => flags(rest, "n", &["adjustment"]).next,
+            "nice" | "gnice" => flags(rest, "n", &["adjustment"]).next,
             "ionice" => flags(rest, "cnpPu", &["class", "classdata", "pid", "pgid", "uid"]).next,
-            "timeout" => {
+            "timeout" | "gtimeout" => {
                 let f = flags(rest, "sk", &["signal", "kill-after"]);
                 // then the duration
                 (f.next + 1).min(rest.len())
@@ -713,13 +791,43 @@ fn unwrap(words: &[Word]) -> Unwrapped {
                 f.next
             }
             "exec" => flags(rest, "a", &[]).next,
-            "time" => flags(rest, "fo", &["format", "output"]).next,
-            "xargs" => flags(rest, "ILnPsdEa", &["max-lines", "max-args", "max-procs", "max-chars", "delimiter", "arg-file", "replace"]).next,
-            "stdbuf" => flags(rest, "ioe", &["input", "output", "error"]).next,
-            "nohup" | "builtin" | "busybox" => 0,
+            "time" | "gtime" => flags(rest, "fo", &["format", "output"]).next,
+            "xargs" | "gxargs" => flags(rest, "ILnPsdEa", &["max-lines", "max-args", "max-procs", "max-chars", "delimiter", "arg-file", "replace"]).next,
+            "stdbuf" | "gstdbuf" => flags(rest, "ioe", &["input", "output", "error"]).next,
+            "nohup" | "gnohup" | "builtin" | "busybox" | "setsid" => flags(rest, "", &[]).next,
+            "caffeinate" => flags(rest, "tw", &[]).next,
+            "npx" | "pnpx" | "bunx" => {
+                let f = flags(rest, "pc", &["package", "call"]);
+                line = value_of(&rest[..f.next.min(rest.len())], 'c', "call");
+                f.next
+            }
+            // the lock's file, then the command or `-c '…'`
+            "flock" => {
+                let at = flags(rest, "wE", &["wait", "timeout", "conflict-exit-code"]).next + 1;
+                line = rest.get(at).filter(|w| w.text.starts_with('-')).and_then(|_| value_of(&rest[at..], 'c', "command"));
+                at
+            }
+            // `script -c '…' file` (Linux), `script file command …` (macOS)
+            "script" => {
+                let f = flags(rest, "tcoOIBTmE", &["command", "echo", "output-limit", "log-io", "log-in", "log-out", "log-timing", "logging-format"]);
+                let at = f.next + 1;
+                line = value_of(&rest[..f.next.min(rest.len())], 'c', "command").or_else(|| rest.get(at).filter(|w| w.text.starts_with('-')).and_then(|_| value_of(&rest[at..], 'c', "command")));
+                if line.is_none() && at >= rest.len() {
+                    // no command: it starts a shell
+                    break;
+                }
+                at
+            }
+            // `coproc command`, `coproc NAME { …; }`
+            "coproc" => usize::from(rest.get(1).is_some_and(|w| w.text == "{")),
             _ => break,
         };
-        u.at += 1 + skip;
+        if line.is_some() {
+            u.split = line;
+            u.at = words.len();
+            return u;
+        }
+        u.at = (u.at + 1 + skip).min(words.len());
     }
     u
 }
@@ -763,6 +871,7 @@ struct Prog<'a> {
     args: &'a [Word],
     redirects: &'a [Redir],
     sudo_stdin: bool,
+    sudo_shell: bool,
     split: Option<String>,
 }
 
@@ -779,6 +888,7 @@ impl<'a> Prog<'a> {
             args: words.get(u.at + 1..).unwrap_or_default(),
             redirects,
             sudo_stdin: u.sudo_stdin,
+            sudo_shell: u.sudo_shell,
             split: u.split,
         }
     }
@@ -814,6 +924,14 @@ impl<'a> Prog<'a> {
                     }
                 }
             }
+            // what runs on a signal, or at the end
+            "trap" => out.extend(a.iter().find(|x| !x.starts_with('-')).map(|x| x.to_string())),
+            // these give a shell their arguments joined with spaces
+            "watch" => out.push(a[flags(self.args, "nqs", &["interval", "equexit", "shotsdir"]).next.min(a.len())..].join(" ")),
+            "parallel" => {
+                let (cmd, inputs) = self.parallel();
+                if cmd.is_empty() { out.extend(inputs) } else { out.push(cmd) }
+            }
             "su" => out.extend(a.iter().position(|x| *x == "-c" || *x == "--command").and_then(|k| a.get(k + 1)).map(|x| x.to_string())),
             // these join their arguments with spaces and read the result again
             "eval" | "iex" | "invoke-expression" => out.push(a.join(" ")),
@@ -830,14 +948,85 @@ impl<'a> Prog<'a> {
         out
     }
 
-    /// The command of `find … -exec cmd … ;`.
-    fn find_exec(&self) -> Option<&'a [Word]> {
-        if self.name != "find" {
-            return None;
+    /// GNU parallel's command, and what follows `:::` (the commands, when there's no other).
+    fn parallel(&self) -> (String, Vec<String>) {
+        const LONGS: &[&str] = &[
+            "jobs", "arg-file", "colsep", "delimiter", "joblog", "results", "timeout", "delay", "retries", "tmpdir", "workdir", "wd", "tagstring", "env", "halt", "sshlogin", "sshloginfile", "max-args",
+            "max-replace-args", "max-lines", "max-procs", "max-chars", "load", "memfree", "nice", "rpl", "basefile", "return", "block", "recstart", "recend",
+        ];
+        let a = self.texts();
+        let rest = &a[flags(self.args, "jaINnLPSsdCE", LONGS).next.min(a.len())..];
+        let end = rest.iter().position(|x| x.starts_with(":::")).unwrap_or(rest.len());
+        (rest[..end].join(" "), rest[end..].iter().filter(|x| !x.starts_with(":::")).map(|x| x.to_string()).collect())
+    }
+
+    /// Whether this runs a script that isn't in the command: a shell that reads it from a pipe, a
+    /// file or a here-document, or gets it from a substitution (`sh -c "$(…)"`).
+    fn hides_script(&self) -> bool {
+        let a = self.texts();
+        let subs = self.args.iter().any(|w| !w.subs.is_empty());
+        let stdin = |x: &str| x == "-" || x.starts_with("/dev/") || x.starts_with("/proc/");
+        match self.name.as_str() {
+            "" => self.sudo_shell,
+            n if SHELLS.contains(&n) => {
+                let mut i = 0;
+                while let Some(x) = a.get(i).filter(|x| x.len() > 1 && x.starts_with(['-', '+'])) {
+                    i += 1;
+                    match *x {
+                        "--" => break,
+                        "--version" | "--help" => return false,
+                        "--rcfile" | "--init-file" => i += 1,
+                        x if x.starts_with("--") => {}
+                        x if x.contains('c') => return subs,
+                        x if x.contains('s') => return true,
+                        // `-o pipefail`
+                        x => i += usize::from(x.ends_with(['o', 'O'])),
+                    }
+                }
+                subs || a.get(i).is_none_or(|x| stdin(x))
+            }
+            "pwsh" | "powershell" => subs || runs_stdin(self),
+            "eval" | "watch" => subs,
+            "iex" | "invoke-expression" => subs || a.is_empty(),
+            "source" | "." => subs || a.first().is_some_and(|x| stdin(x)),
+            "su" => subs || !a.iter().any(|x| *x == "-c" || x.starts_with("--command")),
+            // (`script` with a command is unwrapped)
+            "script" => true,
+            "parallel" => subs || self.parallel() == Default::default(),
+            _ => false,
         }
-        let start = self.args.iter().position(|w| matches!(w.text.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))? + 1;
-        let len = self.args[start..].iter().position(|w| w.text == ";" || w.text == "+").unwrap_or(self.args.len() - start);
-        Some(&self.args[start..start + len])
+    }
+
+    /// The commands of `find … -exec cmd … ;` and `fd … -x cmd …`, each of them.
+    fn find_exec(&self) -> Vec<Vec<Word>> {
+        let fd = matches!(self.name.as_str(), "fd" | "fdfind");
+        if !fd && self.name != "find" {
+            return vec![];
+        }
+        // whether a word starts a command, and the program when it's in the same word (`-xrm`)
+        let starts = |x: &str| -> Option<String> {
+            if !fd {
+                return matches!(x, "-exec" | "-execdir" | "-ok" | "-okdir").then(String::new);
+            }
+            if let Some(long) = x.strip_prefix("--") {
+                let (name, prog) = long.split_once('=').unwrap_or((long, ""));
+                return matches!(name, "exec" | "exec-batch").then(|| prog.to_string());
+            }
+            let bunch = x.strip_prefix('-')?;
+            let at = bunch.find(['x', 'X'])?;
+            // (after a letter that takes a value, it's in the value)
+            (!bunch[..at].contains(['d', 't', 'e', 'E', 'S', 'o', 'c', 'j'])).then(|| bunch[at + 1..].to_string())
+        };
+        let (mut out, mut i) = (Vec::new(), 0);
+        while let Some(w) = self.args.get(i) {
+            i += 1;
+            let Some(prog) = starts(&w.text) else { continue };
+            let len = self.args[i..].iter().position(|w| w.text == ";" || (!fd && w.text == "+")).unwrap_or(self.args.len() - i);
+            let first = (!prog.is_empty()).then(|| Word { text: prog, ..w.clone() });
+            out.push(first.into_iter().chain(self.args[i..i + len].iter().cloned()).collect());
+            i += len;
+        }
+        out
     }
 }
 

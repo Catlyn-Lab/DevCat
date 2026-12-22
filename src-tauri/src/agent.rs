@@ -239,6 +239,8 @@ pub struct AgentContext {
     /// Allow rules in the project's own files the user hasn't accepted yet: they don't count until
     /// the user does (`agent_rules.rs`).
     pub rules_waiting: usize,
+    /// What's wrong with permission files that can't be read now (the rules they had still count).
+    pub rules_problems: Vec<String>,
     /// The folder is on an SSH host (its name): the agent's files and commands are there.
     pub host: Option<String>,
     /// That folder as the host resolved it (`ssh://…/home/me/app` for `ssh://…/~/app`): what the
@@ -693,12 +695,13 @@ pub(crate) fn rules_changed(cwd: &str) {
 }
 
 fn reread_rules(run: &Run) {
-    let (_, waiting) = crate::agent_rules::refresh(&run.rules, run.rules_use, &run.cwd);
+    let (problems, waiting) = crate::agent_rules::refresh(&run.rules, run.rules_use, &run.cwd);
     let ctx = {
         let mut c = run.context.lock();
-        if c.rules_waiting == waiting {
+        if c.rules_waiting == waiting && c.rules_problems == problems {
             return;
         }
+        c.rules_problems = problems;
         c.rules_waiting = waiting;
         c.clone()
     };
@@ -869,7 +872,7 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
     let policy = agent.policy.clone();
     let rules = agent.rules.clone();
     let (problems, waiting) = crate::agent_rules::refresh(&rules, rules_use, cwd);
-    context.notices.extend(problems);
+    context.rules_problems = problems;
     context.rules_waiting = waiting;
     let run = Arc::new(Run {
         id,

@@ -309,7 +309,12 @@ Ideas taken from Hermes Agent (MIT), adapted to these rules:
   files. Order: deny, then the floor and `Tool::confirm`, then ask rules, then allow, then the mode; a deny holds
   in every mode, for helpers, and over hooks. Allow fails closed: `rules::split` refuses what it doesn't know
   (substitutions, redirections, groups, odd characters) and each part of a chain needs its own rule; loosen it only
-  with tests of what still doesn't get through. "Always allow" for a command is never the whole `shell` tool: the
+  with tests of what still doesn't get through. Deny and ask fail closed too: a compared word the shell fills in (`$x`,
+  `$( … )`, a pattern), or a script that isn't in the command (`… | sh`), asks (`Fit::Maybe`, `Prog::hides_script`),
+  never "no match". A prefix rule doesn't cover options that write or run something (`rules::more_options`: `rg --pre`,
+  `git diff --output`); a program added to `LOOKS` or `VERBS` needs its own there. While a `Read` deny exists, the `git`
+  tool asks before it prints file contents (`git_prints`) and refuses a call that names such a file. A settings file
+  that can't be read keeps the rules it had (`LAST_GOOD`), and the chat says so. "Always allow" for a command is never the whole `shell` tool: the
   harness suggests the rule (`rules::suggest`) and the answer only says yes (`Decision::AllowRule`). DevCat writes
   only the project's `.claude/settings.local.json`. An allow rule in the project's files counts once the user
   accepted it for that folder (`agent-permissions.json`), so a cloned repository can't allow itself, and the agent's
@@ -384,6 +389,9 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 
 ## DevCat Agent: tools, commands and settings
 
+- **One thing at a time waits for the user**: approvals, `ask_user` and plans all take `Agent::asking`. A card ignores
+  the keys that answer it for half a second after it shows up or takes the focus (`tooSoon` in keys.ts), so a second
+  press meant for the card before can't answer it; a new kind of card needs both.
 - **Calls run side by side only when that can't change the outcome** (`Tool::concurrent`): read, glob, grep,
   read-only git, web pages, and MCP tools whose server says `readOnlyHint` (which changes nothing about asking).
   Questions to the user go one at a time, and so do hooks (`Agent::asking`, `Agent::hooking`; take them in that

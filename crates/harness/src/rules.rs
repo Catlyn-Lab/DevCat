@@ -12,12 +12,14 @@
 //! - **deny** and **ask** look for the program anywhere the command can run it (behind `sudo`, in
 //!   `bash -c '…'`, in `$( … )`), and a command that can't be read asks while such a rule exists.
 //!   It's still not a wall: a script the agent writes can do what a rule refuses by name.
-use crate::danger;
+//!   A `Read` deny also holds for the `git` tool, which can print any file of the repository.
+use crate::danger::{self, Arg};
 use crate::tools::{ToolCtx, resolve};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,47 +60,69 @@ pub struct Listed {
     pub source: Source,
 }
 
-/// The rules of the files for `cwd`, and the files that couldn't be read (their rules are missing).
+/// The rules of the files for `cwd`, and what's wrong with a file that can't be used now.
 #[derive(Debug, Default)]
 pub struct Found {
     pub rules: Vec<Listed>,
     pub problems: Vec<String>,
 }
 
+/// The rules each file had when it was last read well: they go on counting while it can't be read, so
+/// a typo in it doesn't take away what it refuses.
+static LAST_GOOD: LazyLock<Mutex<HashMap<PathBuf, Vec<Listed>>>> = LazyLock::new(Mutex::default);
+
 pub fn load(cwd: &Path, home: Option<&Path>) -> Found {
     let mut found = Found::default();
+    let mut last = LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner());
     let user = home.map(|h| h.join(Source::User.file().trim_start_matches("~/")));
     let project = cwd.join(Source::Project.file());
     // (a chat in the home folder: its project file is the user's own)
     let same = user.as_ref().is_some_and(|u| *u == project);
     let files = [user.map(|f| (Source::User, f)), (!same).then_some((Source::Project, project)), Some((Source::Local, cwd.join(Source::Local.file())))];
     for (source, file) in files.into_iter().flatten() {
-        let text = match std::fs::read_to_string(&file) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                found.problems.push(format!("{}: {e}", source.file()));
-                continue;
+        match read(source, &file) {
+            Ok(rules) => {
+                found.rules.extend(rules.iter().cloned());
+                last.insert(file, rules);
             }
-        };
-        let v: Value = match serde_json::from_str(text.trim_start_matches('\u{FEFF}')) {
-            Ok(v) => v,
-            Err(_) if text.trim().is_empty() => continue,
-            Err(e) => {
-                found.problems.push(format!("{} isn't valid JSON, so its permission rules don't count: {e}", source.file()));
-                continue;
-            }
-        };
-        for (effect, key) in [(Effect::Deny, "deny"), (Effect::Ask, "ask"), (Effect::Allow, "allow")] {
-            for rule in v["permissions"][key].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                let l = Listed { rule: rule.trim().to_string(), effect, source };
-                if !found.rules.contains(&l) {
-                    found.rules.push(l);
-                }
+            Err(why) => {
+                let kept = last.get(&file);
+                let so = if kept.is_some() { "the permission rules it had before still count" } else { "its permission rules don't count" };
+                found.problems.push(format!("{} {why}. Until that's fixed, {so}.", source.file()));
+                found.rules.extend(kept.into_iter().flatten().cloned());
             }
         }
     }
     found
+}
+
+/// The rules in one file (none when it isn't there), or what's wrong with it.
+fn read(source: Source, file: &Path) -> Result<Vec<Listed>, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(t) if t.trim().is_empty() => return Ok(vec![]),
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(format!("can't be read ({e})")),
+    };
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{FEFF}')).map_err(|e| format!("isn't valid JSON ({e})"))?;
+    let permissions = v.get("permissions").unwrap_or(&Value::Null);
+    if !v.is_object() || !(permissions.is_null() || permissions.is_object()) {
+        return Err("doesn't have its `permissions` as a JSON object".into());
+    }
+    let mut rules = Vec::new();
+    for (effect, key) in [(Effect::Deny, "deny"), (Effect::Ask, "ask"), (Effect::Allow, "allow")] {
+        let list = &permissions[key];
+        if !(list.is_null() || list.is_array()) {
+            return Err(format!("doesn't have `permissions.{key}` as a list"));
+        }
+        for rule in list.as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let l = Listed { rule: rule.trim().to_string(), effect, source };
+            if !rules.contains(&l) {
+                rules.push(l);
+            }
+        }
+    }
+    Ok(rules)
 }
 
 /// Add allow rules to the project's `.claude/settings.local.json`; what else is in it stays.
@@ -279,44 +303,124 @@ impl Command {
         match self {
             Command::Any => true,
             Command::Exact { words: w, clean } => *clean && w == words,
-            Command::Prefix { words: w, clean } => *clean && words.starts_with(w),
+            Command::Prefix { words: w, clean } => *clean && words.starts_with(w) && !does_more(words, w.len()),
             // (`npm run *` is also `npm run`, as a prefix is)
-            Command::Glob(p) => like(p, &words.join(" ")) || p.strip_suffix(" *").is_some_and(|p| like(p, &words.join(" "))),
+            Command::Glob(p) => {
+                let named: Vec<&str> = p.split(' ').take_while(|w| !w.contains('*')).collect();
+                // (an option the pattern itself has is meant)
+                let more: Vec<String> = words.iter().enumerate().filter(|(i, w)| *i < named.len() || !p.split(' ').any(|n| n == *w)).map(|(_, w)| w.clone()).collect();
+                (like(p, &words.join(" ")) || p.strip_suffix(" *").is_some_and(|p| like(p, &words.join(" ")))) && !does_more(&more, named.len().min(more.len()))
+            }
         }
     }
 
     /// Whether this names a command that's about to run: its program (any folder, any case) and
-    /// arguments, also with options in front of them (`git -C x push` is `git push`).
-    fn names(&self, words: &[String]) -> bool {
-        let [prog, args @ ..] = words else { return false };
-        let prog = danger::prog_name(prog);
+    /// arguments, also with options in front of them (`git -C x push` is `git push`). Maybe: it
+    /// does with the right value in a variable or a pattern (`git pu$1sh`).
+    fn names(&self, words: &[Arg]) -> Fit {
+        let [prog, args @ ..] = words else { return Fit::No };
+        let prog = danger::prog_name(&prog.text);
         let (rule, exact) = match self {
-            Command::Any => return true,
+            Command::Any => return Fit::Yes,
             Command::Glob(p) => {
-                let line = format!("{prog} {}", args.join(" "));
-                return like(p, line.trim_end()) || like(p, &words.join(" ")) || p.strip_suffix(" *").is_some_and(|p| like(p, line.trim_end()));
+                let line = |word: fn(&Arg) -> &str| args.iter().fold(prog.clone(), |l, a| l + " " + word(a));
+                let (said, open) = (line(|a| &a.text), line(|a| a.open.as_deref().unwrap_or(&a.text)));
+                let whole = words.iter().map(|a| a.text.as_str()).collect::<Vec<_>>().join(" ");
+                let patterns = || std::iter::once(p.as_str()).chain(p.strip_suffix(" *"));
+                return if patterns().any(|p| like(p, &said) || like(p, &whole) || like(p, &unescaped(&said))) {
+                    Fit::Yes
+                } else if args.iter().any(|a| a.open.is_some()) && patterns().any(|p| overlap(p, &open) || overlap(p, &unescaped(&open))) {
+                    Fit::Maybe
+                } else {
+                    Fit::No
+                };
             }
             Command::Exact { words, .. } => (words, true),
             Command::Prefix { words, .. } => (words, false),
         };
-        let [want, rest @ ..] = rule.as_slice() else { return false };
+        let [want, rest @ ..] = rule.as_slice() else { return Fit::No };
         if danger::prog_name(want) != prog {
-            return false;
+            return Fit::No;
         }
-        let mut at = 0;
+        let (mut at, mut fit) = (0, Fit::No);
         loop {
-            let tail = &args[at..];
-            if if exact { tail == rest } else { tail.starts_with(rest) } {
-                return true;
+            match starts(&args[at..], rest, exact) {
+                Fit::Yes => return Fit::Yes,
+                Fit::Maybe => fit = Fit::Maybe,
+                Fit::No => {}
             }
             // the next start: past an option, or past what may be its value
-            let skips = args.get(at).is_some_and(|a| a.starts_with('-')) || (at > 0 && args.get(at).is_some() && args[at - 1].starts_with('-'));
+            let skips = args.get(at).is_some_and(|a| a.text.starts_with('-')) || (at > 0 && args.get(at).is_some() && args[at - 1].text.starts_with('-'));
             if !skips {
-                return false;
+                return fit;
             }
             at += 1;
         }
     }
+}
+
+/// Whether a command that's about to run is what a rule names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    No,
+    /// It can't be told: some of it is only known when it runs.
+    Maybe,
+    Yes,
+}
+
+/// Whether `args` are `want` (`exact`), or start with it.
+fn starts(args: &[Arg], want: &[String], exact: bool) -> Fit {
+    for (i, w) in want.iter().enumerate() {
+        let Some(a) = args.get(i) else { return Fit::No };
+        if a.text == *w || unescaped(&a.text) == *w {
+            continue;
+        }
+        // (a variable can also hold several words, or none: what follows says nothing then)
+        return if a.any || a.open.as_ref().is_some_and(|o| overlap(o, w)) { Fit::Maybe } else { Fit::No };
+    }
+    match &args[want.len()..] {
+        more if !exact || more.is_empty() => Fit::Yes,
+        more if more.iter().all(|a| a.any) => Fit::Maybe,
+        _ => Fit::No,
+    }
+}
+
+/// Without backslashes: `p\ush` is `push` to bash. (On Windows they can be a path's; a rule that
+/// compares both ways errs towards the user.)
+fn unescaped(text: &str) -> String {
+    text.replace('\\', "")
+}
+
+/// Whether some text fits both patterns, in which `*` is anything.
+fn overlap(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    // `now[j]`: the first `i` characters of `a` and `j` of `b` can stand for the same text
+    let mut now = vec![false; b.len() + 1];
+    now[0] = true;
+    for i in 0..=a.len() {
+        let mut next = vec![false; b.len() + 1];
+        let any = a.get(i) == Some(&'*');
+        for j in 0..=b.len() {
+            if !now[j] {
+                continue;
+            }
+            let other = b.get(j) == Some(&'*');
+            if j < b.len() && (any || other) {
+                now[j + 1] = true;
+            }
+            if i < a.len() {
+                next[j] |= any || other;
+                if j < b.len() {
+                    next[j + 1] |= a[i] == b[j];
+                }
+            }
+        }
+        if i == a.len() {
+            return now[b.len()];
+        }
+        now = next;
+    }
+    false
 }
 
 /// A command as plain commands, each as its words, when that's all it is: words and quotes, joined by
@@ -394,7 +498,69 @@ fn commands(name: &str, input: &Value) -> Option<Vec<Vec<String>>> {
 }
 
 fn git_words(input: &Value) -> Vec<String> {
-    std::iter::once("git".to_string()).chain(input["args"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from)).collect()
+    std::iter::once("git").chain(git_args(input)).map(String::from).collect()
+}
+
+fn git_args(input: &Value) -> Vec<&str> {
+    input["args"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+}
+
+/// Whether `git <args>` can print what's in files: every command but those known to print only names,
+/// numbers and messages.
+fn git_prints(args: &[&str]) -> bool {
+    /// Options of `log` and `diff` with which they still print no file's lines.
+    const NAMES: &[&str] = &[
+        "--oneline", "--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--summary", "--compact-summary", "--no-patch", "--quiet", "--exit-code", "--cached", "--staged",
+        "--merge-base", "--graph", "--all", "--decorate", "--no-decorate", "--max-count", "--skip", "--since", "--until", "--after", "--before", "--author", "--committer", "--grep", "--format",
+        "--pretty", "--date", "--merges", "--no-merges", "--first-parent", "--reverse", "--follow", "--abbrev-commit", "--no-abbrev-commit", "--branches", "--tags", "--remotes", "--topo-order",
+        "--date-order", "--left-right", "--cherry-pick", "--cherry-mark", "--boundary", "--count", "--diff-filter", "--find-renames", "--no-renames", "--email", "--numbered", "--group", "--no-color",
+    ];
+    let [sub, rest @ ..] = args else { return false };
+    // (`--` doesn't end them here: it can be an option's value)
+    let only_names = |rest: &[&str]| {
+        rest.iter().filter(|a| a.starts_with('-')).all(|a| {
+            NAMES.contains(&a.split('=').next().unwrap_or(a)) || matches!(*a, "-s" | "-n" | "-i" | "-e" | "-z" | "-") || a.trim_start_matches("-n").trim_start_matches('-').chars().all(|c| c.is_ascii_digit())
+        })
+    };
+    // `-p`, `-v` and what they're short for, for a command that prints a diff only with them
+    let shows = |rest: &[&str]| {
+        rest.iter().any(|a| match a.strip_prefix("--") {
+            Some(l) => (l.len() > 1 && ("patch".starts_with(l) || "verbose".starts_with(l))) || l.starts_with("show"),
+            None => a.starts_with('-') && a.contains(['p', 'v']),
+        })
+    };
+    match *sub {
+        "log" | "shortlog" | "reflog" => !only_names(rest),
+        "diff" => !only_names(rest) || !rest.iter().any(|a| ["--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--summary", "--compact-summary", "--no-patch", "-s", "--quiet"].contains(&a.split('=').next().unwrap_or(a))),
+        "stash" => match rest {
+            ["list", rest @ ..] => !only_names(rest),
+            ["show", ..] => true,
+            rest => shows(rest),
+        },
+        "status" | "add" | "commit" | "checkout" | "switch" | "restore" | "reset" | "rebase" | "merge" | "am" | "cherry-pick" | "revert" => shows(rest),
+        "branch" | "tag" | "remote" | "rev-parse" | "describe" | "merge-base" | "ls-files" | "ls-tree" | "ls-remote" | "rev-list" | "for-each-ref" | "show-ref" | "check-ignore" | "config" | "fetch" | "pull" | "push" | "init" | "clone" | "mv" | "rm" | "clean" | "worktree" | "version" | "help" => false,
+        _ => true,
+    }
+}
+
+/// Whether `git <args>` names one of the files: as a path, in a revision (`HEAD:.env`), in a pathspec
+/// (`:(top).env`) or as an option's value.
+fn git_names(globs: &[globset::GlobMatcher], args: &[&str], ctx: &ToolCtx) -> bool {
+    // (paths in a revision start at the repository's top folder)
+    let top = ctx.cwd.ancestors().find(|d| d.join(".git").exists()).filter(|d| *d != ctx.cwd).map(ToolCtx::at);
+    let message = matches!(args.first(), Some(&("commit" | "tag")));
+    args.iter().enumerate().skip(1).any(|(i, a)| {
+        if (message && matches!(args[i - 1], "-m" | "-am" | "--message")) || a.starts_with(":!") || a.starts_with(":^") || (a.starts_with(":(") && a.contains("exclude")) {
+            return false;
+        }
+        let value = a.split_once('=').map(|(_, v)| v);
+        let attached = a.strip_prefix('-').and_then(|x| x.get(1..));
+        let after = a.match_indices(':').map(|(i, _)| &a[i + 1..]);
+        [Some(*a), value, attached].into_iter().flatten().chain(after).any(|p| {
+            let p = p.strip_prefix('(').and_then(|p| p.split_once(')')).map_or(p, |(_, p)| p);
+            [p, p.trim_start_matches('/')].iter().filter(|p| !p.is_empty()).any(|p| [Some(ctx), top.as_ref()].into_iter().flatten().any(|c| ways(c, p).iter().any(|p| globs.iter().any(|g| g.is_match(p)))))
+        })
+    })
 }
 
 // ---- files ----
@@ -466,7 +632,7 @@ pub struct Rules {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Deny(String),
-    /// Ask the user, whatever the mode.
+    /// Ask the user, whatever the mode; the text goes after "because".
     Ask(String),
     Allow(String),
     /// Nothing: the mode decides.
@@ -493,10 +659,17 @@ impl Rules {
             return Verdict::Deny(r.text.clone());
         }
         if let Some(r) = self.ask.iter().find(|r| r.stops(name, input, ctx)) {
-            return Verdict::Ask(format!("the rule `{}`", r.text));
+            return Verdict::Ask(format!("the rule `{}` says so", r.text));
         }
-        if name == "shell" && self.deny.iter().chain(&self.ask).any(|r| matches!(r.about, About::Command(_))) && ran(name, input).1 {
-            return Verdict::Ask("it can't be checked against your deny rules".into());
+        let mut commands_named = self.deny.iter().chain(&self.ask).filter_map(|r| if let About::Command(c) = &r.about { Some(c) } else { None }).peekable();
+        if name == "shell" && commands_named.peek().is_some() {
+            let (cmds, unclear) = ran(name, input);
+            if unclear || commands_named.any(|c| cmds.iter().any(|w| c.names(w) == Fit::Maybe)) {
+                return Verdict::Ask("it can't be checked against your deny rules".into());
+            }
+        }
+        if name == "git" && git_prints(&git_args(input)) && self.deny.iter().any(|r| matches!(r.about, About::Read(_))) {
+            return Verdict::Ask("it can show files that a deny rule keeps from the agent".into());
         }
         let allow = || self.allow.iter().chain(chat);
         if let Some(cmds) = commands(name, input) {
@@ -524,9 +697,9 @@ impl Rules {
 
 /// Every command a `shell` or `git` call runs, wherever it is in it, as words from each place a
 /// program is named (`sudo rm x`: `sudo …` and `rm x`); and whether some of it couldn't be read.
-fn ran(name: &str, input: &Value) -> (Vec<Vec<String>>, bool) {
+fn ran(name: &str, input: &Value) -> (Vec<Vec<Arg>>, bool) {
     if name == "git" {
-        return (vec![git_words(input)], false);
+        return (vec![git_words(input).iter().map(|w| Arg::plain(w)).collect()], false);
     }
     danger::commands(input.get("command").and_then(Value::as_str).unwrap_or_default())
 }
@@ -555,7 +728,11 @@ impl Rule {
         let path = |default: &str| ways(ctx, input.get("path").and_then(Value::as_str).unwrap_or(default));
         let files = |globs: &Option<Vec<globset::GlobMatcher>>, ways: [String; 2]| globs.as_ref().is_none_or(|g| ways.iter().any(|p| g.iter().any(|g| g.is_match(p))));
         match &self.about {
-            About::Command(c) => matches!(name, "shell" | "git") && (matches!(c, Command::Any) || ran(name, input).0.iter().any(|w| c.names(w)) || self.same_text(name, input)),
+            About::Command(c) => matches!(name, "shell" | "git") && (matches!(c, Command::Any) || ran(name, input).0.iter().any(|w| c.names(w) == Fit::Yes) || self.same_text(name, input)),
+            About::Read(g) if name == "git" => match g {
+                Some(g) => git_names(g, &git_args(input), ctx),
+                None => git_prints(&git_args(input)),
+            },
             About::Read(g) => matches!(name, "read" | "glob" | "grep") && files(g, path(".")),
             About::Edit(g) => matches!(name, "write" | "edit") && files(g, path(".")),
             About::Domain(d) => name == "web_fetch" && host(input).is_some_and(|h| {
@@ -642,17 +819,110 @@ impl LiveRules {
 
 // ---- what to offer ----
 
-/// Programs whose next word is what they do, with how many such words there can be.
+/// Programs whose next word is what they do, with how many such words there can be (0: as many as
+/// there are, `gcloud compute instances list`).
 const VERBS: &[(&str, usize)] = &[
     ("npm", 1), ("pnpm", 1), ("yarn", 1), ("bun", 1), ("deno", 1), ("cargo", 1), ("go", 1), ("git", 1), ("make", 1), ("just", 1), ("task", 1), ("mvn", 1), ("gradle", 1), ("dotnet", 1), ("swift", 1),
     ("bundle", 1), ("rake", 1), ("rails", 1), ("composer", 1), ("pip", 1), ("pip3", 1), ("uv", 1), ("poetry", 1), ("brew", 1), ("flutter", 1), ("mix", 1), ("turbo", 1), ("nx", 1),
-    ("kubectl", 1), ("helm", 1), ("terraform", 1), ("gh", 2), ("docker", 1), ("aws", 2), ("gcloud", 2), ("az", 2),
+    ("kubectl", 1), ("helm", 1), ("terraform", 1), ("gh", 2), ("docker", 1), ("aws", 2), ("gcloud", 0), ("az", 0),
 ];
-/// Their words that run another command or whose options change what others mean: such a call is
-/// offered only as it is.
-const NOT_VERBS: &[&str] = &["run", "exec", "x", "dlx", "create", "init", "config", "push", "reset", "clean", "rebase", "bisect", "submodule", "filter-branch", "delete", "destroy", "apply", "rm", "tool", "compose", "publish", "eval"];
-/// Programs that only look or check, whatever their arguments.
+/// Their words that run another command, that can lose something, or that are only a group of others
+/// (`docker system …` is also `docker system prune`): such a call is offered only as it is.
+const NOT_VERBS: &[&str] = &[
+    "run", "exec", "x", "dlx", "create", "init", "config", "push", "rebase", "bisect", "submodule", "filter-branch", "filter-repo", "apply", "rm", "tool", "compose", "publish", "eval",
+    // git
+    "stash", "checkout", "restore", "gc", "worktree", "reflog", "remote", "update-ref", "replace", "notes", "archive", "merge",
+    // docker
+    "system", "volume", "image", "container", "network", "builder", "buildx", "context", "rmi", "kill", "stop", "swarm", "stack", "service", "secret", "plugin", "cp",
+    // kubectl, helm, terraform
+    "patch", "scale", "drain", "cordon", "taint", "untaint", "edit", "rollout", "attach", "debug", "proxy", "port-forward", "upgrade", "rollback", "state", "import", "workspace",
+    // gh, aws, packages
+    "api", "auth", "close", "rename", "transfer", "alias", "extension", "mv", "sync", "unpublish", "yank", "owner", "token", "access", "services",
+];
+/// The same, however the word goes on (`delete-stack`, `clean:all`).
+const DESTROYS: &[&str] = &["delete", "destroy", "remove", "terminate", "purge", "prune", "uninstall", "reset", "clean", "drop", "wipe", "force"];
+/// Programs that only look or check, whatever their arguments but those in [`more_options`].
 const LOOKS: &[&str] = &["ls", "cat", "head", "tail", "wc", "pwd", "which", "grep", "rg", "tree", "du", "df", "stat", "file", "diff", "echo", "jq", "pytest", "jest", "vitest", "eslint", "tsc", "mypy", "rspec", "phpunit", "shellcheck"];
+
+/// A word after which a prefix says too little.
+fn not_verb(w: &str) -> bool {
+    NOT_VERBS.contains(&w) || DESTROYS.iter().any(|d| w.starts_with(d))
+}
+
+/// Options with which a command that looks or builds writes where it's told, runs a program it's
+/// given, or loses something: a rule for its first words doesn't cover them (a trailing `*`: any
+/// ending).
+fn more_options(prog: &str, verb: &str) -> Vec<&'static str> {
+    let own: &[&str] = match prog {
+        "rg" => &["--pre", "--hostname-bin"],
+        "tree" => &["-o", "-R"],
+        "file" => &["-C", "--compile"],
+        "pytest" => &["-c", "-o", "-p", "--config-file", "--override-ini", "--rootdir", "--confcutdir", "--basetemp", "--junitxml", "--junit-xml", "--log-file", "--report-log", "--html", "--cov-report", "--cov-config", "--pastebin", "--pdbcls", "--debug"],
+        "jest" => &["-c", "-u", "--config", "--updateSnapshot", "--outputFile", "--globalSetup", "--globalTeardown", "--setupFiles*", "--env", "--testEnvironment", "--testRunner", "--runner", "--reporters", "--transform", "--resolver", "--testResultsProcessor", "--testSequencer", "--coverageDirectory", "--cacheDirectory", "--rootDir", "--projects", "--prettierPath", "--init"],
+        "vitest" => &["-c", "-u", "-r", "--config", "--update", "--outputFile*", "--root", "--globalSetup", "--environment", "--reporter", "--coverage.*", "--browser*", "--api*", "--ui", "--open", "--execArgv", "--poolOptions*"],
+        "eslint" => &["-o", "-c", "-f", "--fix", "--output-file", "--config", "--format", "--rulesdir", "--plugin", "--parser", "--resolve-plugins-relative-to", "--cache-location", "--cache-file", "--init"],
+        "tsc" => &["-outDir", "-outFile", "-out", "-declarationDir", "-tsBuildInfoFile", "-generateTrace", "-generateCpuProfile", "-init"],
+        "mypy" => &["--python-executable", "--config-file", "--install-types", "--junit-xml", "--cache-dir", "--any-exprs-report", "--cobertura-xml-report", "--html-report", "--linecount-report", "--linecoverage-report", "--lineprecision-report", "--txt-report", "--xml-report", "--xslt-html-report", "--xslt-txt-report"],
+        "rspec" => &["-r", "-o", "-O", "-I", "--require", "--out", "--options", "--init"],
+        "phpunit" => &["-c", "-d", "--configuration", "--bootstrap", "--extension", "--printer", "--log*", "--coverage*", "--testdox-*", "--cache*", "--generate*"],
+        "cargo" => &["-C", "-Z", "--config", "--manifest-path", "--target-dir", "--artifact-dir", "--out-dir", "--fix"],
+        "go" => &["-o", "-C", "-w", "-u", "-exec", "-toolexec", "-vettool", "-overlay", "-modfile", "-pkgdir", "-outputdir", "-trace", "-coverprofile", "-cpuprofile", "-memprofile", "-blockprofile", "-mutexprofile"],
+        "npm" | "pnpm" | "yarn" | "bun" => &["-C", "--script-shell", "--node-options", "--prefix", "--userconfig", "--globalconfig", "--config.*", "--cwd", "--dir"],
+        "make" | "just" | "task" => &["-f", "-C", "-d", "--file", "--makefile", "--eval", "--directory", "--justfile", "--working-directory", "--shell", "--taskfile", "--dir"],
+        "mvn" => &["-f", "-s", "--file", "--settings"],
+        "gradle" => &["-I", "-b", "-c", "-p", "--init-script", "--build-file", "--settings-file", "--project-dir"],
+        "pip" | "pip3" => &["-i", "-t", "--index-url", "--extra-index-url", "--target", "--prefix", "--root", "--log"],
+        "kubectl" | "helm" => &["--kubeconfig", "--post-renderer", "--output-dir", "--cache-dir"],
+        "terraform" => &["-chdir", "-out", "-state-out", "-generate-config-out", "-destroy"],
+        "docker" => &["-H", "-o", "--host", "--context", "--config", "--output", "--iidfile"],
+        "git" => &["--output", "--output-directory", "--ext-diff", "--open-files-in-pager", "--upload-pack", "--receive-pack", "--exec"],
+        _ => &[],
+    };
+    let git: &[&str] = match (prog, verb) {
+        ("git", "grep") => &["-O", "--textconv"],
+        ("git", "branch") => &["-d", "-D", "-m", "-M", "-c", "-C", "-f", "--delete", "--move", "--copy", "--force"],
+        ("git", "tag") => &["-d", "-f", "--delete", "--force"],
+        ("git", "fetch" | "pull") => &["-f", "--force"],
+        ("git", "switch") => &["-f", "-C", "--force", "--force-create", "--discard-changes"],
+        ("git", "format-patch") => &["-o"],
+        _ => &[],
+    };
+    own.iter().chain(git).copied().collect()
+}
+
+/// Whether `words` go beyond what a rule for the first `covered` of them reads as (see
+/// [`more_options`]). A rule for a whole program that does many things (`Bash(git:*)`) means it all.
+fn does_more(words: &[String], covered: usize) -> bool {
+    let Some(prog) = words.first().map(String::as_str) else { return false };
+    if covered < 2 && VERBS.iter().any(|(p, _)| *p == prog) {
+        return false;
+    }
+    let options = more_options(prog, words.get(1).map_or("", String::as_str));
+    // `--outputFile` and `--output-file` are one; git takes any clear start of a name
+    let name = |o: &str| o.trim_start_matches('-').split('=').next().unwrap_or("").replace('-', "").to_lowercase();
+    let short_names = matches!(prog, "git" | "mypy" | "rspec");
+    // these write long options with one dash too
+    let one_dash = matches!(prog, "go" | "terraform" | "tsc");
+    words[covered..].iter().any(|w| {
+        if prog == "make" && w.contains('=') {
+            return true;
+        }
+        let Some(bunch) = w.strip_prefix('-').filter(|b| !b.is_empty()) else { return false };
+        let long = one_dash || bunch.starts_with('-');
+        let said = name(w);
+        options.iter().any(|o| {
+            if long && (one_dash || o.starts_with("--")) {
+                match o.strip_suffix('*') {
+                    Some(start) => said.starts_with(&name(start)),
+                    None => said == name(o) || (short_names && said.len() > 1 && name(o).starts_with(&said)),
+                }
+            } else {
+                // `-ao file`: a letter among others
+                !long && !o.starts_with("--") && bunch.contains(&o[1..])
+            }
+        })
+    })
+}
 
 /// The rules to offer for a command the user is asked about: its first words, or the whole of it
 /// when its first words say too little about what it does (`rm`, `python`, `sudo`). None when no
@@ -679,10 +949,13 @@ fn suggest_one(words: &[String]) -> String {
     let keep = match VERBS.iter().find(|(p, _)| *p == prog) {
         // a script of the project, by its name
         Some(_) if matches!(prog, "npm" | "pnpm" | "yarn" | "bun") && rest.first().is_some_and(|w| w == "run") => rest.get(1).filter(|w| word(w)).map(|_| 3),
-        Some((_, n)) => (rest.len() >= *n && rest[..*n].iter().all(|w| word(w) && !NOT_VERBS.contains(&w.as_str()))).then_some(n + 1),
+        Some((_, n)) => {
+            let n = if *n == 0 { rest.iter().take_while(|w| word(w)).count().max(2) } else { *n };
+            (rest.len() >= n && rest[..n].iter().all(|w| word(w) && !not_verb(w))).then_some(n + 1)
+        }
         None => LOOKS.contains(&prog).then_some(1),
     };
-    match keep {
+    match keep.filter(|n| !does_more(words, *n)) {
         Some(n) => format!("Bash({}:*)", words[..n].join(" ")),
         None => format!("Bash({})", words.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ")),
     }
@@ -783,6 +1056,113 @@ mod tests {
     }
 
     #[test]
+    fn escapes_and_variables_dont_get_an_argument_past_a_rule() {
+        let push = "Bash(git push:*)";
+        for c in [r"git p\ush", "git 'pu'sh", r#"git p"us"h"#, r"git -C x p\ush -f", r"git $'pu\x73h'", r"bash -c 'git p\ush'", "git {push,-f}"] {
+            assert!(denied(push, c), "{c}");
+        }
+        assert!(denied("Bash(* --force)", r"git push --fo\rce") && denied("Bash(git push * main)", r"git p\ush origin main"));
+        // what the shell fills in can be anything: it asks, whatever is allowed
+        let asks = |rule: &str, c: &str| matches!(shell(&[(Effect::Deny, rule), (Effect::Allow, "Bash")], c), Verdict::Ask(_));
+        for c in ["git pu$1sh", "git pu$@sh", "git pu${X}sh", "git $X", "git $(echo push)", "git pu`echo s`h", "git pu$(echo s)h", "git -C $X status", "git \"$X\" origin", "git pus?", "git p*", "git {push,{-f,x}}", "bash -c 'git $1' _ push", "git $X$Y -f"] {
+            assert!(asks(push, c), "{c}: {:?}", shell(&[(Effect::Deny, push)], c));
+        }
+        assert!(asks("Bash(git push -f)", "git push $X") && asks("Bash(git push)", "git push $X") && asks("Bash(* --force)", "git push $X") && asks("Bash(rm -rf:*)", "rm $X"));
+        // no value makes these the command
+        for c in ["git status $X", "git log --format=$F", "git commit -m \"$(cat m)\"", "ls $X", "git add *.ts", "echo $X && git status"] {
+            assert!(!denied(push, c) && !asks(push, c), "{c}");
+        }
+        assert!(!asks("Bash(rm *)", "echo $X") && !asks("Bash(rm -rf:*)", "rm *.o"));
+        // the git tool has no shell: a `$` is a `$`
+        assert_eq!(live(Path::new("/p"), None, &[(Effect::Deny, push)]).check("git", &json!({ "args": ["commit", "-m", "$X"] }), &ToolCtx::at("/p")), Verdict::None);
+        assert!(overlap("a*c", "abc") && overlap("*", "") && overlap("a*", "*b") && !overlap("a*c", "abd") && !overlap("", "a") && overlap("pu*sh", "push"));
+    }
+
+    #[test]
+    fn a_denied_program_is_found_behind_wrappers_and_in_functions() {
+        let rule = "Bash(rm:*)";
+        for c in [
+            r"find . -exec ls {} \; -exec rm {} \;", r"find . -name x -exec true \; -execdir rm {} +", "fd -x rm", "fd . -e o -x rm {}", "fd -Hx rm", "fd -xrm", "fd --exec-batch rm", "fd --exec=rm",
+            "trap 'rm x' EXIT", "trap \"rm x\" INT TERM", "f() { rm x; }; f", "f(){ rm x; }", "f () { rm x; }", "function f { rm x; }", "function f() { rm x; }", "f() ( rm x )", "f()\n{\nrm x\n}",
+            "nohup -- rm x", "setsid rm x", "setsid -w rm x", "npx rm", "npx -y -p a rm", "npx -c 'rm x'", "npx --call='rm x'", "parallel rm ::: a b", "parallel -j 4 rm {} ::: a", "parallel ::: 'rm x' ls", "watch rm x",
+            "watch -n 5 'rm x'", "flock /tmp/l rm x", "flock -w 5 /tmp/l -c 'rm x'", "caffeinate -t 5 rm x", "caffeinate -i rm x", "gtimeout 5 rm x", "script -q /dev/null rm x", "script -qc 'rm x' /dev/null",
+            "script /dev/null -c 'rm x'", "coproc rm x", "coproc NAME { rm x; }", "bash <<'E'\nrm x\nE",
+        ] {
+            assert!(denied(rule, c), "{c:?}: {:?}", shell(&[(Effect::Deny, rule)], c));
+        }
+        for c in [
+            r"find . -exec grep rm {} \; -exec ls {} +", "fd -e x rm", "fd rm", "trap - EXIT", "f() { ls; }; f", "npx eslint .", "parallel echo ::: a", "watch ls", "flock l ls", "caffeinate -i ls", "script -q /dev/null ls",
+            "bash x.sh", "bash -euo pipefail x.sh", "bash --version", "python3 - <<'E'\nprint(1)\nE",
+        ] {
+            assert_eq!(shell(&[(Effect::Deny, rule)], c), Verdict::None, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_script_that_isnt_in_the_command_cant_be_checked() {
+        for c in [
+            "echo cm0geA== | base64 -d | sh", "cat x | bash", "cat x | sudo bash -s -- a", "cat x | bash -euo pipefail", "bash < x.sh", "sh /dev/stdin < x", "bash -s a <<E\n$X x\nE", "bash <<E\nr${X}m x\nE", "cat x | (sh)", "cat x | tee >(sh)", "bash <(cat x)",
+            "sh -c \"$(cat x)\"", "eval \"$(cat x)\"", "source <(cat x)", "cat x | sudo -s", "cat x | su", "cat x | parallel", "script /dev/null < x", "echo x | xargs -I{} sh -c '{}'", "echo x | xargs sh", "r$()m x",
+        ] {
+            assert!(matches!(shell(&[(Effect::Deny, "Bash(rm:*)"), (Effect::Allow, "Bash")], c), Verdict::Ask(_)), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_kept_file_isnt_printed_by_git() {
+        let dir = std::env::temp_dir().join(format!("devcat-rules-{}", uuid::Uuid::new_v4()));
+        let proj = dir.join("app");
+        for d in [dir.join(".git"), proj.join("secrets")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let git = |rules: &[(Effect, &str)], args: &[&str]| live(&proj, None, rules).check("git", &json!({ "args": args }), &ToolCtx::at(&proj));
+        let env = [(Effect::Deny, "Read(.env)"), (Effect::Deny, "Read(secrets/**)"), (Effect::Allow, "Bash(git:*)")];
+        for a in [
+            &["show", "HEAD:.env"][..], &["show", "HEAD:app/.env"], &["show", ":0:./.env"], &["diff", "--", ".env"], &["log", "-p", "--", "app/secrets/k"], &["blame", "secrets/k"], &["grep", "-f", ".env", "x"], &["grep", "-f.env"],
+            &["blame", "--contents=.env", "x"], &["diff", ":(top)app/.env"], &["show", "HEAD:/app/.env"], &["mv", ".env", "x"], &["log", "--stat", "--", ".ENV"], &["config", "--file=.env", "-l"], &["show", "stash@{0}:.env"],
+        ] {
+            assert!(matches!(git(&env, a), Verdict::Deny(_)), "{a:?}: {:?}", git(&env, a));
+        }
+        for a in [
+            &["grep", "--untracked", "x"][..], &["show"], &["show", "abc123"], &["show", "--stat", "abc123"], &["diff"], &["diff", "--stat", "-p"], &["log", "-p"], &["log", "-L1,2:x"], &["log", "-5p"], &["log", "--grep", "--", "-p"], &["stash", "show"], &["reflog", "-p"],
+            &["diff", "--", "*.en?"], &["status", "-v"], &["commit", "--dry-run", "-v"], &["cat-file", "-p", "abc"], &["archive", "HEAD"], &["diff", ":!.env"],
+        ] {
+            assert!(matches!(git(&env, a), Verdict::Ask(_)), "{a:?}: {:?}", git(&env, a));
+        }
+        for a in [&["status", "--porcelain"][..], &["log", "--oneline", "-20"], &["log", "-n", "5", "--stat"], &["diff", "--stat"], &["diff", "--name-only", "HEAD~3"], &["branch", "-a"], &["ls-files"], &["add", "."], &["commit", "-m", ".env"], &["push"], &["stash", "list"]] {
+            assert!(matches!(git(&env, a), Verdict::Allow(_)), "{a:?}: {:?}", git(&env, a));
+        }
+        // nothing is kept from the agent: git is as it was; all of it is: git prints nothing
+        assert_eq!(git(&[(Effect::Deny, "Edit(.env)")], &["show"]), Verdict::None);
+        assert!(matches!(git(&[(Effect::Deny, "Read")], &["show"]), Verdict::Deny(_)) && git(&[(Effect::Deny, "Read")], &["status"]) == Verdict::None);
+        assert!(matches!(git(&[(Effect::Ask, "Read(.env)")], &["show", "HEAD:.env"]), Verdict::Ask(_)) && git(&[(Effect::Ask, "Read(.env)")], &["show"]) == Verdict::None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_prefix_doesnt_cover_options_that_write_or_run_something() {
+        for (rule, c) in [
+            ("Bash(rg:*)", "rg --pre ./x.sh a"), ("Bash(rg:*)", "rg a --pre=./x.sh"), ("Bash(rg *)", "rg -e -- --pre=./x a"), ("Bash(tree:*)", "tree -o f"), ("Bash(tree:*)", "tree -ao f"), ("Bash(git diff:*)", "git diff --output=f"), ("Bash(git diff:*)", "git diff --output f"),
+            ("Bash(git log:*)", "git log --ext-d"), ("Bash(git grep:*)", "git grep -Osh x"), ("Bash(git grep:*)", "git grep --open-files=sh x"), ("Bash(git branch:*)", "git branch -D x"), ("Bash(eslint:*)", "eslint --fix ."), ("Bash(eslint:*)", "eslint -o f ."),
+            ("Bash(jest:*)", "jest --output-file=f"), ("Bash(tsc:*)", "tsc --outdir /x"), ("Bash(tsc:*)", "tsc -outDir /x"), ("Bash(go test:*)", "go test -exec ./x ./..."), ("Bash(go test:*)", "go test --toolexec=./x"), ("Bash(npm test:*)", "npm test --script-shell=./x"),
+            ("Bash(make test:*)", "make test SHELL=./x"), ("Bash(cargo check:*)", "cargo check --config x"), ("Bash(pytest:*)", "pytest --basetemp=/x"), ("Bash(git diff * --stat)", "git diff --output=f --stat"),
+        ] {
+            assert!(!allowed(rule, c), "{rule} {c}");
+        }
+        for (rule, c) in [
+            ("Bash(rg:*)", "rg --pretty -n a src"), ("Bash(tree:*)", "tree -L 2 -a"), ("Bash(git diff:*)", "git diff --stat --output-indicator-new=x"), ("Bash(git log:*)", "git log --oneline -5"), ("Bash(git branch:*)", "git branch -a -v"), ("Bash(go test:*)", "go test -count=1 -run X ./..."),
+            ("Bash(eslint:*)", "eslint --fix-dry-run src"), ("Bash(cargo test:*)", "cargo test --all -- --nocapture"), ("Bash(pytest:*)", "pytest -xvs -k a"), ("Bash(tsc:*)", "tsc --noEmit -p x"),
+            // it says so itself, or means everything
+            ("Bash(rg --pre:*)", "rg --pre x a"), ("Bash(eslint --fix)", "eslint --fix"), ("Bash(npm run * --fix)", "npm run lint --fix"), ("Bash(git:*)", "git branch -D x"), ("Bash", "rg --pre x a"),
+        ] {
+            assert!(allowed(rule, c), "{rule} {c}");
+        }
+        // the git tool too, and what's offered then is the call itself
+        assert_eq!(live(Path::new("/p"), None, &[(Effect::Allow, "Bash(git diff:*)")]).check("git", &json!({ "args": ["diff", "--output=f"] }), &ToolCtx::at("/p")), Verdict::None);
+        assert_eq!(suggest("shell", &json!({ "command": "rg --pre x a" })), Some(vec!["Bash(rg --pre x a)".into()]));
+    }
+
+    #[test]
     fn deny_wins_over_ask_and_ask_over_allow() {
         let all = [(Effect::Allow, "Bash(git:*)"), (Effect::Ask, "Bash(git commit:*)"), (Effect::Deny, "Bash(git push:*)")];
         assert!(matches!(shell(&all, "git status"), Verdict::Allow(_)));
@@ -852,8 +1232,10 @@ mod tests {
         assert_eq!(one("cargo check --all && git status"), "Bash(cargo check:*) + Bash(git status:*)");
         assert_eq!(one("gh pr view 1"), "Bash(gh pr view:*)");
         assert_eq!(one("ls -la src"), "Bash(ls:*)");
+        assert_eq!(one("gcloud compute instances list --limit=5"), "Bash(gcloud compute instances list:*)");
         // only as it is: these words don't say what it does
-        for c in ["rm -rf x", "python x.py", "node -e 1", "sudo ls", "bash x.sh", "git push origin main", "git -C x status", "docker run a", "npx tsc", "./x.sh a", "npm exec x", "terraform -chdir=x plan", "FOO=1 npm test"] {
+        for c in ["rm -rf x", "python x.py", "node -e 1", "sudo ls", "bash x.sh", "git push origin main", "git -C x status", "docker run a", "npx tsc", "./x.sh a", "npm exec x", "terraform -chdir=x plan", "FOO=1 npm test",
+            "git stash clear", "git stash", "git checkout .", "docker system prune", "docker system df", "docker volume rm x", "docker image prune", "kubectl delete pod x", "gh pr close 1", "gh api user", "aws ec2 terminate-instances x", "gcloud compute instances delete x", "make clean-all", "npm uninstall x"] {
             assert_eq!(one(c), format!("Bash({c})"), "{c}");
         }
         assert_eq!(one("python -c 'print(1)'"), "Bash(python -c 'print(1)')");
@@ -891,8 +1273,23 @@ mod tests {
             assert!(save_local(&proj, &add).is_err(), "{broken}");
             assert_eq!(std::fs::read_to_string(proj.join(".claude/settings.local.json")).unwrap(), broken);
         }
-        put(&proj, "settings.local.json", "{ nope");
-        assert_eq!(load(&proj, Some(&home)).problems.len(), 1);
+        // one that's broken keeps the rules it had, and says so; once it's fixed, what it says counts
+        let good = r#"{"permissions":{"deny":["Read(.env)"]}}"#;
+        for broken in ["{ nope", "[]", r#"{"permissions":[]}"#, r#"{"permissions":{"deny":"Read(.env)"}}"#] {
+            put(&proj, "settings.local.json", good);
+            assert_eq!(load(&proj, Some(&home)).problems.len(), 0);
+            put(&proj, "settings.local.json", broken);
+            let found = load(&proj, Some(&home));
+            assert!(found.problems.len() == 1 && found.problems[0].starts_with(".claude/settings.local.json ") && found.problems[0].contains("it had before still count"), "{:?}", found.problems);
+            assert!(list().contains(&"Local Deny Read(.env)".to_string()) && list().contains(&"User Deny Bash(rm:*)".to_string()), "{broken}");
+        }
+        put(&proj, "settings.local.json", "{}");
+        assert!(load(&proj, Some(&home)).problems.is_empty() && !list().iter().any(|l| l.starts_with("Local")));
+        // never read well: nothing to keep
+        let new = dir.join("new");
+        std::fs::create_dir_all(new.join(".claude")).unwrap();
+        put(&new, "settings.json", "{ nope");
+        assert!(load(&new, None).problems[0].contains("its permission rules don't count"));
         // made when it isn't there
         std::fs::remove_dir_all(proj.join(".claude")).unwrap();
         save_local(&proj, &add[..1]).unwrap();

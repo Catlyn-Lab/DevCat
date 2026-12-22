@@ -537,15 +537,19 @@ const GIT_READS = new Set(["status", "diff", "log", "show", "blame", "grep", "ls
 
 /** The "Always allow …" button of an approval card: the words around what it covers, and the answer
  *  it gives. For a command that's its first words (the harness's rules, never all commands); null
- *  when it isn't offered. `here`: the app may keep the rules for the project (a phone can't). */
-export function alwaysAllow(name: string, req: AgentApprovalRequest, here: boolean): { what: string; code: boolean; where: string; decision: AgentDecision } | null {
+ *  when it isn't offered. `parts`: each thing it covers, all of them to be shown. `here`: the app
+ *  may keep the rules for the project (a phone can't). */
+export function alwaysAllow(name: string, req: AgentApprovalRequest, here: boolean): { what: string; parts: string[]; code: boolean; where: string; decision: AgentDecision } | null {
   if (req.warning || req.rule || req.confirm != null) return null;
-  if (name !== "shell" && name !== "git") return { what: allowAllLabel(name), code: false, where: "in this chat", decision: { decision: "allow-for-session" } };
+  if (name !== "shell" && name !== "git") return { what: allowAllLabel(name), parts: [allowAllLabel(name)], code: false, where: "in this chat", decision: { decision: "allow-for-session" } };
   if (!req.always?.rules.length) return null;
-  const what = req.always.rules.map((r) => r.replace(/^Bash\(([\s\S]*)\)$/, "$1").replace(/:\*$/, " …")).join(", ");
+  const parts = req.always.rules.map((r) => r.replace(/^Bash\(([\s\S]*)\)$/, "$1").replace(/:\*$/, " …"));
   const saves = here && req.always.saves;
-  return { what, code: true, where: saves ? "in this project" : "in this chat", decision: { decision: saves ? "allow-rule" : "allow-for-session" } };
+  return { what: parts.join(", "), parts, code: true, where: saves ? "in this project" : "in this chat", decision: { decision: saves ? "allow-rule" : "allow-for-session" } };
 }
+
+/** Why a call asks whatever the chat's mode (`AgentApprovalRequest.rule`). */
+export const whyAsks = (rule: string) => `Asks in every mode because ${rule}.`;
 
 /** What "Always allow … in this chat" covers for a tool: the whole tool, for the rest of the chat. */
 export function allowAllLabel(name: string) {

@@ -3,10 +3,11 @@ use super::{Tool, ToolCtx, ToolOutput, str_arg};
 use crate::agent::Model;
 use crate::approval::Kind;
 use crate::message::ToolSpec;
+use crate::rules::Verdict;
 use async_trait::async_trait;
 use regex::Regex;
 use serde_json::{Value, json};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 /// Bytes read from a response at most.
@@ -47,11 +48,23 @@ impl Tool for WebFetch {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return ToolOutput::err("Only http:// and https:// URLs can be fetched.");
         }
-        // a page can send us on to a site a rule refuses
+        // a page can send us on to a site a rule refuses or asks about, or out of the sites the rule
+        // that let this call run names: the model gets that address, and a call of its own is judged
+        // like any other
         let rules = ctx.clone();
+        let check = move |url: &str| rules.rules.check("web_fetch", &json!({ "url": url }), &rules);
+        let by_rule = matches!(check(url), Verdict::Allow(_));
+        let elsewhere = Arc::new(Mutex::new(None));
+        let stopped = elsewhere.clone();
         let redirects = reqwest::redirect::Policy::custom(move |a| {
-            if matches!(rules.rules.check("web_fetch", &json!({ "url": a.url().as_str() }), &rules), crate::rules::Verdict::Deny(_)) {
-                return a.error("it redirects to a site the user's permission rules refuse");
+            match check(a.url().as_str()) {
+                Verdict::Deny(_) => return a.error("it redirects to a site the user's permission rules refuse"),
+                Verdict::Allow(_) => {}
+                Verdict::None if !by_rule => {}
+                Verdict::Ask(_) | Verdict::None => {
+                    *stopped.lock().unwrap_or_else(|e| e.into_inner()) = Some(a.url().to_string());
+                    return a.stop();
+                }
             }
             if a.previous().len() >= 10 { a.error("too many redirects") } else { a.follow() }
         });
@@ -69,6 +82,9 @@ impl Tool for WebFetch {
             Ok(r) => r,
             Err(e) => return ToolOutput::err(format!("Couldn't fetch {url}: {e}")),
         };
+        if let Some(to) = elsewhere.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            return ToolOutput::ok(format!("{url} redirects to another site, which wasn't fetched: the user's permission rules don't allow it by themselves. If you need the page, fetch this address:\n{to}"));
+        }
         let status = resp.status();
         let final_url = resp.url().to_string();
         let ctype = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
@@ -213,6 +229,49 @@ fn decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::{Effect, Listed, Rules, Source};
+
+    #[tokio::test]
+    async fn a_redirect_doesnt_leave_the_sites_a_rule_allows() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // (one server, two host names: 127.0.0.1 sends on to localhost)
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = server.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = server.accept().await {
+                let mut b = [0; 2048];
+                let n = c.read(&mut b).await.unwrap_or(0);
+                let asked = String::from_utf8_lossy(&b[..n]).into_owned();
+                let to = |to: &str| format!("HTTP/1.1 302 Found\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                let answer = if asked.starts_with("GET /away") {
+                    to(&format!("http://localhost:{port}/page"))
+                } else if asked.starts_with("GET /here") {
+                    to("/page")
+                } else {
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 8\r\nconnection: close\r\n\r\nthe page".to_string()
+                };
+                let _ = c.write_all(answer.as_bytes()).await;
+            }
+        });
+        let get = async |rules: &[(Effect, &str)], path: &str| {
+            let ctx = ToolCtx::at("/p");
+            let l: Vec<Listed> = rules.iter().map(|(effect, r)| Listed { rule: r.to_string(), effect: *effect, source: Source::User }).collect();
+            ctx.rules.set(Rules::new(&l, &ctx.cwd, None));
+            WebFetch.run(json!({ "url": format!("http://127.0.0.1:{port}{path}") }), &ctx).await
+        };
+        let here = (Effect::Allow, "WebFetch(domain:127.0.0.1)");
+        let away = format!("http://localhost:{port}/page");
+        let out = get(&[here], "/away").await;
+        assert!(!out.is_error && out.content.contains(&away) && !out.content.contains("the page\n") && !out.content.ends_with("the page"), "{}", out.content);
+        // on the same site, to another one a rule allows too, and without a rule (the user said yes)
+        for (rules, path) in [(vec![here], "/here"), (vec![here, (Effect::Allow, "WebFetch(domain:localhost)")], "/away"), (vec![], "/away")] {
+            let out = get(&rules, path).await;
+            assert!(!out.is_error && out.content.ends_with("the page"), "{rules:?} {}", out.content);
+        }
+        // a site that's asked about isn't reached through another either
+        assert!(get(&[(Effect::Ask, "WebFetch(domain:localhost)")], "/away").await.content.ends_with(&away));
+        assert!(get(&[(Effect::Deny, "WebFetch(domain:localhost)")], "/away").await.is_error);
+    }
 
     #[test]
     fn html_becomes_readable_text() {

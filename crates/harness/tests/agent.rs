@@ -2025,6 +2025,47 @@ async fn calls_that_need_no_yes_start_while_the_user_is_asked_about_the_others()
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Takes a while to answer an approval or a question, and never has two in front of it.
+#[derive(Default)]
+struct OneAtATime {
+    open: Mutex<bool>,
+    seen: Mutex<Vec<String>>,
+}
+
+impl OneAtATime {
+    async fn put(&self, what: &str) {
+        assert!(!std::mem::replace(&mut *self.open.lock().unwrap(), true), "{what} came while another waited");
+        self.seen.lock().unwrap().push(what.into());
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        *self.open.lock().unwrap() = false;
+    }
+}
+
+#[async_trait]
+impl Approver for OneAtATime {
+    async fn decide(&self, r: &ApprovalRequest) -> (Decision, String) {
+        self.put(&r.tool).await;
+        (Decision::Allow, "test".into())
+    }
+    async fn ask(&self, _: &devcat_harness::approval::Question) -> Option<String> {
+        self.put("question").await;
+        Some("yes".into())
+    }
+}
+
+#[tokio::test]
+async fn a_question_waits_for_the_approval_before_it() {
+    let (dir, mut session) = project().await;
+    let model = Scripted::new(vec![vec![tool("f", "slow_fetch", json!({ "n": 1 })), tool("q", "ask_user", json!({ "question": "Which one?" }))], vec![text("Done.")]]);
+    let mut tools = Registry::standard();
+    tools.add(SlowFetch(Arc::default()));
+    let user = Arc::new(OneAtATime::default());
+    let mut agent = Agent::new(model, tools, Policy::Ask, user.clone(), "system".into());
+    agent.turn(&mut session, "go", &Cancel::default(), &mut |_| {}).await.unwrap();
+    assert_eq!(*user.seen.lock().unwrap(), ["slow_fetch", "question"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Allows, and the user goes to another mode a moment later.
 struct ThenSwitches(devcat_harness::LivePolicy, Policy, Mutex<usize>);
 

@@ -6,7 +6,7 @@ import clsx from "clsx";
 import {
   ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, CircleHelp, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
 } from "lucide-react";
-import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button, Dialog, Empty, Spinner, dialogOpen } from "../../components/ui";
 import type { AgentModel, AgentPolicy, AiProvider } from "../../lib/types";
 import { api } from "../../lib/api";
@@ -15,10 +15,10 @@ import { Markdown } from "../claude/Markdown";
 import { openManageProviders } from "../claude/providers";
 import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
-import { GHOST_SUGGESTIONS, HARNESS, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, writing, type Item, type ToolItem, type ToolStatus } from "./model";
+import { GHOST_SUGGESTIONS, HARNESS, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
 import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
-import { composing, escape, nextPolicy, numberKey } from "./keys";
+import { composing, escape, nextPolicy, numberKey, tooSoon } from "./keys";
 import { useClaude } from "../claude/store";
 import { isRemote } from "../../lib/remotePath";
 import { PermissionsDialog } from "./Permissions";
@@ -83,7 +83,8 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
     el.scrollTop = el.scrollHeight;
   };
 
-  // Esc stops the agent; twice while it's idle, with nothing written: back to an earlier message.
+  // Esc refuses the call that waits for a yes, else stops the agent; twice while it's idle, with
+  // nothing written: back to an earlier message.
   // What uses Esc itself (a list, a card, a dialog) marked the key as taken, or is on top.
   const lastEsc = useRef(0);
   const [earlier, setEarlier] = useState(false);
@@ -91,12 +92,17 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
   const onEsc = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== "Escape" || e.defaultPrevented || dialogOpen() || e.target instanceof HTMLSelectElement) return;
     const empty = !e.currentTarget.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.value;
-    const { act, last } = escape(e.nativeEvent, { busy: chat.busy, empty }, lastEsc.current, Date.now());
+    const waiting = chat.items.find((i): i is ToolItem => i.kind === "tool" && i.status === "approval" && !!i.request);
+    const { act, last } = escape(e.nativeEvent, { busy: chat.busy, empty, waiting: !!waiting }, lastEsc.current, Date.now());
     lastEsc.current = last;
     if (act) {
       e.preventDefault();
       // (this key would reach the dialog it opens, and close it)
       e.stopPropagation();
+    }
+    if (act === "deny" && waiting) {
+      const card = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-card]")].find((c) => c.dataset.card === waiting.id);
+      if (!card || !fresh(card, e)) void answer(tabId, waiting.id, { decision: "deny" });
     }
     if (act === "stop") stop(tabId);
     if (act === "back" && chat.items.some((i) => i.kind === "user" && !i.queued && i.text)) setEarlier(true);
@@ -163,6 +169,9 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
       <TodoPanel items={chat.items} busy={chat.busy} />
       <EditedFiles items={chat.items} tabId={tabId} cwd={cwd} onReview={onReview} />
       <HooksReview tabId={tabId} />
+      {chat.context?.rulesProblems?.map((p) => (
+        <div key={p} role="alert" className="mx-auto flex w-full max-w-[780px] items-start gap-1.5 px-5 pb-1 text-[12px] text-warn"><TriangleAlert className="mt-0.5 size-3.5 shrink-0" />{p}</div>
+      ))}
       {!!chat.context?.rulesWaiting && (
         <div className="mx-auto w-full max-w-[780px] px-5 pb-1 text-[12px] text-muted">
           This project's files allow {chat.context.rulesWaiting} thing{chat.context.rulesWaiting === 1 ? "" : "s"} without asking. They don't count until you accept them. <button onClick={() => setPermissions(true)} className="text-accent hover:underline">Review</button>
@@ -482,11 +491,16 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
  *  keeps the focus after Enter, so the card takes it from there after a second without a key. */
 function focusIfIdle(el: HTMLElement | null) {
   if (!el) return;
+  const take = () => {
+    const card = el.closest<HTMLElement>("[data-card]");
+    if (card) shownAt.set(card, performance.now());
+    el.focus();
+  };
   const composer = el.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
   if (composer?.value) return;
   const active = document.activeElement;
   if (!composer || active !== composer) {
-    if (!active?.matches("input, textarea, select, [contenteditable=true], [role=textbox]")) el.focus();
+    if (!active?.matches("input, textarea, select, [contenteditable=true], [role=textbox]")) take();
     return;
   }
   const cancel = () => { clearTimeout(timer); window.removeEventListener("keydown", cancel, true); };
@@ -494,14 +508,27 @@ function focusIfIdle(el: HTMLElement | null) {
     cancel();
     if (document.activeElement !== composer || composer.value) return;
     el.dataset.unasked = "";
-    el.focus();
+    const left = () => {
+      // (the window lost the focus, not the card: it comes back here by itself)
+      if (document.activeElement === el) return;
+      el.removeEventListener("blur", left);
+      delete el.dataset.unasked;
+    };
+    el.addEventListener("blur", left);
+    take();
   }, 1000);
   window.addEventListener("keydown", cancel, true);
   return cancel;
 }
 
+/** When a card showed up, or took the keyboard by itself. */
+const shownAt = new WeakMap<Element, number>();
+
+/** Whether a key on `card` came too soon after that to be meant for it (see `tooSoon`). */
+const fresh = (card: Element, e: KeyboardEvent) => !(card.contains(e.target as Node) && isTyping(e.target)) && tooSoon(e.nativeEvent, shownAt.get(card) ?? 0, performance.now());
+
 /** `focusIfIdle` took the focus here from the composer: the user didn't move it and may be about to
- *  type, so a digit is text there, not Allow. Enter still answers. */
+ *  type, so a digit is text there, not Allow. Enter still answers. Until the focus moves on. */
 const unasked = (el: EventTarget) => el instanceof Element && el.hasAttribute("data-unasked");
 
 /** A card with the focus still lets the user just type: a character goes to the chat's composer. Space
@@ -618,9 +645,9 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   // 1 Allow, 2 Always allow, 3 Deny: the numbers stay when there's no "always"
   const onKey = (e: KeyboardEvent) => {
     if (composing(e.nativeEvent)) return;
+    // a second press for the card before, or a key held down since, must not answer this one
+    if (fresh(e.currentTarget, e) || (e.repeat && (e.key === "Enter" || e.key === "Escape"))) return e.preventDefault();
     if (e.key === "Escape") { e.preventDefault(); return deny(); }
-    // Enter held down since the card before must not answer this one
-    if (e.repeat && e.key === "Enter") return e.preventDefault();
     const n = numberKey(e.nativeEvent, 3, isTyping(e.target));
     // (on a focus the user didn't move there, only Deny has a number: see `unasked`)
     if (n === null || (n === 1 && !always) || (n !== 2 && unasked(e.target))) return typeToComposer(e);
@@ -630,7 +657,7 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
     else deny();
   };
   return (
-    <div ref={card} onKeyDown={onKey} tabIndex={-1} className="group/card rounded-lg border border-accent/40 bg-accent/5 p-3 outline-none focus-visible:outline-none">
+    <div ref={card} data-card={item.id} onKeyDown={onKey} tabIndex={-1} className="group/card rounded-lg border border-accent/40 bg-accent/5 p-3 outline-none focus-visible:outline-none">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><ShieldAlert className="size-4 text-accent" />{title}</div>
       {item.name === "shell" && <Code>{str(i.command)}</Code>}
       {item.name === "db_query" && <Code>{str(i.query)}</Code>}
@@ -641,11 +668,12 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
       {!["shell", "edit", "write", "db_query", "devcat_note_write", "skill_save"].includes(item.name) && <Code>{req.summary}</Code>}
       {/* a command a person must always allow: it asks every time, whatever the chat's setting */}
       {req.warning && <div className="mt-2 flex items-start gap-1.5 text-[12.5px] text-danger"><ShieldAlert className="mt-0.5 size-3.5 shrink-0" />{req.warning} It asks every time, whatever this chat's permissions.</div>}
-      {req.rule && <div className="mt-2 text-[12px] text-muted">Asks in every mode because of {req.rule}.</div>}
+      {req.rule && <div className="mt-2 text-[12px] text-muted">{whyAsks(req.rule)}</div>}
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <Button ref={focusIfIdle} size="sm" variant="primary" title="Allow (Enter or 1)" onClick={allow}>Allow <CardKey n={1} /></Button>
-        {always && <Button size="sm" title={always.code ? `Always allow ${always.what} ${always.where}` : undefined} onClick={() => void answer(tabId, item.id, always.decision)}>
-          <span className="flex min-w-0 items-center gap-1">Always allow {always.code ? <code className="max-w-[260px] truncate font-mono text-[11.5px]">{always.what}</code> : always.what} {always.where} <CardKey n={2} /></span>
+        {always && <Button size="sm" className="h-auto! min-h-6 max-w-full py-0.5 text-left whitespace-normal!" onClick={() => void answer(tabId, item.id, always.decision)}>
+          {/* all it covers, however long: this is what the user says yes to */}
+          <span className="min-w-0">Always allow {always.code ? always.parts.map((p, n) => <Fragment key={p}>{n > 0 && ", "}<code className="font-mono text-[11.5px] break-all">{p}</code></Fragment>) : always.what} {always.where} <CardKey n={2} /></span>
         </Button>}
         <Button size="sm" variant="ghost" title="Deny (Esc or 3)" onClick={deny}>Deny <CardKey n={3} /></Button>
       </div>
@@ -664,6 +692,7 @@ function useKeyboardBack() {
   const card = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = card.current;
+    if (el) shownAt.set(el, performance.now());
     const pane = el?.closest<HTMLElement>("[data-agent-chat]");
     return () => {
       const at = document.activeElement;
@@ -686,11 +715,12 @@ function ConfirmCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const card = useKeyboardBack();
   const deny = () => void answer(tabId, item.id, { decision: "deny" });
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") { e.preventDefault(); deny(); }
+    if (fresh(e.currentTarget, e) || (e.repeat && e.key === "Escape")) e.preventDefault();
+    else if (e.key === "Escape") { e.preventDefault(); deny(); }
     else typeToComposer(e);
   };
   return (
-    <div ref={card} onKeyDown={onKey} className="group/card rounded-lg border border-danger/50 bg-danger/5 p-3">
+    <div ref={card} data-card={item.id} onKeyDown={onKey} className="group/card rounded-lg border border-danger/50 bg-danger/5 p-3">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><TriangleAlert className="size-4 text-danger" />{approvalTitle(item.name, req.kind, item.input)}</div>
       <Code>{req.summary}</Code>
       {!typing ? (
@@ -721,14 +751,14 @@ function QuestionCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const reply = (text: string) => void answerQuestion(tabId, item.id, text);
   // 1–9 pick an option while the card has the keyboard (in the answer's own field they're text)
   const onKey = (e: KeyboardEvent) => {
-    if (e.repeat && e.key === "Enter") return e.preventDefault();
+    if (fresh(e.currentTarget, e) || (e.repeat && e.key === "Enter")) return e.preventDefault();
     const n = numberKey(e.nativeEvent, q.options.length, isTyping(e.target));
     if (n === null || unasked(e.target)) return typeToComposer(e);
     e.preventDefault();
     reply(q.options[n]);
   };
   return (
-    <div ref={card} onKeyDown={onKey} tabIndex={-1} className="rounded-lg border border-accent/40 bg-accent/5 p-3 outline-none focus-visible:outline-none">
+    <div ref={card} data-card={item.id} onKeyDown={onKey} tabIndex={-1} className="rounded-lg border border-accent/40 bg-accent/5 p-3 outline-none focus-visible:outline-none">
       <div className="mb-2.5 flex items-start gap-2 text-[13px] text-fg">
         <MessageCircleQuestion className="mt-0.5 size-4 shrink-0 text-accent" />
         <span className="whitespace-pre-wrap">{q.question}</span>
@@ -992,7 +1022,7 @@ function ContextMeter({ tabId, models }: { tabId: string; models: AgentModel[] }
 
 const SHORTCUTS = [
   "Enter: send  ·  Shift+Enter: new line",
-  "Esc: stop the agent",
+  "Esc: deny what waits for your OK, else stop the agent",
   "Esc Esc (nothing written): go back to an earlier message",
   "Shift+Tab: Plan, Ask first, Auto-edit",
   "↑ / ↓: messages you sent",

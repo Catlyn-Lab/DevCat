@@ -1291,6 +1291,11 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         if plan.is_empty() {
             return ToolOutput::err("Missing `plan`: the whole plan, in Markdown.");
         }
+        // (an approval may be waiting)
+        let _turn = self.asking.lock().await;
+        if let Some(why) = self.stopped(cancel) {
+            return ToolOutput::err(why);
+        }
         on(AgentEvent::ToolCall { id: id.to_string(), name: PLAN_READY.to_string(), summary: PlanReady.summary(input), input: input.clone() });
         let req = PlanRequest { tool_use_id: id.to_string(), plan };
         let answer = tokio::select! {
@@ -1654,10 +1659,16 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         if name == ASK_USER {
             let options = input.get("options").and_then(Value::as_array).map(|a| a.iter().filter_map(|o| o.as_str().map(String::from)).collect()).unwrap_or_default();
             let q = Question { tool_use_id: id.to_string(), question: summary.clone(), options };
+            // (one thing at a time in front of the user: an approval may be waiting)
+            let _turn = self.asking.lock().await;
+            if let Some(why) = self.stopped(cancel) {
+                return Prepared::Done(ToolOutput::err(why));
+            }
             on(AgentEvent::ToolCall { id: id.to_string(), name: name.to_string(), summary, input: input.clone() });
             let answer = tokio::select! {
                 a = self.approver.ask(&q) => a,
                 _ = cancel.cancelled() => return Prepared::Done(ToolOutput::err("Not answered: stopped by the user.")),
+                _ = self.halted() => return Prepared::Done(ToolOutput::err(HALTED)),
             };
             return Prepared::Done(match answer {
                 Some(a) if !a.trim().is_empty() => ToolOutput::ok(format!("The user answered: {}", a.trim())),

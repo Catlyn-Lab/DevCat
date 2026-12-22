@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, planOutcome, planStart, retryLabel, str, summarize, toBlocks, writing,
+  PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, planOutcome, planStart, retryLabel, str, summarize, toBlocks, whyAsks, writing,
   type ChatView, type Item, type ToolItem, type ToolStatus,
 } from "../../../src/features/agent/model";
 import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPlanAnswer, AgentPolicy } from "../../../src/lib/types";
@@ -386,7 +386,7 @@ function ContextLine({ chat }: { chat: Chat }) {
   return (
     <div className="flex flex-col items-center gap-1 text-[11.5px] text-faint">
       {parts.length > 0 && <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1"><span>Using</span>{parts}</div>}
-      {ctx.notices.map((n) => <div key={n} className="flex items-start gap-1.5 text-warn"><TriangleAlert className="mt-0.5 size-3 shrink-0" />{n}</div>)}
+      {[...ctx.notices, ...(ctx.rulesProblems ?? [])].map((n) => <div key={n} className="flex items-start gap-1.5 text-warn"><TriangleAlert className="mt-0.5 size-3 shrink-0" />{n}</div>)}
       {/* they run commands on the computer: allowing them is the computer's call */}
       {ctx.hooksReview && <div className="flex items-start gap-1.5 text-warn"><Webhook className="mt-0.5 size-3 shrink-0" />This folder has hooks ({ctx.hooksReview.files.join(", ")}). They're off until you allow them in DevCat on the computer.</div>}
     </div>
@@ -645,7 +645,7 @@ function ApprovalCard({ item, ctx }: { item: ToolItem; ctx: ItemCtx }) {
           {req.warning ? (
             <div className="text-[12px] text-danger">{req.warning} It asks every time, whatever this chat's permissions.</div>
           ) : req.rule ? (
-            <div className="text-[12px] text-muted">Asks in every mode because of {req.rule}.</div>
+            <div className="text-[12px] text-muted">{whyAsks(req.rule)}</div>
           ) : always && (
             <button onClick={() => ctx.onDecide(item.id, always.decision)} className="w-full py-1.5 text-center text-[12.5px] font-semibold text-accent active:opacity-70">
               Always allow {always.code ? <code className="font-mono text-[12px] break-all">{always.what}</code> : always.what} {always.where}

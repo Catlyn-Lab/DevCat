@@ -2,8 +2,8 @@
 // (features/agent/model.ts), for the parts a long turn leans on: a step that's tried again, a
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
-import { escape, nextPolicy, numberKey } from "./keys.ts";
-import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, planOutcome, planStart, retryLabel, toBlocks, type ChatView, type Item, type ToolItem } from "./model.ts";
+import { escape, nextPolicy, numberKey, tooSoon } from "./keys.ts";
+import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, planOutcome, planStart, retryLabel, toBlocks, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -97,6 +97,8 @@ const npm = { always: { rules: ["Bash(npm test:*)"], saves: true } };
 eq(always("shell", npm), "npm test … in this project -> allow-rule", "kept for the project");
 eq(always("shell", npm, false), "npm test … in this chat -> allow-for-session", "a phone allows for the chat only");
 eq(always("shell", { always: { rules: ["Bash(rm -rf x)", "Bash(git status:*)"], saves: false } }), "rm -rf x, git status … in this chat -> allow-for-session", "a chain names each command");
+eq(alwaysAllow("shell", { toolUseId: "t", tool: "shell", kind: "exec", summary: "", input: {}, always: { rules: ["Bash(cargo check:*)", "Bash(rm -rf a, b)"], saves: true } }, true)?.parts, ["cargo check …", "rm -rf a, b"], "every rule is there to be shown, each by itself");
+eq(whyAsks("it can't be checked against your deny rules"), "Asks in every mode because it can't be checked against your deny rules.", "a sentence");
 eq([always("shell", {}), always("git", {}), always("shell", { ...npm, warning: "w" }), always("shell", { ...npm, rule: "r" })], [null, null, null, null], "not offered where no rule covers it, or it must ask each time");
 eq(always("edit", {}), "edits in this chat -> allow-for-session", "edits stay for the chat");
 
@@ -108,8 +110,12 @@ const key = (k: string, more: object = {}) => ({ key: k, shiftKey: false, ctrlKe
 eq((["plan", "ask", "auto-edit", "bypass"] as const).map(nextPolicy), ["ask", "auto-edit", "plan", "plan"], "Shift+Tab never goes to full access");
 eq([numberKey(key("2"), 3, false), numberKey(key("4"), 3, false), numberKey(key("0"), 3, false), numberKey(key("2"), 3, true), numberKey(key("2", { metaKey: true }), 3, false), numberKey(key("2", { shiftKey: true }), 3, false), numberKey(key("2", { isComposing: true }), 3, false)],
   [1, null, null, null, null, 1, null], "a number picks an option that's there, never while typing, composing or with a modifier");
-const esc = (chat: { busy: boolean; empty: boolean }, last: number, now: number, more: object = {}) => escape(key("Escape", more), chat, last, now);
+// two quick presses: the second is for the card before, not for the one that came up meanwhile
+eq(["1", "3", "Enter", " ", "Escape"].map((k) => [tooSoon(key(k), 1_000, 1_200), tooSoon(key(k), 1_000, 1_500)]), Array(5).fill([true, false]), "a card that just came up doesn't take an answer");
+eq([tooSoon(key("a"), 1_000, 1_200), tooSoon(key("Tab"), 1_000, 1_200), tooSoon(key("1", { metaKey: true }), 1_000, 1_200), tooSoon(key("Enter", { ctrlKey: true }), 1_000, 1_200)], [false, false, false, true], "typing, moving and shortcuts go on; Enter presses the button with any modifier");
+const esc = (chat: { busy: boolean; empty: boolean; waiting?: boolean }, last: number, now: number, more: object = {}) => escape(key("Escape", more), chat, last, now);
 eq(esc({ busy: true, empty: false }, 0, 1_000), { act: "stop", last: 0 }, "Esc stops the agent, whatever is written");
+eq([esc({ busy: true, empty: true, waiting: true }, 0, 1).act, esc({ busy: true, empty: false, waiting: true }, 0, 1).act], ["deny", "deny"], "with a card waiting, Esc refuses that call and the turn goes on");
 eq(esc({ busy: false, empty: true }, 0, 1_000), { act: null, last: 1_000 }, "one Esc does nothing when idle");
 eq(esc({ busy: false, empty: true }, 1_000, 1_500), { act: "back", last: 0 }, "the second one goes back");
 eq(esc({ busy: false, empty: true }, 1_000, 1_700), { act: null, last: 1_700 }, "too late: it's a first one again");
