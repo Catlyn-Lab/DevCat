@@ -21,7 +21,7 @@ crate-type = ["rlib"]
 # The app with its windows. Without it (`cargo build --no-default-features`): the CLI alone
 # (`devcat serve`), with no Tauri / WebKit / GTK, for servers and terminal-only installs.
 default = ["gui"]
-gui = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:tauri-plugin-fs", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:clipboard-rs", "dep:fontdb", "dep:gtk", "dep:notify-rust", "dep:tauri-winrt-notification"]
+gui = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:tauri-plugin-fs", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:clipboard-rs", "dep:fontdb", "dep:gtk", "dep:notify-rust", "dep:tauri-winrt-notification", "dep:webview2-com"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -121,6 +121,10 @@ tauri-plugin-single-instance = { version = "2", optional = true }
 # Windows: a toast whose click DevCat gets.
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = { version = "0.8", optional = true }
+# The web view's crash event (page_crash.rs); the version Tauri itself uses.
+webview2-com = { version = "0.39", optional = true }
+# A terminal's processes and their memory (claude/procs.rs, memory_guard.rs).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # zbus on tokio (the app's runtime), not its own async-io thread

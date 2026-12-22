@@ -29,7 +29,7 @@ fn window_url(project_id: Option<&str>, tab: Option<&serde_json::Value>) -> Stri
     }
 }
 
-fn next_label<R: Runtime>(app: &AppHandle<R>) -> String {
+pub(crate) fn next_label<R: Runtime>(app: &AppHandle<R>) -> String {
     loop {
         let label = format!("win-{}", NEXT.fetch_add(1, Ordering::Relaxed));
         if app.get_webview_window(&label).is_none() {
@@ -57,8 +57,20 @@ pub fn create<R: Runtime>(
     tab: Option<&serde_json::Value>,
 ) -> AppResult<String> {
     let label = next_label(app);
+    create_labelled(app, &label, from, project_id, tab)?;
+    Ok(label)
+}
+
+/// `create` with a label from `next_label`.
+pub(crate) fn create_labelled<R: Runtime>(
+    app: &AppHandle<R>,
+    label: &str,
+    from: Option<&tauri::Window<R>>,
+    project_id: Option<&str>,
+    tab: Option<&serde_json::Value>,
+) -> AppResult<()> {
     let url = WebviewUrl::App(window_url(project_id, tab).into());
-    let mut b = WebviewWindowBuilder::new(app, &label, url)
+    let mut b = WebviewWindowBuilder::new(app, label, url)
         .title("DevCat")
         .inner_size(1440.0, 900.0)
         .min_inner_size(960.0, 600.0)
@@ -77,8 +89,10 @@ pub fn create<R: Runtime>(
         }
         None => b = b.center(),
     }
-    b.build().map_err(|e| AppError::msg(format!("Could not open a window: {e}")))?;
-    Ok(label)
+    let _window = b.build().map_err(|e| AppError::msg(format!("Could not open a window: {e}")))?;
+    #[cfg(windows)]
+    crate::page_crash::watch(&_window);
+    Ok(())
 }
 
 /// A window was closed: stop what it started.

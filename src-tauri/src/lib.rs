@@ -34,9 +34,11 @@ mod mcp_audit;
 mod mcp_server;
 mod mcp_sync;
 mod memory;
+mod memory_guard;
 mod models;
 mod network;
 mod notes;
+mod page_crash;
 mod notify;
 mod focus_folders;
 #[cfg(feature = "gui")]
@@ -167,7 +169,10 @@ pub fn run() {
     }
     init_process();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(page_crash::on_terminated);
+    builder
         // First: a second launch (e.g. double-clicking a .ovpn) hands its arguments to this one.
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             opened::accept(app, opened::from_args(&argv, Some(std::path::Path::new(&cwd))));
@@ -207,6 +212,10 @@ pub fn run() {
             windows::install_menu(app.handle())?;
             // Windows / Linux: files DevCat was launched with.
             opened::accept(app.handle(), opened::from_args(&std::env::args().collect::<Vec<_>>(), None));
+            // a page that crashes is loaded again (macOS: `on_web_content_process_terminate` below)
+            #[cfg(windows)]
+            app.webview_windows().values().for_each(page_crash::watch);
+            memory_guard::start();
             // paired computers connect in the background, so their status is right without a call
             computers::connect_all();
             Ok(())
@@ -386,6 +395,9 @@ pub fn run() {
             claude::runner::claude_run_info,
             claude::pty::pty_open,
             claude::pty::pty_attach,
+            claude::pty::pty_ack,
+            page_crash::page_recover,
+            memory_guard::memory_guard_end,
             claude::pty::pty_write,
             claude::pty::pty_resize,
             claude::pty::pty_close,

@@ -38,6 +38,9 @@ export type TabSpec =
       /** Shows a terminal that is already running (one a phone started) instead of starting one:
        *  its pty id. Closing the tab only stops showing it; the program keeps running. */
       attach?: string;
+      /** With `attach`: the terminal is this window's own (its page was loaded again after a crash,
+       *  features/terminal/recover.ts), so the tab sizes it and closing the tab ends it. */
+      own?: boolean;
       /** A terminal on another computer (Computers): its id. `cwd` is then a path there, `attach` a pty
        *  id there and `providerId` one of its AI connections that run in a terminal (any kind but DevCat Agent). Closing the
        *  tab ends the program there, unless it is detached first (tab menu: Detach). */

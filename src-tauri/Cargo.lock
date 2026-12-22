@@ -1846,6 +1846,8 @@ dependencies = [
  "tracing-subscriber",
  "trash",
  "uuid",
+ "webview2-com",
+ "windows 0.62.2",
  "zip 8.6.0",
 ]
 

@@ -24,7 +24,7 @@ import { openTab, useTabs, type Side } from "../../store/tabs";
 import { isSplit, nextPane, paneIds, paneTabs, removeNode, type PaneNode } from "../../store/panes";
 import { TabContent } from "../../tabs/registry";
 import { TabIcon, tabKindLabel } from "../../tabs/TabIcon";
-import { tabConnId, tabFolder, tabTitle, type Tab } from "../../tabs/types";
+import { tabConnId, tabFolder, tabTitle, type Tab, type TabSpec } from "../../tabs/types";
 import { Spin } from "../ui";
 
 // Split panes: each pane has its own tab bar and shows one of its tabs. Every tab's content is
@@ -82,7 +82,12 @@ function neighbourPane(from: string, dir: "left" | "right" | "up" | "down"): str
 /** A new tab like this one (same target), to put beside it. */
 function copyOf(t: Tab) {
   const { id: _id, title, dirty: _d, ...spec } = t;
-  return { spec, title };
+  return { spec: freshTerminal(spec), title };
+}
+
+/** A terminal that came back after a crash (`own`) belongs to its one tab: a copy starts a new one. */
+function freshTerminal<T extends TabSpec>(spec: T): T {
+  return spec.type === "terminal" && spec.own ? { ...spec, attach: undefined, own: undefined } : spec;
 }
 
 /** Split the focused pane's active tab: a terminal / SFTP tab gets a copy beside it, any other tab
@@ -513,7 +518,7 @@ async function tabTransfer(t: Tab): Promise<TabTransfer> {
   if (spec.type === "query") return { ...spec, dirty };
   // AI workspace on Claude: resume the session the terminal is on (it may have changed since the tab opened).
   if (spec.type === "claude") return { ...spec, sessionId: (await detectSession(id)) ?? spec.sessionId ?? null };
-  return spec;
+  return freshTerminal(spec);
 }
 
 async function moveTabToWindow(t: Tab) {

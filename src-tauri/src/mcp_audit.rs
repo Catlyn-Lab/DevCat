@@ -1,16 +1,24 @@
 //! The MCP activity log: every tool call an agent makes through `devcat mcp` (`mcp_server.rs`),
 //! with the agent, the connection, what it ran, whether it worked and how long it took. Refused
 //! writes are logged too. Each `devcat mcp` process appends to `<data>/mcp-audit.jsonl` (private
-//! to the user, trimmed now and then, like the remote access log in `remote/store.rs`), and the
-//! app shows it under Sync MCP → Activity. Nothing leaves this computer.
+//! to the user), and the app shows it under Sync MCP → Activity. Nothing leaves this computer.
+//!
+//! A full log becomes `mcp-audit.old.jsonl` (in place of the one before) and a new one starts: a
+//! rename, whatever its size. Rewriting it instead read and wrote megabytes in the middle of a call,
+//! and dropped what another agent's `devcat mcp` appended meanwhile. An entry is written before its
+//! call is answered (one short append), not by a background writer: an agent that ends right after
+//! the answer would take entries still waiting with it.
 use crate::error::{AppError, AppResult};
 use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
+use std::fs::File;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// Entries kept when the file is trimmed (about half of them; the newest).
+/// Most entries read at once.
 const KEEP: usize = 2000;
+/// The log starts over at this size (so the two files together stay under 2 MB, thousands of entries).
+const ROTATE: u64 = 1_000_000;
 /// Longest statement / error kept in an entry.
 const MAX_DETAIL: usize = 500;
 
@@ -61,10 +69,12 @@ pub fn short(s: &str) -> Option<String> {
     Some(if s.chars().count() > MAX_DETAIL { format!("{}…", s.chars().take(MAX_DETAIL).collect::<String>()) } else { s })
 }
 
-/// Append one entry (a failure to log never fails the call).
-pub fn log(e: &Entry) {
-    let Some(path) = path() else { return };
-    let Ok(line) = serde_json::to_string(e) else { return };
+/// The log before the current one.
+fn old(path: &Path) -> PathBuf {
+    path.with_file_name("mcp-audit.old.jsonl")
+}
+
+fn append_to(path: &Path) -> std::io::Result<File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.append(true).create(true);
     #[cfg(unix)]
@@ -72,21 +82,56 @@ pub fn log(e: &Entry) {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    if let Ok(mut f) = opts.open(&path) {
+    opts.open(path)
+}
+
+/// Held (until dropped) by the process that moves the files, and shared by one that reads both.
+fn lock(path: &Path, only_me: bool) -> Option<File> {
+    let f = append_to(&path.with_file_name("mcp-audit.lock")).ok()?;
+    if only_me { f.lock() } else { f.lock_shared() }.ok()?;
+    Some(f)
+}
+
+/// Append one entry (a failure to log never fails the call).
+pub fn log(e: &Entry) {
+    if let Some(path) = path() {
+        log_to(&path, e, ROTATE);
+    }
+}
+
+fn log_to(path: &Path, e: &Entry, rotate: u64) {
+    let Ok(line) = serde_json::to_string(e) else { return };
+    let full = {
+        let Ok(mut f) = append_to(path) else { return };
         // one write per line: agents running side by side append whole lines
         let _ = f.write_all(format!("{line}\n").as_bytes());
-    }
-    if std::fs::metadata(&path).map(|m| m.len() > 2_000_000).unwrap_or(false) {
-        let keep = tail(KEEP / 2);
-        let text: String = keep.iter().rev().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
-        let _ = crate::network::store::write_private(&path, text.as_bytes());
+        f.metadata().is_ok_and(|m| m.len() > rotate)
+    };
+    if full {
+        // Several processes may see it full: the first one moves it, the others then find a new one.
+        // (One that opened the file just before writes into the moved one: nothing is lost.)
+        let Some(_lock) = lock(path, true) else { return };
+        if std::fs::metadata(path).is_ok_and(|m| m.len() > rotate) {
+            let _ = std::fs::rename(path, old(path));
+        }
     }
 }
 
 /// The newest `n` entries, newest first.
 pub fn tail(n: usize) -> Vec<Entry> {
-    let text = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(n).collect()
+    path().map(|p| tail_of(&p, n)).unwrap_or_default()
+}
+
+fn tail_of(path: &Path, n: usize) -> Vec<Entry> {
+    let _lock = lock(path, false);
+    let mut out = vec![];
+    for p in [path, &old(path)] {
+        if out.len() < n {
+            let text = std::fs::read_to_string(p).unwrap_or_default();
+            out.extend(text.lines().rev().filter_map(|l| serde_json::from_str::<Entry>(l).ok()).take(n - out.len()));
+        }
+    }
+    out
 }
 
 // ---------- commands
@@ -102,11 +147,14 @@ pub async fn mcp_audit(limit: Option<usize>) -> AppResult<Vec<Entry>> {
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn mcp_audit_clear() -> AppResult<()> {
     let path = path().ok_or_else(|| AppError::msg("DevCat isn't ready yet"))?;
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e.into()),
+    let _lock = lock(&path, true);
+    for p in [old(&path), path] {
+        match std::fs::remove_file(p) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -146,5 +194,51 @@ pub(crate) mod tests {
         let lines: Vec<&str> = text.lines().filter(|l| l.contains("\"audit-test-")).collect();
         assert_eq!(lines.len(), 2, "{text}");
         assert!(lines.iter().all(|l| !l.contains("\"detail\"")), "empty fields aren't written");
+    }
+
+    fn entry(tool: String) -> Entry {
+        Entry { at: 1, client: "codex".into(), tool, connection: None, detail: None, project: None, ok: true, error: None, ms: 1 }
+    }
+
+    #[test]
+    fn a_full_log_starts_over_and_keeps_the_one_before() {
+        let d = std::env::temp_dir().join(format!("devcat-mcp-rotate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("mcp-audit.jsonl");
+        let line = serde_json::to_string(&entry("call-000".into())).unwrap().len() as u64 + 1;
+        // full once it holds more than 10 entries
+        for i in 0..25 {
+            log_to(&path, &entry(format!("call-{i:03}")), line * 10);
+        }
+        assert!(std::fs::metadata(&path).unwrap().len() <= line * 10);
+        let tools: Vec<String> = tail_of(&path, 100).into_iter().map(|e| e.tool).collect();
+        assert_eq!(tools, (11..25).rev().map(|i| format!("call-{i:03}")).collect::<Vec<_>>(), "newest first, across both files, no gap");
+        assert_eq!(tail_of(&path, 5).len(), 5);
+        #[cfg(unix)]
+        for f in ["mcp-audit.jsonl", "mcp-audit.old.jsonl"] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(d.join(f)).unwrap().permissions().mode() & 0o777, 0o600, "{f}");
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn agents_side_by_side_lose_no_entry_when_the_log_starts_over() {
+        let d = std::env::temp_dir().join(format!("devcat-mcp-race-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("mcp-audit.jsonl");
+        let line = serde_json::to_string(&entry("t0-000".into())).unwrap().len() as u64 + 1;
+        // 8 × 100 entries, room for 500: it's moved exactly once, while all of them write
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let path = &path;
+                s.spawn(move || (0..100).for_each(|i| log_to(path, &entry(format!("t{t}-{i:03}")), line * 500)));
+            }
+        });
+        let mut tools: Vec<String> = tail_of(&path, 10_000).into_iter().map(|e| e.tool).collect();
+        tools.sort();
+        tools.dedup();
+        assert_eq!(tools.len(), 800);
+        std::fs::remove_dir_all(d).unwrap();
     }
 }
