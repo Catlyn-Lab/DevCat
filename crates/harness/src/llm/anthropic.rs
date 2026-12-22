@@ -29,6 +29,19 @@ pub(super) fn adaptive(model: &str) -> bool {
     claude_version(model).is_some_and(|v| v >= (4, 6))
 }
 
+/// The `thinking.type` that turns thinking off on `model`; None when it can't be turned off, so
+/// nothing is sent (a value the model doesn't take is a 400). Sonnet 5.5 refuses `disabled` and
+/// takes `between_tools`: no thinking before the answer, only short notes between tool calls.
+/// Opus 5.5, Sonnet 5.6 and later, Fable and Mythos always think; Haiku and older take `disabled`.
+/// (The chat mirrors this: `alwaysThinks` in `src/features/agent/model.ts`.)
+fn thinking_off(model: &str) -> Option<&'static str> {
+    let m = model.to_lowercase();
+    match claude_version(model) {
+        Some(v) if v >= (5, 5) && !m.contains("haiku") => (v == (5, 5) && m.contains("sonnet")).then_some("between_tools"),
+        _ => Some("disabled"),
+    }
+}
+
 pub(super) fn body(cfg: &LlmConfig, req: &Request<'_>) -> Value {
     let mut b = json!({
         "model": cfg.model,
@@ -76,6 +89,8 @@ pub(super) fn body(cfg: &LlmConfig, req: &Request<'_>) -> Value {
                 }
             }
         }
+    } else if cfg.thinking_off && let Some(off) = thinking_off(&cfg.model) {
+        b["thinking"] = json!({ "type": off });
     }
     b
 }
@@ -339,7 +354,7 @@ mod tests {
                 Block::ToolUse { id: "t".into(), name: "read".into(), input: json!({}) },
             ],
         }];
-        let cfg = LlmConfig { protocol: super::super::Protocol::Anthropic, base_url: "x".into(), api_key: None, model: "m".into(), max_tokens: 10, effort: None };
+        let cfg = LlmConfig { protocol: super::super::Protocol::Anthropic, base_url: "x".into(), api_key: None, model: "m".into(), max_tokens: 10, effort: None, thinking_off: false };
         let b = body(&cfg, &Request { system: "s", messages: &msgs, tools: &[], cache_key: None });
         let c = b["messages"][0]["content"].as_array().unwrap();
         assert_eq!(c.len(), 2);
@@ -353,7 +368,7 @@ mod tests {
     #[test]
     fn inputs_stream_eagerly_only_from_anthropic_itself() {
         let eager = |base: &str| {
-            let cfg = LlmConfig { protocol: super::super::Protocol::Anthropic, base_url: base.into(), api_key: None, model: "m".into(), max_tokens: 10, effort: None };
+            let cfg = LlmConfig { protocol: super::super::Protocol::Anthropic, base_url: base.into(), api_key: None, model: "m".into(), max_tokens: 10, effort: None, thinking_off: false };
             let tools = [crate::message::ToolSpec { name: "write".into(), description: "d".into(), input_schema: json!({ "type": "object" }) }];
             body(&cfg, &Request { system: "s", messages: &[Message::user_text("hi")], tools: &tools, cache_key: None })["tools"][0].get("eager_input_streaming").cloned()
         };
@@ -366,6 +381,31 @@ mod tests {
     }
 
     #[test]
+    fn thinking_off_is_sent_where_the_model_takes_it() {
+        let body = |model: &str, off: bool, effort: Option<Effort>| {
+            let cfg = LlmConfig { protocol: super::super::Protocol::Anthropic, base_url: "x".into(), api_key: None, model: model.into(), max_tokens: 4_000, effort, thinking_off: off };
+            super::body(&cfg, &Request { system: "s", messages: &[Message::user_text("hi")], tools: &[], cache_key: None })
+        };
+        assert_eq!(body("glm-5.3-flash", true, None)["thinking"], json!({ "type": "disabled" }));
+        assert_eq!(body("glm-5.3-flash", true, None)["max_tokens"], 4_000);
+        assert!(body("glm-5.3-flash", false, None).get("thinking").is_none());
+        for model in ["claude-sonnet-4-6", "claude-opus-5", "claude-haiku-5-5"] {
+            assert_eq!(body(model, true, None)["thinking"]["type"], "disabled", "{model}");
+        }
+        // Sonnet 5.5 has its own value, alone
+        for model in ["claude-sonnet-5-5", "anthropic.claude-sonnet-5-5"] {
+            assert_eq!(body(model, true, None)["thinking"], json!({ "type": "between_tools" }), "{model}");
+            assert!(body(model, false, None).get("thinking").is_none(), "{model}");
+        }
+        // these always think: either value is a 400
+        for model in ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-6", "claude-fable-5-2", "claude-mythos-5-1"] {
+            assert!(body(model, true, None).get("thinking").is_none(), "{model}");
+        }
+        // a level chosen in the chat wins over the connection's "off"
+        assert_eq!(body("claude-sonnet-4-6", true, Some(Effort::High))["thinking"]["type"], "adaptive");
+    }
+
+    #[test]
     fn effort_is_said_the_way_each_claude_model_takes_it() {
         assert_eq!(claude_version("claude-opus-4-6"), Some((4, 6)));
         assert_eq!(claude_version("claude-sonnet-4-20250514"), Some((4, 0)));
@@ -375,7 +415,7 @@ mod tests {
         assert_eq!(claude_version("claude-fable-5-2"), Some((99, 0)));
         assert_eq!((claude_version("claude-3-7-sonnet-latest"), claude_version("glm-5")), (None, None));
         let body = |model: &str, effort: Option<Effort>| {
-            let cfg = LlmConfig { protocol: super::super::Protocol::Anthropic, base_url: "x".into(), api_key: None, model: model.into(), max_tokens: 16_000, effort };
+            let cfg = LlmConfig { protocol: super::super::Protocol::Anthropic, base_url: "x".into(), api_key: None, model: model.into(), max_tokens: 16_000, effort, thinking_off: false };
             super::body(&cfg, &Request { system: "s", messages: &[Message::user_text("hi")], tools: &[], cache_key: None })
         };
         // not chosen: nothing is sent about it

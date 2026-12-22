@@ -13,6 +13,7 @@ import { useContextMenu, type MenuItem } from "../../features/connections/Contex
 import { confirmDialog } from "../../features/connections/dialogs";
 import { detectSession } from "../../features/claude/store";
 import { useTabActivity } from "../../features/claude/activity";
+import { TabTint, tabColorMenu } from "../../features/claude/TabTint";
 import { useQuickCommands } from "../../features/terminal/quickCommands";
 import { detachRemoteTab } from "../../features/terminal/ptyBackend";
 import { openNewWindow, type TabTransfer } from "../../lib/windows";
@@ -351,7 +352,8 @@ function TabBar({ pane }: { pane: string }) {
           onDoubleClick={() => { if (t.type !== "welcome") startRename(t.id); }}
           title={drag ? undefined : tabKindLabel(t, connName(t))}
           className={clsx(
-            "group relative flex max-w-56 shrink-0 cursor-default items-center gap-2 border-r border-line pl-3 pr-1.5",
+            // `isolate`: a chat tab's tint sits behind its content; on a tint the title is in full text color
+            "group relative isolate flex max-w-56 shrink-0 cursor-default items-center gap-2 border-r border-line pl-3 pr-1.5 has-[>[data-tint]]:text-fg",
             t.id === active
               // the accent line marks where the user is; other panes' shown tabs get a faint one
               ? clsx("bg-panel text-fg", focused || panes < 2 ? "shadow-[inset_0_2px_0_var(--color-accent)]" : "shadow-[inset_0_2px_0_var(--color-faint)]")
@@ -359,6 +361,7 @@ function TabBar({ pane }: { pane: string }) {
             drag?.id === t.id && "opacity-50",
           )}
         >
+          {t.type === "claude" && <TabTint tab={t} active={t.id === active} />}
           {/* Where the dragged tab lands: before this one (or after the last). */}
           {target && target.before === t.id && drag!.id !== t.id && tabs[i - 1]?.id !== drag!.id && (
             <span className="pointer-events-none absolute inset-y-1 -left-px w-0.5 rounded bg-accent" />
@@ -409,6 +412,7 @@ function tabMenuItems(t: Tab): MenuItem[] {
       ? [
           { label: "Rename tab", icon: <Pencil className="size-3.5" />, onClick: () => startRename(t.id) } as MenuItem,
           ...(t.customTitle ? [{ label: "Reset tab name", icon: <RotateCcw className="size-3.5" />, onClick: () => useTabs.getState().rename(t.id, null) } as MenuItem] : []),
+          ...(t.type === "claude" ? [tabColorMenu(t)] : []),
           "separator" as const,
         ]
       : []),

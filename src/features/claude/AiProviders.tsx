@@ -258,6 +258,8 @@ function HermesFields({ value, onChange }: { value: HermesSettings; onChange: (h
 
 /** The harness's default (`MAX_STEPS`). */
 const DEFAULT_MAX_STEPS = 200;
+/** What a reply may take when not set (`ai::MAX_TOKENS`). */
+const DEFAULT_MAX_TOKENS = 16000;
 
 /** DevCat Agent: which model API to use, with presets for the common ones. The model itself is
  *  picked in the chat; here it only gets a default once the provider's list is known. */
@@ -281,7 +283,7 @@ function AgentFields({ value, onChange, providerId, apiKey }: { value: AgentSett
         <Field label="Provider" hint={preset?.keyHint ?? "Any OpenAI- or Anthropic-compatible API."}>
           <Select value={preset?.label ?? ""} onChange={(e) => {
             const p = AGENT_PRESETS.find((x) => x.label === e.target.value);
-            if (p) onChange({ ...p.settings, maxSteps: value.maxSteps, delegate: value.delegate, learn: value.learn, fallback: value.fallback });
+            if (p) onChange({ ...p.settings, maxSteps: value.maxSteps, delegate: value.delegate, learn: value.learn, fallback: value.fallback, maxTokens: value.maxTokens, thinkingOff: value.thinkingOff });
           }}>
             {!preset && <option value="">Custom</option>}
             {AGENT_PRESETS.map((p) => <option key={p.label} value={p.label}>{p.label}</option>)}
@@ -315,6 +317,22 @@ function AgentFields({ value, onChange, providerId, apiKey }: { value: AgentSett
           onChange({ ...value, maxSteps: e.target.value === "" || !Number.isFinite(n) || n < 0 ? null : n });
         }} />
       </Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Max output tokens" hint={`The most one reply may take, thinking included. Empty: ${DEFAULT_MAX_TOKENS}. The provider refuses more than the model allows.`}>
+          <Input className="w-32 font-mono text-xs" type="number" min={256} step={1000} value={value.maxTokens ?? ""} placeholder={String(DEFAULT_MAX_TOKENS)} onChange={(e) => {
+            const n = Math.floor(Number(e.target.value));
+            onChange({ ...value, maxTokens: e.target.value === "" || !Number.isFinite(n) || n <= 0 ? null : n });
+          }} />
+        </Field>
+        <Field label="Thinking" hint={value.protocol !== "anthropic"
+          ? "Only Anthropic-style APIs have a switch for it: with this API style the provider decides."
+          : "Off: the model is asked not to think. A level picked in a chat still applies. Claude Sonnet 5.5 only skips the thinking before an answer. Claude Opus 5.5, Sonnet 5.6 and later, Fable and Mythos always think: pick Low in the chat for less."}>
+          <Select disabled={value.protocol !== "anthropic"} value={value.protocol === "anthropic" && value.thinkingOff ? "off" : "default"} onChange={(e) => onChange({ ...value, thinkingOff: e.target.value === "off" })}>
+            <option value="default">Model's default</option>
+            <option value="off">Off</option>
+          </Select>
+        </Field>
+      </div>
       <Field label="Coding agents" hint="Claude Code, Codex and other agents connected to DevCat (and DevCat Agent chats) can hand this model a task with agent_delegate: it works in their folder and may read and edit files there, but runs no commands. Useful for a cheaper or local model.">
         <Checkbox label="Coding agents may hand it work" checked={!!value.delegate} onChange={(v) => onChange({ ...value, delegate: v })} />
       </Field>

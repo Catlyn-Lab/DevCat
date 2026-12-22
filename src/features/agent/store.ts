@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { api, errMsg } from "../../lib/api";
 import { useProviders } from "../claude/providers";
 import { basename, chatTabTitle } from "../claude/open";
+import { carryTabColor } from "../claude/tabColorsStore";
 import { useTabs } from "../../store/tabs";
 import { WINDOW_LABEL } from "../../lib/windows";
 import type { AiProvider, AgentModel, AgentDecision, AgentLiveEvent, AgentPlanAnswer, AgentPolicy } from "../../lib/types";
@@ -369,6 +370,8 @@ export async function editMessage(tabId: string, key: string) {
   try {
     const id = await api.agentFork(c.sessionId, it.text, nth);
     const old = c.sessionId;
+    // the same tab goes on under the new chat: its color comes along
+    carryTabColor(old, id);
     // the tab's chat changes (AgentChat opens it); what was written comes back to the chat box
     // (no session until the new one is open: a message sent meanwhile mustn't go to the old one)
     patch(tabId, () => ({ draft: it.text, attachments: it.attachments, sessionId: null, opening: true }));
@@ -393,11 +396,14 @@ async function switchChat(tabId: string, sessionId: string | null, title: string
   lastSeq.delete(old);
   await api.agentClose(old).catch(() => {});
   if (sessionId) {
+    // the tab's color comes along (a chat with a color of its own keeps that one)
+    carryTabColor(old, sessionId);
     useTabs.getState().update(tabId, { sessionId, ...(title && !tab.connId ? { title: chatTabTitle(tab.cwd, title) } : {}) } as never);
     return;
   }
   const id = await openChat(tabId, tab.cwd, c.providerId, null, tab.connId ?? null, !!tab.ghost);
   if (!id) return;
+  carryTabColor(old, id);
   // the model picked for this chat stays, as in Claude Code
   if (c.model) patch(tabId, () => ({ model: c.model }));
   useTabs.getState().update(tabId, { sessionId: id, ...(tab.connId || tab.ghost ? {} : { title: `${basename(tab.cwd)} · ${c.providerName}` }) } as never);

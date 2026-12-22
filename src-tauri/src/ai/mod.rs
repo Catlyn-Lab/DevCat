@@ -193,6 +193,29 @@ pub struct AgentSettings {
     /// out of quota or refuses the key (`devcat_harness::llm::Fallback`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    /// The most tokens a reply may take (`max_tokens`); None or 0 = [`MAX_TOKENS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+    /// Ask the model not to think (Anthropic-style APIs; see `LlmConfig::thinking_off`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thinking_off: bool,
+}
+
+/// What a reply may take when the connection doesn't say.
+pub const MAX_TOKENS: u32 = 16_000;
+/// The least a connection can set: below it a reply can't even hold one tool call.
+const MIN_TOKENS: u32 = 256;
+
+impl AgentSettings {
+    fn output_limit(&self) -> u32 {
+        self.max_tokens.filter(|&n| n > 0).map_or(MAX_TOKENS, |n| n.max(MIN_TOKENS))
+    }
+
+    /// What one model call needs, with these settings.
+    fn llm_config(self, api_key: Option<String>) -> devcat_harness::LlmConfig {
+        let max_tokens = self.output_limit();
+        devcat_harness::LlmConfig { protocol: self.protocol, base_url: self.base_url, api_key, model: self.model, max_tokens, effort: None, thinking_off: self.thinking_off }
+    }
 }
 
 /// The model and provider of a Hermes Agent connection: `hermes chat --model=… --provider=…`.
@@ -457,8 +480,15 @@ pub fn agent_config(provider_id: &str) -> AppResult<(AiProvider, devcat_harness:
     let st = store()?;
     let p = st.get(provider_id)?;
     let a = p.agent.clone().filter(|_| p.kind == AiKind::Agent).ok_or_else(|| AppError::msg(format!("{} is not a DevCat Agent connection", p.name)))?;
-    let cfg = devcat_harness::LlmConfig { protocol: a.protocol, base_url: a.base_url, api_key: st.api_key(&p.id), model: a.model, max_tokens: 16_000, effort: None };
+    let cfg = a.llm_config(st.api_key(&p.id));
     Ok((p, cfg))
+}
+
+/// A DevCat Agent connection's output limit and whether it turns thinking off, read fresh so a
+/// change applies to open chats from their next message.
+pub fn agent_limits(provider_id: &str) -> Option<(u32, bool)> {
+    let a = store().and_then(|st| st.get(provider_id)).ok()?.agent?;
+    Some((a.output_limit(), a.thinking_off))
 }
 
 /// DevCat Agent connections the user lets coding agents hand work to (`AgentSettings::delegate`).
@@ -489,7 +519,7 @@ pub fn agent_max_steps(provider_id: &str) -> u32 {
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn ai_agent_models(settings: AgentSettings, provider_id: Option<String>, api_key: Option<String>) -> AppResult<Vec<devcat_harness::llm::ModelInfo>> {
     let key = api_key.filter(|k| !k.trim().is_empty()).map(|k| k.trim().to_string()).or_else(|| provider_id.and_then(|id| store().ok()?.api_key(&id)));
-    let cfg = devcat_harness::LlmConfig { protocol: settings.protocol, base_url: settings.base_url.trim().to_string(), api_key: key, model: String::new(), max_tokens: 0, effort: None };
+    let cfg = devcat_harness::LlmConfig { protocol: settings.protocol, base_url: settings.base_url.trim().to_string(), api_key: key, model: String::new(), max_tokens: 0, effort: None, thinking_off: false };
     let mut models = devcat_harness::llm::list_models(&cfg).await.map_err(|e| AppError::msg(e.to_string()))?;
     // Many providers (Z.ai, OpenAI, DeepSeek) don't say how much context a model takes or what it
     // costs: look the name up in OpenRouter's public catalog (its list price: an estimate).
@@ -781,6 +811,24 @@ pub async fn ai_provider_detect(provider: Option<AiProvider>) -> AppResult<Vec<A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_limit_and_thinking_come_from_the_connection() {
+        // a connection saved before the settings existed: 16000 and the model's own thinking
+        let old: AgentSettings = serde_json::from_str(r#"{"protocol":"anthropic","baseUrl":"https://api.z.ai/api/anthropic","model":"glm-5.3-flash"}"#).unwrap();
+        let cfg = old.clone().llm_config(None);
+        assert_eq!((cfg.max_tokens, cfg.thinking_off), (MAX_TOKENS, false));
+        let saved = serde_json::to_string(&old).unwrap();
+        assert!(!saved.contains("maxTokens") && !saved.contains("thinkingOff"), "{saved}");
+        // set ones are saved under these names and used
+        let set: AgentSettings = serde_json::from_str(r#"{"protocol":"anthropic","baseUrl":"x","model":"m","maxTokens":32000,"thinkingOff":true}"#).unwrap();
+        assert!(serde_json::to_string(&set).unwrap().contains(r#""maxTokens":32000,"thinkingOff":true"#));
+        let cfg = set.llm_config(None);
+        assert_eq!((cfg.max_tokens, cfg.thinking_off), (32_000, true));
+        // 0 = not set; a tiny one is raised to the least that works
+        let limit = |n| AgentSettings { max_tokens: Some(n), ..old.clone() }.output_limit();
+        assert_eq!((limit(0), limit(1)), (MAX_TOKENS, MIN_TOKENS));
+    }
 
     #[test]
     fn cursor_chat_id() {

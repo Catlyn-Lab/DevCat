@@ -3,7 +3,7 @@
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
 import { escape, nextPolicy, numberKey, tooSoon } from "./keys.ts";
-import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, diffRows, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, resultLine, retryLabel, shellsLabel, toBlocks, turnStart, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
+import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, alwaysThinks, diffRows, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, resultLine, retryLabel, shellsLabel, toBlocks, turnStart, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import { mention, mentionAt, mentionsIn, shellCommand } from "./mentions.ts";
 import { fuzzy } from "../files/fuzzy.ts";
 import { allCommands, findModel, whatToDo } from "./slash.ts";
@@ -295,5 +295,39 @@ eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ bus
   eq([describe("shell", { command: "pnpm dev", background: true }, "done").verb, describe("shell", { command: "ls" }, "done").verb, describe("shell_stop", { id: "job_1" }, "done").verb], ["Started in the background", "Ran", "Stopped"], "the steps");
   eq([approvalTitle("shell", "exec", { command: "x", background: true }).startsWith("Run this command in the background?"), approvalTitle("shell", "exec", { command: "x" })], [true, "Run this command?"], "the card says it goes on");
 }
+
+// --- images a call brought: under that call, live and from the saved log
+{
+  const png = (data: string) => ({ type: "image" as const, media_type: "image/png", data });
+  const tools = (v: { items: Item[] }) => v.items.filter((i): i is ToolItem => i.kind === "tool");
+  const live = play([{ type: "turnStart", text: "look" }, { type: "toolStart", id: "s", name: "mcp__browser__take_screenshot" }, { type: "toolStart", id: "r", name: "read" }, { type: "toolResult", id: "s", content: "[image 1×1 png]", is_error: false, images: [png("AAAA")] }, { type: "toolResult", id: "r", content: "x", is_error: false }]);
+  eq(tools(live).map((t) => t.images ?? null), [["data:image/png;base64,AAAA"], null], "live: under the call that brought it");
+  // a later model that can't see takes a new picture: only that one is marked
+  const later = applyAll(live, [{ type: "toolStart", id: "n", name: "shot" }, { type: "toolResult", id: "n", content: "x", is_error: false, images: [png("BBBB")] }]);
+  const blind = applyAll(later, [{ type: "imagesRefused", calls: ["n"], blind: true }]);
+  eq([tools(blind).map((t) => !!t.unseen), shape(blind.items).slice(-1)[0]], [[false, false, true], "hook"], "a model that can't see them: said, and only the new thumbnail no longer claims it did");
+  const saved = itemsFromLog([
+    { event: "assistant", model: "m", usage, content: [{ type: "tool_use", id: "a", name: "shot", input: {} }] },
+    { event: "tool_results", results: [{ type: "tool_result", tool_use_id: "a", content: "x" }, png("AAAA")], image_of: ["a"] },
+    { event: "assistant", model: "m", usage, content: [{ type: "tool_use", id: "b", name: "shot", input: {} }] },
+    { event: "tool_results", results: [{ type: "tool_result", tool_use_id: "b", content: "x" }, png("BBBB")], image_of: ["b"] },
+    { event: "images_unseen", calls: ["b"], blind: false },
+  ]);
+  eq([tools({ items: saved }).map((t) => !!t.unseen), saved.filter((i) => i.kind === "hook").map((i) => i.kind === "hook" && i.text.startsWith("The provider refused"))], [[false, true], [true]], "a reopened chat says the same");
+  const log = itemsFromLog([
+    { event: "assistant", model: "m", usage, content: [{ type: "tool_use", id: "r", name: "read", input: {} }, { type: "tool_use", id: "s", name: "shot", input: {} }] },
+    { event: "tool_results", results: [{ type: "tool_result", tool_use_id: "r", content: "x" }, { type: "tool_result", tool_use_id: "s", content: "two" }, png("AAAA"), png("BBBB")], image_of: ["s", "s"] },
+  ]);
+  eq(tools({ items: log }).map((t) => t.images ?? null), [null, ["data:image/png;base64,AAAA", "data:image/png;base64,BBBB"]], "a saved chat shows them again");
+  const old = itemsFromLog([
+    { event: "assistant", model: "m", usage, content: [{ type: "tool_use", id: "s", name: "shot", input: {} }] },
+    { event: "tool_results", results: [{ type: "tool_result", tool_use_id: "s", content: "x" }, png("AAAA")] },
+  ]);
+  eq(tools({ items: old }).map((t) => t.images ?? null), [null], "an older log doesn't say which call: it still opens");
+}
+
+// --- no "Thinking off" for a model that always thinks
+eq(["claude-opus-5-5", "claude-sonnet-5-6", "anthropic/claude-opus-5.6", "claude-fable-5-2", "claude-mythos-5-1", "claude-sonnet-6"].map(alwaysThinks), [true, true, true, true, true, true], "these always think");
+eq(["claude-sonnet-5-5", "claude-opus-5", "claude-sonnet-4-20250514", "claude-haiku-5-5", "claude-sonnet-4-6", "glm-5.3", "kimi-k3"].map(alwaysThinks), [false, false, false, false, false, false, false], "these can be asked not to");
 
 console.log("agent model: ok");

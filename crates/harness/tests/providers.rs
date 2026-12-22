@@ -69,7 +69,7 @@ async fn openai_compatible_streams_a_tool_call_after_a_retry() {
     ]) + "data: [DONE]\n\n";
     // first a 503 (retried), then the stream
     let (base, seen) = server(vec![(503, r#"{"error":{"message":"overloaded"}}"#.into()), (200, stream)]).await;
-    let llm = Llm::new(LlmConfig { protocol: Protocol::OpenaiChat, base_url: format!("{base}/v1"), api_key: Some("sk-test".into()), model: "qwen3".into(), max_tokens: 1000, effort: None });
+    let llm = Llm::new(LlmConfig { protocol: Protocol::OpenaiChat, base_url: format!("{base}/v1"), api_key: Some("sk-test".into()), model: "qwen3".into(), max_tokens: 1000, effort: None, thinking_off: false });
     let msgs = [Message::user_text("what's in a.txt?")];
     let mut text = String::new();
     let reply = llm
@@ -104,7 +104,7 @@ async fn anthropic_streams_and_reports_errors() {
         json!({ "type": "message_stop" }),
     ]);
     let (base, seen) = server(vec![(200, stream), (401, r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#.into())]).await;
-    let llm = Llm::new(LlmConfig { protocol: Protocol::Anthropic, base_url: base, api_key: Some("ant-key".into()), model: "claude-x".into(), max_tokens: 500, effort: None });
+    let llm = Llm::new(LlmConfig { protocol: Protocol::Anthropic, base_url: base, api_key: Some("ant-key".into()), model: "claude-x".into(), max_tokens: 500, effort: None, thinking_off: false });
     let msgs = [Message::user_text("hi")];
     let reply = llm.step(&Request { system: "s", messages: &msgs, tools: &tools(), cache_key: None }, &mut |_| {}).await.unwrap();
     assert_eq!(reply.content, vec![Block::Text { text: "Héllo ✓".into() }]);
@@ -134,7 +134,7 @@ async fn openai_responses_streams_a_tool_call_after_a_retry() {
         json!({ "type": "response.completed", "response": { "status": "completed", "usage": { "input_tokens": 42, "output_tokens": 7, "input_tokens_details": { "cached_tokens": 30 } } } }),
     ]);
     let (base, seen) = server(vec![(429, r#"{"error":{"message":"rate limited"}}"#.into()), (200, stream)]).await;
-    let llm = Llm::new(LlmConfig { protocol: Protocol::OpenaiResponses, base_url: format!("{base}/v1"), api_key: Some("sk-test".into()), model: "gpt-5-codex".into(), max_tokens: 1000, effort: None });
+    let llm = Llm::new(LlmConfig { protocol: Protocol::OpenaiResponses, base_url: format!("{base}/v1"), api_key: Some("sk-test".into()), model: "gpt-5-codex".into(), max_tokens: 1000, effort: None, thinking_off: false });
     let msgs = [Message::user_text("what's in a.txt?")];
     let mut text = String::new();
     let reply = llm
@@ -166,7 +166,7 @@ use std::time::Duration;
 
 fn quick(protocol: Protocol, base: String) -> Llm {
     let base_url = if protocol == Protocol::Anthropic { base } else { format!("{base}/v1") };
-    Llm::new(LlmConfig { protocol, base_url, api_key: None, model: "m".into(), max_tokens: 1000, effort: None }).with_backoff(Duration::from_millis(5))
+    Llm::new(LlmConfig { protocol, base_url, api_key: None, model: "m".into(), max_tokens: 1000, effort: None, thinking_off: false }).with_backoff(Duration::from_millis(5))
 }
 
 /// A whole Chat Completions answer: some text and a `read` call.
@@ -384,5 +384,86 @@ async fn a_call_being_written_says_its_path_and_grows_with_every_protocol() {
         assert_eq!(got.last(), Some(&(Some("src/foo.ts"), whole, "one\ntwo\nthree")), "{protocol:?}: {got:?}");
         assert!(got.iter().all(|g| g.0.is_none_or(|p| p == "src/foo.ts")), "{protocol:?}: half a path in {got:?}");
         assert!(matches!(deltas[0], Delta::ToolStart { .. }));
+    }
+}
+
+// ------------------------------------------------------------------ models that can't see
+
+#[tokio::test]
+async fn a_model_that_cant_see_images_gets_a_note_and_is_remembered() {
+    let refusal = json!({ "error": { "message": "unknown variant `image_url`, expected `text`" } }).to_string();
+    let answer = sse(&chat_answer()) + "data: [DONE]\n\n";
+    let (base, seen) = server(vec![(400, refusal), (200, answer.clone()), (200, answer)]).await;
+    let llm = quick(Protocol::OpenaiChat, base);
+    let msgs = [Message { role: devcat_harness::Role::User, content: vec![Block::Text { text: "what's this?".into() }, Block::Image { media_type: "image/png".into(), data: "AAAA".into() }] }];
+    for _ in 0..2 {
+        let mut deltas = Vec::new();
+        llm.step(&Request { system: "s", messages: &msgs, tools: &[], cache_key: None }, &mut |d| deltas.push(d)).await.unwrap();
+        assert!(deltas.contains(&Delta::ImagesRefused { blind: true }), "the chat is told");
+    }
+    let seen = seen.lock().unwrap();
+    // refused once, then without the image; the next step doesn't try it again
+    assert_eq!(seen.len(), 3);
+    assert!(seen[0].body.to_string().contains("image_url"));
+    for s in &seen[1..] {
+        let body = s.body.to_string();
+        assert!(!body.contains("image_url") && body.contains("this model can't see images"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_that_isnt_about_images_is_still_an_error() {
+    let refusal = json!({ "error": { "message": "invalid tool schema" } }).to_string();
+    let (base, seen) = server(vec![(400, refusal.clone()), (400, refusal)]).await;
+    let llm = quick(Protocol::OpenaiChat, base);
+    let msgs = [Message { role: devcat_harness::Role::User, content: vec![Block::Image { media_type: "image/png".into(), data: "AAAA".into() }] }];
+    let err = llm.step(&Request { system: "s", messages: &msgs, tools: &[], cache_key: None }, &mut |_| {}).await.unwrap_err();
+    assert_eq!(err.to_string(), "model provider: 400 invalid tool schema");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_image_doesnt_blind_the_model_to_later_ones() {
+    use devcat_harness::Role;
+    let user = |data: &str| Message { role: Role::User, content: vec![Block::Image { media_type: "image/png".into(), data: data.into() }] };
+    let said = Message { role: Role::Assistant, content: vec![Block::Text { text: "ok".into() }] };
+    for words in ["messages.0.content.0.image.source.base64: image exceeds 5 MB maximum", "At least one of the image dimensions exceed max allowed size: 8000 pixels", "Could not process image", "This model does not support image/tiff media type"] {
+        let refusal = json!({ "error": { "message": words } }).to_string();
+        let answer = sse(&chat_answer()) + "data: [DONE]\n\n";
+        let (base, seen) = server(vec![(400, refusal.clone()), (200, answer.clone()), (200, answer.clone()), (400, refusal.clone()), (200, answer)]).await;
+        let llm = quick(Protocol::OpenaiChat, base);
+        let step = |messages: Vec<Message>| {
+            let llm = &llm;
+            async move {
+                let mut deltas = Vec::new();
+                llm.step(&Request { system: "s", messages: &messages, tools: &[], cache_key: None }, &mut |d| deltas.push(d)).await.unwrap();
+                deltas.into_iter().any(|d| d == Delta::ImagesRefused { blind: false })
+            }
+        };
+        assert!(step(vec![user("HUGE")]).await, "{words}: the chat is told");
+        // a later image goes, the refused one stays a note
+        assert!(!step(vec![user("HUGE"), said.clone(), user("NEXT")]).await, "{words}");
+        // another bad one, after one that was taken: only it is left out
+        assert!(step(vec![user("HUGE"), said.clone(), user("NEXT"), said.clone(), user("BAD")]).await, "{words}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 5, "{words}");
+        let body = |i: usize| seen[i].body.to_string();
+        assert!(body(2).contains("base64,NEXT") && !body(2).contains("HUGE") && body(2).contains("the provider refused it"), "{words}: {}", body(2));
+        assert!(body(4).contains("base64,NEXT") && !body(4).contains("base64,BAD"), "{words}: {}", body(4));
+    }
+}
+
+#[tokio::test]
+async fn only_words_about_taking_no_images_at_all_are_remembered() {
+    for words in ["unknown variant `image_url`, expected `text`", "This model does not support vision", "model does not support image input", "x-7b is not a multimodal model", "No endpoints found that support image input", "Image input is not supported - you may need to provide the mmproj", "Invalid content type. image_url is only supported by certain models.", "At most 0 image(s) may be provided in one request."] {
+        let refusal = json!({ "error": { "message": words } }).to_string();
+        let answer = sse(&chat_answer()) + "data: [DONE]\n\n";
+        let (base, seen) = server(vec![(400, refusal), (200, answer.clone()), (200, answer)]).await;
+        let llm = quick(Protocol::OpenaiChat, base);
+        for data in ["AAAA", "BBBB"] {
+            let msgs = [Message { role: devcat_harness::Role::User, content: vec![Block::Image { media_type: "image/png".into(), data: data.into() }] }];
+            llm.step(&Request { system: "s", messages: &msgs, tools: &[], cache_key: None }, &mut |_| {}).await.unwrap();
+        }
+        assert_eq!(seen.lock().unwrap().len(), 3, "{words}: a later image isn't tried");
     }
 }

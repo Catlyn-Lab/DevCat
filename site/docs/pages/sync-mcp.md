@@ -1,6 +1,6 @@
 # Sync MCP
 
-Let Claude Code, Codex, Cursor, Gemini CLI and Command Code use your DevCat connections, with the access you choose for each one.
+Let Claude Code, Codex, Cursor, Gemini CLI, Command Code and OpenCode use your DevCat connections, with the access you choose for each one.
 
 DevCat has its own MCP server, `devcat mcp`. Agents connected to it can list your connections, read schemas, run
 queries (SQL, MongoDB, Redis), work with Kubernetes, Docker and RabbitMQ, connect and set up your VPNs and tunnels,
@@ -21,6 +21,10 @@ After the first sync, DevCat keeps the agents' configs up to date as your projec
 when DevCat moves (after an update, say). Connections are read on every call, so a new connection reaches the
 agents right away, without syncing again.
 
+To leave an agent out, untick it in the dialog and click **Sync**: DevCat takes its own entry out of that agent and
+doesn't add it back. **Remove from all agents** takes it out of every agent and stops the automatic sync, until you
+click **Sync** again. Your other servers and settings stay.
+
 | Agent | Config DevCat edits |
 | --- | --- |
 | Claude Code | `~/.claude.json` (one entry for every folder, plus one per project code folder) |
@@ -28,6 +32,7 @@ agents right away, without syncing again.
 | Cursor | `~/.cursor/mcp.json` |
 | Gemini CLI | `~/.gemini/settings.json` |
 | Command Code | `~/.commandcode/mcp.json` |
+| OpenCode | `~/.config/opencode/opencode.json` (or `opencode.jsonc`; one with comments is left alone, and the dialog shows what to add) |
 
 ## Rooms
 

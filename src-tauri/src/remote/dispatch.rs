@@ -365,7 +365,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 client.attach(id);
             }
             let cwd = if ghost.is_some() { String::new() } else { local_folder(expand_home(&arg::<String>(args, "cwd")?))? };
-            let opened = match crate::agent::open(cwd, a!("providerId"), session_id.clone(), &origin, &client.device.id, None, ghost.as_deref(), ghost.is_none()).await {
+            let mut opened = match crate::agent::open(cwd, a!("providerId"), session_id.clone(), &origin, &client.device.id, None, ghost.as_deref(), ghost.is_none()).await {
                 Ok(o) => o,
                 Err(e) => {
                     if let Some(id) = &session_id {
@@ -375,6 +375,8 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 }
             };
             client.attach(&opened.session_id);
+            // one frame carries it all: a chat full of pictures would be over its limit
+            opened.fit_images(crate::agent::PHONE_IMAGES);
             out(Ok(opened))
         }
         "agent_detach" => {

@@ -53,7 +53,7 @@ async fn serves_the_folders_connections() {
     let memory = ["memory_search", "memory_read", "memory_save", "memory_forget", "handoff_write", "handoff_take"].map(|n| format!("mcp__devcat__{n}"));
     assert_eq!(names[..memory.len()], memory, "the shared memory first");
     let rest = [
-        "devcat_connections", "devcat_connection_test", "db_history", "db_saved_query_save", "devcat_open_file", "db_open_query", "devcat_connection_add",
+        "devcat_connections", "devcat_connection_test", "db_history", "db_saved_query_save", "devcat_open_file", "db_open_query", "devcat_connection_add", "devcat_connection_edit",
         "agent_jobs", "agent_job_save", "agent_job_run", "net_status", "net_profile_save", "db_schema", "db_query", "db_ddl", "db_import", "db_dump",
         "db_export", "devcat_notes", "devcat_note_write",
     ]
@@ -135,4 +135,31 @@ async fn agents_share_one_memory() {
     for d in [data, repo, other] {
         let _ = std::fs::remove_dir_all(d);
     }
+}
+
+/// The images a tool gives go out as MCP `image` blocks. No DevCat tool a plain folder has makes
+/// one, so the test is the "open DevCat" `devcat mcp` hands the call to (agent_bridge.rs).
+#[tokio::test]
+async fn a_tools_images_go_out_as_image_blocks() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    let data = tmp("data");
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::fs::write(data.join("agent-bridge.json"), json!({ "v": 4, "port": port, "token": "t", "pid": 1 }).to_string()).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (r, mut w) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(r).read_line(&mut line).await.unwrap();
+            let reply = json!({ "content": "the page", "is_error": false, "images": [{ "type": "image", "media_type": "image/png", "data": PIXEL }] });
+            w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+        }
+    });
+    let tools = start(&data, &[]).await;
+    let out = call(&tools, "memory_search", json!({ "query": "page" })).await;
+    // read back by DevCat's own MCP client: the text, and the image beside it
+    assert_eq!(out.content, "the page\n[image 1×1 png]");
+    assert_eq!(out.images, [devcat_harness::Block::Image { media_type: "image/png".into(), data: PIXEL.into() }]);
 }

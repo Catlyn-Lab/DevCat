@@ -20,6 +20,7 @@ pub mod danger;
 pub mod fallback;
 pub mod guard;
 pub mod hooks;
+pub mod images;
 pub mod jobs;
 pub mod llm;
 pub mod mcp;

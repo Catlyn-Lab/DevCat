@@ -138,6 +138,8 @@ export interface McpSyncPlan {
   /** Other MCP servers that reach one of the user's connections; ticked ones get replaced. */
   lookalikes: { id: string; agent: string; file: string; scope: string; server: string; connection: string }[];
   agents: string[];
+  /** Agents the user switched off: DevCat removes its server from them and leaves them alone. */
+  off: string[];
   notes: string[];
   enabled: boolean;
   dismissed: boolean;
@@ -488,7 +490,7 @@ export interface AntigravitySettings { auth: AntigravityAuth; credentialsFile: s
 /** A model an agent connection offers; `price` is its list price in US dollars per million tokens. */
 export interface AgentModel { id: string; context: number | null; price?: { input: number; output: number; cacheRead: number | null } | null }
 
-export interface AgentSettings { protocol: "openai-chat" | "openai-responses" | "anthropic"; baseUrl: string; model: string; /** Steps per turn before it pauses; 0 = no limit, absent = 200. */ maxSteps?: number | null; /** Coding agents may hand it work (`agent_delegate`). */ delegate?: boolean; /** Looks back over chats and saves what's worth keeping to memory. */ learn?: boolean; /** Another DevCat Agent connection's id, used while this one's provider fails. */ fallback?: string | null }
+export interface AgentSettings { protocol: "openai-chat" | "openai-responses" | "anthropic"; baseUrl: string; model: string; /** Steps per turn before it pauses; 0 = no limit, absent = 200. */ maxSteps?: number | null; /** Coding agents may hand it work (`agent_delegate`). */ delegate?: boolean; /** Looks back over chats and saves what's worth keeping to memory. */ learn?: boolean; /** Another DevCat Agent connection's id, used while this one's provider fails. */ fallback?: string | null; /** Most tokens a reply may take; absent = 16000. */ maxTokens?: number | null; /** Ask the model not to think (Anthropic-style APIs). */ thinkingOff?: boolean }
 export interface AiEnvVar { key: string; value: string }
 /** Saved AI connection: the coding-agent CLI the AI workspace terminal runs. */
 export interface AiProvider {
@@ -636,7 +638,10 @@ export type AgentSessionEvent =
   | { event: "user"; text: string; images?: AgentBlock[]; context?: string[]; hook?: string }
   | { event: "assistant"; content: AgentBlock[]; model: string; usage: AgentUsage }
   /** `usage`: tokens the calls used themselves (helpers started with `subagent`); `took_ms`: how long each call took. */
-  | { event: "tool_results"; results: AgentBlock[]; usage?: AgentUsage; took_ms?: number[] }
+  /** `image_of`: the call each image block in `results` came from (older sessions don't say). */
+  | { event: "tool_results"; results: AgentBlock[]; usage?: AgentUsage; took_ms?: number[]; image_of?: string[] }
+  /** The model didn't take the images of the next step (as the live `imagesRefused`). */
+  | { event: "images_unseen"; calls?: string[]; blind?: boolean }
   | { event: "approval"; tool_use_id: string; tool: string; allowed: boolean; by: string }
   | { event: "interrupted"; reason: string }
   | { event: "title"; title: string }
@@ -722,7 +727,9 @@ export type AgentLiveEvent =
   | { type: "retry"; attempt: number; of: number; reason: string }
   | { type: "approval"; request: AgentApprovalRequest }
   | { type: "toolCall"; id: string; name: string; summary: string; input: Record<string, unknown> }
-  | { type: "toolResult"; id: string; content: string; is_error: boolean }
+  | { type: "toolResult"; id: string; content: string; is_error: boolean; images?: AgentBlock[] }
+  /** The model didn't take images. `calls`: the tool calls whose images it never had; `blind`: it takes none. */
+  | { type: "imagesRefused"; calls?: string[]; blind?: boolean }
   /** What a running command printed since the last one of these (the end of a burst). */
   | { type: "toolProgress"; id: string; chunk: string }
   /** The helper started by `subagent` call `id` made a tool call / finished a step. */

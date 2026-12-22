@@ -278,6 +278,7 @@ pub fn run() {
             // Sync MCP (agents' configs)
             mcp_sync::mcp_sync_preview,
             mcp_sync::mcp_sync_apply,
+            mcp_sync::mcp_sync_remove,
             mcp_sync::mcp_sync_dismiss,
             mcp_audit::mcp_audit,
             mcp_audit::mcp_audit_clear,
