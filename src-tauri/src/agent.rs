@@ -413,13 +413,23 @@ impl UiApprover {
         if event["type"] == "turnStart" {
             live.events.clear();
         }
+        // a running command's output so far, in one event; nothing once its result is there
+        let mut kept = event.clone();
+        if matches!(event["type"].as_str(), Some("toolProgress" | "toolResult"))
+            && let Some(at) = live.events.iter().rposition(|e| e["type"] == "toolProgress" && e["id"] == event["id"])
+        {
+            let before = live.events.remove(at);
+            if let (Some(a), Some(b)) = (before["chunk"].as_str(), event["chunk"].as_str()) {
+                kept["chunk"] = json!(end_of(&format!("{a}{b}"), devcat_harness::tools::live::PIECE));
+            }
+        }
         // what a call being written says so far: only the latest, and nothing once the step is there
         match event["type"].as_str() {
             Some("toolInput") => live.events.retain(|e| e["type"] != "toolInput" || e["id"] != event["id"]),
             Some("step" | "retry") => live.events.retain(|e| e["type"] != "toolInput"),
             _ => {}
         }
-        live.events.push(event.clone());
+        live.events.push(kept);
         // chat apps linked to its folder (integrations: approvals, questions, results)
         crate::integrations::agent_event(&self.session_id, &event);
         crate::events::emit("agent-event", json!({ "sessionId": self.session_id, "event": event, "seq": live.seq }));
@@ -442,6 +452,15 @@ impl UiApprover {
             _ => None,
         })
     }
+}
+
+/// The last `max` bytes of `s` or a little less.
+fn end_of(s: &str, max: usize) -> &str {
+    let mut at = s.len().saturating_sub(max);
+    while !s.is_char_boundary(at) {
+        at += 1;
+    }
+    &s[at..]
 }
 
 /// A chat that's open (in a tab or on a phone), for the phone's list.
@@ -1922,9 +1941,19 @@ mod tests {
         assert_eq!(inputs(&ap), [json!(20), json!(5)]);
         ap.send(json!({ "type": "step" }));
         assert!(inputs(&ap).is_empty());
+        // nor does a running command's output: one event with its end, gone with the result
+        let progress = |ap: &UiApprover| ap.live.lock().events.iter().filter(|e| e["type"] == "toolProgress").map(|e| e["chunk"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        for chunk in ["one\n", "two\n"] {
+            ap.send(json!({ "type": "toolProgress", "id": "t2", "chunk": chunk }));
+        }
+        assert_eq!(progress(&ap), ["one\ntwo\n"]);
+        ap.send(json!({ "type": "toolProgress", "id": "t2", "chunk": "é".repeat(5_000) }));
+        assert!(progress(&ap)[0].len() <= 4_000);
+        ap.send(json!({ "type": "toolResult", "id": "t2", "content": "one", "is_error": false }));
+        assert!(progress(&ap).is_empty());
         // a new turn starts a new list; the numbers keep counting
         ap.send(json!({ "type": "turnStart", "text": "again" }));
         let live = ap.live.lock();
-        assert_eq!((live.seq, live.events.len()), (9, 1));
+        assert_eq!((live.seq, live.events.len()), (13, 1));
     }
 }

@@ -721,6 +721,8 @@ export type AgentLiveEvent =
   | { type: "approval"; request: AgentApprovalRequest }
   | { type: "toolCall"; id: string; name: string; summary: string; input: Record<string, unknown> }
   | { type: "toolResult"; id: string; content: string; is_error: boolean }
+  /** What a running command printed since the last one of these (the end of a burst). */
+  | { type: "toolProgress"; id: string; chunk: string }
   /** The helper started by `subagent` call `id` made a tool call / finished a step. */
   | { type: "helperTool"; id: string; name: string; input: Record<string, unknown> }
   | { type: "helperStep"; id: string; usage: AgentUsage }

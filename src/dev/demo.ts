@@ -4,6 +4,7 @@
 import type {
   Bookmark, ColumnInfo, ConnectionConfig, NetProfile, NetStatus, Note, Project, QueryResult, TableDataPage, TableStructure, TreeNode,
 } from "../lib/types";
+import { demoSend, demoStop } from "./demoAgent";
 
 type Emit = (event: string, payload: unknown) => void;
 
@@ -500,7 +501,9 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
         busy: false, events: ghost ? [] : agentEvents, usage: ghost ? usage(0, 0) : usage(51700, 1020), context: agentContext(ghost, focus), live: [], seq: 0,
       };
     }
-    case "agent_close": case "agent_send": case "agent_stop": case "agent_policy": return null;
+    case "agent_send": return demoSend(String(args.sessionId), String(args.text), emit);
+    case "agent_stop": return demoStop(String(args.sessionId));
+    case "agent_close": case "agent_policy": case "agent_approve": return null;
     case "integrations_status": return integrations;
     // Sync MCP already set up (no "let your agents use your connections?" suggestion in the shots)
     case "mcp_sync_preview": return { changes: [], lookalikes: [], agents: ["Claude Code", "Codex", "Cursor", "Gemini CLI"], notes: [], enabled: true, dismissed: false };

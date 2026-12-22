@@ -538,6 +538,9 @@ function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working:
         <div className="ml-[22px] truncate text-[12px] text-faint">{helperProgress(item.helper, cwd)}</div>
       )}
       {open && <ToolDetails item={item} cwd={cwd} />}
+      {!stale && item.status === "running" && item.live && (
+        <pre aria-label="Output so far" className="mt-1 ml-[22px] flex max-h-[9em] flex-col justify-end overflow-hidden border-l border-line pl-2.5 font-mono text-[11px] leading-snug break-words whitespace-pre-wrap text-faint">{item.live.trimEnd().split("\n").slice(-6).join("\n")}</pre>
+      )}
     </div>
   );
 }

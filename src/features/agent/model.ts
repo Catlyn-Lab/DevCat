@@ -13,8 +13,8 @@ export type Item =
   | { kind: "user"; key: string; text: string; attachments: string[]; queued?: boolean }
   | { kind: "answer"; key: string; text: string; thinking: string; streaming: boolean; thinkingMs: number | null; thinkingStart: number | null }
   /** `helper`: for a `subagent` call, the tool calls its helper made (live only; they're in the
-   *  helper's own session). */
-  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null }
+   *  helper's own session). `live`: the last lines a running command printed so far. */
+  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null; live?: string }
   | { kind: "end"; key: string; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; elapsedMs: number | null; tokens: number }
   /** The conversation before it was summarized (automatically, or `/compact`). `error`: why it
    *  failed. */
@@ -323,6 +323,9 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
     case "toolCall":
       setTool(e.id, (t) => ({ status: t.status === "question" || t.status === "plan" ? t.status : "running", request: null, input: e.input }));
       return { items };
+    case "toolProgress":
+      setTool(e.id, (t) => (t.status === "running" ? { live: lastLines((t.live ?? "") + e.chunk) } : {}));
+      return { items };
     case "compacting":
       items.push({ kind: "compacted", key: key(), state: "running", summary: "", tokensBefore: e.tokens_before });
       return { items };
@@ -341,6 +344,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
     case "toolResult":
       setTool(e.id, (t) => ({
         output: e.content,
+        live: undefined,
         request: null,
         question: null,
         status: t.status === "approval" || declined(e.content) ? "denied" : e.is_error ? "error" : "done",
@@ -358,7 +362,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       // what it didn't read goes back to the chat box
       const draft = e.unsent?.length ? e.unsent.map((t) => splitAttachments(t).text).join("\n\n") : null;
       const closed = items.filter((i) => !(i.kind === "user" && i.queued) && i.kind !== "retry").map((i): Item => (i.kind === "answer" && i.streaming ? { ...i, streaming: false }
-        : i.kind === "tool" && (i.status === "pending" || i.status === "running" || i.status === "approval" || i.status === "question" || i.status === "plan") ? { ...i, status: "error" as const, request: null, question: null }
+        : i.kind === "tool" && (i.status === "pending" || i.status === "running" || i.status === "approval" || i.status === "question" || i.status === "plan") ? { ...i, status: "error" as const, request: null, question: null, output: i.output || (i.live ?? ""), live: undefined }
         : i.kind === "compacted" && i.state === "running" ? { ...i, state: "failed" }
         : i));
       const tokens = e.usage.input_tokens + e.usage.output_tokens;
@@ -366,6 +370,17 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       return { items: closed, busy: false, usage: e.usage, title: e.title, ...(draft ? { draft } : {}) };
     }
   }
+}
+
+/** Lines of a running command's output a chat shows. */
+export const LIVE_LINES = 20;
+
+/** The end of what a running command printed, as a terminal would leave it: without color codes, and
+ *  a line written over (`\r`, a progress bar) only as it was last. */
+export function lastLines(text: string, max = LIVE_LINES): string {
+  // (one more: the last one may be empty, right after a line break)
+  const end = text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\r\n/g, "\n").split("\n").slice(-max - 1);
+  return end.map((l) => (l.length > 1 ? l.replace(/^[^]*\r(?=[^\r])/, "") : l).slice(-2_000)).join("\n");
 }
 
 const plus = (a: AgentUsage, b: AgentUsage): AgentUsage => ({ input_tokens: a.input_tokens + b.input_tokens, output_tokens: a.output_tokens + b.output_tokens, cache_read_tokens: a.cache_read_tokens + b.cache_read_tokens });

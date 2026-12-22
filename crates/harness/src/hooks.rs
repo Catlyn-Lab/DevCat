@@ -555,8 +555,14 @@ impl Drop for Tree {
             }
             // its group id is its pid; 9 = SIGKILL
             // SAFETY: a plain system call.
-            unsafe {
-                kill(-(pid as i32), 9);
+            let kill_group = || unsafe { kill(-(pid as i32), 9) };
+            kill_group();
+            // macOS misses a process that's being forked at that moment, and it would live on: a
+            // stop right as a command starts something hits this most of the time
+            #[cfg(target_os = "macos")]
+            for ms in [2, 5] {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                kill_group();
             }
         }
         #[cfg(windows)]

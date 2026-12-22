@@ -2738,3 +2738,59 @@ async fn the_agent_cant_change_its_own_rules_unasked_and_doesnt_see_what_is_kept
     assert!(notes[2].contains("open.txt") && notes[3].contains("open.txt") && !notes[2].contains("secrets") && !notes[3].contains("secrets"), "{notes:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A command's output reaches the chat while it runs, in pieces that aren't too close together,
+/// and the model still gets all of it as the result.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_commands_output_comes_as_it_runs() {
+    let (dir, mut session) = project().await;
+    let model = Scripted::new(vec![
+        vec![tool("t1", "shell", json!({ "command": "for i in 1 2 3; do echo $i; sleep 0.4; done; echo oops >&2" }))],
+        vec![tool("t2", "shell", json!({ "command": "yes xxxxxxxxxxxxxxxxxxxxxxxx | head -c 50000000; echo END" }))],
+        vec![text("done")],
+    ]);
+    let mut agent = Agent::new(model, Registry::standard(), Policy::Bypass, Arc::new(DenyAll), "system".into());
+    let mut events = Vec::new();
+    agent.turn(&mut session, "run", &Cancel::default(), &mut |e| events.push((std::time::Instant::now(), e))).await.unwrap();
+
+    let of = |id: &str| events.iter().filter_map(|(at, e)| if let AgentEvent::ToolProgress { id: i, chunk } = e { (i == id).then(|| (*at, chunk.clone())) } else { None }).collect::<Vec<_>>();
+    let result = |id: &str| events.iter().find_map(|(_, e)| if let AgentEvent::ToolResult { id: i, content, .. } = e { (i == id).then(|| content.clone()) } else { None }).unwrap();
+    let small = of("t1");
+    assert!(small.len() >= 3 && small[0].1 == "1\n" && small[1].1 == "2\n", "{small:?}");
+    assert!(small[1].0 - small[0].0 >= Duration::from_millis(200), "they came while it ran");
+    assert_eq!(result("t1"), "1\n2\n3\noops");
+    // 50 MB: throttled, only ends of bursts, and cut for the model as before
+    let big = of("t2");
+    assert!(!big.is_empty() && big.windows(2).all(|w| w[1].0 - w[0].0 >= Duration::from_millis(90)));
+    assert!(big.iter().map(|(_, c)| c.len()).max().unwrap() < 5_000);
+    let out = result("t2");
+    assert!(out.len() < 32_000 && out.contains("END"), "{}", out.len());
+    // nothing of it is in the log but the result
+    assert!(!std::fs::read_to_string(session.path()).unwrap().contains("toolProgress"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Stop kills the command, and what it printed until then stays, for the chat and the model.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stopped_command_keeps_what_it_printed() {
+    let (dir, mut session) = project().await;
+    let model = Scripted::new(vec![vec![tool("t1", "shell", json!({ "command": "echo building; (sleep 2; echo late > late.txt) & wait" }))]]);
+    let mut agent = Agent::new(model, Registry::standard(), Policy::Bypass, Arc::new(DenyAll), "system".into());
+    let cancel = Cancel::default();
+    let stop = cancel.clone();
+    let mut result = None;
+    let end = agent
+        .turn(&mut session, "build", &cancel, &mut |e| match e {
+            AgentEvent::ToolProgress { .. } => stop.cancel(),
+            AgentEvent::ToolResult { content, is_error, .. } => result = Some((content, is_error)),
+            _ => {}
+        })
+        .await;
+    assert!(matches!(end, Err(Error::Cancelled)));
+    assert_eq!(result, Some(("building\nStopped by the user.".to_string(), true)));
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert!(!dir.join("proj/late.txt").exists(), "what the command started outlived the stop");
+    let _ = std::fs::remove_dir_all(dir);
+}

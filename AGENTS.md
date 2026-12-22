@@ -392,6 +392,10 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 
 ## DevCat Agent: tools, commands and settings
 
+- **A command's output is shown while it runs, never recorded twice**: a tool says it to `ToolCtx::live`, and
+  `run_live` passes it on as `AgentEvent::ToolProgress` at most every 100 ms and only the end of a burst. It isn't in
+  the session log (the result is), `send_with` keeps one event per call for a chat opened meanwhile, and a call that is
+  cut short keeps what was printed (`Live::cut_short`).
 - **One thing at a time waits for the user**: approvals, `ask_user` and plans all take `Agent::asking`. A card ignores
   the keys that answer it for half a second after it shows up or takes the focus (`tooSoon` in keys.ts), so a second
   press meant for the card before can't answer it; a new kind of card needs both.

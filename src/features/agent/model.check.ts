@@ -3,7 +3,7 @@
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
 import { escape, nextPolicy, numberKey, tooSoon } from "./keys.ts";
-import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, planOutcome, planStart, retryLabel, toBlocks, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
+import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, retryLabel, toBlocks, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -30,6 +30,20 @@ const play = (events: AgentLiveEvent[]) => applyAll(chat(), events);
   w = applyAll(w, [{ type: "step", content: [{ type: "tool_use", id: "w1", name: "write", input: { path: "src/foo.ts", content: "x" } }], usage }, write(20_000)]);
   eq([tool(w).progress, writing(tool(w))], [null, null], "whole: the row shows the lines, not the size");
   eq([fmtBytes(840), fmtBytes(1_500_000)], ["840 B", "1.4 MB"], "sizes");
+}
+
+// --- a running command: its last lines as they come, gone with the result; kept when it has none
+{
+  const tool = (v: ChatView) => v.items.find((i) => i.kind === "tool") as ToolItem;
+  const call = { type: "tool_use", id: "s1", name: "shell", input: { command: "x" } } as const;
+  const out = (chunk: string): AgentLiveEvent => ({ type: "toolProgress", id: "s1", chunk });
+  let s = play([{ type: "turnStart", text: "run it" }, { type: "step", content: [call], usage }, out("too early\n"), { type: "toolCall", id: "s1", name: "shell", summary: "x", input: call.input }, out("1\n"), out("2\n3")]);
+  eq(tool(s).live, "1\n2\n3", "pieces join up, from when it runs");
+  eq(tool(applyAll(s, [out(Array.from({ length: 50 }, (_, n) => `\nline ${n}`).join(""))])).live?.split("\n").length, 21, "only the last lines are kept");
+  eq([lastLines("a\r\nb"), lastLines("10%\r20%\r30%"), lastLines("done\r"), lastLines("\x1b[32mok\x1b[0m")], ["a\nb", "30%", "done\r", "ok"], "a progress bar as it is now, no color codes");
+  eq([tool(applyAll(s, [{ type: "turnEnd", end: "error", error: "x", usage, title: "", elapsedMs: 1 }])).output, tool(applyAll(s, [{ type: "toolResult", id: "s1", content: "1\n2\nStopped by the user.", is_error: true }])).live ?? null], ["1\n2\n3", null], "what it printed stays when the turn ends without its result");
+  s = applyAll(s, [{ type: "toolResult", id: "s1", content: "1\n2\n3", is_error: false }, out("late")]);
+  eq([tool(s).output, tool(s).live ?? null], ["1\n2\n3", null], "done: the result, nothing live");
 }
 
 // --- a step that's tried again: what it streamed is void, and comes again

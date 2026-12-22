@@ -1,5 +1,6 @@
 //! Run a command: PowerShell on Windows, bash (or sh) elsewhere. Each call is a fresh process in
 //! the project folder; output is stdout and stderr together, then the exit code.
+use super::live::{Decoder, Live};
 use super::{Tool, ToolCtx, ToolOutput, str_arg};
 use crate::approval::Kind;
 use crate::message::ToolSpec;
@@ -92,7 +93,7 @@ impl Tool for Shell {
 /// A stream's output, cut as it's read: its first and last [`KEEP`] bytes, so a command that prints
 /// gigabytes doesn't take them in memory.
 #[derive(Default)]
-struct Capped {
+pub struct Capped {
     head: Vec<u8>,
     /// At most twice [`KEEP`] between two cuts.
     tail: Vec<u8>,
@@ -100,7 +101,7 @@ struct Capped {
 }
 
 impl Capped {
-    fn push(&mut self, mut bytes: &[u8]) {
+    pub fn push(&mut self, mut bytes: &[u8]) {
         let room = KEEP - self.head.len();
         if room > 0 {
             let (first, rest) = bytes.split_at(room.min(bytes.len()));
@@ -119,15 +120,18 @@ impl Capped {
         self.dropped += over as u64;
     }
 
-    /// Read `from` to its end. What came before a stop is in here already.
-    async fn fill(&mut self, mut from: impl AsyncRead + Unpin) {
+    /// Read `from` to its end, and say it to `live` as it comes. What came before a stop is in here
+    /// already.
+    pub async fn fill(&mut self, mut from: impl AsyncRead + Unpin, live: &Live) {
         let mut buf = vec![0; 64 * 1024];
+        let mut decoder = Decoder::default();
         while let Ok(n @ 1..) = from.read(&mut buf).await {
             self.push(&buf[..n]);
+            live.say(&decoder.text(&buf[..n]));
         }
     }
 
-    fn text(mut self) -> String {
+    pub fn text(mut self) -> String {
         self.trim();
         if self.dropped == 0 {
             self.head.append(&mut self.tail);
@@ -179,7 +183,7 @@ pub(super) async fn run_process(mut cmd: tokio::process::Command, ctx: &ToolCtx,
     let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let (mut out, mut err) = (Capped::default(), Capped::default());
     let read = async {
-        tokio::join!(out.fill(stdout), err.fill(stderr));
+        tokio::join!(out.fill(stdout, &ctx.live), err.fill(stderr, &ctx.live));
         child.wait().await
     };
     let Ok(status) = tokio::time::timeout(limit, read).await else {

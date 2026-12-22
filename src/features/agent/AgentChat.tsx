@@ -450,7 +450,10 @@ function StatusIcon({ status }: { status: ToolStatus }) {
 }
 
 function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string; cwd: string; working: boolean }) {
-  const [open, setOpen] = useState(false);
+  // a running command shows what it prints and folds back when it's done; a click always wins
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const live = working && item.status === "running" && item.live ? item.live : null;
+  const open = choice ?? false;
   const d = describe(item.name, item.input ?? item.progress?.input ?? null, item.status, cwd);
   const Icon = d.icon;
   const size = writing(item);
@@ -460,7 +463,7 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
   if (item.name === PLAN_READY && str(item.input?.plan)) return item.status === "plan" ? <PlanCard item={item} tabId={tabId} cwd={cwd} /> : <PlanRow item={item} cwd={cwd} stale={stale} />;
   return (
     <div className="text-[12.5px]">
-      <button onClick={() => setOpen(!open)} className="group flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60">
+      <button onClick={() => setChoice(!(choice ?? !!live))} aria-expanded={choice ?? !!live} className="group flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60">
         <Icon className="size-3.5 shrink-0 text-muted" />
         <span className={clsx("shrink-0", item.status === "denied" ? "text-faint line-through" : "text-fg")}>{d.verb}</span>
         <span className="min-w-0 truncate font-mono text-[12px] text-muted" title={str(item.input?.path) || undefined}>{d.target}</span>
@@ -481,7 +484,15 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
         <pre aria-hidden className="mt-0.5 ml-[22px] flex h-[4.6em] flex-col justify-end overflow-hidden border-l border-line pl-2.5 font-mono text-[11px] leading-snug whitespace-pre text-faint">{item.progress.preview.split("\n").slice(-4).join("\n")}</pre>
       )}
       {open && <ToolDetails item={item} cwd={cwd} />}
+      {live && choice !== false && <LiveOutput text={live} />}
     </div>
+  );
+}
+
+/** The last lines of a command that's still running. */
+function LiveOutput({ text }: { text: string }) {
+  return (
+    <pre aria-label="Output so far" className="mt-1 ml-5 flex max-h-[23em] flex-col justify-end overflow-hidden rounded-md border border-line bg-panel px-2.5 py-1.5 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-muted">{text.trimEnd()}</pre>
   );
 }
 

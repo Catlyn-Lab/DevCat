@@ -7,6 +7,7 @@ use crate::llm::{Delta, Llm, Reply, Request, UNPARSED, is_overflow};
 use crate::message::{Block, Message, Role, ToolSpec, Usage};
 use crate::rules::{self, LiveRules, Verdict};
 use crate::session::{Session, SessionEvent};
+use crate::tools::live::{EVERY, Live};
 use crate::tools::{ASK_USER, FOUND, MAX_OUTPUT, PLAN_READY, PlanReady, Registry, SUBAGENT, TODO_WRITE, TOOL_SEARCH, Tool, ToolCtx, ToolOutput, WEB_SEARCH, WebSearch, truncate};
 use crate::{Error, Result};
 use async_trait::async_trait;
@@ -457,6 +458,9 @@ pub enum AgentEvent {
     /// A tool call is about to run (after approval, if it needed one).
     ToolCall { id: String, name: String, summary: String, input: Value },
     ToolResult { id: String, content: String, is_error: bool },
+    /// What a running command printed since the last one of these (`chunk`, only the end of a
+    /// burst): for the chat to show meanwhile. The result has all of it.
+    ToolProgress { id: String, chunk: String },
     /// The helper started by `subagent` call `id` made a tool call.
     HelperTool { id: String, name: String, input: Value },
     /// The helper started by `subagent` call `id` finished a step; its tokens count for the chat.
@@ -929,7 +933,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
     }
 
     async fn run(&mut self, session: &mut Session, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<TurnEnd> {
-        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone() };
+        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone(), live: Default::default() };
         // what stops a model that's stuck (see `guard.rs`)
         let mut guard = crate::guard::Guard::default();
         // a Stop hook already sent the agent back to work this turn
@@ -1922,22 +1926,8 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             return fit(session, id, name, ToolOutput::err(why)).await;
         }
         let path = input.get("path").and_then(Value::as_str).map(|p| crate::tools::resolve(ctx, p));
-        // 3. timeout
-        let limit = tool.timeout(&input);
         let after = foreign_fields(id, name, &input, ctx);
-        // a tool that panics fails its call, not the turn (and with it the chat)
-        let run = std::panic::AssertUnwindSafe(tool.run(input, ctx)).catch_unwind();
-        let mut out = tokio::select! {
-            r = tokio::time::timeout(limit, run) => match r {
-                Ok(Ok(out)) => out,
-                Ok(Err(panic)) => {
-                    let why = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
-                    ToolOutput::err(format!("The `{name}` tool crashed{}. That's a bug in the tool, not in your call: try another way, and tell the user.", if why.is_empty() { String::new() } else { format!(" ({why})") }))
-                }
-                Err(_) => ToolOutput::err(format!("Timed out after {} s.", limit.as_secs())),
-            },
-            _ = cancel.cancelled() => ToolOutput::err("Stopped by the user."),
-        };
+        let mut out = run_live(ctx, id, name, &*tool, input, cancel, on).await;
         // 4. PostToolUse hooks (PostToolUseFailure when it failed) see the whole output, and may
         // replace it or add feedback for the model
         let event = if out.is_error { "PostToolUseFailure" } else { "PostToolUse" };
@@ -2103,6 +2093,36 @@ struct Ready {
     hook_asks: bool,
     /// Someone said yes to this very call (the user, or a hook for them).
     granted: bool,
+}
+
+/// Run a call: within its time limit, stopped with the turn, and what it prints meanwhile said to
+/// the chat ([`AgentEvent::ToolProgress`]).
+async fn run_live(ctx: &ToolCtx, id: &str, name: &str, tool: &dyn Tool, input: Value, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> ToolOutput {
+    let live = Live::new();
+    let ctx = ToolCtx { live: live.clone(), ..ctx.clone() };
+    let limit = tool.timeout(&input);
+    // a tool that panics fails its call, not the turn (and with it the chat)
+    let run = std::panic::AssertUnwindSafe(tool.run(input, &ctx)).catch_unwind();
+    let say = async {
+        loop {
+            let chunk = live.piece().await;
+            on(AgentEvent::ToolProgress { id: id.to_string(), chunk });
+            tokio::time::sleep(EVERY).await;
+        }
+    };
+    tokio::select! {
+        r = tokio::time::timeout(limit, run) => match r {
+            Ok(Ok(out)) => out,
+            Ok(Err(panic)) => {
+                let why = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+                ToolOutput::err(format!("The `{name}` tool crashed{}. That's a bug in the tool, not in your call: try another way, and tell the user.", if why.is_empty() { String::new() } else { format!(" ({why})") }))
+            }
+            Err(_) => ToolOutput::err(live.cut_short(&format!("Timed out after {} s.", limit.as_secs()))),
+        },
+        // what it printed until then stays
+        _ = cancel.cancelled() => ToolOutput::err(live.cut_short("Stopped by the user.")),
+        _ = say => unreachable!("it says until the call ends"),
+    }
 }
 
 /// Output over [`MAX_OUTPUT`]: the model gets its start and end, and the whole of it is saved next

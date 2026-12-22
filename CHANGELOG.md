@@ -52,6 +52,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **DevCat Agent: a command that times out keeps its output** (#238): the agent gets what the command printed until
   then, and a command that prints a lot no longer takes all of it in memory (the first and last 1 MB of each stream
   are kept).
+- **DevCat Agent: see a command's output while it runs** (#238): the row of a running command shows its last 20 lines
+  as they come, also for `git` and for commands on an SSH host, and folds when the command ends. A click folds or opens
+  it at any time. What a command printed stays when you stop it, and on macOS a stop no longer misses a process that the
+  command starts at that moment. The phone shows the last lines too.
 - **DevCat Agent: a reply cut off at the output limit says so** (#179): one that was all thinking is told to go on, and
   a turn that is still cut off after three more tries ends with "stopped at the output limit" instead of looking
   answered. `agent_delegate` reports it.
