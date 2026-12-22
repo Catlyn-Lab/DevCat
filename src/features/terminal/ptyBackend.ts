@@ -33,8 +33,13 @@ export interface PtyBackend {
   ready(): Promise<void>;
   open(cwd: string, program: string | null, args: string[], cols: number, rows: number, providerId?: string | null): Promise<string>;
   /** `redraw`: the tab shows the whole snapshot, so the program should draw its screen again
-   *  (output written at other sizes leaves fragments). Another computer's only; older ones ignore it. */
+   *  (output written at other sizes leaves fragments). Older computers ignore it. */
   attach(id: string, opts?: { redraw?: boolean }): Promise<PtyAttached>;
+  /** The tab has the output up to `end` (null: it stopped showing the terminal): see `outputAcks.ts`.
+   *  Not for another computer's: that connection drops output by itself when it falls behind. */
+  ack?(id: string, end: number | null): Promise<void>;
+  /** The page was hidden or shown (only with `ack`): see `followHidden`. */
+  hidden?(id: string, hidden: boolean): Promise<void>;
   write(id: string, data: string): Promise<void>;
   resize(id: string, cols: number, rows: number): Promise<void>;
   /** The tab that started the program goes. This computer's program ends; another computer's ends only
@@ -52,7 +57,9 @@ export const localPty: PtyBackend = {
   remote: false,
   ready: ptyEventsReady,
   open: (cwd, program, args, cols, rows, providerId) => api.ptyOpen(cwd, program, args, cols, rows, providerId),
-  attach: (id) => api.ptyAttach(id),
+  attach: (id, opts) => api.ptyAttach(id, opts?.redraw),
+  ack: (id, end) => api.ptyAck(id, end),
+  hidden: (id, hidden) => api.ptyHidden(id, hidden),
   write: (id, data) => api.ptyWrite(id, data),
   resize: (id, cols, rows) => api.ptyResize(id, cols, rows),
   close: (id) => api.ptyClose(id),

@@ -13,6 +13,7 @@ import { isGrey, noteTyping, rowOf, setScreen } from "./screen";
 import { api, errMsg } from "../../lib/api";
 import { b64ToBytes } from "./pty";
 import { FORGOTTEN, localPty, remotePty } from "../terminal/ptyBackend";
+import { followHidden, OutputAcks } from "../terminal/outputAcks";
 import { missedTail } from "../terminal/remoteQueue";
 import { bytesSource, localPathSource, uploadToComputer, type Source } from "../terminal/remoteUpload";
 import { callError, computersApi } from "../computers/api";
@@ -81,6 +82,9 @@ async function fileThere(abs: string): Promise<boolean> {
   return there;
 }
 
+/** The window's own terminals shown again (`own`), by pty id. */
+const ownShown = new Set<string>();
+
 export interface TerminalPaneProps {
   cwd: string;
   /** null = the user's login shell. */
@@ -114,6 +118,9 @@ export interface TerminalPaneProps {
    *  pane nor resizes it, it follows the size. Closing it leaves the program running; when the
    *  program exits there's nothing to restart. */
   attachId?: string;
+  /** `attachId` is this window's own terminal (shown again after its page crashed): it's sized by this
+   *  view, and ends when this view closes. */
+  own?: boolean;
   /** The terminal is on another computer (Computers): its id. `cwd` is a path there, the program runs
    *  there. A pasted or dropped file is copied there; a printed path opens a read-only copy of that
    *  computer's file (`openComputerFile`), never this computer's file of that path. */
@@ -128,7 +135,7 @@ export function isTerminalReport(d: string): boolean {
   return /^\x1b\[(?:[IO]|[?>]?[\d;]*[cRn]|[\d;?]*\$y)$/.test(d) || /^\x1b[\]P]/.test(d);
 }
 
-export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onTitle, beforeRestart, shiftEnterNewline, activityId, activityQuiet, attachId, computer, computerName }: TerminalPaneProps) {
+export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onTitle, beforeRestart, shiftEnterNewline, activityId, activityQuiet, attachId, own, computer, computerName }: TerminalPaneProps) {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
   const ptyRef = useRef<string | null>(null);
@@ -141,8 +148,11 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
   /** Keys typed while a paste on an SSH host is being decided: sent after it, in order. */
   const heldInput = useRef<string[] | null>(null);
   const [restartNonce, setRestartNonce] = useNonce();
-  const attachRef = useRef(attachId);
-  attachRef.current = attachId;
+  /** Set while this view shows somebody else's terminal: it follows the size. */
+  const attachRef = useRef(own ? undefined : attachId);
+  attachRef.current = own ? undefined : attachId;
+  const canRestart = useRef(!attachId);
+  canRestart.current = !attachId;
   // this computer's terminals, or another computer's (docs/remote-computers.md)
   const backend = useMemo(() => (computer ? remotePty(computer, computerName, activityId) : localPty), [computer, computerName, activityId]);
   const backendRef = useRef(backend);
@@ -389,7 +399,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     const input = term.onData((d) => {
       activity.current?.input();
       if (exitedRef.current) {
-        if (d === "\r" && !attachRef.current) {
+        if (d === "\r" && canRestart.current) {
           enterRestart.current = true;
           setRestartNonce();
         }
@@ -449,7 +459,19 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     const isRestart = enterRestart.current;
     enterRestart.current = false;
     exitedRef.current = false;
+    // what this tab has of the output, told to the backend (another computer's: not needed)
+    const acksFor = (id: string) => (b.ack ? new OutputAcks((end) => void b.ack!(id, end).catch(() => {})) : null);
+    // and whether the page is hidden
+    const followPage = (id: string) => (b.hidden ? followHidden(document, (h) => b.hidden!(id, h)) : null);
+    let unfollow: (() => void) | null = null;
+    const write = (acks: OutputAcks | null, bytes: Uint8Array, end?: number) => {
+      t.term.write(bytes, () => acks?.drawn(bytes.length));
+      acks?.received(bytes.length, end);
+    };
     if (attachId) {
+      if (own) ownShown.add(attachId);
+      const acks = acksFor(attachId);
+      unfollow = followPage(attachId);
       // Show a running terminal: subscribe first (output is held), then take its screen so far and
       // play what came after it, so nothing is lost or doubled.
       (async () => {
@@ -459,7 +481,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         // the snapshot's end offset: a chunk that ends at or before it is already in the snapshot
         let last = -1;
         const show = (bytes: Uint8Array, end?: number) => {
-          t.term.write(bytes);
+          write(acks, bytes, end);
           activity.current?.output(bytes.length);
           if (end !== undefined) last = Math.max(last, end);
         };
@@ -534,11 +556,12 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         );
         try {
           // the whole screen so far is shown: the program draws it again after (`redraw`)
-          const a = await b.attach(attachId, { redraw: true });
+          const a = await b.attach(attachId, { redraw: b.remote || !!own });
           if (cancelled) return;
           t.term.resize(Math.max(a.info.cols, 2), Math.max(a.info.rows, 2));
           t.term.write(b64ToBytes(a.data));
           last = a.end;
+          acks?.start(a.end);
           for (const [bytes, end] of held ?? []) if (end === undefined || end > last) show(bytes, end);
           held = null;
           applyPending();
@@ -567,7 +590,13 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         cancelled = true;
         off?.();
         offSize?.();
+        unfollow?.();
         if (b.remote) void b.detach?.(attachId);
+        else if (own) {
+          // (React's development mode unmounts and mounts again at once: that isn't closing it)
+          ownShown.delete(attachId);
+          window.setTimeout(() => { if (!ownShown.has(attachId)) void b.close(attachId).catch(() => {}); });
+        } else void b.ack?.(attachId, null).catch(() => {});
         if (ptyRef.current === attachId) {
           ptyRef.current = null;
           cb.current.onPty?.(null);
@@ -597,8 +626,11 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         // while the screen is being fetched again, output is held and played after it
         let held: [Uint8Array, number | undefined][] | null = null;
         let lost = false;
+        const acks = acksFor(id);
+        acks?.start(0);
+        unfollow = followPage(id);
         const show = (bytes: Uint8Array, end?: number) => {
-          t.term.write(bytes);
+          write(acks, bytes, end);
           activity.current?.output(bytes.length);
           if (end !== undefined) shown = Math.max(shown, end);
         };
@@ -678,6 +710,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       cancelled = true;
       off?.();
       offSize?.();
+      unfollow?.();
       if (myId) {
         void b.close(myId).catch(() => {});
         if (ptyRef.current === myId) {

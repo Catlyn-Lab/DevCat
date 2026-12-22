@@ -20,8 +20,8 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{Semaphore, mpsc};
 
 /// Protocol versions this server speaks (the newest first); a client asking for another gets the
 /// newest.
@@ -119,7 +119,7 @@ pub fn main(args: &[String]) -> i32 {
     if scope.room.is_none() {
         crate::memory::claude::auto();
     }
-    crate::rt::block_on(serve(Server::new(scope, folder)));
+    crate::rt::block_on(serve(Server::new(scope, folder), tokio::io::stdin(), tokio::io::stdout()));
     0
 }
 
@@ -233,22 +233,30 @@ fn agent_folder() -> Option<PathBuf> {
         .or_else(|| std::env::current_dir().ok())
 }
 
-/// Reads JSON-RPC lines from stdin until it closes; each request is answered on stdout (tool
-/// calls run side by side).
-async fn serve(server: Server) {
+/// Tool runs worked on at the same time; the agent's next ones wait in its pipe. Each holds its answer
+/// (with images, megabytes) until the agent has read it, so an agent that stops reading can't fill
+/// the memory: a bounded reply channel alone would leave the answers in their tasks.
+const MAX_IN_FLIGHT: usize = 32;
+
+/// Reads JSON-RPC lines from `input` until it closes; each request is answered on `output` (tool
+/// calls run side by side, `MAX_IN_FLIGHT` at most).
+async fn serve(server: Server, input: impl AsyncRead + Unpin, output: impl AsyncWrite + Unpin + Send + 'static) {
+    serve_with(server, Arc::new(Semaphore::new(MAX_IN_FLIGHT)), input, output).await
+}
+
+async fn serve_with(server: Server, slots: Arc<Semaphore>, input: impl AsyncRead + Unpin, mut output: impl AsyncWrite + Unpin + Send + 'static) {
     let server = Arc::new(server);
-    let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+    let (tx, mut rx) = mpsc::channel::<Value>(1);
     let writer = tokio::spawn(async move {
-        let mut out = tokio::io::stdout();
         while let Some(msg) = rx.recv().await {
             let mut line = msg.to_string();
             line.push('\n');
-            if out.write_all(line.as_bytes()).await.is_err() || out.flush().await.is_err() {
+            if output.write_all(line.as_bytes()).await.is_err() || output.flush().await.is_err() {
                 break;
             }
         }
     });
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut lines = BufReader::new(input).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let line = line.trim();
         if line.is_empty() {
@@ -257,21 +265,31 @@ async fn serve(server: Server) {
         let msg: Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(e) => {
-                let _ = tx.send(error(Value::Null, -32700, &format!("Parse error: {e}")));
+                let _ = tx.send(error(Value::Null, -32700, &format!("Parse error: {e}"))).await;
                 continue;
             }
         };
         // batches (older protocol versions) are answered one by one
         for m in msg.as_array().cloned().unwrap_or_else(|| vec![msg]) {
+            // only what runs a tool takes a slot: the rest is quick and answered here, so long calls
+            // don't hold up `ping` or `tools/list`
+            if !matches!(m.get("method").and_then(Value::as_str), Some("tools/call" | "resources/read")) {
+                if let Some(reply) = handle(&server, m).await {
+                    let _ = tx.send(reply).await;
+                }
+                continue;
+            }
+            let Ok(slot) = slots.clone().acquire_owned().await else { return };
             let (server, tx) = (server.clone(), tx.clone());
             tokio::spawn(async move {
+                let _slot = slot;
                 let is_call = m.get("method").and_then(Value::as_str) == Some("tools/call");
                 if let Some(reply) = handle(&server, m).await {
-                    let _ = tx.send(reply);
+                    let _ = tx.send(reply).await;
                 }
                 // e.g. the first Docker connection was added: its tools are there now
                 if is_call && server.tools_changed() {
-                    let _ = tx.send(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+                    let _ = tx.send(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })).await;
                 }
             });
         }
@@ -577,6 +595,59 @@ mod tests {
         let save = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "memory_save").unwrap().clone();
         assert_eq!(save["annotations"]["readOnlyHint"], false, "saving isn't read-only");
         assert_eq!(save["annotations"]["destructiveHint"], false);
+    }
+
+    #[tokio::test]
+    async fn ping_and_tools_list_are_answered_while_every_slot_is_taken() {
+        crate::memory::tests::data();
+        let server = Server::new(Scope { mcp: true, ..Scope::default() }, None);
+        let (mut to_server, input) = tokio::io::duplex(1024);
+        let (output, from_server) = tokio::io::duplex(1 << 20);
+        let running = tokio::spawn(serve_with(server, Arc::new(Semaphore::new(0)), input, output));
+        for m in [json!({ "method": "notifications/cancelled" }), json!({ "id": 1, "method": "ping" }), json!({ "id": 2, "method": "tools/list" })] {
+            let mut m = m;
+            m["jsonrpc"] = "2.0".into();
+            to_server.write_all(format!("{m}\n").as_bytes()).await.unwrap();
+        }
+        let mut lines = BufReader::new(from_server).lines();
+        for id in [1, 2] {
+            let l = tokio::time::timeout(std::time::Duration::from_secs(20), lines.next_line()).await.expect("stuck").unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&l).unwrap()["id"], id);
+        }
+        running.abort();
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_stops_reading_holds_up_its_own_calls_and_loses_no_answer() {
+        crate::memory::tests::data();
+        let server = Server::new(Scope { mcp: true, ..Scope::default() }, None);
+        // small pipes, so what's waiting is in the server
+        let (mut to_server, input) = tokio::io::duplex(1024);
+        let (output, from_server) = tokio::io::duplex(1024);
+        let running = tokio::spawn(serve(server, input, output));
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = asked.clone();
+        const ALL: usize = 500;
+        let asking = tokio::spawn(async move {
+            for id in 0..ALL {
+                let line = json!({ "jsonrpc": "2.0", "id": id, "method": "resources/read", "params": { "uri": "devcat://nope" } }).to_string() + "\n";
+                to_server.write_all(line.as_bytes()).await.unwrap();
+                n.store(id + 1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        // the agent reads nothing: the server takes no more than its slots, the pipes and its line buffer hold
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let taken = asked.load(std::sync::atomic::Ordering::SeqCst);
+        assert!((MAX_IN_FLIGHT..ALL).contains(&taken), "{taken} requests taken");
+        let mut ids = vec![];
+        let mut lines = BufReader::new(from_server).lines();
+        while let Some(l) = tokio::time::timeout(std::time::Duration::from_secs(20), lines.next_line()).await.expect("stuck").unwrap() {
+            ids.push(serde_json::from_str::<Value>(&l).unwrap()["id"].as_u64().unwrap() as usize);
+        }
+        asking.await.unwrap();
+        running.await.unwrap();
+        ids.sort();
+        assert_eq!(ids, (0..ALL).collect::<Vec<_>>(), "every request answered once");
     }
 
     #[tokio::test]

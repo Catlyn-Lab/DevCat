@@ -459,7 +459,8 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
       setTimeout(() => emit("pty-output", { id, data }), 50);
       return id;
     }
-    case "pty_write": case "pty_resize": case "pty_close": return null;
+    case "page_recover": return { crashed: false, terminals: [] };
+    case "pty_ack": case "pty_hidden": case "pty_write": case "pty_resize": case "pty_close": return null;
     case "update_check": return null;
     case "remote_status": return remoteStatus;
     case "remote_save": return { ...remoteStatus, settings: args.settings };

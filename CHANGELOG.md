@@ -25,6 +25,18 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   Cursor has no history that DevCat can read, and Aider can't resume one past chat. DevCat Mobile has the same
   sessions under Session history → **Other agents**. Another computer or a phone needs Full access for this, and the
   other computer needs this version of DevCat.
+- **A crashed window page no longer costs your sessions** (#250): when a window's page crashes (macOS and Windows),
+  DevCat loads it again and brings its terminals back in tabs, with Claude Code and its sub-agents still running.
+  Edits that weren't saved are gone. A window that only stops answering is left alone.
+- **Terminals that print a lot no longer fill the memory** (#250): at most 2 MB of a terminal's output waits for its
+  window; a program that prints faster waits for it. If the window is frozen for 10 seconds the program goes on, and
+  the window gets what it missed once it answers again (or says how much is no longer there).
+- **A warning when a program in a terminal uses very much memory** (#250): from 8 GB on, and each time it doubles, with
+  a button to end that process. Nothing is ended without you.
+- **Many open files use less memory** (#250): the 20 file tabs you looked at last stay loaded (5 for HTML pages); older
+  ones load again when you go back to them. Tabs with unsaved edits always stay.
+- **MCP activity log**: starting a new log file no longer delays an agent's call or drops what another agent logs at
+  that moment (#250). `devcat mcp` works on up to 32 calls at a time; more wait their turn.
 - **Page review: agents can read and use the reviewed page** (#185): with a page open in a Review tab, the DevCat Agent
   and agents over MCP (Claude Code, Codex, …) get `review_list`, `review_read` (your notes and an outline of the page,
   with selectors) and `review_act` (navigate, back, reload, click, type, scroll, highlight, run JavaScript). Actions

@@ -52,6 +52,8 @@ import { startUpdateChecks, useUpdate } from "../../features/update/store";
 import { IS_MAC, IS_MAIN_WINDOW, NEW_WINDOW_SHORTCUT, openNewWindow, takeLaunchTab } from "../../lib/windows";
 import "../../store/projectFolders";
 import "../../features/files/openedFiles";
+import { recoverPage } from "../../features/terminal/recover";
+import "../../features/terminal/memoryGuard";
 import { openQuickOpen, QuickOpen, useQuickOpen } from "../../features/files/QuickOpen";
 import { openTab, useTabs } from "../../store/tabs";
 import { useUi, type SidebarView } from "../../store/ui";
@@ -64,6 +66,9 @@ export default function AppShell() {
   const load = useConnections((s) => s.load);
   // then, on a fresh install, the setup guide (or for someone updating, the offer of the tour)
   useEffect(() => { load().then(firstRun).catch(console.error); }, [load]);
+
+  // The page was loaded again after a crash: the window's terminals still run, show them.
+  useEffect(() => recoverPage(), []);
 
   // Opened as "move / open tab in new window": show that tab.
   useEffect(() => {

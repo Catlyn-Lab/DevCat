@@ -21,7 +21,7 @@ crate-type = ["rlib"]
 # The app with its windows. Without it (`cargo build --no-default-features`): the CLI alone
 # (`devcat serve`), with no Tauri / WebKit / GTK, for servers and terminal-only installs.
 default = ["gui"]
-gui = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:tauri-plugin-fs", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:clipboard-rs", "dep:fontdb", "dep:gtk", "dep:notify-rust", "dep:tauri-winrt-notification", "dep:image", "dep:webview2-com", "dep:windows", "dep:objc2", "dep:block2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-web-kit", "dep:webkit2gtk"]
+gui = ["dep:tauri", "dep:tauri-plugin-opener", "dep:tauri-plugin-dialog", "dep:tauri-plugin-fs", "dep:tauri-plugin-updater", "dep:tauri-plugin-single-instance", "dep:clipboard-rs", "dep:fontdb", "dep:gtk", "dep:notify-rust", "dep:tauri-winrt-notification", "dep:image", "dep:webview2-com", "dep:objc2", "dep:block2", "dep:objc2-foundation", "dep:objc2-app-kit", "dep:objc2-web-kit", "dep:webkit2gtk"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -124,9 +124,11 @@ tauri-plugin-single-instance = { version = "2", optional = true }
 # Windows: a toast whose click DevCat gets.
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = { version = "0.8", optional = true }
-# Pictures of the reviewed page (`review::capture`): the webview crates wry itself uses.
+# The web view: its crash event (page_crash.rs) and pictures of the reviewed page (`review::capture`), with the
+# crates wry itself uses.
 webview2-com = { version = "0.39", optional = true }
-windows = { version = "0.62", optional = true, features = ["Win32_System_Com", "Win32_UI_Shell"] }
+# A terminal's processes and their memory (claude/procs.rs, memory_guard.rs; also without the app), and the capture.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # zbus on tokio (the app's runtime), not its own async-io thread

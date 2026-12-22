@@ -27,7 +27,7 @@ import { openTab, useTabs, type Side } from "../../store/tabs";
 import { isSplit, nextPane, paneIds, paneTabs, removeNode, type PaneNode } from "../../store/panes";
 import { TabContent } from "../../tabs/registry";
 import { TabIcon, tabKindLabel } from "../../tabs/TabIcon";
-import { tabConnId, tabFolder, tabTitle, type Tab } from "../../tabs/types";
+import { tabConnId, tabFolder, tabTitle, type Tab, type TabSpec } from "../../tabs/types";
 import { Spin } from "../ui";
 
 // Split panes: each pane has its own tab bar and shows one of its tabs. Every tab's content is
@@ -86,7 +86,12 @@ function neighbourPane(from: string, dir: "left" | "right" | "up" | "down"): str
 function copyOf(t: Tab) {
   const { id: _id, title, dirty: _d, ...spec } = t;
   // on another computer: a new program there, not this one shown twice
-  return { spec: spec.type === "terminal" && spec.computer ? freshRemote(spec) : spec, title };
+  return { spec: spec.type === "terminal" && spec.computer ? freshRemote(spec) : freshTerminal(spec), title };
+}
+
+/** A terminal that came back after a crash (`own`) belongs to its one tab: a copy starts a new one. */
+function freshTerminal<T extends TabSpec>(spec: T): T {
+  return spec.type === "terminal" && spec.own ? { ...spec, attach: undefined, own: undefined } : spec;
 }
 
 /** Split the focused pane's active tab: a terminal / SFTP tab gets a copy beside it, any other tab
@@ -534,7 +539,7 @@ async function tabTransfer(t: Tab): Promise<TabTransfer> {
     const { args: _args, ...rest } = spec;
     return { ...rest, attach: pty, mine: true };
   }
-  return spec;
+  return freshTerminal(spec);
 }
 
 async function moveTabToWindow(t: Tab) {

@@ -658,6 +658,20 @@ untrusted**: anyone's code can run in it. Keep these rules:
 - **Desktop only**, like the SSH workbench and rooms: keep `review_*` out of `src-tauri/src/remote/dispatch.rs`,
   `mobile/` and the browser build.
 
+## Terminals and a window that stops answering
+
+An event to a window is queued without limit while the window doesn't answer, so nothing that streams may rely on it:
+
+- **A local terminal tab says what it has** (`pty_ack`, `features/terminal/outputAcks.ts`), and `claude/flow.rs` keeps
+  the rest bounded. Terminal output goes through `Flow::push`, never straight to `events::emit`. A program never waits
+  for a window that stopped getting further, and output that is left out is named on the screen.
+- **A page may be loaded again at any time** (`page_crash.rs`): what its window started and must survive is found again
+  by the window's label (`page_recover`, `features/terminal/recover.ts`). What a new page can't show again ends in
+  `page_crash::gone`.
+- **The memory guard only warns** (`memory_guard.rs`): it never ends a process by itself, and checks pid and start time
+  again before it ends the one the user chose. Desktop only: keep it, `pty_ack` and `page_recover` out of the phone
+  dispatcher.
+
 ## Animations that run for a long time
 
 A "working" label or a spinner can stay on screen for hours, and the window draws every frame of it (160 times a

@@ -38,7 +38,7 @@ export default function TerminalTab({ tab }: { tab: TerminalTabT }) {
   };
   // closing ends the program (not one it is only attached to): ask while it's printing
   const working = useTabActivity(tab.id).working;
-  useCloseConfirm(tab.id, working && !tab.attach && !tab.computer, { title: "Close while it's working?", message: "Closing the tab ends the program running in this terminal.", confirmLabel: "End & close", danger: true });
+  useCloseConfirm(tab.id, working && (!tab.attach || !!tab.own) && !tab.computer, { title: "Close while it's working?", message: "Closing the tab ends the program running in this terminal.", confirmLabel: "End & close", danger: true });
   // on another computer: ended there, or asked about first (it works, or isn't this computer's own)
   const shown = pty ?? (starting ? tab.attach ?? null : null);
   const own = !tab.attach || tab.mine === true;
@@ -54,7 +54,7 @@ export default function TerminalTab({ tab }: { tab: TerminalTabT }) {
     <div className="flex h-full flex-col">
       {tab.computer && <ComputerBadge computer={tab.computer} name={tab.computerName} own={own} origin={tab.origin} />}
       <div className="min-h-0 flex-1">
-        <TerminalPane cwd={tab.cwd} program={tab.program ?? null} providerId={tab.providerId} getArgs={tab.args ? async () => tab.args! : undefined} name={paneName(tab)} visible={visible} focus={focused} attachId={tab.attach} computer={tab.computer} computerName={tab.computerName} shiftEnterNewline={!!tab.computer && isClaude(tab)} onPty={setPty} onTitle={onTitle} activityId={tab.id} activityQuiet />
+        <TerminalPane cwd={tab.cwd} program={tab.program ?? null} providerId={tab.providerId} getArgs={tab.args ? async () => tab.args! : undefined} name={paneName(tab)} visible={visible} focus={focused} attachId={tab.attach} own={tab.own} computer={tab.computer} computerName={tab.computerName} shiftEnterNewline={(!!tab.computer || !!tab.own) && isClaude(tab)} onPty={setPty} onTitle={onTitle} activityId={tab.id} activityQuiet />
       </div>
       <QuickBar ptyId={pty} cwd={tab.cwd} computer={tab.computer} />
     </div>

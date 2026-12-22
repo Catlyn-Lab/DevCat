@@ -47,19 +47,173 @@ fn sid_of(pid: i32) -> i32 {
 /// Never DevCat itself.
 #[cfg(unix)]
 pub fn of_session(leader: u32) -> Vec<Proc> {
+    in_session(leader, &table())
+}
+
+#[cfg(unix)]
+fn in_session(leader: u32, rows: &[(i32, i32)]) -> Vec<Proc> {
     let leader = leader as i32;
     if leader <= 1 {
         return vec![];
     }
     let me = std::process::id() as i32;
-    let rows = table();
-    members(leader, me, &rows, sid_of)
+    members(leader, me, rows, sid_of)
         .into_iter()
         .filter_map(|pid| {
             let sid = sid_of(pid);
             (sid > 0).then_some(Proc { pid, sid })
         })
         .collect()
+}
+
+/// The process ids of each leader's terminal, in the same order (one look at the process table).
+#[cfg(unix)]
+pub fn of_sessions(leaders: &[u32]) -> Vec<Vec<u32>> {
+    let rows = table();
+    leaders.iter().map(|l| in_session(*l, &rows).into_iter().map(|p| p.pid as u32).collect()).collect()
+}
+
+/// What a process holds (its share of memory and swap; macOS: what Activity Monitor shows) in bytes,
+/// and when it started (only to tell it from a later process with its pid). None: it's gone.
+#[cfg(target_os = "macos")]
+pub fn memory(pid: u32) -> Option<(u64, u64)> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: flavor 2 (RUSAGE_INFO_V2) fills a `rusage_info_v2`, which is plain numbers.
+    let info = unsafe { (libc::proc_pid_rusage(pid as i32, 2, info.as_mut_ptr().cast()) == 0).then(|| info.assume_init())? };
+    Some((info.ri_phys_footprint, info.ri_proc_start_abstime))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn memory(pid: u32) -> Option<(u64, u64)> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let kb = |k: &str| status.lines().find_map(|l| l.strip_prefix(k)?.trim().split(' ').next()?.parse::<u64>().ok()).unwrap_or(0);
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // field 22 (starttime), counted after the name, which may hold spaces and brackets
+    let started = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+    Some(((kb("RssAnon:") + kb("VmSwap:")) * 1024, started))
+}
+
+/// A process's name, without its folder.
+#[cfg(unix)]
+pub fn name(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("/bin/ps").args(["-o", "comm=", "-p", &pid.to_string()]).stdin(std::process::Stdio::null()).output().ok()?;
+    let full = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    full.rsplit('/').next().filter(|n| !n.is_empty()).map(str::to_string)
+}
+
+/// End one process (`end`).
+#[cfg(unix)]
+pub fn end_one(pid: u32) {
+    let pid = pid as i32;
+    let sid = sid_of(pid);
+    if pid > 1 && sid > 0 {
+        end(&[Proc { pid, sid }], Duration::from_secs(2));
+    }
+}
+
+/// Windows: the committed memory of a process (what the system runs out of) and its creation time.
+#[cfg(windows)]
+pub fn memory(pid: u32) -> Option<(u64, u64)> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let mut mem = PROCESS_MEMORY_COUNTERS::default();
+    let (mut created, mut other) = (FILETIME::default(), [FILETIME::default(); 3]);
+    let [exited, kernel, user] = &mut other;
+    // SAFETY: the handle is ours until it's closed below, and every pointer is to a local of the right size.
+    let ok = unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let ok = GetProcessMemoryInfo(h, &mut mem, size_of::<PROCESS_MEMORY_COUNTERS>() as u32).is_ok() && GetProcessTimes(h, &mut created, exited, kernel, user).is_ok();
+        let _ = CloseHandle(h);
+        ok
+    };
+    ok.then(|| (mem.PagefileUsage as u64, (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)))
+}
+
+/// Windows: every process as (pid, parent pid, name).
+#[cfg(windows)]
+fn table() -> Vec<(u32, u32, String)> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    let mut out = vec![];
+    // SAFETY: the snapshot handle is ours until it's closed below; `e` says its size, as asked.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            out.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n])));
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+/// `leader` and what it started, directly or not. Windows keeps the pid of a parent that is gone, and
+/// may give it to a new process: a child is never older than its parent.
+#[cfg(any(windows, test))]
+fn tree(leader: u32, me: u32, rows: &[(u32, u32)], started: impl Fn(u32) -> Option<u64>) -> Vec<u32> {
+    let mut found = vec![];
+    let mut todo: Vec<(u32, u64)> = started(leader).filter(|_| leader > 4 && leader != me).map(|s| (leader, s)).into_iter().collect();
+    while let Some((pid, since)) = todo.pop() {
+        found.push(pid);
+        let kids = rows.iter().filter(|(p, pp)| *pp == pid && *p != me && *p != pid).map(|r| r.0);
+        for k in kids {
+            if !found.contains(&k) && !todo.iter().any(|t| t.0 == k) {
+                todo.extend(started(k).filter(|s| *s >= since).map(|s| (k, s)));
+            }
+        }
+    }
+    found
+}
+
+#[cfg(windows)]
+pub fn of_sessions(leaders: &[u32]) -> Vec<Vec<u32>> {
+    let rows: Vec<(u32, u32)> = table().into_iter().map(|r| (r.0, r.1)).collect();
+    leaders.iter().map(|l| tree(*l, std::process::id(), &rows, |p| memory(p).map(|m| m.1))).collect()
+}
+
+#[cfg(windows)]
+pub fn name(pid: u32) -> Option<String> {
+    table().into_iter().find(|r| r.0 == pid).map(|r| r.2)
+}
+
+/// End one process and what it started, as `tree` finds it. Not `taskkill /T`: that also ends a process
+/// that only has the pid of a gone parent.
+#[cfg(windows)]
+pub fn end_one(pid: u32) {
+    let rows: Vec<(u32, u32)> = table().into_iter().map(|r| (r.0, r.1)).collect();
+    let seen = std::cell::RefCell::new(std::collections::HashMap::new());
+    let found = tree(pid, std::process::id(), &rows, |p| {
+        let s = memory(p).map(|m| m.1);
+        seen.borrow_mut().extend(s.map(|s| (p, s)));
+        s
+    });
+    let seen = seen.into_inner();
+    // parents first, so they start nothing new
+    for p in found {
+        terminate(p, seen[&p]);
+    }
+}
+
+/// End `pid` if it's still the process created at `started`.
+#[cfg(windows)]
+fn terminate(pid: u32, started: u64) {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess};
+    let (mut created, mut other) = (FILETIME::default(), [FILETIME::default(); 3]);
+    let [exited, kernel, user] = &mut other;
+    // SAFETY: the handle is ours until it's closed below (and keeps the pid from being given away
+    // meanwhile); every pointer is to a local.
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
+        if GetProcessTimes(h, &mut created, exited, kernel, user).is_ok() && (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime) == started {
+            let _ = TerminateProcess(h, 1);
+        }
+        let _ = CloseHandle(h);
+    }
 }
 
 /// `of_session` over a process table, with `sid` telling each process's session.
@@ -154,6 +308,25 @@ mod tests {
         let mut got = members(100, 50, &rows, sid);
         got.sort();
         assert_eq!(got, vec![100, 101, 102, 103, 104]);
+    }
+
+    #[test]
+    fn a_tree_leaves_out_who_only_has_an_old_parents_pid() {
+        // 100 started 101, 101 started 102; 200 is older than 100: its parent had the pid 100 before
+        let rows = [(100, 50), (101, 100), (102, 101), (200, 100), (201, 200), (50, 100)];
+        let started = |p: u32| match p {
+            100 => Some(10),
+            101 => Some(11),
+            102 => Some(11),
+            200 => Some(3),
+            201 => Some(20),
+            50 => Some(12),
+            _ => None,
+        };
+        let mut got = tree(100, 50, &rows, started);
+        got.sort();
+        assert_eq!(got, vec![100, 101, 102]);
+        assert!(tree(50, 50, &rows, started).is_empty() && tree(999, 50, &rows, started).is_empty());
     }
 
     #[test]

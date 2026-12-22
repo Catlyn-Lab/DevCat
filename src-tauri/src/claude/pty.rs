@@ -2,9 +2,11 @@
 //! user's shell / any program) for the xterm.js view.
 //!
 //! Events to the frontend:
-//!   `pty-output` → { id, data, end }   (raw bytes, base64; batched ~12ms / 16KB; `end`: bytes output so far)
+//!   `pty-output` → { id, data, end }   (raw bytes, base64; batched ~12ms / 16KB; `end`: bytes output so far;
+//!                                       bounded by what the window answers with `pty_ack`, `flow.rs`)
 //!   `pty-resize` → { id, cols, rows }  (a viewer resized it: a window showing a phone's terminal follows)
 //!   `pty-exit`   → { id, code }
+use super::flow::{Flow, Outlet};
 use super::locate;
 use super::remote::LoginPrompt;
 use super::runner::Sink;
@@ -26,10 +28,9 @@ const BATCH_WINDOW: Duration = Duration::from_millis(12);
 const AUTOPASS_WINDOW: Duration = Duration::from_secs(90);
 const AUTOPASS_BYTES: usize = 16 * 1024;
 const BATCH_BYTES: usize = 16 * 1024;
-
-/// Recent output kept per terminal, so a phone attaching later sees the current screen.
-const SCROLLBACK_MAX: usize = 1024 * 1024;
-const SCROLLBACK_KEEP: usize = 512 * 1024;
+/// Reads (of up to 16 KB) waiting for the batcher. When it waits for the window (`flow.rs`), so do the
+/// reader and then the program, instead of the output piling up here.
+const READ_AHEAD: usize = 64;
 
 /// What the remote app shows about a terminal.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -68,10 +69,8 @@ struct Pty {
     /// Label of the window that opened the terminal (closed with it).
     owner: Mutex<Option<String>>,
     info: Mutex<PtyInfo>,
-    scrollback: Mutex<Vec<u8>>,
-    /// Bytes output so far, counted under the `scrollback` lock: a window attaching later skips
-    /// the `pty-output` events its snapshot already has (`attach_snapshot`).
-    sent: std::sync::atomic::AtomicU64,
+    /// The output kept, and on its way to the window.
+    flow: Flow,
     /// Input has been written (by the user, a quick command, a phone…): see `AutoPass`.
     typed: std::sync::atomic::AtomicBool,
     /// The program has exited (set by the exit watcher).
@@ -342,8 +341,7 @@ pub(crate) async fn open(
         pid: child.process_id(),
         owner: Mutex::new(None),
         info: Mutex::new(info),
-        scrollback: Mutex::new(Vec::new()),
-        sent: std::sync::atomic::AtomicU64::new(0),
+        flow: Flow::new(id.clone(), Outlet { all: sink.clone(), taps: crate::events::tap_sink(), window: crate::events::window_sink() }),
         typed: std::sync::atomic::AtomicBool::new(false),
         exited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         redrawn: Mutex::new(None),
@@ -352,7 +350,7 @@ pub(crate) async fn open(
     PTYS.lock().insert(id.clone(), pty.clone());
 
     // reader → batcher → pty-output
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(READ_AHEAD);
     std::thread::spawn(move || {
         let mut buf = vec![0u8; 16 * 1024];
         loop {
@@ -366,21 +364,8 @@ pub(crate) async fn open(
             }
         }
     });
-    let (s, pid) = (sink.clone(), id.clone());
+    let shown_by = pty.clone();
     let batcher = std::thread::spawn(move || {
-        let emit = |data: &[u8]| {
-            let end = {
-                let mut sb = pty.scrollback.lock();
-                sb.extend_from_slice(data);
-                let end = pty.sent.fetch_add(data.len() as u64, std::sync::atomic::Ordering::SeqCst) + data.len() as u64;
-                if sb.len() > SCROLLBACK_MAX {
-                    let cut = sb.len() - SCROLLBACK_KEEP;
-                    sb.drain(..cut);
-                }
-                end
-            };
-            s("pty-output", json!({ "id": pid, "data": base64::engine::general_purpose::STANDARD.encode(data), "end": end }));
-        };
         while let Ok(first) = rx.recv() {
             let mut batch = first;
             let deadline = Instant::now() + BATCH_WINDOW;
@@ -390,13 +375,14 @@ pub(crate) async fn open(
                     Err(_) => break,
                 }
             }
-            emit(&batch);
+            pty.flow.push(&batch);
             if let Some(answer) = autopass.feed(&batch, Instant::now(), pty.typed.swap(false, std::sync::atomic::Ordering::Relaxed)) {
                 if let Some(w) = pty.writer.lock().as_mut() {
                     let _ = w.write_all(answer.as_bytes()).and_then(|_| w.flush());
                 }
             }
         }
+        pty.flow.finish();
     });
 
     // exit watcher
@@ -405,6 +391,8 @@ pub(crate) async fn open(
     std::thread::spawn(move || {
         let code = child.wait().map(|s| s.exit_code()).ok();
         exited.store(true, std::sync::atomic::Ordering::SeqCst);
+        shown_by.flow.drain();
+        drop(shown_by);
         // What it left behind goes with it (Claude Code's MCP servers after /exit, a job the
         // shell started): nothing can be typed to them any more, and they'd keep the terminal
         // open. Found now, while they're still in its session.
@@ -560,19 +548,69 @@ pub struct PtyAttached {
 
 pub fn attach_snapshot(id: &str) -> AppResult<PtyAttached> {
     let pty = get(id)?;
-    let (data, end) = {
-        let sb = pty.scrollback.lock();
-        (sb.clone(), pty.sent.load(std::sync::atomic::Ordering::SeqCst))
-    };
+    let (data, end) = pty.flow.snapshot();
     let info = pty.info.lock().clone();
     Ok(PtyAttached { info, data: base64::engine::general_purpose::STANDARD.encode(data), end })
 }
 
-/// Show a terminal that's already running (one a phone started) in a desktop tab. Nothing is
-/// started, and closing the tab doesn't end it.
+/// Show a terminal that's already running (one a phone started, or this window's own after its page
+/// was loaded again) in a desktop tab. Nothing is started. `redraw`: see `redraw_soon`.
 #[cfg_attr(feature = "gui", tauri::command)]
-pub async fn pty_attach(id: String) -> AppResult<PtyAttached> {
-    attach_snapshot(&id)
+pub async fn pty_attach(id: String, redraw: Option<bool>) -> AppResult<PtyAttached> {
+    let shown = attach_snapshot(&id)?;
+    if redraw.unwrap_or(false) {
+        redraw_soon(&id);
+    }
+    Ok(shown)
+}
+
+/// The window's tab has shown the terminal's output up to `end` (null: it stopped showing it). See `flow.rs`.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn pty_ack(id: String, end: Option<u64>) -> AppResult<()> {
+    // (a terminal that just ended has nobody waiting)
+    let Ok(pty) = get(&id) else { return Ok(()) };
+    match end {
+        None => pty.flow.detach(),
+        Some(end) => {
+            if pty.flow.ack(end) {
+                redraw_soon(&id);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The window's page, which shows the terminal, was hidden or shown. See `flow.rs`.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn pty_hidden(id: String, hidden: bool) -> AppResult<()> {
+    let Ok(pty) = get(&id) else { return Ok(()) };
+    pty.flow.set_hidden(hidden);
+    Ok(())
+}
+
+/// The terminals a window started that still run, oldest first (`page_crash.rs`).
+pub(crate) fn owned_by(label: &str) -> Vec<PtyInfo> {
+    let mut v: Vec<PtyInfo> = PTYS.lock().values().filter(|p| p.owner.lock().as_deref() == Some(label)).map(|p| p.info.lock().clone()).collect();
+    v.sort_by_key(|i| i.started_at);
+    v
+}
+
+/// Hand a window's terminals to another window (the first one's page can't be brought back).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn hand_over(from: &str, to: &str) {
+    for p in PTYS.lock().values() {
+        let mut owner = p.owner.lock();
+        if owner.as_deref() == Some(from) {
+            *owner = Some(to.to_string());
+        }
+    }
+}
+
+/// Every terminal whose program runs, with the window it belongs to and the program's process id
+/// (`memory_guard.rs`).
+pub(crate) fn leaders() -> Vec<(PtyInfo, Option<String>, u32)> {
+    let running = |p: &&Arc<Pty>| !p.exited.load(std::sync::atomic::Ordering::SeqCst);
+    PTYS.lock().values().filter(running).filter_map(|p| Some((p.info.lock().clone(), p.owner.lock().clone(), p.pid?))).collect()
 }
 
 /// Every open terminal, oldest first.
@@ -588,7 +626,7 @@ pub fn info(id: &str) -> AppResult<PtyInfo> {
 
 /// Recent output (raw bytes) of a terminal, for a viewer attaching late.
 pub fn scrollback(id: &str) -> AppResult<Vec<u8>> {
-    Ok(get(id)?.scrollback.lock().clone())
+    Ok(get(id)?.flow.scrollback())
 }
 
 fn kill(pty: &Pty) {
@@ -653,6 +691,7 @@ fn wait_exits(ptys: &[Arc<Pty>], until: Instant) {
 /// once). Claude Code is asked to exit first, so it ends its MCP servers itself and isn't counted
 /// as crashed; anything still there afterwards is ended.
 fn end(pty: Arc<Pty>) {
+    pty.flow.drain();
     std::thread::spawn(move || {
         if pty.info.lock().agent {
             ask_to_exit(&pty);
@@ -687,6 +726,7 @@ pub fn close_owned_by(label: &str) {
 /// the same time to before everything is killed, with what every terminal started.
 pub fn shutdown_all() {
     let all: Vec<Arc<Pty>> = PTYS.lock().drain().map(|(_, p)| p).collect();
+    all.iter().for_each(|p| p.flow.drain());
     let claude: Vec<Arc<Pty>> = all.iter().filter(|p| p.info.lock().agent).cloned().collect();
     let asks: Vec<_> = claude.iter().cloned().map(|p| std::thread::spawn(move || ask_to_exit(&p))).collect();
     for a in asks {
@@ -860,6 +900,51 @@ mod tests {
         open(sink, "/tmp", Some("sh".into()), vec!["-c".into(), script.into()], vec![], 80, 24, "desktop").await.unwrap();
         let helper = helper_pid(&mut rx).await;
         assert!(gone_soon(&helper), "helper {helper} outlived the program that started it");
+    }
+
+    #[tokio::test]
+    async fn a_program_waits_for_its_window_and_every_byte_arrives() {
+        const ALL: usize = 8_000_000;
+        let (sink, mut rx) = channel_sink();
+        let script = format!("sleep 0.5; head -c {ALL} /dev/zero | tr '\\0' x");
+        let id = open(sink, "/tmp", Some("sh".into()), vec!["-c".into(), script], vec![], 80, 24, "desktop").await.unwrap();
+        pty_ack(id.clone(), Some(0)).await.unwrap();
+        let len = |v: &serde_json::Value| base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap()).unwrap().len();
+        let mut got = 0;
+        // the window answers nothing: the output stops, the program is still there
+        while let Ok(Some((e, v))) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
+            assert_eq!(e, "pty-output", "it ended with a full window");
+            got += len(&v);
+        }
+        assert!(got as u64 > super::super::flow::HIGH && got < super::super::flow::HIGH as usize + 64 * 1024, "{got} bytes on their way");
+        assert!(info(&id).is_ok());
+        pty_ack(id.clone(), Some(got as u64)).await.unwrap();
+        loop {
+            let (e, v) = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("stuck").unwrap();
+            if e == "pty-exit" {
+                break;
+            }
+            got += len(&v);
+            assert_eq!(v["end"], got, "in order, without a gap");
+            pty_ack(id.clone(), Some(got as u64)).await.unwrap();
+        }
+        assert_eq!(got, ALL);
+    }
+
+    #[tokio::test]
+    async fn a_windows_terminals_are_found_again_and_handed_over() {
+        let (sink, _rx) = channel_sink();
+        let id = open(sink, "/tmp", Some("cat".into()), vec![], vec![], 80, 24, "desktop").await.unwrap();
+        *get(&id).unwrap().owner.lock() = Some("found-1".into());
+        assert_eq!(owned_by("found-1").iter().map(|i| i.id.clone()).collect::<Vec<_>>(), std::slice::from_ref(&id));
+        assert!(owned_by("found-2").is_empty());
+        hand_over("found-1", "found-2");
+        // the old window closes: its terminals went to the new one
+        close_owned_by("found-1");
+        assert_eq!(owned_by("found-2").len(), 1);
+        assert!(info(&id).is_ok());
+        close_owned_by("found-2");
+        assert!(info(&id).is_err());
     }
 
     #[tokio::test]

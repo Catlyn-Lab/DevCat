@@ -407,7 +407,17 @@ export const api = {
     invoke<string>("pty_open", { cwd, program, args, cols, rows, providerId: providerId ?? null }),
   /** A terminal that's already running (a phone's): its info, screen so far (base64) and `end`, the byte count
    *  that screen is (skip `pty-output` events whose `end` is at or below it). */
-  ptyAttach: (id: string) => invoke<{ info: { id: string; cwd: string; program: string; agent: boolean; origin: string; cols: number; rows: number }; data: string; end: number }>("pty_attach", { id }),
+  ptyAttach: (id: string, redraw = false) => invoke<{ info: { id: string; cwd: string; program: string; agent: boolean; origin: string; cols: number; rows: number }; data: string; end: number }>("pty_attach", { id, redraw }),
+  /** This window's tab has the terminal's output up to `end` (null: it stopped showing it). */
+  ptyAck: (id: string, end: number | null) => invoke<void>("pty_ack", { id, end }),
+  /** The page that shows the terminal was hidden or shown. */
+  ptyHidden: (id: string, hidden: boolean) => invoke<void>("pty_hidden", { id, hidden }),
+  /** The window for what belongs to none in particular: see `isFallbackWindow`. */
+  fallbackWindow: () => invoke<string | null>("fallback_window"),
+  /** Asked once as the page starts: did the window's last page crash, and which of its terminals still run? */
+  pageRecover: () => invoke<{ crashed: boolean; terminals: { id: string; cwd: string; program: string; agent: boolean }[] }>("page_recover"),
+  /** End the process a "memory-guard" event was about. */
+  memoryGuardEnd: (ptyId: string, pid: number, started: string) => invoke<void>("memory_guard_end", { ptyId, pid, started }),
   ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),
   ptyResize: (id: string, cols: number, rows: number) => invoke<void>("pty_resize", { id, cols, rows }),
   ptyClose: (id: string) => invoke<void>("pty_close", { id }),

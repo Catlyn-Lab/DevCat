@@ -40,6 +40,9 @@ export type TabSpec =
        *  its pty id. Closing the tab only stops showing it; the program keeps running (on another
        *  computer: see `computer`). */
       attach?: string;
+      /** With `attach`: the terminal is this window's own (its page was loaded again after a crash,
+       *  features/terminal/recover.ts), so the tab sizes it and closing the tab ends it. */
+      own?: boolean;
       /** A terminal on another computer (Computers): its id. `cwd` is then a path there, `attach` a pty
        *  id there and `providerId` one of its AI connections that run in a terminal (any kind but DevCat Agent). Closing the
        *  tab ends the program there, after a question when it works or isn't this computer's own
