@@ -229,7 +229,7 @@ export function KeyBrowser({ connId, db, onDb, selected, onSelect, onNewKey, rel
         ref={parentRef}
         tabIndex={0}
         onKeyDown={onKeyDown}
-        className="min-h-0 flex-1 overflow-auto outline-none"
+        className="min-h-0 flex-1 overflow-auto kb-ring outline-none"
       >
         {error && <div className="selectable p-3 text-xs text-danger">{error}</div>}
         {!error && !loading && !rows.length && (

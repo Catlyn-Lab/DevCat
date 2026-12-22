@@ -285,7 +285,8 @@ function Workspace({ cwd }: { cwd: string }) {
         onResize={(size) => {
           const open = !(sessPanel.current?.isCollapsed() ?? false);
           if (open !== sessionsOpen) setSessionsOpen(open);
-          if (open) localStorage.setItem(SESSIONS_SIZE_KEY, `${size.asPercentage.toFixed(1)}%`);
+          // not the size a collapsed Files panel leaves: Files would reopen as a sliver
+          if (open && !filesPanel.current?.isCollapsed()) localStorage.setItem(SESSIONS_SIZE_KEY, `${size.asPercentage.toFixed(1)}%`);
         }}
       >
         <div className="flex h-full flex-col">

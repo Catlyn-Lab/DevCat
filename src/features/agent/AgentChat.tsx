@@ -765,7 +765,7 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
     else deny();
   };
   return (
-    <div ref={card} data-card={item.id} onKeyDown={onKey} tabIndex={-1} className="group/card rounded-lg border border-accent/40 bg-accent/5 p-3 outline-none focus-visible:outline-none">
+    <div ref={card} data-card={item.id} onKeyDown={onKey} tabIndex={-1} className="group/card rounded-lg border border-accent/40 bg-accent/5 p-3 kb-ring outline-none focus-visible:outline-none">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><ShieldAlert className="size-4 text-accent" />{title}</div>
       {item.name === "shell" && <Code>{str(i.command)}</Code>}
       {item.name === "db_query" && <Code>{str(i.query)}</Code>}
@@ -867,7 +867,7 @@ function QuestionCard({ item, tabId }: { item: ToolItem; tabId: string }) {
     reply(q.options[n]);
   };
   return (
-    <div ref={card} data-card={item.id} onKeyDown={onKey} tabIndex={-1} className="rounded-lg border border-accent/40 bg-accent/5 p-3 outline-none focus-visible:outline-none">
+    <div ref={card} data-card={item.id} onKeyDown={onKey} tabIndex={-1} className="rounded-lg border border-accent/40 bg-accent/5 p-3 kb-ring outline-none focus-visible:outline-none">
       <div className="mb-2.5 flex items-start gap-2 text-[13px] text-fg">
         <MessageCircleQuestion className="mt-0.5 size-4 shrink-0 text-accent" />
         <span className="whitespace-pre-wrap">{q.question}</span>
@@ -913,7 +913,7 @@ function PlanCard({ item, tabId, cwd }: { item: ToolItem; tabId: string; cwd: st
   return (
     <div ref={card} onKeyDown={onKey} className="rounded-lg border border-accent/40 bg-accent/5 p-3">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><ClipboardList className="size-4 text-accent" />Start with this plan?</div>
-      <div ref={idle} tabIndex={-1} role="group" aria-label="The plan" className="max-h-[45vh] overflow-y-auto rounded-md border border-line bg-panel px-3 py-2 outline-none focus-visible:outline-none">
+      <div ref={idle} tabIndex={-1} role="group" aria-label="The plan" className="max-h-[45vh] overflow-y-auto rounded-md border border-line bg-panel px-3 py-2 kb-ring outline-none focus-visible:outline-none">
         <Markdown text={str(item.input?.plan)} cwd={cwd} className="text-[12.5px]" />
       </div>
       <div className="mt-2.5 flex flex-wrap items-center gap-2">

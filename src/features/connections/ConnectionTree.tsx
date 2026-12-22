@@ -344,7 +344,7 @@ export default function ConnectionTree() {
       <div
         ref={scrollRef}
         tabIndex={0}
-        className="min-h-0 flex-1 overflow-auto py-1 outline-none focus-visible:outline-none"
+        className="kb-ring min-h-0 flex-1 overflow-auto py-1 outline-none focus-visible:outline-none"
         onKeyDown={onKeyDown}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
