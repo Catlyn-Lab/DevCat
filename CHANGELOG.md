@@ -80,6 +80,27 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **DevCat Agent: a command that times out keeps its output** (#238): the agent gets what the command printed until
   then, and a command that prints a lot no longer takes all of it in memory (the first and last 1 MB of each stream
   are kept).
+- **DevCat Agent: see a command's output while it runs** (#238): the row of a running command shows its last 20 lines
+  as they come, also for `git` and for commands on an SSH host, and folds when the command ends. A click folds or opens
+  it at any time. What a command printed stays when you stop it, and on macOS a stop no longer misses a process that the
+  command starts at that moment. The phone shows the last lines too.
+- **DevCat Agent: follow each step without a click** (#241): while the agent works, each step has its own row with a
+  short result (lines read, matches, exit code and last line, rows returned), and an edit shows its diff: only the lines
+  that change are marked, and a long one opens with **Show more**. A finished turn folds into one line as before, but its
+  failed steps stay in view. **Settings → Appearance → DevCat Agent steps** folds the running turn too.
+- **DevCat Agent: more slash commands** (#242): **/clear** starts a new chat in the tab, **/resume** goes on with an
+  earlier one, **/model** picks the model (`/model opus` switches directly), and **/rewind**, **/context**, **/cost**,
+  **/permissions**, **/memory** and **/help** open what they say. None of these is sent to the model. **/init** has the agent write or
+  update `AGENTS.md`, and **/review** has it review your uncommitted changes. A command or skill of your own with the same
+  name runs instead, also for `/compact`, and the list says so.
+- **DevCat Agent: name files with @, run commands with !** (#243): `@` in the chat box lists the files and folders of
+  the chat's folder (also on an SSH host), and the agent gets what's in the ones you pick with your message. `!git
+  status` runs the command yourself in that folder and shows its output, and the agent sees it with your next
+  message. Your permission rules hold for both.
+- **DevCat Agent: commands that keep running** (#244): the agent can start a dev server, a watcher or a long build in
+  the background, go on working and read its output later, also on an SSH host. A chip above the chat box shows what
+  runs, for how long and what it prints, with a Stop button. Stop asks whether the agent's commands stop too, and all
+  of them stop when the chat closes or DevCat quits.
 - **DevCat Agent: a reply cut off at the output limit says so** (#179): one that was all thinking is told to go on, and
   a turn that is still cut off after three more tries ends with "stopped at the output limit" instead of looking
   answered. `agent_delegate` reports it.

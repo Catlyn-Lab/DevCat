@@ -208,6 +208,7 @@ async fn call(cmd: &str, args: &Value) -> Result<Value, Value> {
         "todos_enabled" => out(c!(crate::todos::todos_enabled)),
         "todos_set_enabled" => out(c!(crate::todos::todos_set_enabled, "enabled")),
         "memory_list" => out(c!(crate::memory::memory_list)),
+        "memory_place" => out(c!(crate::memory::memory_place, "cwd")),
         "memory_save" => out(c!(crate::memory::memory_save, "memory")),
         "memory_delete" => out(c!(crate::memory::memory_delete, "place", "name")),
         "memory_claude_preview" => out(c!(crate::memory::claude::memory_claude_preview)),

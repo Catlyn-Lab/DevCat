@@ -293,6 +293,7 @@ pub fn run() {
             mcp_audit::mcp_audit_clear,
             // Memory shared by the coding agents
             memory::memory_list,
+            memory::memory_place,
             memory::memory_save,
             memory::memory_delete,
             memory::claude::memory_claude_preview,
@@ -550,7 +551,11 @@ pub fn run() {
             // AI connections (providers for the AI workspace terminal)
             agent::agent_open,
             agent::agent_send,
+            agent::agent_files,
+            agent::agent_run_command,
             agent::agent_stop,
+            agent::agent_shell_output,
+            agent::agent_shell_stop,
             agent::agent_policy,
             agent::agent_approve,
             agent::agent_close,

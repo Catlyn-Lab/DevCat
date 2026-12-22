@@ -610,13 +610,20 @@ async fn run_raw(t: &Target, script: &str, args: &[String], stdin: Option<&[u8]>
     Ok(out)
 }
 
+/// Start `script` on the host with everything piped (`stdin`: that too, else it's empty), for a caller
+/// that reads the output as it comes. Keep the guard until it has ended.
+pub(crate) async fn start(t: &Target, script: &str, args: &[String], stdin: bool) -> AppResult<(tokio::process::Child, Askpass)> {
+    t.ready().await?;
+    let (mut cmd, askpass) = ssh_command_quoted(t, script, args);
+    cmd.stdin(if stdin { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = cmd.spawn().map_err(|e| AppError::msg(format!("Couldn't run ssh ({e}). Install the OpenSSH client.")))?;
+    Ok((child, askpass))
+}
+
 /// `run_raw` that leaves exit code 255 to the caller: a program on the host may exit with it too
 /// (the agent's `shell` tells the two apart with a marker, see `agent_ssh.rs`).
 pub(crate) async fn exec(t: &Target, script: &str, args: &[String], stdin: Option<&[u8]>, timeout: Duration) -> AppResult<super::git::GitOut> {
-    t.ready().await?;
-    let (mut cmd, _askpass) = ssh_command_quoted(t, script, args);
-    cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| AppError::msg(format!("Couldn't run ssh ({e}). Install the OpenSSH client.")))?;
+    let (mut child, _askpass) = start(t, script, args, stdin.is_some()).await?;
     if let (Some(data), Some(mut w)) = (stdin, child.stdin.take()) {
         w.write_all(data).await.map_err(|e| AppError::msg(format!("ssh: {e}")))?;
         drop(w);

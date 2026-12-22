@@ -7,6 +7,7 @@ use crate::llm::{Delta, Llm, Reply, Request, UNPARSED, is_overflow};
 use crate::message::{Block, Message, Role, ToolSpec, Usage};
 use crate::rules::{self, LiveRules, Verdict};
 use crate::session::{Session, SessionEvent};
+use crate::tools::live::{EVERY, Live};
 use crate::tools::{ASK_USER, FOUND, MAX_OUTPUT, PLAN_READY, PlanReady, Registry, SUBAGENT, TODO_WRITE, TOOL_SEARCH, Tool, ToolCtx, ToolOutput, WEB_SEARCH, WebSearch, truncate};
 use crate::{Error, Result};
 use async_trait::async_trait;
@@ -90,6 +91,13 @@ const UPDATE_SUMMARY: &str = "\n\nThe conversation starts with the summary made 
 /// session log (`User::hook`) and in the chat ([`AgentEvent::Hook`]).
 pub const NOTE: &str = "DevCat";
 
+/// What marks a command the user ran themselves from the chat box (`!command`) in the session log
+/// (`User::hook`): the message is the command, its context the output.
+pub const USER_SHELL: &str = "Shell";
+
+/// What the model is told with the output of a command the user ran.
+pub const USER_RAN: &str = "The user ran this command themselves in the chat's folder (you didn't). What it printed:";
+
 /// The event of what the user should know about their permission rules ([`AgentEvent::Hook`]).
 const PERMISSIONS: &str = "Permissions";
 
@@ -148,7 +156,7 @@ pub use crate::guard::MAX_SAME_CALL;
 pub const MAX_HELPERS: usize = 4;
 
 /// Tools a helper doesn't get: the ones that change something, talk to the user or start helpers.
-const HELPER_HIDDEN: &[&str] = &["write", "edit", "shell", TODO_WRITE, ASK_USER, SUBAGENT];
+const HELPER_HIDDEN: &[&str] = &["write", "edit", "shell", crate::jobs::SHELL_OUTPUT, crate::jobs::SHELL_STOP, TODO_WRITE, ASK_USER, SUBAGENT];
 
 /// Added to a helper's system prompt.
 const HELPER: &str = "\
@@ -474,6 +482,9 @@ pub enum AgentEvent {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         images: Vec<Block>,
     },
+    /// What a running command printed since the last one of these (`chunk`, only the end of a
+    /// burst): for the chat to show meanwhile. The result has all of it.
+    ToolProgress { id: String, chunk: String },
     /// The model's provider didn't take images: it got a short note in their place. `calls`:
     /// the tool calls whose images it never had; `blind`: it takes no images at all.
     ImagesRefused { calls: Vec<String>, blind: bool },
@@ -491,6 +502,9 @@ pub enum AgentEvent {
     /// A message the user sent while the agent worked is now part of the conversation, or
     /// (`blocked`) a UserPromptSubmit hook refused it: it's dropped, and a `Hook` event says why.
     UserMessage { text: String, blocked: bool },
+    /// The user runs a command from the chat box ([`Agent::user_command`]): the events of a call
+    /// with this id follow.
+    UserCommand { id: String, command: String },
 }
 
 /// Messages the user sends while a turn runs. The agent reads them before its next step (also
@@ -948,8 +962,56 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         res
     }
 
+    /// Run a command the user typed in the chat box (`!command`), as the agent's `shell` would: in the
+    /// same folder or host and sandbox. It doesn't ask, as the user typed it, except for what a rule
+    /// or the danger floor makes ask in every mode; a deny rule refuses it. The user's hooks are
+    /// about what the agent does, so they don't run. The next message brings the output to the model.
+    pub async fn user_command(&mut self, session: &mut Session, command: &str, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<()> {
+        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone(), live: Default::default() };
+        let id = format!("user-{}", uuid::Uuid::new_v4().simple());
+        on(AgentEvent::UserCommand { id: id.clone(), command: command.to_string() });
+        // (as long as a command may take: the user has a Stop button)
+        let input = json!({ "command": command, "timeout_secs": crate::tools::shell::MAX_TIMEOUT.as_secs() });
+        let out = match (self.tools.get("shell"), self.user_may(&id, command, &input, &ctx, cancel).await) {
+            (None, _) => ToolOutput::err("Not run: this chat has no commands."),
+            (_, Err(why)) => ToolOutput::err(why),
+            (Some(tool), Ok(())) => {
+                let ready = Ready { id: id.clone(), name: "shell".into(), tool: tool.clone(), input: input.clone(), kind: Kind::Exec, context: vec![], hook_asks: false, granted: true };
+                self.checkpointed = false;
+                self.checkpoint(session, &ready, on).await;
+                on(AgentEvent::ToolCall { id: id.clone(), name: "shell".into(), summary: command.to_string(), input: json!({ "command": command }) });
+                let out = run_live(&ctx, &id, "shell", &*tool, input, cancel, on).await;
+                fit(session, &id, "shell", out).await
+            }
+        };
+        session.append(SessionEvent::User { text: format!("!{command}"), images: vec![], context: vec![format!("{USER_RAN}\n{}", out.content)], hook: Some(USER_SHELL.into()) }).await?;
+        on(AgentEvent::ToolResult { id, content: out.content, is_error: out.is_error, images: vec![] });
+        Ok(())
+    }
+
+    /// Whether a command the user typed may run (else why not): see [`Agent::user_command`].
+    async fn user_may(&self, id: &str, command: &str, input: &Value, ctx: &ToolCtx, cancel: &Cancel) -> std::result::Result<(), String> {
+        let rule = match self.rules.check("shell", input, ctx) {
+            Verdict::Deny(rule) => return Err(format!("Not run: the user's permission rule `{rule}` refuses it.")),
+            Verdict::Ask(why) => Some(why),
+            _ => None,
+        };
+        let warning = crate::danger::floor(command);
+        if rule.is_none() && warning.is_none() {
+            return Ok(());
+        }
+        let _turn = self.asking.lock().await;
+        let req = ApprovalRequest { always: None, rule, tool_use_id: id.to_string(), tool: "shell".into(), kind: Kind::Exec, summary: command.to_string(), input: json!({ "command": command }), confirm: None, warning: warning.map(|w| format!("This command {w}.")) };
+        let (decision, _) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(STOPPED.into()),
+            d = self.approver.decide(&req) => d,
+        };
+        if decision.allows(None) { Ok(()) } else { Err("The user declined this call.".into()) }
+    }
+
     async fn run(&mut self, session: &mut Session, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<TurnEnd> {
-        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone() };
+        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone(), live: Default::default() };
         // what stops a model that's stuck (see `guard.rs`)
         let mut guard = crate::guard::Guard::default();
         // a Stop hook already sent the agent back to work this turn
@@ -1956,22 +2018,8 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             return fit(session, id, name, ToolOutput::err(why)).await;
         }
         let path = input.get("path").and_then(Value::as_str).map(|p| crate::tools::resolve(ctx, p));
-        // 3. timeout
-        let limit = tool.timeout(&input);
         let after = foreign_fields(id, name, &input, ctx);
-        // a tool that panics fails its call, not the turn (and with it the chat)
-        let run = std::panic::AssertUnwindSafe(tool.run(input, ctx)).catch_unwind();
-        let mut out = tokio::select! {
-            r = tokio::time::timeout(limit, run) => match r {
-                Ok(Ok(out)) => out,
-                Ok(Err(panic)) => {
-                    let why = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
-                    ToolOutput::err(format!("The `{name}` tool crashed{}. That's a bug in the tool, not in your call: try another way, and tell the user.", if why.is_empty() { String::new() } else { format!(" ({why})") }))
-                }
-                Err(_) => ToolOutput::err(format!("Timed out after {} s.", limit.as_secs())),
-            },
-            _ = cancel.cancelled() => ToolOutput::err("Stopped by the user."),
-        };
+        let mut out = run_live(ctx, id, name, &*tool, input, cancel, on).await;
         // 4. PostToolUse hooks (PostToolUseFailure when it failed) see the whole output, and may
         // replace it or add feedback for the model
         let event = if out.is_error { "PostToolUseFailure" } else { "PostToolUse" };
@@ -2083,8 +2131,11 @@ const FOLDER_RULES_CHARS: usize = 20_000;
 /// Whether the log has a `read`, `write` or `edit` of `path` that worked.
 fn touched(session: &Session, ctx: &ToolCtx, path: &Path) -> bool {
     let mut ids = HashSet::new();
+    // (or it came with a message: `@path`)
+    let mentioned = |c: &String| c.split_once("<mentioned path=\"").and_then(|(_, rest)| rest.split_once("\">")).is_some_and(|(p, _)| crate::tools::resolve(ctx, p) == path);
     for e in session.events() {
         match e {
+            SessionEvent::User { context, hook: None, .. } if context.iter().any(mentioned) => return true,
             SessionEvent::Assistant { content, .. } => {
                 for b in content {
                     if let Block::ToolUse { id, name, input } = b
@@ -2137,6 +2188,36 @@ struct Ready {
     hook_asks: bool,
     /// Someone said yes to this very call (the user, or a hook for them).
     granted: bool,
+}
+
+/// Run a call: within its time limit, stopped with the turn, and what it prints meanwhile said to
+/// the chat ([`AgentEvent::ToolProgress`]).
+async fn run_live(ctx: &ToolCtx, id: &str, name: &str, tool: &dyn Tool, input: Value, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> ToolOutput {
+    let live = Live::new();
+    let ctx = ToolCtx { live: live.clone(), ..ctx.clone() };
+    let limit = tool.timeout(&input);
+    // a tool that panics fails its call, not the turn (and with it the chat)
+    let run = std::panic::AssertUnwindSafe(tool.run(input, &ctx)).catch_unwind();
+    let say = async {
+        loop {
+            let chunk = live.piece().await;
+            on(AgentEvent::ToolProgress { id: id.to_string(), chunk });
+            tokio::time::sleep(EVERY).await;
+        }
+    };
+    tokio::select! {
+        r = tokio::time::timeout(limit, run) => match r {
+            Ok(Ok(out)) => out,
+            Ok(Err(panic)) => {
+                let why = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+                ToolOutput::err(format!("The `{name}` tool crashed{}. That's a bug in the tool, not in your call: try another way, and tell the user.", if why.is_empty() { String::new() } else { format!(" ({why})") }))
+            }
+            Err(_) => ToolOutput::err(live.cut_short(&format!("Timed out after {} s.", limit.as_secs()))),
+        },
+        // what it printed until then stays
+        _ = cancel.cancelled() => ToolOutput::err(live.cut_short("Stopped by the user.")),
+        _ = say => unreachable!("it says until the call ends"),
+    }
 }
 
 /// Output over [`MAX_OUTPUT`]: the model gets its start and end, and the whole of it is saved next

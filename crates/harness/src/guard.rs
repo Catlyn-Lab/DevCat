@@ -80,7 +80,8 @@ impl Guard {
         let k = key(name, input);
         self.same = if self.last == Some(k) { self.same + 1 } else { 1 };
         self.last = Some(k);
-        if self.same > MAX_SAME_CALL {
+        // (looking at a background command again is how one waits for it: each look waits itself)
+        if self.same > MAX_SAME_CALL && name != crate::jobs::SHELL_OUTPUT {
             return Some(format!(
                 "Not run: you already made this exact `{name}` call {MAX_SAME_CALL} times in a row. Doing it again won't help: try something different, or tell the user what's in the way."
             ));

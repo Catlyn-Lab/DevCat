@@ -3,18 +3,18 @@
 // desktop chat (./AgentChat.tsx) and the phone / browser version (mobile/src/screens/agentchat.tsx),
 // so nothing here may import Tauri.
 import { AppWindow, Bot, Boxes, ClipboardList, Database, DatabaseBackup, DatabaseZap, FileDown, FilePen, FilePlus, FileText, FolderSearch, GitBranch, Globe, ListTodo, MessageCircleQuestion, NotebookPen, Plug, ScrollText, Search, SquareTerminal, StickyNote, Wrench, History, BookOpen } from "lucide-react";
-import type { AgentApprovalRequest, AgentBlock, AgentContext, AgentDecision, AgentLiveEvent, AgentModel, AgentPolicy, AgentQuestion, AgentSessionEvent, AgentUsage } from "../../lib/types";
+import type { AgentShell, AgentApprovalRequest, AgentBlock, AgentContext, AgentDecision, AgentLiveEvent, AgentModel, AgentPolicy, AgentQuestion, AgentSessionEvent, AgentUsage } from "../../lib/types";
 
 /** `plan`: its plan waits for the user (`plan_ready`, the text is `input.plan`). */
 export type ToolStatus = "pending" | "approval" | "question" | "plan" | "running" | "done" | "error" | "denied";
 
 export type Item =
-  /** `queued`: sent while the agent worked, not read yet. */
-  | { kind: "user"; key: string; text: string; attachments: string[]; queued?: boolean }
+  /** `queued`: sent while the agent worked, not read yet; `during`: read by a turn that was under way. */
+  | { kind: "user"; key: string; text: string; attachments: string[]; queued?: boolean; during?: boolean; here?: boolean }
   | { kind: "answer"; key: string; text: string; thinking: string; streaming: boolean; thinkingMs: number | null; thinkingStart: number | null }
   /** `helper`: for a `subagent` call, the tool calls its helper made (live only; they're in the
-   *  helper's own session). */
-  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null;
+   *  helper's own session). `live`: the last lines a running command printed so far. `mine`: a command the user ran from the chat box. */
+  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null; live?: string; mine?: boolean;
       /** Images the call brought (`data:` URLs), and `unseen` when the model couldn't take them. */
       images?: string[]; unseen?: boolean }
   | { kind: "end"; key: string; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; elapsedMs: number | null; tokens: number }
@@ -69,7 +69,7 @@ export const HARNESS = "DevCat";
 
 /** Who a hook note is from: "Stop hook", or "DevCat told the agent". */
 const PERMISSIONS = "Permissions";
-export const hookLabel = (event: string) => (event === PERMISSIONS ? event : event === HARNESS ? "DevCat told the agent" : event === CHECKPOINT ? "Undo" : event === LEARNED ? "Learned" : event === IMAGES ? "Images" : `${event} hook`);
+export const hookLabel = (event: string) => (event === PERMISSIONS ? event : event === USER_SHELL ? "You ran" : event === HARNESS ? "DevCat told the agent" : event === CHECKPOINT ? "Undo" : event === LEARNED ? "Learned" : event === IMAGES ? "Images" : `${event} hook`);
 
 /** The `hook` event of what the agent saved to memory looking back over the chat. */
 export const LEARNED = "Learned";
@@ -103,10 +103,14 @@ export interface ChatView {
   context: AgentContext | null;
   /** Input tokens of the last model call: how much of the context window the conversation fills. */
   contextTokens: number;
+  /** Its commands in the background. */
+  shells?: AgentShell[];
   /** The permission mode, when a queued message tightened it or a plan was started. */
   policy?: AgentPolicy;
   /** Messages it didn't read (it stopped), back for the chat box. */
   draft?: string | null;
+  /** The part of `draft` that was sent from elsewhere (a phone, a chat app). */
+  draftElsewhere?: string | null;
 }
 
 export const ZERO: AgentUsage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
@@ -148,7 +152,8 @@ export function itemsFromLog(events: AgentSessionEvent[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, ToolItem>();
   for (const e of events) {
-    if (e.event === "user" && e.hook) items.push({ kind: "hook", key: key(), event: e.hook, text: e.text });
+    if (e.event === "user" && e.hook === USER_SHELL) items.push(ranByUser(e.text, e.context ?? []));
+    else if (e.event === "user" && e.hook) items.push({ kind: "hook", key: key(), event: e.hook, text: e.text });
     else if (e.event === "user") items.push({ kind: "user", key: key(), ...splitAttachments(e.text) });
     else if (e.event === "assistant") addBlocks(items, tools, e.content);
     else if (e.event === "tool_results") {
@@ -175,6 +180,19 @@ export function itemsFromLog(events: AgentSessionEvent[]): Item[] {
     }
   }
   return items;
+}
+
+/** The "hook" of a command the user ran (`!command`), and what the model is told before its output: the
+ *  harness's `USER_SHELL` and `USER_RAN` (crates/harness/src/agent.rs). */
+export const USER_SHELL = "Shell";
+const USER_RAN = "The user ran this command themselves in the chat's folder (you didn't). What it printed:\n";
+
+function ranByUser(text: string, context: string[]): ToolItem {
+  const said = context[0] ?? "";
+  const output = said.startsWith(USER_RAN) ? said.slice(USER_RAN.length) : said;
+  // (the log has no flag for it: the last line says how it ended)
+  const failed = /^(\(exit code -?\d+\)|\(killed by a signal\)|Stopped by the user\.|Timed out after .*|Not run: .*|Couldn't .*)$/.test(output.trimEnd().split("\n").pop() ?? "");
+  return { kind: "tool", key: key(), id: `ran-${seq}`, name: "shell", input: { command: text.replace(/^!/, "") }, status: declined(output) ? "denied" : failed ? "error" : "done", output, request: null, mine: true };
 }
 
 /** Context used by the last model call in a session log. */
@@ -265,14 +283,21 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
     case "turnStart":
       items.push({ kind: "user", key: key(), text: e.text, attachments: e.attachments ?? [] });
       return { items, busy: true, error: null };
+    case "shells":
+      return { shells: e.shells };
+    case "userCommand":
+      items.push({ kind: "tool", key: key(), id: e.id, name: "shell", input: { command: e.command }, status: "pending", output: "", request: null, mine: true });
+      return { items, busy: true, error: null };
+    case "userCommandEnd":
+      return { items: items.map((i): Item => (i.kind === "tool" && i.mine && (i.status === "pending" || i.status === "running" || i.status === "approval") ? { ...i, status: "error", request: null, output: i.output || (i.live ?? ""), live: undefined } : i)), busy: false, error: e.error };
     case "queued":
-      items.push({ kind: "user", key: key(), text: e.text, attachments: e.attachments ?? [], queued: true });
+      items.push({ kind: "user", key: key(), text: e.text, attachments: e.attachments ?? [], queued: true, here: !!e.here });
       return e.policy ? { items, policy: e.policy } : { items };
     case "userMessage": {
       // the oldest one waiting is the one it read (or a hook refused: it goes, the hook's note says why)
       const i = items.findIndex((x) => x.kind === "user" && x.queued);
       if (i >= 0 && e.blocked) items.splice(i, 1);
-      else if (i >= 0) items[i] = { ...(items[i] as Extract<Item, { kind: "user" }>), queued: false };
+      else if (i >= 0) items[i] = { ...(items[i] as Extract<Item, { kind: "user" }>), queued: false, during: true };
       return { items };
     }
     case "context":
@@ -358,6 +383,9 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
     case "toolCall":
       setTool(e.id, (t) => ({ status: t.status === "question" || t.status === "plan" ? t.status : "running", request: null, input: e.input }));
       return { items };
+    case "toolProgress":
+      setTool(e.id, (t) => (t.status === "running" ? { live: lastLines((t.live ?? "") + e.chunk) } : {}));
+      return { items };
     case "compacting":
       items.push({ kind: "compacted", key: key(), state: "running", summary: "", tokensBefore: e.tokens_before });
       return { items };
@@ -376,6 +404,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
     case "toolResult":
       setTool(e.id, (t) => ({
         output: e.content,
+        live: undefined,
         ...(e.images?.length ? { images: e.images.map(imageUrl).filter((u): u is string => !!u) } : {}),
         request: null,
         question: null,
@@ -398,16 +427,31 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       return { items };
     case "turnEnd": {
       // what it didn't read goes back to the chat box
-      const draft = e.unsent?.length ? e.unsent.map((t) => splitAttachments(t).text).join("\n\n") : null;
+      const unsent = e.unsent?.map((t) => splitAttachments(t).text) ?? [];
+      const draft = unsent.length ? unsent.join("\n\n") : null;
+      // those of them this computer's window didn't send (when in doubt: not its own)
+      const own = items.flatMap((i) => (i.kind === "user" && i.queued && i.here ? [i.text] : []));
+      const elsewhere = unsent.filter((t) => { const at = own.indexOf(t); if (at >= 0) own.splice(at, 1); return at < 0; }).join("\n\n");
       const closed = items.filter((i) => !(i.kind === "user" && i.queued) && i.kind !== "retry").map((i): Item => (i.kind === "answer" && i.streaming ? { ...i, streaming: false }
-        : i.kind === "tool" && (i.status === "pending" || i.status === "running" || i.status === "approval" || i.status === "question" || i.status === "plan") ? { ...i, status: "error" as const, request: null, question: null }
+        : i.kind === "tool" && (i.status === "pending" || i.status === "running" || i.status === "approval" || i.status === "question" || i.status === "plan") ? { ...i, status: "error" as const, request: null, question: null, output: i.output || (i.live ?? ""), live: undefined }
         : i.kind === "compacted" && i.state === "running" ? { ...i, state: "failed" }
         : i));
       const tokens = e.usage.input_tokens + e.usage.output_tokens;
       closed.push({ kind: "end", key: key(), end: e.end, error: e.error, elapsedMs: e.elapsedMs, tokens });
-      return { items: closed, busy: false, usage: e.usage, title: e.title, ...(draft ? { draft } : {}) };
+      return { items: closed, busy: false, usage: e.usage, title: e.title, ...(draft ? { draft, draftElsewhere: elsewhere || null } : {}) };
     }
   }
+}
+
+/** Lines of a running command's output a chat shows. */
+export const LIVE_LINES = 20;
+
+/** The end of what a running command printed, as a terminal would leave it: without color codes, and
+ *  a line written over (`\r`, a progress bar) only as it was last. */
+export function lastLines(text: string, max = LIVE_LINES): string {
+  // (one more: the last one may be empty, right after a line break)
+  const end = text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\r\n/g, "\n").split("\n").slice(-max - 1);
+  return end.map((l) => (l.length > 1 ? l.replace(/^[^]*\r(?=[^\r])/, "") : l).slice(-2_000)).join("\n");
 }
 
 const plus = (a: AgentUsage, b: AgentUsage): AgentUsage => ({ input_tokens: a.input_tokens + b.input_tokens, output_tokens: a.output_tokens + b.output_tokens, cache_read_tokens: a.cache_read_tokens + b.cache_read_tokens });
@@ -428,6 +472,18 @@ export function editChanges(input: Record<string, unknown> | null): { before: st
   return [{ before: str(i.old_string), after: str(i.new_string) }];
 }
 const lines = (s: string) => (s ? s.replace(/\n$/, "").split("\n").length : 0);
+
+/** Lines an edit adds and removes, as its diff shows them (worked out once per call). */
+const changed = new WeakMap<object, { plus: number; minus: number }>();
+function editSize(input: Record<string, unknown> | null) {
+  let n = input && changed.get(input);
+  if (!n) {
+    const rows = editChanges(input).flatMap((c) => diffRows(c.before, c.after));
+    n = { plus: rows.filter(([s]) => s === "+").length, minus: rows.filter(([s]) => s === "-").length };
+    if (input) changed.set(input, n);
+  }
+  return n;
+}
 export function basename(p: string): string {
   const parts = p.replace(/[\\/]+$/, "").split(/[\\/]/);
   return parts[parts.length - 1] || p;
@@ -458,19 +514,32 @@ export const todoList = (input: Record<string, unknown> | null): Todo[] => (Arra
 const gitArgs = (input: Record<string, unknown> | null) => (Array.isArray(input?.args) ? input.args.map(String) : []);
 
 /** How a tool step reads: icon, verb, target and changed lines. */
+/** Whether a `shell` call starts a command that goes on in the background. */
+export const inBackground = (input: Record<string, unknown> | null) => [input?.background, input?.run_in_background].some((v) => v === true || v === "true");
+
+/** "2 running", or what became of them. */
+export function shellsLabel(shells: AgentShell[]) {
+  const n = shells.filter((s) => s.state === "running").length;
+  if (n) return `${n} running`;
+  return shells.length === 1 ? `Background command ${shells[0].state === "stopped" ? "stopped" : "ended"}` : `${shells.length} background commands ended`;
+}
+
 export function describe(name: string, input: Record<string, unknown> | null, status: ToolStatus, cwd?: string) {
   const done = status === "done" || status === "error" || status === "denied";
   const i = input ?? {};
   switch (name) {
     case "read": return { icon: FileText, verb: done ? "Read" : "Reading", target: rel(str(i.path), cwd) };
     case "write": return { icon: FilePlus, verb: done ? "Wrote" : "Writing", target: rel(str(i.path), cwd), plus: lines(str(i.content)), minus: 0 };
-    case "edit": { const c = editChanges(i); return { icon: FilePen, verb: done ? "Edited" : "Editing", target: rel(str(i.path), cwd), plus: c.reduce((n, e) => n + lines(e.after), 0), minus: c.reduce((n, e) => n + lines(e.before), 0) }; }
+    case "edit": return { icon: FilePen, verb: done ? "Edited" : "Editing", target: rel(str(i.path), cwd), ...editSize(input) };
     case "glob": return { icon: FolderSearch, verb: done ? "Found files" : "Finding files", target: str(i.pattern) };
     case "grep": return { icon: Search, verb: done ? "Searched" : "Searching", target: str(i.pattern) };
     case "skill_save": return { icon: BookOpen, verb: done ? "Saved the skill" : "Saving the skill", target: str(i.name) };
     case "chat_search": return { icon: History, verb: done ? "Searched earlier chats" : "Searching earlier chats", target: str(i.query) || (i.session ? "reading one" : "listing them") };
     case "tool_search": return { icon: Search, verb: done ? "Looked for tools" : "Looking for tools", target: str(i.query) };
-    case "shell": return { icon: SquareTerminal, verb: done ? "Ran" : "Running", target: str(i.command) };
+    case "shell": if (inBackground(input)) return { icon: SquareTerminal, verb: done ? "Started in the background" : "Starting in the background", target: str(i.command) };
+      return { icon: SquareTerminal, verb: done ? "Ran" : "Running", target: str(i.command) };
+    case "shell_output": return { icon: SquareTerminal, verb: done ? "Read the output of" : "Reading the output of", target: str(i.id) };
+    case "shell_stop": return { icon: SquareTerminal, verb: done ? "Stopped" : "Stopping", target: str(i.id) };
     case "git": return { icon: GitBranch, verb: done ? "Ran" : "Running", target: `git ${gitArgs(i).map((a) => (/^$|\s/.test(a) ? `"${a}"` : a)).join(" ")}` };
     case "ask_user": return { icon: MessageCircleQuestion, verb: done ? "Asked" : "Asking", target: str(i.question) };
     case SUBAGENT: return { icon: Bot, verb: done ? "Asked a helper" : "Asking a helper", target: str(i.description) || str(i.prompt).split("\n")[0] };
@@ -537,8 +606,8 @@ export function fmtDuration(ms: number) {
  *  in view: they run side by side, and their answers matter), or reasoning that came without an
  *  answer. */
 function isStep(it: Item) {
-  // (a plan stays in view, waiting or settled)
-  if (it.kind === "tool") return it.name !== SUBAGENT && it.name !== PLAN_READY && !(it.status === "approval" && it.request) && !(it.status === "question" && it.question);
+  // (a plan stays in view, waiting or settled; so does what the user ran)
+  if (it.kind === "tool") return !it.mine && it.name !== SUBAGENT && it.name !== PLAN_READY && !(it.status === "approval" && it.request) && !(it.status === "question" && it.question);
   // a hook's note folds in with the steps around it, except a Stop hook sending the agent on
   if (it.kind === "hook") return !isStopHook(it.event);
   // shown while it's the last thing that happened (the step in progress), folded away after
@@ -550,8 +619,20 @@ export const isStopHook = (event: string) => event === "Stop" || event === "Suba
 
 export type Block = { kind: "item"; item: Item; n: number } | { kind: "steps"; items: Item[]; last: number };
 
-/** Runs of two or more steps become one foldable group; everything else shows as it is. */
-export function toBlocks(items: Item[]): Block[] {
+/** Where the last turn starts: the message that began it (not one sent while it ran). After a turn that
+ *  ended, its end: a command the user runs since isn't part of it. */
+export function turnStart(items: Item[]): number {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === "end" || (it.kind === "user" && !it.queued && !it.during)) return i;
+    if (it.kind === "tool" && it.mine) return i - 1;
+  }
+  return -1;
+}
+
+/** Runs of two or more steps become one foldable group; everything else shows as it is, and so does
+ *  each step from item `open` on (the turn that's running, unless the user wants it compact). */
+export function toBlocks(items: Item[], open = Infinity): Block[] {
   const out: Block[] = [];
   let run: { items: Item[]; start: number } | null = null;
   const flush = () => {
@@ -561,7 +642,7 @@ export function toBlocks(items: Item[]): Block[] {
     run = null;
   };
   items.forEach((it, n) => {
-    if (isStep(it)) {
+    if (n < open && isStep(it)) {
       if (run) run.items.push(it);
       else run = { items: [it], start: n };
     } else {
@@ -618,7 +699,7 @@ export function approvalTitle(name: string, kind: AgentApprovalRequest["kind"], 
   if (name === "devcat_notes") return "Read your DevCat notes?";
   if (name === "devcat_note_write") return i.id ? "Change a DevCat note?" : "Save a new DevCat note?";
   if (kind === "query") return `Read from ${str(i.connection)}?`;
-  if (kind === "exec") return "Run this command?";
+  if (kind === "exec") return inBackground(input) ? "Run this command in the background? It goes on until it's stopped or the chat closes" : "Run this command?";
   if (kind === "fetch") return "Fetch this page?";
   if (kind === "edit-outside") return "Edit a file outside the project?";
   return `${name === "write" ? "Write" : "Edit"} ${basename(str(i.path))}?`;
@@ -710,9 +791,83 @@ export function stillChanged(files: [string, { plus: number; minus: number }][],
   });
 }
 
-/** Lines of a diff for an edit (`before` → `after`), removed first. */
-export function diffRows(before: string, after: string) {
-  const del = before ? before.replace(/\n$/, "").split("\n").map((l) => ["-", l] as const) : [];
-  const add = after ? after.replace(/\n$/, "").split("\n").map((l) => ["+", l] as const) : [];
-  return [...del, ...add];
+/** More cells than this (lines before × lines after) aren't compared line by line. */
+const MAX_DIFF = 1_000_000;
+
+/** Lines of a diff for an edit (`before` → `after`): removed `-`, added `+`, and ` ` for the ones
+ *  that stay. */
+export function diffRows(before: string, after: string): (readonly ["-" | "+" | " ", string])[] {
+  const split = (s: string) => (s ? s.replace(/\n$/, "").split("\n") : []);
+  const a = split(before), b = split(after);
+  const rows: (readonly ["-" | "+" | " ", string])[] = [];
+  let start = 0, endA = a.length, endB = b.length;
+  while (start < endA && start < endB && a[start] === b[start]) rows.push([" ", a[start++]]);
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+  const n = endA - start, m = endB - start;
+  if (n && m && n * m <= MAX_DIFF) {
+    // the longest run of lines both have, from the end
+    const w = m + 1;
+    const common = new Uint32Array((n + 1) * w);
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) common[i * w + j] = a[start + i] === b[start + j] ? common[(i + 1) * w + j + 1] + 1 : Math.max(common[(i + 1) * w + j], common[i * w + j + 1]);
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && a[start + i] === b[start + j]) { rows.push([" ", a[start + i]]); i++; j++; }
+      else if (i < n && (j === m || common[(i + 1) * w + j] >= common[i * w + j + 1])) rows.push(["-", a[start + i++]]);
+      else rows.push(["+", b[start + j++]]);
+    }
+  } else {
+    for (let i = start; i < endA; i++) rows.push(["-", a[i]]);
+    for (let j = start; j < endB; j++) rows.push(["+", b[j]]);
+  }
+  for (let i = endA; i < a.length; i++) rows.push([" ", a[i]]);
+  return rows;
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+/** What came of a step, in a few words under its row: "120 lines", "3 matches", "Exit 1 · …". Empty
+ *  when the row says it all. */
+export function resultLine(t: ToolItem): string {
+  if (t.status !== "done" && t.status !== "error") return "";
+  const out = t.output.trimEnd();
+  if (!out) return "";
+  const all = out.split("\n");
+  const said = all.filter((l) => l.trim() && !/^\(.*\)$/.test(l.trim()));
+  if (t.name === "shell" || t.name === "git") {
+    const code = /^\(exit code (-?\d+)\)$/.exec(all[all.length - 1])?.[1];
+    const last = lastLines(said[said.length - 1] ?? "", 1).trim();
+    return [code ? `Exit ${code}` : "", last || (code ? "" : "No output")].filter(Boolean).join(" · ").slice(0, 300);
+  }
+  if (t.status === "error") return all[0].slice(0, 300);
+  switch (t.name) {
+    case "read": {
+      const part = /\(showing lines (\d+)-(\d+) of (\d+)/.exec(all[all.length - 1]);
+      if (part) return `Lines ${part[1]}–${part[2]} of ${part[3]}`;
+      const n = all.filter((l) => /^\s*\d+\t/.test(l)).length;
+      if (n) return count(n, "line");
+      return said.length ? (/^\s*\d+\t/.test(said[0]) ? "" : said.length === 1 ? said[0].slice(0, 300) : count(said.length, "entry", "entries")) : out === "(empty file)" ? "Empty file" : "Empty folder";
+    }
+    case "glob": {
+      if (out.startsWith("No ")) return out.replace(/\.$/, "");
+      const more = Number(/^\(and (\d+) more/.exec(all[all.length - 1])?.[1] ?? 0);
+      return `Found ${count(said.length + more, "file")}`;
+    }
+    case "grep": {
+      if (out.startsWith("No ")) return "No matches";
+      const total = /^\((\d+) (matches|files) in all/.exec(all[all.length - 1]);
+      if (total) return `${Number(total[1]).toLocaleString("en-US")} ${total[2]}`;
+      const mode = str(t.input?.output_mode);
+      if (mode === "files") return count(said.length, "file");
+      if (mode === "count") return `${count(said.reduce((n, l) => n + Number(/: (\d+)$/.exec(l)?.[1] ?? 0), 0), "match", "matches")} in ${count(said.length, "file")}`;
+      return count(said.filter((l) => /:\d+: /.test(l)).length || said.length, "match", "matches");
+    }
+    case "db_query": {
+      const rows = /^\((\d+ rows?)\b(?:.*?(\d+ ms)\)$)?/.exec(all[all.length - 1]);
+      return rows ? [rows[1], rows[2]].filter(Boolean).join(", ") : all[0].slice(0, 300);
+    }
+    case "web_fetch": return fmtBytes(out.length);
+    // the row, the diff or the panel above the chat box shows it
+    case "edit": case "write": case "todo_write": case SUBAGENT: return "";
+    default: return said.length > 1 ? `${said[0].slice(0, 200)} … ${count(said.length, "line")}` : (said[0] ?? out).slice(0, 300);
+  }
 }

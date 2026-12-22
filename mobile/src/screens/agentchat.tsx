@@ -5,11 +5,11 @@
 import clsx from "clsx";
 import {
   ArrowDown, ArrowUp, Ban, BookOpen, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, File as FileIcon, FilePen, FileText, FolderOpen, Layers, MessageCircleQuestion, MoreVertical, Paperclip, Plug,
-  ClipboardList, Ghost, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, TriangleAlert, Webhook, X,
+  ClipboardList, Ghost, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, SquareTerminal, TriangleAlert, Webhook, X,
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, planOutcome, planStart, retryLabel, str, summarize, toBlocks, whyAsks, writing,
+  PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, planOutcome, planStart, retryLabel, shellsLabel, str, summarize, toBlocks, whyAsks, writing,
   type ChatView, type Item, type ToolItem, type ToolStatus,
 } from "../../../src/features/agent/model";
 import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPlanAnswer, AgentPolicy } from "../../../src/lib/types";
@@ -100,7 +100,7 @@ function useChat(cwd: string, providerId: string, initial: string | null, ghost:
         opened = { seq };
         const base: Chat = {
           sessionId: o.sessionId, title: o.title, model: o.model, providerName: o.providerName, busy: o.busy, error: null,
-          items: itemsFromLog(o.events), usage: o.usage ?? ZERO, context: o.context, contextTokens: lastContext(o.events),
+          items: itemsFromLog(o.events), usage: o.usage ?? ZERO, context: o.context, contextTokens: lastContext(o.events), shells: o.shells ?? [],
         };
         setChat((prev) => ({ ...applyAll(base, [...(o.live ?? []), ...later]), model: prev?.sessionId === o.sessionId ? prev.model : o.model }));
         setError(null);
@@ -248,6 +248,12 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
                 <span className="selectable min-w-0 flex-1 break-words">{error}</span>
                 <button aria-label="Dismiss" onClick={() => setError(null)}><X className="size-4" /></button>
               </div>
+            </div>
+          )}
+          {/* (stopped at the computer: only told here) */}
+          {chat.shells?.some((s) => s.state === "running") && (
+            <div className="flex items-center gap-1.5 px-4 pt-1 text-[12px] text-muted">
+              <SquareTerminal className="size-3.5 shrink-0 text-ok" /><span className="shrink-0">{shellsLabel(chat.shells)} in the background on the computer</span>
             </div>
           )}
           <EditedFiles items={chat.items} cwd={cwd} />
@@ -525,7 +531,7 @@ function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working:
     <div className="text-[13px]">
       <button onClick={() => setOpen(!open)} className="flex w-full min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left active:bg-hover">
         <Icon className="size-3.5 shrink-0 text-muted" />
-        <span className={clsx("shrink-0", item.status === "denied" && "text-faint line-through")}>{d.verb}</span>
+        <span className={clsx("shrink-0", item.status === "denied" && "text-faint line-through")}>{item.mine && d.verb === "Ran" ? "You ran" : d.verb}</span>
         <span className="min-w-0 truncate font-mono text-[12px] text-muted">{d.target}</span>
         {size && <span className="shrink-0 text-[11.5px] text-faint tabular-nums">{size}</span>}
         {d.plus !== undefined && item.input && item.status !== "denied" && <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{d.plus}</span> <span className="text-danger">−{d.minus}</span></span>}
@@ -538,6 +544,9 @@ function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working:
         <div className="ml-[22px] truncate text-[12px] text-faint">{helperProgress(item.helper, cwd)}</div>
       )}
       {open && <ToolDetails item={item} cwd={cwd} />}
+      {!stale && item.status === "running" && item.live && (
+        <pre aria-label="Output so far" className="mt-1 ml-[22px] flex max-h-[9em] flex-col justify-end overflow-hidden border-l border-line pl-2.5 font-mono text-[11px] leading-snug break-words whitespace-pre-wrap text-faint">{item.live.trimEnd().split("\n").slice(-6).join("\n")}</pre>
+      )}
       {item.images && <ToolImages images={item.images} unseen={!!item.unseen} />}
     </div>
   );
@@ -623,7 +632,7 @@ export function Diff({ before, after, max = 200 }: { before: string; after: stri
   return (
     <div className="selectable max-h-80 overflow-auto rounded-lg border border-line bg-panel py-1 font-mono text-[11.5px] leading-relaxed">
       {rows.slice(0, max).map(([sign, text], n) => (
-        <div key={n} className={clsx("flex px-2 break-all whitespace-pre-wrap", sign === "+" ? "bg-ok/10 text-ok" : "bg-danger/10 text-danger")}>
+        <div key={n} className={clsx("flex px-2 break-all whitespace-pre-wrap", sign === "+" ? "bg-ok/10 text-ok" : sign === "-" ? "bg-danger/10 text-danger" : "text-faint")}>
           <span className="w-4 shrink-0 opacity-70">{sign}</span><span className="text-fg/90">{text || " "}</span>
         </div>
       ))}

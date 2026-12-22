@@ -4,6 +4,7 @@ pub mod chat_search;
 pub mod edit;
 pub mod fs;
 pub mod git;
+pub mod live;
 pub mod shell;
 pub mod skill;
 mod todo;
@@ -146,12 +147,14 @@ pub struct ToolCtx {
     pub sandbox: bool,
     /// The chat's permission rules: searches leave out the files a rule keeps from the agent.
     pub rules: crate::rules::LiveRules,
+    /// Where a command says what it prints while it runs (each call has its own).
+    pub live: live::Live,
 }
 
 impl ToolCtx {
     /// In `cwd`, without the sandbox.
     pub fn at(cwd: impl Into<PathBuf>) -> ToolCtx {
-        ToolCtx { cwd: cwd.into(), sandbox: false, rules: Default::default() }
+        ToolCtx { cwd: cwd.into(), sandbox: false, rules: Default::default(), live: Default::default() }
     }
 }
 
@@ -248,6 +251,14 @@ impl Registry {
             return;
         }
         self.tools.push(t);
+    }
+
+    /// Put `t` in the place of the tool of its name.
+    pub fn replace(&mut self, t: Arc<dyn Tool>) {
+        let name = t.spec().name;
+        if let Some(at) = self.tools.iter_mut().find(|have| have.spec().name == name) {
+            *at = t;
+        }
     }
 
     /// The same tools without `names`.

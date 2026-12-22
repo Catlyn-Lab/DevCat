@@ -395,7 +395,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 }
             }
             // the sandbox is chosen on the computer: the chat keeps it
-            let sent = crate::agent::agent_send(session_id.clone(), a!("text"), a!("policy"), arg(args, "model").unwrap_or(None), Some(attachments), arg(args, "contextWindow").unwrap_or(None), None, arg(args, "effort").unwrap_or(None)).await;
+            let sent = crate::agent::agent_send(session_id.clone(), a!("text"), a!("policy"), arg(args, "model").unwrap_or(None), Some(attachments), arg(args, "contextWindow").unwrap_or(None), None, arg(args, "effort").unwrap_or(None), None).await;
             // the phone's first message in a chat it started (not a desktop's, not a ghost chat) is
             // the phone really using it: the computer shows it as a tab (`remote-chat-opened`), once.
             // Opening or reading a chat never does.
@@ -410,7 +410,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         }
         "agent_attach" => out(crate::agent::agent_attach(a!("sessionId"), a!("name"), a!("data")).await),
         "agent_policy" => out(crate::agent::agent_policy(a!("sessionId"), a!("policy")).await),
-        "agent_stop" => out(crate::agent::agent_stop(a!("sessionId")).await),
+        "agent_stop" => out(crate::agent::agent_stop(a!("sessionId"), None).await),
         "agent_approve" => {
             // What can't be undone (dropping a database) is confirmed on the computer, not a phone.
             let decision: devcat_harness::Decision = a!("decision");

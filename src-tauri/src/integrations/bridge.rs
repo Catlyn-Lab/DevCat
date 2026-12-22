@@ -207,7 +207,7 @@ async fn command(t: &Arc<dyn Transport>, l: &Link, name: &str, args: &str) {
         }
         "stop" => match current(l) {
             Some(s) if l.perms.requests => {
-                let _ = agent::agent_stop(s).await;
+                let _ = agent::agent_stop(s, None).await;
                 say(t, &l.chat_id, "⏹ Stopped.").await;
             }
             _ => say(t, &l.chat_id, "Nothing to stop.").await,
@@ -283,7 +283,7 @@ async fn request(t: &Arc<dyn Transport>, l: &Link, body: &str) {
         set_session(&l.id, Some(session.clone()));
     }
     let policy = if l.perms.auto_edit { Policy::AutoEdit } else { Policy::Ask };
-    match agent::agent_send(session, body.to_string(), policy, None, None, None, None, None).await {
+    match agent::agent_send(session, body.to_string(), policy, None, None, None, None, None, None).await {
         Ok(()) => {
             let _ = t.send(&l.chat_id, &Outgoing::text("⏳ On it.")).await;
         }

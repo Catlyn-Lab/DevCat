@@ -2793,3 +2793,148 @@ async fn the_agent_cant_change_its_own_rules_unasked_and_doesnt_see_what_is_kept
     assert!(notes[2].contains("open.txt") && notes[3].contains("open.txt") && !notes[2].contains("secrets") && !notes[3].contains("secrets"), "{notes:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `!command`: runs without asking whatever the mode, and the next message brings its output to the
+/// model. A deny rule refuses it, and an ask rule and the danger floor still ask.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_the_user_types_runs_and_the_model_hears_of_it() {
+    use devcat_harness::rules::Effect;
+    let (dir, mut session) = project().await;
+    let model = Scripted::new(vec![vec![text("It says hi.")]]);
+    // (DenyAll answers every question with no, so what runs didn't ask)
+    let mut agent = Agent::new(model.clone(), Registry::standard(), Policy::Plan, Arc::new(DenyAll), "system".into());
+    with_rules(&agent, &dir.join("proj"), &[(Effect::Deny, "Bash(touch denied.txt)"), (Effect::Ask, "Bash(touch asks.txt)")]);
+    let mut events = Vec::new();
+    for c in ["echo hi; exit 3", "touch denied.txt", "touch asks.txt"] {
+        agent.user_command(&mut session, c, &Cancel::default(), &mut |e| events.push(e)).await.unwrap();
+    }
+    let kinds: Vec<&str> = events.iter().map(|e| match e {
+        AgentEvent::UserCommand { .. } => "command",
+        AgentEvent::ToolCall { .. } => "runs",
+        AgentEvent::ToolProgress { .. } => "prints",
+        AgentEvent::ToolResult { .. } => "result",
+        _ => "other",
+    }).collect();
+    assert_eq!(kinds, ["command", "runs", "prints", "result", "command", "result", "command", "result"]);
+    let results: Vec<&str> = events.iter().filter_map(|e| if let AgentEvent::ToolResult { content, .. } = e { Some(content.as_str()) } else { None }).collect();
+    assert_eq!(results[0], "hi\n(exit code 3)");
+    assert!(results[1].starts_with("Not run: the user's permission rule"), "{}", results[1]);
+    assert_eq!(results[2], "The user declined this call.");
+    assert!(!dir.join("proj/denied.txt").exists() && !dir.join("proj/asks.txt").exists());
+
+    // it isn't a message of the user's: the chat has no title yet, and nothing was sent
+    assert!(model.seen.lock().unwrap().is_empty());
+    agent.turn(&mut session, "what did it say?", &Cancel::default(), &mut |_| {}).await.unwrap();
+    let sent = serde_json::to_string(&session.messages()).unwrap();
+    assert!(sent.contains("!echo hi; exit 3") && sent.contains("hi\\n(exit code 3)") && sent.contains("what did it say?"), "{sent}");
+    assert_eq!(session.title(), "what did it say?");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What the danger floor names asks, also when the user typed it (never run for real: a fake shell).
+#[tokio::test]
+async fn a_typed_command_that_could_wreck_the_computer_asks() {
+    let (dir, mut session) = project().await;
+    let mut agent = Agent::new(Scripted::new(vec![]), Registry::standard().without(&["shell"]), Policy::Bypass, Arc::new(DenyAll), "system".into());
+    let ran: Arc<Mutex<Vec<String>>> = Arc::default();
+    agent.tools.add_arc(Arc::new(FakeShell(ran.clone())));
+    let mut result = String::new();
+    agent.user_command(&mut session, "rm -rf /", &Cancel::default(), &mut |e| if let AgentEvent::ToolResult { content, .. } = e { result = content }).await.unwrap();
+    assert_eq!(result, "The user declined this call.");
+    assert!(ran.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The model starts a server in the background, asks it something, reads its output and stops it. A
+/// deny rule holds for a background command as for any other.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_in_the_background_is_used_and_stopped() {
+    use devcat_harness::jobs::{self, Jobs};
+    if !std::process::Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return; // (no server to start here)
+    }
+    let (dir, mut session) = project().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let ask = format!("for i in 1 2 3 4 5 6 7 8 9 10; do python3 -c \"import urllib.request as u; print(u.urlopen('http://127.0.0.1:{port}/').status)\" 2>/dev/null && exit; sleep 0.5; done; exit 1");
+    let model = Scripted::new(vec![
+        vec![tool("a", "shell", json!({ "command": format!("echo $$ > pid; exec python3 -u -m http.server {port} --bind 127.0.0.1"), "background": true }))],
+        vec![tool("b", "shell", json!({ "command": ask }))],
+        vec![tool("c", "shell_output", json!({ "id": "job_1" }))],
+        vec![tool("d", "shell_stop", json!({ "id": "job_1" }))],
+        vec![tool("e", "shell", json!({ "command": "touch watched; sleep 300", "background": true }))],
+        vec![text("done")],
+    ]);
+    let (jobs, mut tools) = (Jobs::default(), Registry::standard());
+    jobs::add(&mut tools, Arc::new(devcat_harness::tools::shell::Local), &jobs);
+    let mut agent = Agent::new(model, tools, Policy::Bypass, Arc::new(DenyAll), "system".into());
+    with_rules(&agent, &dir.join("proj"), &[(devcat_harness::rules::Effect::Deny, "Bash(touch:*)")]);
+    let mut results = Vec::new();
+    agent.turn(&mut session, "go", &Cancel::default(), &mut |e| if let AgentEvent::ToolResult { content, .. } = e { results.push(content) }).await.unwrap();
+    assert!(results[0].starts_with("Started in the background as job_1"), "{}", results[0]);
+    assert_eq!(results[1], "200");
+    assert!(results[2].starts_with("job_1 is running") && results[2].contains("GET / HTTP/1.1"), "{}", results[2]);
+    assert!(results[3].starts_with("job_1 was stopped"), "{}", results[3]);
+    assert!(results[4].contains("permission rule"), "{}", results[4]);
+    assert_eq!((jobs.running(), jobs.list().len()), (0, 1));
+    let pid = std::fs::read_to_string(dir.join("proj/pid")).unwrap();
+    assert!(!std::process::Command::new("ps").args(["-p", pid.trim()]).output().unwrap().status.success(), "the server runs on");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A command's output reaches the chat while it runs, in pieces that aren't too close together,
+/// and the model still gets all of it as the result.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_commands_output_comes_as_it_runs() {
+    let (dir, mut session) = project().await;
+    let model = Scripted::new(vec![
+        vec![tool("t1", "shell", json!({ "command": "for i in 1 2 3; do echo $i; sleep 0.4; done; echo oops >&2" }))],
+        vec![tool("t2", "shell", json!({ "command": "yes xxxxxxxxxxxxxxxxxxxxxxxx | head -c 50000000; echo END" }))],
+        vec![text("done")],
+    ]);
+    let mut agent = Agent::new(model, Registry::standard(), Policy::Bypass, Arc::new(DenyAll), "system".into());
+    let mut events = Vec::new();
+    agent.turn(&mut session, "run", &Cancel::default(), &mut |e| events.push((std::time::Instant::now(), e))).await.unwrap();
+
+    let of = |id: &str| events.iter().filter_map(|(at, e)| if let AgentEvent::ToolProgress { id: i, chunk } = e { (i == id).then(|| (*at, chunk.clone())) } else { None }).collect::<Vec<_>>();
+    let result = |id: &str| events.iter().find_map(|(_, e)| if let AgentEvent::ToolResult { id: i, content, .. } = e { (i == id).then(|| content.clone()) } else { None }).unwrap();
+    let small = of("t1");
+    assert!(small.len() >= 3 && small[0].1 == "1\n" && small[1].1 == "2\n", "{small:?}");
+    assert!(small[1].0 - small[0].0 >= Duration::from_millis(200), "they came while it ran");
+    assert_eq!(result("t1"), "1\n2\n3\noops");
+    // 50 MB: throttled, only ends of bursts, and cut for the model as before
+    let big = of("t2");
+    assert!(!big.is_empty() && big.windows(2).all(|w| w[1].0 - w[0].0 >= Duration::from_millis(90)));
+    assert!(big.iter().map(|(_, c)| c.len()).max().unwrap() < 5_000);
+    let out = result("t2");
+    assert!(out.len() < 32_000 && out.contains("END"), "{}", out.len());
+    // nothing of it is in the log but the result
+    assert!(!std::fs::read_to_string(session.path()).unwrap().contains("toolProgress"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Stop kills the command, and what it printed until then stays, for the chat and the model.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stopped_command_keeps_what_it_printed() {
+    let (dir, mut session) = project().await;
+    let model = Scripted::new(vec![vec![tool("t1", "shell", json!({ "command": "echo building; (sleep 2; echo late > late.txt) & wait" }))]]);
+    let mut agent = Agent::new(model, Registry::standard(), Policy::Bypass, Arc::new(DenyAll), "system".into());
+    let cancel = Cancel::default();
+    let stop = cancel.clone();
+    let mut result = None;
+    let end = agent
+        .turn(&mut session, "build", &cancel, &mut |e| match e {
+            AgentEvent::ToolProgress { .. } => stop.cancel(),
+            AgentEvent::ToolResult { content, is_error, .. } => result = Some((content, is_error)),
+            _ => {}
+        })
+        .await;
+    assert!(matches!(end, Err(Error::Cancelled)));
+    assert_eq!(result, Some(("building\nStopped by the user.".to_string(), true)));
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert!(!dir.join("proj/late.txt").exists(), "what the command started outlived the stop");
+    let _ = std::fs::remove_dir_all(dir);
+}

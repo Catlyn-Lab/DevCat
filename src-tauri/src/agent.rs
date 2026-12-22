@@ -6,6 +6,7 @@
 //! chat starts working, needs the user or finishes.
 use crate::error::{AppError, AppResult};
 use async_trait::async_trait;
+use devcat_harness::jobs::{JobInfo, Jobs};
 use devcat_harness::approval::{ApprovalRequest, Decision, Question, PlanAnswer, PlanRequest};
 use devcat_harness::mcp::{McpTool, Server};
 use crate::agent_rules::Use;
@@ -188,6 +189,11 @@ struct Run {
     cancel: Mutex<Cancel>,
     approver: Arc<UiApprover>,
     busy: AtomicBool,
+    /// What it's busy with is a command the user ran (`agent_run_command`), not a turn: no message
+    /// can be queued for it.
+    own_command: AtomicBool,
+    /// Its commands that go on in the background (`devcat_harness::jobs`): killed when it closes.
+    jobs: Jobs,
     /// What the agent loaded for this folder (shown in the chat).
     context: Mutex<AgentContext>,
     /// MCP server processes (stopped when the chat closes).
@@ -412,8 +418,18 @@ impl UiApprover {
     /// `send` with `live` already locked.
     fn send_with(&self, live: &mut Live, event: Value) {
         live.seq += 1;
-        if event["type"] == "turnStart" {
+        if matches!(event["type"].as_str(), Some("turnStart" | "userCommand")) {
             live.events.clear();
+        }
+        // a running command's output so far, in one event; nothing once its result is there
+        let mut kept = event.clone();
+        if matches!(event["type"].as_str(), Some("toolProgress" | "toolResult"))
+            && let Some(at) = live.events.iter().rposition(|e| e["type"] == "toolProgress" && e["id"] == event["id"])
+        {
+            let before = live.events.remove(at);
+            if let (Some(a), Some(b)) = (before["chunk"].as_str(), event["chunk"].as_str()) {
+                kept["chunk"] = json!(end_of(&format!("{a}{b}"), devcat_harness::tools::live::PIECE));
+            }
         }
         // what a call being written says so far: only the latest, and nothing once the step is there
         match event["type"].as_str() {
@@ -421,7 +437,10 @@ impl UiApprover {
             Some("step" | "retry") => live.events.retain(|e| e["type"] != "toolInput"),
             _ => {}
         }
-        live.events.push(event.clone());
+        // (the background commands come with the opened chat itself: `AgentOpened::shells`)
+        if event["type"] != "shells" {
+            live.events.push(kept);
+        }
         // chat apps linked to its folder (integrations: approvals, questions, results)
         crate::integrations::agent_event(&self.session_id, &event);
         crate::events::emit("agent-event", json!({ "sessionId": self.session_id, "event": event, "seq": live.seq }));
@@ -444,6 +463,15 @@ impl UiApprover {
             _ => None,
         })
     }
+}
+
+/// The last `max` bytes of `s` or a little less.
+fn end_of(s: &str, max: usize) -> &str {
+    let mut at = s.len().saturating_sub(max);
+    while !s.is_char_boundary(at) {
+        at += 1;
+    }
+    &s[at..]
 }
 
 /// A chat that's open (in a tab or on a phone), for the phone's list.
@@ -549,6 +577,8 @@ pub struct AgentOpened {
     /// one (later `agent-event`s carry higher ones).
     pub live: Vec<Value>,
     pub seq: u64,
+    /// Its commands in the background (later ones come as `shells` events).
+    pub shells: Vec<JobInfo>,
 }
 
 /// The most image data (base64 characters) a chat brings to a phone or browser as it opens: the
@@ -783,6 +813,11 @@ fn heavy_tools_notice(name: &str, tools: usize, chars: usize, deferred: bool) ->
     })
 }
 
+/// Whether a chat may keep commands running in the background.
+fn background(origin: &str, owner: &str) -> bool {
+    origin == "desktop" && owner == "desktop"
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, owner: &str, focus: Option<&str>, ghost: Option<&str>, connections: bool) -> AppResult<Arc<Run>> {
     let (provider, cfg) = crate::ai::agent_config(provider_id)?;
@@ -890,6 +925,18 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
             tools.add_arc(t);
         }
     }
+    // commands in the background need someone at the chat who sees them run and can stop them: a tab
+    // of this computer's window (not a phone's, a scheduled job's, a delegated or a chat app's chat)
+    let jobs = Jobs::default();
+    if background(origin, owner) {
+        let starter: Arc<dyn devcat_harness::jobs::Starter> = match &remote {
+            Some(h) => Arc::new(crate::agent_ssh::InBackground(h.clone())),
+            None => Arc::new(devcat_harness::tools::shell::Local),
+        };
+        devcat_harness::jobs::add(&mut tools, starter, &jobs);
+        let ap = approver.clone();
+        jobs.observe(move |shells| ap.send(json!({ "type": "shells", "shells": shells })));
+    }
     context.connections = if ghost.is_none() && connections { crate::agent_tools::names(&scope) } else { vec![] };
     let ssh_tools = tools.specs().iter().any(|t| t.name.starts_with("ssh_"));
     context.focus_kind = focus.as_ref().map(|c| crate::agent_tools::kind_name(c.kind).to_string());
@@ -943,6 +990,8 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
         cancel: Mutex::new(Cancel::default()),
         approver,
         busy: AtomicBool::new(false),
+        own_command: AtomicBool::new(false),
+        jobs,
         context: Mutex::new(context),
         mcp: Mutex::default(),
         ghost: ghost.map(String::from),
@@ -1079,6 +1128,7 @@ pub async fn open(cwd: String, provider_id: String, session_id: Option<String>, 
         context: run.context.lock().clone(),
         live,
         seq,
+        shells: run.jobs.list(),
     })
 }
 
@@ -1410,9 +1460,12 @@ pub async fn agent_plan(session_id: String, tool_use_id: String, answer: PlanAns
 /// `effort`: how hard the model thinks from this message on, `low` … `max`, or `auto` for the
 /// provider's default (None = as it was).
 #[allow(clippy::too_many_arguments)]
-pub async fn agent_send(session_id: String, text: String, policy: Policy, model: Option<String>, attachments: Option<Vec<String>>, context_window: Option<u64>, sandbox: Option<bool>, effort: Option<String>) -> AppResult<()> {
+///
+/// `mentions`: the `@path`s in the text, to go to the model with it (the computer's window finds them;
+/// None from a phone or a chat app: there they're only text).
+pub async fn agent_send(session_id: String, text: String, policy: Policy, model: Option<String>, attachments: Option<Vec<String>>, context_window: Option<u64>, sandbox: Option<bool>, effort: Option<String>, mentions: Option<Vec<String>>) -> AppResult<()> {
     let effort = effort.map(|e| devcat_harness::Effort::parse(&e));
-    start_turn(&session_id, text, policy, model, attachments.unwrap_or_default(), context_window, sandbox, effort, true).await.map(|_| ())
+    start_turn(&session_id, text, policy, model, attachments.unwrap_or_default(), context_window, sandbox, effort, mentions, true).await.map(|_| ())
 }
 
 /// The slash commands a chat in `cwd` has: the user's command templates and skills (see
@@ -1444,41 +1497,222 @@ pub async fn agent_sandbox() -> AppResult<SandboxInfo> {
 /// Send a message the way the chat does, and wait for the turn to end: (how it ended, the error).
 /// For scheduled jobs (agent_jobs.rs).
 pub async fn run_turn(session_id: &str, text: &str, policy: Policy, context_window: Option<u64>, sandbox: bool) -> AppResult<(String, Option<String>)> {
-    let done = start_turn(session_id, text.to_string(), policy, None, vec![], context_window, Some(sandbox), None, false)
+    let done = start_turn(session_id, text.to_string(), policy, None, vec![], context_window, Some(sandbox), None, None, false)
         .await?
         .ok_or_else(|| AppError::msg("The agent is still working. Stop it or wait for it to finish."))?;
     let (end, error) = done.await.map_err(|e| AppError::msg(e.to_string()))?;
     Ok((end.as_str().unwrap_or("error").to_string(), error))
 }
 
+/// Whether this chat can run its commands in the sandbox, when that's asked for.
+fn sandbox_works(run: &Run, sandbox: Option<bool>) -> AppResult<()> {
+    if sandbox != Some(true) {
+        return Ok(());
+    }
+    if run.remote.is_some() {
+        return Err(AppError::msg("Commands on an SSH host don't run in the sandbox: it guards this computer. Turn it off for this chat."));
+    }
+    devcat_harness::sandbox::available().map_err(|why| AppError::msg(format!("The sandbox isn't available here: {why}")))
+}
+
+/// What the `@path`s of a message bring (`devcat_harness::mentions`), and the pictures among them.
+/// Nothing in a ghost chat: it has no folder.
+async fn mentioned(run: &Arc<Run>, mentions: Vec<String>) -> (devcat_harness::mentions::Mentioned, Vec<Block>) {
+    if mentions.is_empty() || run.ghost.is_some() {
+        return Default::default();
+    }
+    reread_rules(run);
+    with_mentions(run, mentions).await
+}
+
+async fn with_mentions(run: &Run, mentions: Vec<String>) -> (devcat_harness::mentions::Mentioned, Vec<Block>) {
+    use base64::Engine;
+    let ctx = devcat_harness::tools::ToolCtx { rules: run.rules.clone(), ..devcat_harness::tools::ToolCtx::at(&run.cwd) };
+    let Some(host) = &run.remote else {
+        let (mut images, mut shown, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+        for m in mentions {
+            let path = devcat_harness::tools::resolve(&ctx, &m);
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let picture = IMAGE_TYPES.iter().find(|(e, _)| *e == ext).filter(|_| images.len() < MAX_IMAGES && devcat_harness::mentions::refused(&m, &ctx).is_none() && !devcat_harness::mentions::leads_out(&m, &ctx));
+            let small = tokio::fs::metadata(&path).await.is_ok_and(|x| x.is_file() && x.len() <= MAX_IMAGE);
+            match picture.filter(|_| small) {
+                Some((_, media_type)) => {
+                    let Ok(bytes) = tokio::fs::read(&path).await else { continue };
+                    images.push(Block::Image { media_type: (*media_type).into(), data: base64::engine::general_purpose::STANDARD.encode(bytes) });
+                    shown.push(format!("The user mentioned @{m}: it's picture {} of this message.", images.len()));
+                }
+                None => rest.push(m),
+            }
+        }
+        let mut out = devcat_harness::mentions::read(&rest, &devcat_harness::tools::fs::Read, &ctx).await;
+        out.context.extend(shown);
+        return (out, images);
+    };
+    // the host says where its links lead; what it can't say and isn't plainly inside stays behind too
+    let (mut inside, mut outside) = (Vec::new(), Vec::new());
+    for m in mentions {
+        let at = host.path(&m);
+        match host.real_path(&at).await {
+            Some(real) if host.inside(&real) => inside.push(m),
+            None if host.inside(&at) => {}
+            _ => outside.push(m),
+        }
+    }
+    let mut out = devcat_harness::mentions::read(&inside, &crate::agent_ssh::Read(host.clone()), &ctx).await;
+    for m in outside {
+        out.keep_outside(&m);
+    }
+    (out, vec![])
+}
+
+/// The files and folders of a chat's folder, for the chat box's `@` list.
+#[derive(Serialize, Default, Debug)]
+pub struct AgentFiles {
+    /// Relative to the folder, with `/`; a folder ends with one.
+    files: Vec<String>,
+    truncated: bool,
+}
+
+/// What `@` can name in a chat: what `.gitignore` keeps out is left out, and so is what the user's rules
+/// keep from the agent. Nothing in a ghost chat.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn agent_files(session_id: String) -> AppResult<AgentFiles> {
+    let run = run_of(&session_id)?;
+    if run.ghost.is_some() {
+        return Ok(AgentFiles::default());
+    }
+    let found = match &run.remote {
+        Some(h) => {
+            let files = crate::agent_ssh::files(h, &h.root).await.map_err(|e| AppError::msg(e.content))?;
+            crate::claude::files::FoundFiles { files, truncated: false }
+        }
+        None => crate::claude::files::fs_find_files(run.cwd.clone()).await?,
+    };
+    let ctx = devcat_harness::tools::ToolCtx::at(&run.cwd);
+    let rules = run.rules.clone();
+    tokio::task::spawn_blocking(move || {
+        let root = std::path::Path::new(&run.cwd);
+        let kept = |f: &String| !rules.hides(&ctx, &root.join(f));
+        let files: Vec<String> = if rules.hides_any() { found.files.into_iter().filter(kept).collect() } else { found.files };
+        AgentFiles { files: with_folders(files), truncated: found.truncated }
+    })
+    .await
+    .map_err(|e| AppError::msg(e.to_string()))
+}
+
+/// `files` with the folders they're in, each with a `/` at its end, the folders first.
+fn with_folders(files: Vec<String>) -> Vec<String> {
+    let mut dirs = std::collections::BTreeSet::new();
+    for f in &files {
+        for (i, _) in f.match_indices('/').rev() {
+            // (its parents are in already)
+            if !dirs.insert(f[..=i].to_string()) {
+                break;
+            }
+        }
+    }
+    dirs.into_iter().chain(files).collect()
+}
+
+/// Run a command the user typed in the chat box (`!command`) in the chat's folder, or on its SSH host
+/// (`Agent::user_command`). For the computer's window only: the phone dispatcher doesn't have it, and
+/// a chat app's message is never one. It ends with `userCommandEnd`, not `turnEnd`: whoever waits for the
+/// agent's answer (a linked chat app, notifications) has nothing to hear.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn agent_run_command(session_id: String, command: String, sandbox: Option<bool>) -> AppResult<()> {
+    let run = run_of(&session_id)?;
+    let command = command.trim().to_string();
+    if command.is_empty() {
+        return Err(AppError::msg("Type a command after the !"));
+    }
+    sandbox_works(&run, sandbox)?;
+    {
+        let _live = run.approver.live.lock();
+        if run.busy.load(Ordering::SeqCst) {
+            return Err(AppError::msg("The agent is working: run the command when it's done, or stop it first."));
+        }
+        run.own_command.store(true, Ordering::SeqCst);
+        run.busy.store(true, Ordering::SeqCst);
+        // (here, so a Stop right after this reaches it)
+        *run.cancel.lock() = Cancel::default();
+    }
+    let cancel = run.cancel.lock().clone();
+    run.since.store(now_ms(), Ordering::SeqCst);
+    if let Some(r) = run.review.lock().take() {
+        r.cancel();
+    }
+    chat_changed(&run.id);
+    tokio::spawn(async move {
+        use futures::FutureExt;
+        let started = std::time::Instant::now();
+        let ap = run.approver.clone();
+        let work = async {
+            reread_rules(&run);
+            let mut g = run.turn.lock().await;
+            let (agent, session) = &mut *g;
+            if let Some(s) = sandbox.filter(|_| run.remote.is_none()) {
+                agent.sandbox = s;
+            }
+            let mut on = |e: AgentEvent| ap.send(serde_json::to_value(&e).unwrap_or(Value::Null));
+            let res = agent.user_command(session, &command, &cancel, &mut on).await;
+            let snap = Snapshot::of(agent, session);
+            let mut live = ap.live.lock();
+            *run.log.lock() = snap;
+            ap.send_with(&mut live, json!({ "type": "userCommandEnd", "error": res.err().map(|e| e.to_string()) }));
+            live.events.clear();
+            run.since.store(now_ms(), Ordering::SeqCst);
+            run.own_command.store(false, Ordering::SeqCst);
+            run.busy.store(false, Ordering::SeqCst);
+        };
+        if let Err(panic) = std::panic::AssertUnwindSafe(work).catch_unwind().await {
+            run.own_command.store(false, Ordering::SeqCst);
+            crashed(&run, started, panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default()).await;
+        }
+        chat_changed(&run.id);
+    });
+    Ok(())
+}
+
+/// `/compact [what to keep]`: summarize the conversation now instead of sending a message.
+fn compact_focus(text: &str) -> Option<String> {
+    text.trim().strip_prefix("/compact").filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).map(str::to_string)
+}
+
 /// Start a turn in the background; the handle gives how it ended. While one runs, the message is
 /// queued for it instead (`queue`, the chat's messages: no handle then), or refused (a job's).
 #[allow(clippy::too_many_arguments)]
-async fn start_turn(session_id: &str, text: String, policy: Policy, model: Option<String>, attachments: Vec<String>, context_window: Option<u64>, sandbox: Option<bool>, effort: Option<Option<devcat_harness::Effort>>, queue: bool) -> AppResult<Option<tokio::task::JoinHandle<(Value, Option<String>)>>> {
+async fn start_turn(session_id: &str, text: String, policy: Policy, model: Option<String>, attachments: Vec<String>, context_window: Option<u64>, sandbox: Option<bool>, effort: Option<Option<devcat_harness::Effort>>, mentions: Option<Vec<String>>, queue: bool) -> AppResult<Option<tokio::task::JoinHandle<(Value, Option<String>)>>> {
     let run = run_of(session_id)?;
     if text.trim().is_empty() && attachments.is_empty() {
         return Err(AppError::msg("Type a message first"));
     }
-    if sandbox == Some(true) && run.remote.is_some() {
-        return Err(AppError::msg("Commands on an SSH host don't run in the sandbox: it guards this computer. Turn it off for this chat."));
-    }
-    if sandbox == Some(true)
-        && let Err(why) = devcat_harness::sandbox::available()
-    {
-        return Err(AppError::msg(format!("The sandbox isn't available here: {why}")));
-    }
-    // `/compact [what to keep]`: summarize the conversation now instead of sending a message.
-    let compact = text.trim().strip_prefix("/compact").filter(|rest| attachments.is_empty() && (rest.is_empty() || rest.starts_with(char::is_whitespace))).map(str::to_string);
-    let (message, images) = with_attachments(&text, &attachments, run.remote.as_deref()).await;
-    // `/name args`: one of the user's commands (or skills) from the chat's folder; the model gets
-    // what it says with the message (a ghost chat has none: it starts from nothing, and a chat on
-    // an SSH host has no skills: they belong to this computer)
-    let command = match (&compact, &run.ghost, &run.remote) {
-        (None, None, None) => devcat_harness::commands::expand(&text, std::path::Path::new(&run.cwd), home_dir().as_deref()).map(|(_, ask)| ask),
+    sandbox_works(&run, sandbox)?;
+    // `/name args`: one of the user's commands (or skills) from the chat's folder, or DevCat's own
+    // `/init` and `/review`; the model gets what it says with the message (a ghost chat has none: it
+    // starts from nothing, and a chat on an SSH host has no commands or skills of the user's: they
+    // belong to this computer)
+    let theirs = match (&run.ghost, &run.remote) {
+        (None, None) => devcat_harness::commands::expand(&text, std::path::Path::new(&run.cwd), home_dir().as_deref()).map(|(_, ask)| ask),
         _ => None,
     };
-    // the files were put back to a checkpoint since the agent last worked (`agent_restore`)
-    let command: Vec<String> = if compact.is_none() { run.restored.lock().take().into_iter().chain(command).collect() } else { command.into_iter().collect() };
+    let compact = if theirs.is_none() && attachments.is_empty() { compact_focus(&text) } else { None };
+    let command = theirs.or_else(|| if run.ghost.is_none() { devcat_harness::commands::built_in(&text) } else { None });
+    let (message, mut images) = with_attachments(&text, &attachments, run.remote.as_deref()).await;
+    // (only the computer's window says which files a message names: see `agent_send`)
+    let here = mentions.is_some();
+    let (files, pictures) = if compact.is_none() { mentioned(&run, mentions.unwrap_or_default()).await } else { Default::default() };
+    images.extend(pictures);
+    let devcat_harness::mentions::Mentioned { context, kept_back: held } = files;
+    let kept_back = |why: &String| json!({ "type": "hook", "event": "Permissions", "message": why });
+    // What the model gets with the message. Called once the message is taken: a refused one mustn't use
+    // up what's told once (that the files were put back to a checkpoint, `agent_restore`; the
+    // background commands that ended).
+    let with_it = |run: &Run| -> Vec<String> {
+        if compact.is_some() {
+            return command.into_iter().collect();
+        }
+        run.restored.lock().take().into_iter().chain(command).chain(context).chain(run.jobs.news()).collect()
+    };
     // While it works, a message from the chat goes in before its next step, as in Claude Code: no
     // need to stop it first (a job's is refused). Decided under `live`, where a turn also ends, so
     // a message is either read by the turn or starts the next one.
@@ -1488,18 +1722,24 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
             if !queue {
                 return Err(AppError::msg("The agent is still working. Stop it or wait for it to finish."));
             }
+            if run.own_command.load(Ordering::SeqCst) {
+                return Err(AppError::msg("Your command is still running: send the message when it's done, or stop it."));
+            }
             if compact.is_some() {
                 return Err(AppError::msg("The agent is working: send /compact when it's done."));
             }
             // The user's own switch comes by `agent_policy`. A message (which may come from a phone
             // or a chat app, with the mode chosen there) only makes a running turn stricter.
-            let mut event = json!({ "type": "queued", "text": text, "attachments": attachments });
+            let mut event = json!({ "type": "queued", "text": text, "attachments": attachments, "here": here });
             if run.policy.tighten(policy) {
                 // the chats' mode switches follow (desktop and phone)
                 event["policy"] = json!(policy);
             }
-            run.inbox.push_with(message, images, command);
+            run.inbox.push_with(message, images, with_it(&run));
             run.approver.send_with(&mut live, event);
+            for why in &held {
+                run.approver.send_with(&mut live, kept_back(why));
+            }
             drop(live);
             chat_changed(&run.id);
             return Ok(None);
@@ -1508,6 +1748,7 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
         run.policy.set(policy);
         run.busy.store(true, Ordering::SeqCst);
     }
+    let command = with_it(&run);
     let cancel = Cancel::default();
     *run.cancel.lock() = cancel.clone();
     run.since.store(now_ms(), Ordering::SeqCst);
@@ -1519,6 +1760,9 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
         let started = std::time::Instant::now();
         let ap = run.approver.clone();
         ap.send(json!({ "type": "turnStart", "text": text, "attachments": attachments }));
+        for why in &held {
+            ap.send(kept_back(why));
+        }
         chat_changed(&run.id);
         let work = async {
         // (the files may have been changed outside DevCat)
@@ -1709,10 +1953,34 @@ pub async fn agent_policy(session_id: String, policy: Policy) -> AppResult<()> {
 
 /// Stop the running turn (pending approvals count as a no).
 #[cfg_attr(feature = "gui", tauri::command)]
-pub async fn agent_stop(session_id: String) -> AppResult<()> {
+///
+/// `shells`: also its commands in the background; without it they go on.
+pub async fn agent_stop(session_id: String, shells: Option<bool>) -> AppResult<()> {
     let run = run_of(&session_id)?;
     run.cancel.lock().cancel();
     run.approver.deny_all();
+    if shells == Some(true) {
+        run.jobs.stop_running().await;
+    }
+    Ok(())
+}
+
+/// What a chat's background command printed after its first `since` bytes. For the computer's
+/// window, like stopping one (the phone sees that they run).
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn agent_shell_output(session_id: String, id: String, since: u64) -> AppResult<devcat_harness::jobs::Printed> {
+    run_of(&session_id)?.jobs.printed(&id, since).ok_or_else(|| AppError::msg("That command isn't kept anymore."))
+}
+
+/// Stop a chat's background command, or take one that has ended off the list.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn agent_shell_stop(session_id: String, id: String) -> AppResult<()> {
+    let run = run_of(&session_id)?;
+    if run.jobs.list().iter().any(|j| j.id == id && j.state.state == "running") {
+        run.jobs.stop(&id).await;
+    } else {
+        run.jobs.forget(&id);
+    }
     Ok(())
 }
 
@@ -1757,6 +2025,7 @@ pub fn close(session_id: &str) -> AppResult<()> {
     if let Some(run) = run {
         run.cancel.lock().cancel();
         run.approver.deny_all();
+        run.jobs.close();
         if run.ghost.is_some() {
             forget_ghost(run);
         } else {
@@ -1833,6 +2102,8 @@ pub fn shutdown_all() {
         run.cancel.lock().cancel();
         run.approver.deny_all();
     }
+    // Background commands, also a ticket agent's.
+    devcat_harness::jobs::stop_all();
     // Chats' MCP servers and what they started: dropping the chats would end them, but exiting
     // drops nothing.
     devcat_harness::mcp::stop_all();
@@ -1876,6 +2147,7 @@ mod tests {
             context: AgentContext::default(),
             live: vec![json!({ "type": "toolResult", "images": [png("e")] })],
             seq: 1,
+            shells: vec![],
         };
         opened.fit_images(PHONE_IMAGES);
         assert!(serde_json::to_vec(&opened).unwrap().len() < devcat_remote_proto::MAX_FRAME);
@@ -1885,6 +2157,19 @@ mod tests {
         assert_eq!((results.len(), image_of.as_slice()), (4, &["c".to_string(), "d".to_string()][..]));
         let SessionEvent::ToolResults { results, image_of, .. } = &opened.events[1] else { panic!() };
         assert_eq!((results.len(), image_of.len()), (2, 0));
+    }
+
+    #[test]
+    fn the_folders_of_a_list_of_files() {
+        let files = ["README.md", "src/a/b.rs", "src/a/c.rs", "src/d.rs"].map(String::from).to_vec();
+        assert_eq!(with_folders(files), ["src/", "src/a/", "README.md", "src/a/b.rs", "src/a/c.rs", "src/d.rs"]);
+    }
+
+    #[test]
+    fn compact_is_a_command_only_by_its_whole_name() {
+        assert_eq!(compact_focus(" /compact ").as_deref(), Some(""));
+        assert_eq!(compact_focus("/compact keep the plan").as_deref(), Some(" keep the plan"));
+        assert_eq!((compact_focus("/compactor"), compact_focus("what does /compact do?")), (None, None));
     }
 
     #[test]
@@ -1928,15 +2213,20 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn the_mode_of_a_working_chat_changes_at_once() {
-        let dir = std::env::temp_dir().join(format!("devcat-agent-mode-{}", uuid::Uuid::new_v4()));
+    /// An open chat in a new folder with a model that never answers, in `RUNS`.
+    async fn open_chat(mut tools: devcat_harness::tools::Registry, busy: bool) -> (Arc<Run>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("devcat-agent-chat-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let session = Session::create(&dir, dir.to_str().unwrap()).await.unwrap();
         let id = session.id.clone();
         let approver = Arc::new(UiApprover { session_id: id.clone(), ..Default::default() });
-        let agent = Agent::new(Arc::new(Busy), Default::default(), Policy::Ask, approver.clone(), String::new());
+        let jobs = Jobs::default();
+        devcat_harness::jobs::add(&mut tools, Arc::new(devcat_harness::tools::shell::Local), &jobs);
+        let ap = approver.clone();
+        jobs.observe(move |shells| ap.send(json!({ "type": "shells", "shells": shells })));
+        let agent = Agent::new(Arc::new(Busy), tools, Policy::Ask, approver.clone(), String::new());
         let (inbox, policy) = (agent.inbox.clone(), agent.policy.clone());
+        let rules = agent.rules.clone();
         let run = Arc::new(Run {
             id: id.clone(),
             cwd: dir.to_string_lossy().into_owned(),
@@ -1950,12 +2240,14 @@ mod tests {
             cfg: devcat_harness::LlmConfig { protocol: devcat_harness::Protocol::Anthropic, base_url: String::new(), api_key: None, model: "busy".into(), max_tokens: 0, effort: None, thinking_off: false },
             turn: tokio::sync::Mutex::new((agent, session)),
             inbox,
-            policy: policy.clone(),
-            rules: Default::default(),
+            policy,
+            rules,
             rules_use: Use::Off,
             cancel: Mutex::new(Cancel::default()),
             approver,
-            busy: AtomicBool::new(true),
+            busy: AtomicBool::new(busy),
+            own_command: AtomicBool::new(false),
+            jobs,
             context: Mutex::default(),
             mcp: Mutex::default(),
             ghost: None,
@@ -1968,8 +2260,15 @@ mod tests {
             review: Mutex::default(),
             model: Mutex::new("busy".into()),
         });
-        RUNS.lock().insert(id.clone(), run);
-        let queue = async |policy| start_turn(&id, "and this".into(), policy, None, vec![], None, None, None, true).await.unwrap().is_none();
+        RUNS.lock().insert(id, run.clone());
+        (run, dir)
+    }
+
+    #[tokio::test]
+    async fn the_mode_of_a_working_chat_changes_at_once() {
+        let (run, dir) = open_chat(Default::default(), true).await;
+        let (id, policy) = (run.id.clone(), run.policy.clone());
+        let queue = async |policy| start_turn(&id, "and this".into(), policy, None, vec![], None, None, None, None, true).await.unwrap().is_none();
         agent_policy(id.clone(), Policy::AutoEdit).await.unwrap();
         assert_eq!(policy.get(), Policy::AutoEdit);
         // a queued message with a stricter mode brings it; one with a looser mode (sent from a phone or a
@@ -1985,6 +2284,132 @@ mod tests {
         assert!(run_of(&id).unwrap().approver.live.lock().events.iter().all(|e| e.get("policy").is_none()));
         RUNS.lock().remove(&id);
         assert!(agent_policy(id, Policy::Ask).await.is_err(), "the chat is closed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `!command` runs in the chat's folder, one at a time, and no message can wait for it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_from_the_chat_box_runs_in_the_chats_folder() {
+        let (run, dir) = open_chat(devcat_harness::tools::Registry::standard(), false).await;
+        let id = run.id.clone();
+        assert!(agent_run_command(id.clone(), "  ".into(), None).await.is_err());
+        agent_run_command(id.clone(), "echo here > made.txt; cat made.txt; sleep 20".into(), None).await.unwrap();
+        let again = agent_run_command(id.clone(), "echo two".into(), None).await.unwrap_err().to_string();
+        assert!(again.contains("The agent is working"), "{again}");
+        let told = agent_send(id.clone(), "hello".into(), Policy::Ask, None, None, None, None, None, None).await.unwrap_err().to_string();
+        assert!(told.contains("Your command is still running"), "{told}");
+        // it's on screen while it runs, also for a window that opens the chat now
+        let printed = || run.approver.live.lock().events.iter().any(|e| e["type"] == "toolProgress" && e["chunk"] == "here\n");
+        for _ in 0..200 {
+            if printed() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(printed(), "{:?}", run.approver.live.lock().events);
+        agent_stop(id.clone(), None).await.unwrap();
+        for _ in 0..200 {
+            if !run.busy.load(Ordering::SeqCst) { break }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(!run.busy.load(Ordering::SeqCst) && !run.own_command.load(Ordering::SeqCst));
+        assert!(dir.join("made.txt").exists());
+        let log = serde_json::to_string(run.turn.lock().await.1.events()).unwrap();
+        assert!(log.contains("!echo here") && log.contains("Stopped by the user"), "{log}");
+        RUNS.lock().remove(&id);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Commands in the background: seen in the chat, stopped alone or with the agent, and gone with it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_commands_end_with_their_chat() {
+        assert!(background("desktop", "desktop"));
+        assert!(!background("desktop", SCHEDULE) && !background("phone", "device") && !background("desktop", "integration:x"));
+        let (run, dir) = open_chat(devcat_harness::tools::Registry::standard(), false).await;
+        let id = run.id.clone();
+        let start = async |n: u32| {
+            let shell = run.turn.lock().await.0.tools.get("shell").unwrap();
+            let out = shell.run(json!({ "command": format!("echo $$ > pid{n}; echo up {n}; sleep 300"), "background": true }), &devcat_harness::tools::ToolCtx::at(&dir)).await;
+            assert!(!out.is_error, "{}", out.content);
+            std::fs::read_to_string(dir.join(format!("pid{n}"))).unwrap().trim().to_string()
+        };
+        let alive = |pid: &str| std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().is_ok_and(|o| !o.stdout.is_empty() && !o.stdout.starts_with(b"Z"));
+        let running = || run.jobs.running();
+        let (one, two) = (start(1).await, start(2).await);
+        // (nothing is kept for a chat opened later: it gets the list itself)
+        assert!(run.approver.live.lock().events.is_empty() && run.approver.live.lock().seq == 2);
+        assert_eq!(agent_shell_output(id.clone(), "job_1".into(), 0).await.unwrap().text, "up 1\n");
+        agent_stop(id.clone(), None).await.unwrap();
+        assert_eq!(running(), 2, "Stop is for the agent");
+        agent_shell_stop(id.clone(), "job_1".into()).await.unwrap();
+        assert_eq!((running(), alive(&one), alive(&two)), (1, false, true));
+        agent_shell_stop(id.clone(), "job_1".into()).await.unwrap();
+        assert_eq!(run.jobs.list().len(), 1, "an ended one is taken off the list");
+        agent_stop(id.clone(), Some(true)).await.unwrap();
+        assert_eq!((running(), alive(&two)), (0, false));
+        let three = start(3).await;
+        close(&id).unwrap();
+        for _ in 0..100 {
+            if !alive(&three) { break }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(!alive(&three), "it outlived its chat");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn mentions_bring_files_pictures_and_what_a_rule_keeps_back() {
+        use devcat_harness::rules::{Effect, Listed, Rules, Source};
+        let (run, dir) = open_chat(devcat_harness::tools::Registry::standard(), false).await;
+        for (f, text) in [("README.md", "# Shop"), ("logo.png", "png"), ("key.pem", "hunter2")] {
+            std::fs::write(dir.join(f), text).unwrap();
+        }
+        let keep = Listed { rule: "Read(./key.pem)".into(), effect: Effect::Deny, source: Source::Local };
+        run.rules.set(Rules::new([&keep], &dir, None));
+        let listed = agent_files(run.id.clone()).await.unwrap().files;
+        assert!(listed.contains(&"README.md".to_string()) && !listed.contains(&"key.pem".to_string()), "{listed:?}");
+        // (what `mentioned` does after it has read the rule files, which this folder doesn't have)
+        let (m, images) = with_mentions(&run, ["README.md", "logo.png", "key.pem", "nobody"].map(String::from).to_vec()).await;
+        let told = m.context.join("\n");
+        assert!(told.contains("# Shop") && told.contains("@logo.png: it's picture 1") && !told.contains("hunter2") && !told.contains("nobody"), "{told}");
+        assert_eq!((images.len(), m.kept_back.len()), (1, 1));
+        RUNS.lock().remove(&run.id);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mentions_on_an_ssh_host_stay_in_its_folder() {
+        let dir = std::env::temp_dir().join(format!("devcat-mentions-ssh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("proj")).unwrap();
+        std::fs::write(dir.join("key"), "hunter2").unwrap();
+        std::fs::write(dir.join("proj/README.md"), "# Shop").unwrap();
+        std::os::unix::fs::symlink("../key", dir.join("proj/link")).unwrap();
+        let uri = format!("ssh://{}{}", crate::claude::remote::LOCAL_TEST_HOST, dir.join("proj").canonicalize().unwrap().display());
+        let host = Arc::new(crate::agent_ssh::probe(&uri).await.unwrap());
+        let (run, chat) = open_chat(devcat_harness::tools::Registry::standard(), false).await;
+        RUNS.lock().remove(&run.id);
+        let mut run = Arc::into_inner(run).unwrap();
+        run.remote = Some(host);
+        let names = ["README.md", "../key", "link", "nobody"].map(String::from).to_vec();
+        let (m, _) = with_mentions(&run, names).await;
+        let told = m.context.join("\n");
+        assert!(told.contains("# Shop") && !told.contains("hunter2"), "{told}");
+        assert_eq!(m.kept_back.len(), 2, "{:?}", m.kept_back);
+        let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(chat));
+    }
+
+    #[tokio::test]
+    async fn a_refused_message_leaves_what_the_next_one_tells() {
+        let (run, dir) = open_chat(devcat_harness::tools::Registry::standard(), true).await;
+        *run.restored.lock() = Some("The files were put back.".into());
+        let out = run.turn.lock().await.0.tools.get("shell").unwrap().run(json!({ "command": "sleep 300", "background": true }), &devcat_harness::tools::ToolCtx::at(&dir)).await;
+        assert!(out.content.contains("job_1"), "{}", out.content);
+        // (stopped by the user: the model hasn't heard)
+        assert!(run.jobs.stop("job_1").await);
+        assert!(run_turn(&run.id, "a job's", Policy::Ask, None, false).await.is_err());
+        assert!(run.restored.lock().is_some() && run.jobs.news().is_some(), "the refused message used them up");
+        RUNS.lock().remove(&run.id);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2022,9 +2447,19 @@ mod tests {
         assert_eq!(inputs(&ap), [json!(20), json!(5)]);
         ap.send(json!({ "type": "step" }));
         assert!(inputs(&ap).is_empty());
+        // nor does a running command's output: one event with its end, gone with the result
+        let progress = |ap: &UiApprover| ap.live.lock().events.iter().filter(|e| e["type"] == "toolProgress").map(|e| e["chunk"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        for chunk in ["one\n", "two\n"] {
+            ap.send(json!({ "type": "toolProgress", "id": "t2", "chunk": chunk }));
+        }
+        assert_eq!(progress(&ap), ["one\ntwo\n"]);
+        ap.send(json!({ "type": "toolProgress", "id": "t2", "chunk": "é".repeat(5_000) }));
+        assert!(progress(&ap)[0].len() <= 4_000);
+        ap.send(json!({ "type": "toolResult", "id": "t2", "content": "one", "is_error": false }));
+        assert!(progress(&ap).is_empty());
         // a new turn starts a new list; the numbers keep counting
         ap.send(json!({ "type": "turnStart", "text": "again" }));
         let live = ap.live.lock();
-        assert_eq!((live.seq, live.events.len()), (9, 1));
+        assert_eq!((live.seq, live.events.len()), (13, 1));
     }
 }
