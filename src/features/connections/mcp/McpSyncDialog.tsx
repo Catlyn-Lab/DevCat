@@ -5,7 +5,7 @@
 // entry is removed and stays out), and "Remove from all agents" takes it back out everywhere.
 // Mounted once by ConnectionDialog.
 import { Cable } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { Badge, Button, Checkbox, Dialog, ErrorBox, Spinner } from "../../../components/ui";
@@ -53,22 +53,32 @@ function SyncView({ onClose }: { onClose: () => void }) {
   // DevCat has an entry somewhere: something to take out again
   const synced = !!plan?.changes.some((c) => c.action !== "add");
 
+  // only the newest preview's reply counts: an older one would bring back the switches of then
+  const asked = useRef(0);
+  /** Show what syncing with the agents in `off` left out would change; `notes`: what just happened. */
+  const preview = async (off?: string[], notes?: string[]) => {
+    const seq = ++asked.current;
+    try {
+      const next = await api.mcpSyncPreview(off);
+      if (seq !== asked.current) return;
+      setPlan(notes ? { ...next, notes } : next);
+      setError(null);
+    } catch (e) {
+      if (seq === asked.current) setError(errMsg(e));
+    }
+  };
+
   useEffect(() => {
-    api.mcpSyncPreview().then(setPlan, (e) => setError(errMsg(e)));
+    void preview();
   }, []);
 
   /** Switch an agent on or off: preview what that changes (saved by Sync). */
-  const toggle = async (agent: string, on: boolean) => {
+  const toggle = (agent: string, on: boolean) => {
     if (!plan) return;
     const off = on ? plan.off.filter((a) => a !== agent) : [...plan.off, agent];
     setPlan({ ...plan, off });
     setReplace(new Set());
-    try {
-      setPlan(await api.mcpSyncPreview(off));
-      setError(null);
-    } catch (e) {
-      setError(errMsg(e));
-    }
+    void preview(off);
   };
 
   const removeAll = async () => {
@@ -81,7 +91,13 @@ function SyncView({ onClose }: { onClose: () => void }) {
     if (!ok) return;
     setBusy(true);
     try {
-      await api.mcpSyncRemove();
+      const done = await api.mcpSyncRemove();
+      // a note: some agent still has it (its config couldn't be changed), so the dialog stays
+      if (done.notes.length) {
+        toast.warning("DevCat's MCP server wasn't removed everywhere: see the notes");
+        await preview(undefined, done.notes);
+        return;
+      }
       toast.success("DevCat's MCP server was removed from your agents");
       onClose();
     } catch (e) {
@@ -95,6 +111,12 @@ function SyncView({ onClose }: { onClose: () => void }) {
     setBusy(true);
     try {
       const done = await api.mcpSyncApply([...replace], plan?.off ?? []);
+      if (done.notes.length) {
+        toast.warning(`MCP synced: ${summary(done, 0)}. See the notes for what was left.`);
+        setReplace(new Set());
+        await preview(undefined, done.notes);
+        return;
+      }
       toast.success(`MCP synced: ${summary(done, replace.size)}`, {
         description: "Start a new agent session to pick it up. DevCat keeps it up to date as your projects change.",
       });
@@ -141,7 +163,7 @@ function SyncView({ onClose }: { onClose: () => void }) {
             {plan.agents.length > 0 && (
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                 <span className="text-xs text-muted" title="Untick an agent to take DevCat's server out of it and keep it out">Found:</span>
-                {plan.agents.map((a) => <Checkbox key={a} label={a} checked={!plan.off.includes(a)} onChange={(on) => void toggle(a, on)} />)}
+                {plan.agents.map((a) => <Checkbox key={a} label={a} checked={!plan.off.includes(a)} onChange={(on) => toggle(a, on)} />)}
               </div>
             )}
             {plan.changes.length > 0 && (

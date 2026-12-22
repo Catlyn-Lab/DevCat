@@ -15,7 +15,7 @@ import { Markdown } from "../claude/Markdown";
 import { openManageProviders } from "../claude/providers";
 import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
-import { GHOST_SUGGESTIONS, HARNESS, IMAGES, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
+import { alwaysThinks, GHOST_SUGGESTIONS, HARNESS, IMAGES, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
 import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
 import { composing, escape, nextPolicy, numberKey, tooSoon } from "./keys";
@@ -1283,7 +1283,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
             </select>
           </label>
           {!isRemote(cwd) && <SandboxChip tabId={tabId} />}
-          <EffortPicker tabId={tabId} off={!!provider.agent?.thinkingOff && provider.agent.protocol === "anthropic"} />
+          <EffortPicker tabId={tabId} off={!!provider.agent?.thinkingOff && provider.agent.protocol === "anthropic" && !alwaysThinks(chat.model)} />
           <label className="relative flex h-7 max-w-[240px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full bg-hover/70 px-2.5 text-[12px] text-muted hover:text-fg"
             title={models.length ? `Model for the next messages (${chat.providerName})` : `${chat.providerName}: ${chat.model}`}>
             <Cpu className="size-3.5 shrink-0" /><span className="truncate">{chat.model}</span>

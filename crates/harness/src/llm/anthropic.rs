@@ -29,10 +29,17 @@ pub(super) fn adaptive(model: &str) -> bool {
     claude_version(model).is_some_and(|v| v >= (4, 6))
 }
 
-/// Claude models that can't turn thinking off (5.5 and later, Haiku apart): they answer
-/// `thinking: {type: "disabled"}` with a 400, so it's left out for them.
-fn always_thinks(model: &str) -> bool {
-    !model.to_lowercase().contains("haiku") && claude_version(model).is_some_and(|v| v >= (5, 5))
+/// The `thinking.type` that turns thinking off on `model`; None when it can't be turned off, so
+/// nothing is sent (a value the model doesn't take is a 400). Sonnet 5.5 refuses `disabled` and
+/// takes `between_tools`: no thinking before the answer, only short notes between tool calls.
+/// Opus 5.5, Sonnet 5.6 and later, Fable and Mythos always think; Haiku and older take `disabled`.
+/// (The chat mirrors this: `alwaysThinks` in `src/features/agent/model.ts`.)
+fn thinking_off(model: &str) -> Option<&'static str> {
+    let m = model.to_lowercase();
+    match claude_version(model) {
+        Some(v) if v >= (5, 5) && !m.contains("haiku") => (v == (5, 5) && m.contains("sonnet")).then_some("between_tools"),
+        _ => Some("disabled"),
+    }
 }
 
 pub(super) fn body(cfg: &LlmConfig, req: &Request<'_>) -> Value {
@@ -82,8 +89,8 @@ pub(super) fn body(cfg: &LlmConfig, req: &Request<'_>) -> Value {
                 }
             }
         }
-    } else if cfg.thinking_off && !always_thinks(&cfg.model) {
-        b["thinking"] = json!({ "type": "disabled" });
+    } else if cfg.thinking_off && let Some(off) = thinking_off(&cfg.model) {
+        b["thinking"] = json!({ "type": off });
     }
     b
 }
@@ -385,8 +392,13 @@ mod tests {
         for model in ["claude-sonnet-4-6", "claude-opus-5", "claude-haiku-5-5"] {
             assert_eq!(body(model, true, None)["thinking"]["type"], "disabled", "{model}");
         }
-        // these refuse the field with a 400
-        for model in ["claude-opus-5-5", "claude-sonnet-5-6", "claude-fable-5-2"] {
+        // Sonnet 5.5 has its own value, alone
+        for model in ["claude-sonnet-5-5", "anthropic.claude-sonnet-5-5"] {
+            assert_eq!(body(model, true, None)["thinking"], json!({ "type": "between_tools" }), "{model}");
+            assert!(body(model, false, None).get("thinking").is_none(), "{model}");
+        }
+        // these always think: either value is a 400
+        for model in ["claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-6", "claude-fable-5-2", "claude-mythos-5-1"] {
             assert!(body(model, true, None).get("thinking").is_none(), "{model}");
         }
         // a level chosen in the chat wins over the connection's "off"

@@ -85,7 +85,7 @@ async fn main() {
             AgentEvent::Compacted { summary, .. } => eprintln!("[compacted to {} characters]", summary.len()),
             AgentEvent::CompactFailed { message } => eprintln!("[couldn't summarize: {message}]"),
             AgentEvent::Retry { attempt, of, reason } => eprintln!("\n[trying again ({attempt} of {of}): {reason}]"),
-            AgentEvent::ImagesRefused => eprintln!("[this model can't see images]"),
+            AgentEvent::ImagesRefused { .. } => eprintln!("[the model didn't take the images]"),
             AgentEvent::HelperTool { id, name, .. } => println!("  [{id}] {name}"),
             AgentEvent::HelperStep { .. } => {}
             AgentEvent::Hook { event, message } => eprintln!("[{event} hook] {message}"),

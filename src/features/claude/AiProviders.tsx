@@ -326,7 +326,7 @@ function AgentFields({ value, onChange, providerId, apiKey }: { value: AgentSett
         </Field>
         <Field label="Thinking" hint={value.protocol !== "anthropic"
           ? "Only Anthropic-style APIs have a switch for it: with this API style the provider decides."
-          : "Off: the model is asked not to think. A level picked in a chat still applies. Claude 5.5 and later (Haiku apart) always think."}>
+          : "Off: the model is asked not to think. A level picked in a chat still applies. Claude Sonnet 5.5 only skips the thinking before an answer. Claude Opus 5.5, Sonnet 5.6 and later, Fable and Mythos always think: pick Low in the chat for less."}>
           <Select disabled={value.protocol !== "anthropic"} value={value.protocol === "anthropic" && value.thinkingOff ? "off" : "default"} onChange={(e) => onChange({ ...value, thinkingOff: e.target.value === "off" })}>
             <option value="default">Model's default</option>
             <option value="off">Off</option>

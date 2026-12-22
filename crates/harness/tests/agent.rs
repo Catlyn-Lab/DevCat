@@ -1039,6 +1039,50 @@ async fn a_tools_image_goes_to_the_model_after_the_tool_results() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A model that loses its sight after the first picture: it takes one, then refuses them.
+struct Dimming(Mutex<usize>);
+
+#[async_trait]
+impl Model for Dimming {
+    fn name(&self) -> String {
+        "dimming".into()
+    }
+    async fn step(&self, _: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> devcat_harness::Result<Reply> {
+        let n = {
+            let mut n = self.0.lock().unwrap();
+            *n += 1;
+            *n
+        };
+        // steps 3 and 4: the second picture was refused; step 4 brings nothing new
+        if n >= 3 {
+            on(Delta::ImagesRefused { blind: true });
+        }
+        let content = match n {
+            1 => vec![tool("seen", "picture", json!({}))],
+            2 => vec![tool("unseen", "picture", json!({}))],
+            3 => vec![tool("r", "read", json!({ "path": "notes.txt" }))],
+            _ => vec![text("done")],
+        };
+        Ok(Reply { content, usage: Usage::default(), truncated: false })
+    }
+}
+
+#[tokio::test]
+async fn images_a_model_never_had_are_noted_in_the_session() {
+    let (dir, mut session) = project().await;
+    let mut tools = Registry::standard();
+    tools.add(Picture);
+    let mut agent = Agent::new(Arc::new(Dimming(Mutex::new(0))), tools, Policy::Ask, Arc::new(DenyAll), "s".into());
+    let mut said = Vec::new();
+    agent.turn(&mut session, "look", &Cancel::default(), &mut |e| if let AgentEvent::ImagesRefused { calls, .. } = e { said.push(calls) }).await.unwrap();
+    // only the picture no step had had; the one an earlier step saw isn't named
+    assert_eq!(said, [vec!["unseen".to_string()], vec![]]);
+    let noted = |s: &Session| s.events().iter().filter_map(|e| match e { SessionEvent::ImagesUnseen { calls, blind } => Some((calls.clone(), *blind)), _ => None }).collect::<Vec<_>>();
+    let reopened = Session::open(session.path()).await.unwrap();
+    assert_eq!(noted(&reopened), [(vec!["unseen".to_string()], true), (vec![], true)]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // ------------------------------------------------------------------ long turns: limits, summaries, flaky providers
 
 /// One scripted step with everything a provider can do to it.

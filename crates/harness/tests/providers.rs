@@ -399,7 +399,7 @@ async fn a_model_that_cant_see_images_gets_a_note_and_is_remembered() {
     for _ in 0..2 {
         let mut deltas = Vec::new();
         llm.step(&Request { system: "s", messages: &msgs, tools: &[], cache_key: None }, &mut |d| deltas.push(d)).await.unwrap();
-        assert!(deltas.contains(&Delta::ImagesRefused), "the chat is told");
+        assert!(deltas.contains(&Delta::ImagesRefused { blind: true }), "the chat is told");
     }
     let seen = seen.lock().unwrap();
     // refused once, then without the image; the next step doesn't try it again
@@ -420,4 +420,50 @@ async fn a_refusal_that_isnt_about_images_is_still_an_error() {
     let err = llm.step(&Request { system: "s", messages: &msgs, tools: &[], cache_key: None }, &mut |_| {}).await.unwrap_err();
     assert_eq!(err.to_string(), "model provider: 400 invalid tool schema");
     assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_refused_image_doesnt_blind_the_model_to_later_ones() {
+    use devcat_harness::Role;
+    let user = |data: &str| Message { role: Role::User, content: vec![Block::Image { media_type: "image/png".into(), data: data.into() }] };
+    let said = Message { role: Role::Assistant, content: vec![Block::Text { text: "ok".into() }] };
+    for words in ["messages.0.content.0.image.source.base64: image exceeds 5 MB maximum", "At least one of the image dimensions exceed max allowed size: 8000 pixels", "Could not process image", "This model does not support image/tiff media type"] {
+        let refusal = json!({ "error": { "message": words } }).to_string();
+        let answer = sse(&chat_answer()) + "data: [DONE]\n\n";
+        let (base, seen) = server(vec![(400, refusal.clone()), (200, answer.clone()), (200, answer.clone()), (400, refusal.clone()), (200, answer)]).await;
+        let llm = quick(Protocol::OpenaiChat, base);
+        let step = |messages: Vec<Message>| {
+            let llm = &llm;
+            async move {
+                let mut deltas = Vec::new();
+                llm.step(&Request { system: "s", messages: &messages, tools: &[], cache_key: None }, &mut |d| deltas.push(d)).await.unwrap();
+                deltas.into_iter().any(|d| d == Delta::ImagesRefused { blind: false })
+            }
+        };
+        assert!(step(vec![user("HUGE")]).await, "{words}: the chat is told");
+        // a later image goes, the refused one stays a note
+        assert!(!step(vec![user("HUGE"), said.clone(), user("NEXT")]).await, "{words}");
+        // another bad one, after one that was taken: only it is left out
+        assert!(step(vec![user("HUGE"), said.clone(), user("NEXT"), said.clone(), user("BAD")]).await, "{words}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 5, "{words}");
+        let body = |i: usize| seen[i].body.to_string();
+        assert!(body(2).contains("base64,NEXT") && !body(2).contains("HUGE") && body(2).contains("the provider refused it"), "{words}: {}", body(2));
+        assert!(body(4).contains("base64,NEXT") && !body(4).contains("base64,BAD"), "{words}: {}", body(4));
+    }
+}
+
+#[tokio::test]
+async fn only_words_about_taking_no_images_at_all_are_remembered() {
+    for words in ["unknown variant `image_url`, expected `text`", "This model does not support vision", "model does not support image input", "x-7b is not a multimodal model", "No endpoints found that support image input", "Image input is not supported - you may need to provide the mmproj", "Invalid content type. image_url is only supported by certain models.", "At most 0 image(s) may be provided in one request."] {
+        let refusal = json!({ "error": { "message": words } }).to_string();
+        let answer = sse(&chat_answer()) + "data: [DONE]\n\n";
+        let (base, seen) = server(vec![(400, refusal), (200, answer.clone()), (200, answer)]).await;
+        let llm = quick(Protocol::OpenaiChat, base);
+        for data in ["AAAA", "BBBB"] {
+            let msgs = [Message { role: devcat_harness::Role::User, content: vec![Block::Image { media_type: "image/png".into(), data: data.into() }] }];
+            llm.step(&Request { system: "s", messages: &msgs, tools: &[], cache_key: None }, &mut |_| {}).await.unwrap();
+        }
+        assert_eq!(seen.lock().unwrap().len(), 3, "{words}: a later image isn't tried");
+    }
 }

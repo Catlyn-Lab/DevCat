@@ -640,6 +640,8 @@ export type AgentSessionEvent =
   /** `usage`: tokens the calls used themselves (helpers started with `subagent`); `took_ms`: how long each call took. */
   /** `image_of`: the call each image block in `results` came from (older sessions don't say). */
   | { event: "tool_results"; results: AgentBlock[]; usage?: AgentUsage; took_ms?: number[]; image_of?: string[] }
+  /** The model didn't take the images of the next step (as the live `imagesRefused`). */
+  | { event: "images_unseen"; calls?: string[]; blind?: boolean }
   | { event: "approval"; tool_use_id: string; tool: string; allowed: boolean; by: string }
   | { event: "interrupted"; reason: string }
   | { event: "title"; title: string }
@@ -725,7 +727,8 @@ export type AgentLiveEvent =
   | { type: "toolCall"; id: string; name: string; summary: string; input: Record<string, unknown> }
   | { type: "toolResult"; id: string; content: string; is_error: boolean; images?: AgentBlock[] }
   /** The model's provider doesn't take images: it got a note in their place. */
-  | { type: "imagesRefused" }
+  /** The model didn't take images. `calls`: the tool calls whose images it never had; `blind`: it takes none. */
+  | { type: "imagesRefused"; calls?: string[]; blind?: boolean }
   /** The helper started by `subagent` call `id` made a tool call / finished a step. */
   | { type: "helperTool"; id: string; name: string; input: Record<string, unknown> }
   | { type: "helperStep"; id: string; usage: AgentUsage }

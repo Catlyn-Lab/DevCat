@@ -46,6 +46,14 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         image_of: Vec<String>,
     },
+    /// The model didn't take the images of the step that follows (for the chat, which says so
+    /// under `calls`). `blind`: it takes none at all.
+    ImagesUnseen {
+        #[serde(default)]
+        calls: Vec<String>,
+        #[serde(default)]
+        blind: bool,
+    },
     /// A decision on a tool call that needed approval (kept for the audit trail).
     Approval { tool_use_id: String, tool: String, allowed: bool, by: String },
     /// The turn ended without a final answer (provider error, stopped, step limit).

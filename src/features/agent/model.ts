@@ -137,6 +137,9 @@ const key = () => `i${++seq}`;
 /** The event of the note that a model can't see images. */
 export const IMAGES = "Images";
 
+/** What the chat says when the model didn't take images. */
+const imagesNote = (blind?: boolean): Item => ({ kind: "hook", key: key(), event: IMAGES, text: blind === false ? "The provider refused an image: the model got a short note in its place." : "This model can't see images: it got a short note in their place." });
+
 /** The `data:` URL of an image block. */
 const imageUrl = (b: AgentBlock) => (b.type === "image" ? `data:${b.media_type};base64,${b.data}` : null);
 
@@ -155,6 +158,12 @@ export function itemsFromLog(events: AgentSessionEvent[]): Item[] {
         const url = imageUrl(r);
         if (t && url) t.images = [...(t.images ?? []), url];
       });
+    } else if (e.event === "images_unseen") {
+      for (const id of e.calls ?? []) {
+        const t = tools.get(id);
+        if (t) t.unseen = true;
+      }
+      items.push(imagesNote(e.blind));
     } else if (e.event === "approval" && !e.allowed) {
       const t = tools.get(e.tool_use_id);
       if (t) t.status = "denied";
@@ -194,6 +203,19 @@ export function contextWindow(model: string, listed: AgentModel[] = []): { token
   ];
   const hit = known.find(([re]) => re.test(m));
   return hit ? { tokens: hit[1], exact: true } : { tokens: 128_000, exact: false };
+}
+
+/** Claude models whose thinking can't be turned off, so "Thinking off" would be untrue. As
+ *  `thinking_off` in the harness (crates/harness/src/llm/anthropic.rs); Sonnet 5.5 can skip the
+ *  thinking before an answer. */
+export function alwaysThinks(model: string): boolean {
+  const m = model.toLowerCase();
+  if (!m.includes("claude")) return false;
+  if (m.includes("fable") || m.includes("mythos")) return true;
+  const v = /claude-(opus|sonnet)-(\d+)(?:[-.](\d{1,2})(?!\d))?/.exec(m);
+  if (!v) return false;
+  const version = Number(v[2]) * 100 + Number(v[3] ?? 0);
+  return version >= 505 && !(v[1] === "sonnet" && version === 505);
 }
 
 const ATTACHED = "\n\nAttached files:\n";
@@ -363,8 +385,9 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       const started = c.policy === "plan" ? planStart(items, e) : null;
       return started ? { items, policy: started } : { items };
     case "imagesRefused": {
-      const marked = items.map((i): Item => (i.kind === "tool" && i.images ? { ...i, unseen: true } : i));
-      marked.push({ kind: "hook", key: key(), event: IMAGES, text: "This model can't see images: it got a short note in their place." });
+      // only those no model had: earlier ones it (or a model before it) may well have seen
+      const marked = items.map((i): Item => (i.kind === "tool" && i.images && e.calls?.includes(i.id) ? { ...i, unseen: true } : i));
+      marked.push(imagesNote(e.blind));
       return { items: marked };
     }
     // the files were saved before a change: the user can put them back from their message

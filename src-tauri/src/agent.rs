@@ -551,6 +551,53 @@ pub struct AgentOpened {
     pub seq: u64,
 }
 
+/// The most image data (base64 characters) a chat brings to a phone or browser as it opens: the
+/// whole answer is one message, of at most `devcat_remote_proto::MAX_FRAME` (64 MB).
+pub(crate) const PHONE_IMAGES: usize = 32 * 1024 * 1024;
+
+impl AgentOpened {
+    /// Keep the newest images, up to `budget` characters of base64, and leave the older ones out.
+    /// The user's attachments go too: the chat draws them from the message's text.
+    pub(crate) fn fit_images(&mut self, budget: usize) {
+        let mut left = budget;
+        let mut fits = |size: usize| {
+            let fits = size <= left;
+            if fits {
+                left -= size;
+            }
+            fits
+        };
+        for event in self.live.iter_mut().rev() {
+            let Some(images) = event.get_mut("images").and_then(Value::as_array_mut) else { continue };
+            for i in (0..images.len()).rev() {
+                if !fits(images[i]["data"].as_str().map_or(0, str::len)) {
+                    images.remove(i);
+                }
+            }
+        }
+        for event in self.events.iter_mut().rev() {
+            match event {
+                SessionEvent::User { images, .. } => images.clear(),
+                SessionEvent::ToolResults { results, image_of, .. } => {
+                    // the n-th image is from the call `image_of[n]`: they go together
+                    let at: Vec<usize> = (0..results.len()).filter(|&i| matches!(results[i], Block::Image { .. })).collect();
+                    for (n, &i) in at.iter().enumerate().rev() {
+                        if let Block::Image { data, .. } = &results[i]
+                            && !fits(data.len())
+                        {
+                            results.remove(i);
+                            if n < image_of.len() {
+                                image_of.remove(n);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
@@ -1075,9 +1122,14 @@ async fn trace_lines(path: &std::path::Path) -> AppResult<Vec<Value>> {
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .map(|mut v| {
-            for image in v.get_mut("images").and_then(Value::as_array_mut).into_iter().flatten() {
-                if let Some(data) = image.get_mut("data") {
-                    *data = json!(format!("[{} characters of base64]", data.as_str().map_or(0, str::len)));
+            // attached to a message (`images`), or brought by a tool (among its `results`)
+            for list in ["images", "results"] {
+                for block in v.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+                    if block["type"] == "image"
+                        && let Some(data) = block.get_mut("data")
+                    {
+                        *data = json!(format!("[{} characters of base64]", data.as_str().map_or(0, str::len)));
+                    }
                 }
             }
             v
@@ -1793,6 +1845,47 @@ pub fn shutdown_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_trace_has_no_image_data_from_messages_or_tools() {
+        let file = std::env::temp_dir().join(format!("devcat-trace-{}.jsonl", uuid::Uuid::new_v4()));
+        let png = json!({ "type": "image", "media_type": "image/png", "data": "AAAA" });
+        let lines = [json!({ "event": "user", "text": "x", "images": [png] }), json!({ "event": "tool_results", "results": [{ "type": "tool_result", "tool_use_id": "t", "content": "data: AAAA" }, png] })];
+        std::fs::write(&file, lines.map(|l| l.to_string()).join("\n")).unwrap();
+        let trace = trace_lines(&file).await.unwrap();
+        let note = "[4 characters of base64]";
+        assert_eq!((trace[0]["images"][0]["data"].as_str(), trace[1]["results"][1]["data"].as_str()), (Some(note), Some(note)));
+        assert_eq!(trace[1]["results"][0]["content"], "data: AAAA", "text stays");
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn a_phone_gets_the_newest_images_that_fit_one_message() {
+        let png = |data: &str| Block::Image { media_type: "image/png".into(), data: data.repeat(1_000_000) };
+        let result = |id: &str| Block::ToolResult { tool_use_id: id.into(), content: "x".into(), is_error: false };
+        let step = |a: &str, b: &str| SessionEvent::ToolResults { results: vec![result(a), result(b), png(a), png(b)], usage: Usage::default(), took_ms: vec![], image_of: vec![a.into(), b.into()] };
+        let mut opened = AgentOpened {
+            session_id: "s".into(),
+            title: String::new(),
+            model: String::new(),
+            provider_name: String::new(),
+            busy: true,
+            // 7 MB a step with its message, 70 MB of pictures in all: over one frame
+            events: (0..35).flat_map(|_| [SessionEvent::user("u", vec![png("u")]), step("a", "b")]).chain([step("c", "d")]).collect(),
+            usage: Usage::default(),
+            context: AgentContext::default(),
+            live: vec![json!({ "type": "toolResult", "images": [png("e")] })],
+            seq: 1,
+        };
+        opened.fit_images(PHONE_IMAGES);
+        assert!(serde_json::to_vec(&opened).unwrap().len() < devcat_remote_proto::MAX_FRAME);
+        // the newest stay, each still under its call; the oldest are gone
+        assert_eq!(opened.live[0]["images"].as_array().unwrap().len(), 1);
+        let SessionEvent::ToolResults { results, image_of, .. } = opened.events.last().unwrap() else { panic!() };
+        assert_eq!((results.len(), image_of.as_slice()), (4, &["c".to_string(), "d".to_string()][..]));
+        let SessionEvent::ToolResults { results, image_of, .. } = &opened.events[1] else { panic!() };
+        assert_eq!((results.len(), image_of.len()), (2, 0));
+    }
 
     #[test]
     fn a_chat_continued_later_keeps_the_model_it_chose() {

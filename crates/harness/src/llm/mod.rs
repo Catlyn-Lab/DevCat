@@ -7,10 +7,13 @@ mod responses;
 mod search;
 pub(crate) mod sse;
 
-use crate::message::{Block, Message, ToolSpec, Usage};
+use crate::message::{Block, Message, Role, ToolSpec, Usage};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,7 +44,8 @@ pub struct LlmConfig {
     #[serde(default)]
     pub effort: Option<Effort>,
     /// The connection says not to think: applies while no `effort` is chosen (a level chosen in
-    /// the chat wins). Only the Messages API has a switch for it (`thinking: {type: "disabled"}`);
+    /// the chat wins). Only the Messages API has a switch for it (`thinking: {type: "disabled"}`, or
+    /// `"between_tools"` on Sonnet 5.5);
     /// for the OpenAI-style APIs nothing is sent.
     #[serde(default)]
     pub thinking_off: bool,
@@ -111,8 +115,9 @@ pub enum Delta {
     /// The step is tried again (`attempt` of `of`): the provider was busy, or the connection broke
     /// (`reason`). Whatever was streamed for this step so far is void and comes again.
     Retry { attempt: u32, of: u32, reason: String },
-    /// The provider doesn't take images: the model got a note in place of the new ones.
-    ImagesRefused,
+    /// The provider didn't take images: the model got a note in place of the new ones. `blind`:
+    /// its model takes none at all.
+    ImagesRefused { blind: bool },
 }
 
 /// The finished assistant message of one step.
@@ -136,6 +141,9 @@ pub struct Llm {
     says_done: AtomicBool,
     /// Its model can't see images (it refused a request for them): they're sent as a note.
     blind: AtomicBool,
+    /// Images the provider turned down for themselves (too large, say), by [`image_key`]: they
+    /// go as a note, and the others still go.
+    refused: Mutex<HashSet<u64>>,
 }
 
 /// Retries of one step: for an overloaded, rate-limited or unreachable provider, and for a stream
@@ -182,7 +190,7 @@ impl Llm {
             .tcp_keepalive(Duration::from_secs(30))
             .build()
             .unwrap_or_default();
-        Llm { config, http, backoff: Duration::from_secs(2), quiet_end: AtomicBool::new(false), says_done: AtomicBool::new(false), blind: AtomicBool::new(false) }
+        Llm { config, http, backoff: Duration::from_secs(2), quiet_end: AtomicBool::new(false), says_done: AtomicBool::new(false), blind: AtomicBool::new(false), refused: Mutex::default() }
     }
 
     /// The same, waiting `first` before the first retry (tests don't wait seconds).
@@ -191,37 +199,66 @@ impl Llm {
         self
     }
 
-    /// One model step ([`Llm::attempts`]), for a model that may not see images: a request with
-    /// images that the provider refuses is sent again with a note in their place, so the turn
-    /// goes on. A provider that says it was the images is remembered, and isn't asked again.
+    /// One model step ([`Llm::attempts`]), for a model that may not take images: a request with
+    /// images that the provider refuses is sent again with notes in their place, so the turn
+    /// goes on. A provider that says its model takes none is remembered, and isn't asked again.
+    /// One that dislikes an image (too large, say) only loses that one: the newest images are
+    /// left out first, then the older ones, then all.
     pub async fn step(&self, req: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> Result<Reply> {
-        let images = |m: &Message| m.content.iter().any(|b| matches!(b, Block::Image { .. }));
-        if !req.messages.iter().any(images) {
+        let image = |b: &Block| matches!(b, Block::Image { .. });
+        let images = |m: &[Message]| m.iter().any(|m| m.content.iter().any(image));
+        if !images(req.messages) {
             return self.attempts(req, on).await;
         }
-        // whether the newest message brought some: the user hears that those weren't seen
-        let new = req.messages.last().is_some_and(images);
-        let mut refused = None;
-        if !self.blind.load(Ordering::Relaxed) {
-            match self.attempts(req, on).await {
-                Err(e) if refuses_input(&e) => refused = Some(e),
-                other => return other,
-            }
-        }
-        let messages = without_images(req.messages);
-        match self.attempts(&Request { messages: &messages, ..*req }, on).await {
+        // the ones the model hasn't had yet come after its last step
+        let fresh = req.messages.iter().rposition(|m| m.role == Role::Assistant).map_or(0, |i| i + 1);
+        let blind = self.blind.load(Ordering::Relaxed);
+        let refused = self.refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let known = |b: &Block| blind || (!refused.is_empty() && refused.contains(&image_key(b)));
+        // whether some of the new ones are already known not to go: the user hears of it
+        let unseen = req.messages[fresh..].iter().any(|m| m.content.iter().any(|b| image(b) && known(b)));
+        let note = if blind { UNSEEN } else { REFUSED };
+        let sent = without_images(req.messages, note, |_, b| known(b));
+        let error = match self.attempts(&Request { messages: &sent, ..*req }, on).await {
             Ok(reply) => {
-                if refused.as_ref().is_some_and(names_images) {
-                    self.blind.store(true, Ordering::Relaxed);
+                if unseen {
+                    on(Delta::ImagesRefused { blind });
                 }
-                if refused.is_some() || new {
-                    on(Delta::ImagesRefused);
-                }
-                Ok(reply)
+                return Ok(reply);
             }
-            // it wasn't the images
-            Err(e) => Err(refused.unwrap_or(e)),
+            Err(e) if images(&sent) && refuses_input(&e) => e,
+            Err(e) => return Err(e),
+        };
+        let takes_none = names_unsupported(&error);
+        let (new, old) = (images(&sent[fresh..]), images(&sent[..fresh]));
+        type Left = fn(usize, usize) -> bool;
+        let new_ones: Left = |i, fresh| i >= fresh;
+        let old_ones: Left = |i, fresh| i < fresh;
+        let all: Left = |_, _| true;
+        let tries = if !takes_none && new && old { vec![new_ones, old_ones, all] } else { vec![all] };
+        for left in tries {
+            let note = if takes_none { UNSEEN } else { REFUSED };
+            let messages = without_images(req.messages, note, |i, b| known(b) || left(i, fresh));
+            match self.attempts(&Request { messages: &messages, ..*req }, on).await {
+                Ok(reply) => {
+                    if takes_none {
+                        self.blind.store(true, Ordering::Relaxed);
+                    } else {
+                        let dropped = req.messages.iter().enumerate().filter(|(i, _)| left(*i, fresh));
+                        let keys: Vec<u64> = dropped.flat_map(|(_, m)| &m.content).filter(|b| image(b)).map(image_key).collect();
+                        self.refused.lock().unwrap_or_else(|e| e.into_inner()).extend(keys);
+                    }
+                    if takes_none || unseen || (new && left(fresh, fresh)) {
+                        on(Delta::ImagesRefused { blind: takes_none });
+                    }
+                    return Ok(reply);
+                }
+                Err(e) if refuses_input(&e) => {}
+                Err(_) => break,
+            }
         }
+        // it wasn't the images
+        Err(error)
     }
 
     /// Run one model step, calling `on` for every streamed piece. A step that fails in a way
@@ -292,12 +329,23 @@ impl Llm {
 /// What stands for an image in a request to a model that can't see it.
 const UNSEEN: &str = "[an image was here: this model can't see images]";
 
-fn without_images(messages: &[Message]) -> Vec<Message> {
-    let note = |b: &Block| match b {
-        Block::Image { .. } => Block::Text { text: UNSEEN.into() },
+/// What stands for an image the provider turned down.
+const REFUSED: &str = "[an image was here: the provider refused it]";
+
+fn without_images(messages: &[Message], note: &str, left: impl Fn(usize, &Block) -> bool) -> Vec<Message> {
+    let one = |i: usize, b: &Block| match b {
+        Block::Image { .. } if left(i, b) => Block::Text { text: note.into() },
         other => other.clone(),
     };
-    messages.iter().map(|m| Message { role: m.role, content: m.content.iter().map(note).collect() }).collect()
+    messages.iter().enumerate().map(|(i, m)| Message { role: m.role, content: m.content.iter().map(|b| one(i, b)).collect() }).collect()
+}
+
+fn image_key(b: &Block) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    if let Block::Image { media_type, data } = b {
+        (media_type, data).hash(&mut h);
+    }
+    h.finish()
 }
 
 /// Whether the provider turned the request itself down (not busy, not the key, not its size):
@@ -307,10 +355,25 @@ fn refuses_input(e: &Error) -> bool {
     ["400 ", "404 ", "415 ", "422 "].iter().any(|s| m.starts_with(s)) && !is_overflow(e)
 }
 
-/// Whether it says images were why (`unknown variant image_url`, "does not support vision"…).
-fn names_images(e: &Error) -> bool {
+/// Whether it says the model takes no images at all (`unknown variant image_url`, "does not
+/// support vision"…), not that it disliked one: too large, or a format it doesn't know.
+fn names_unsupported(e: &Error) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"unknown variant .?image",
+            r"|(not|n't) (support|accept)s? (vision|multi-?modal|image_url|image inputs?\b|images\b)",
+            r"|(vision|multi-?modal( input)?|image inputs?|images|image content|image_url)( is| are)?( not| only)( currently)? (supported|enabled|allowed|available)",
+            r"|(not|n't) (support|accept)s? image($|[.,;)])",
+            r"|support image input",
+            r"|not (a )?(multi-?modal|vision)",
+            r"|at most 0 image",
+            r"|required for image input",
+        ))
+        .expect("valid regex")
+    });
     let m = e.to_string().to_lowercase();
-    ["image", "vision", "multimodal", "multi-modal"].iter().any(|w| m.contains(w))
+    // (a size or a kind it doesn't take is about that image, not about images)
+    RE.is_match(&m) && !["too large", "larger than", "exceed", "format", "media type", "gif", "webp"].iter().any(|w| m.contains(w))
 }
 
 /// Whether `e` is the provider saying the conversation doesn't fit the model's context window

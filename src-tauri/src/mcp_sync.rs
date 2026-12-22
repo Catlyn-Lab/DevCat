@@ -319,8 +319,21 @@ pub fn auto() {
         return;
     }
     let _g = LOCK.lock();
-    if let Err(e) = Env::current().and_then(|env| run(&env, true, &[])) {
-        eprintln!("MCP sync failed: {e}");
+    match Env::current().and_then(|env| run(&env, true, &[])) {
+        Ok(plan) => plan.notes.iter().for_each(|n| eprintln!("MCP sync: {n}")),
+        Err(e) => eprintln!("MCP sync failed: {e}"),
+    }
+}
+
+/// One agent's config (`path`) at a time: one that can't be read or written is a note, and the
+/// others are still done.
+fn each(env: &Env, agent: &str, path: &Path, plan: &mut Plan, f: impl FnOnce(&mut Plan) -> AppResult<()>) {
+    let (changes, lookalikes) = (plan.changes.len(), plan.lookalikes.len());
+    if let Err(e) = f(plan) {
+        // what it listed wasn't done
+        plan.changes.truncate(changes);
+        plan.lookalikes.truncate(lookalikes);
+        plan.notes.push(format!("{agent}: {} was left as it is. {e}", env.shown(path)));
     }
 }
 
@@ -328,23 +341,25 @@ fn run(env: &Env, apply: bool, replace: &[String]) -> AppResult<Plan> {
     let mut plan = Plan { off: env.off.clone(), ..Default::default() };
     let main = env.home.join(".claude.json");
     if main.exists() {
-        claude(env, &main, apply, replace, &mut plan)?;
-    } else if env.home.join(".claude").is_dir() {
+        each(env, "Claude Code", &main, &mut plan, |plan| claude(env, &main, apply, replace, plan));
+    } else if env.home.join(".claude").is_dir() && env.wants("Claude Code") {
         plan.notes.push("Claude Code: start it once so it creates ~/.claude.json, then sync again.".into());
     }
     // the other Claude accounts, once they've been started (Claude Code makes the file)
     for dir in &env.claude_accounts {
         let path = dir.join(".claude.json");
         if path.exists() {
-            claude(env, &path, apply, replace, &mut plan)?;
+            each(env, "Claude Code", &path, &mut plan, |plan| claude(env, &path, apply, replace, plan));
         }
     }
-    servers_json(env, "Cursor", &env.home.join(".cursor"), "mcp.json", &["--folder", "${workspaceFolder}"], apply, replace, &mut plan)?;
-    servers_json(env, "Gemini CLI", &env.home.join(".gemini"), "settings.json", &[], apply, replace, &mut plan)?;
-    servers_json(env, "Command Code", &env.home.join(".commandcode"), "mcp.json", &[], apply, replace, &mut plan)?;
-    codex(env, apply, replace, &mut plan)?;
-    opencode(env, apply, replace, &mut plan)?;
-    repo_lookalikes(env, apply, replace, &mut plan)?;
+    let home = &env.home;
+    let (cursor, gemini, command_code) = (home.join(".cursor"), home.join(".gemini"), home.join(".commandcode"));
+    each(env, "Cursor", &cursor.join("mcp.json"), &mut plan, |plan| servers_json(env, "Cursor", &cursor, "mcp.json", &["--folder", "${workspaceFolder}"], apply, replace, plan));
+    each(env, "Gemini CLI", &gemini.join("settings.json"), &mut plan, |plan| servers_json(env, "Gemini CLI", &gemini, "settings.json", &[], apply, replace, plan));
+    each(env, "Command Code", &command_code.join("mcp.json"), &mut plan, |plan| servers_json(env, "Command Code", &command_code, "mcp.json", &[], apply, replace, plan));
+    each(env, "Codex", &home.join(".codex").join("config.toml"), &mut plan, |plan| codex(env, apply, replace, plan));
+    each(env, "OpenCode", &home.join(".config").join("opencode"), &mut plan, |plan| opencode(env, apply, replace, plan));
+    repo_lookalikes(env, apply, replace, &mut plan);
     if plan.agents.is_empty() {
         plan.notes.push("No Claude Code, Codex, Cursor, Gemini CLI, Command Code or OpenCode found on this computer (DevCat looks for their settings in your home folder; run the agent once first).".into());
     }
@@ -464,7 +479,7 @@ fn servers_json(env: &Env, agent: &str, dir: &Path, name: &str, extra: &[&str], 
 
 /// Look-alikes in the projects' own folders (`.mcp.json`, `.cursor/mcp.json`); DevCat writes
 /// nothing else there.
-fn repo_lookalikes(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) -> AppResult<()> {
+fn repo_lookalikes(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) {
     for (p, folder) in env.folders() {
         for (agent, rel) in [("Claude Code", ".mcp.json"), ("Cursor", ".cursor/mcp.json")] {
             let path = Path::new(folder).join(rel);
@@ -475,11 +490,10 @@ fn repo_lookalikes(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) 
             let file = env.shown(&path);
             let Some(servers) = doc.get_mut("mcpServers").and_then(Value::as_object_mut) else { continue };
             if lookalikes(env, servers, agent, &file, "", &project_scope(p, folder), replace, plan) && apply {
-                write_json(&path, &doc)?;
+                each(env, agent, &path, plan, |_| write_json(&path, &doc));
             }
         }
     }
-    Ok(())
 }
 
 fn servers_mut(obj: &mut Map<String, Value>) -> &mut Map<String, Value> {
@@ -1020,6 +1034,37 @@ mod tests {
         env.off.clear();
         run(&env, true, &[]).unwrap();
         assert!(files.iter().all(|f| text(f).contains("devcat")));
+        let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
+    }
+
+    #[test]
+    fn an_unreadable_config_is_a_note_and_the_others_are_still_done() {
+        let (home, folder) = (tmp(), tmp());
+        for d in [".codex", ".cursor", ".gemini"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let broken = [(".claude.json", "[1]"), (".codex/config.toml", "= nonsense"), (".cursor/mcp.json", "{ // mine\n }")];
+        for (f, text) in broken {
+            std::fs::write(home.join(f), text).unwrap();
+        }
+        let mut env = env(&home, &folder);
+        for apply in [false, true] {
+            let plan = run(&env, apply, &[]).unwrap();
+            assert_eq!(plan.changes.iter().map(|c| c.agent.as_str()).collect::<Vec<_>>(), ["Gemini CLI"]);
+            for name in ["Claude Code: ~/.claude.json", "Codex: ~/.codex/config.toml", "Cursor: ~/.cursor/mcp.json"] {
+                assert!(plan.notes.iter().any(|n| n.starts_with(name)), "{name}: {:?}", plan.notes);
+            }
+            assert_eq!(plan.notes.len(), 3, "{:?}", plan.notes);
+        }
+        assert!(std::fs::read_to_string(home.join(".gemini/settings.json")).unwrap().contains("devcat"));
+        // removing too: the rest goes, and the plan says what stayed
+        env.off = AGENTS.map(String::from).to_vec();
+        let plan = run(&env, true, &[]).unwrap();
+        assert_eq!(plan.notes.len(), 3, "{:?}", plan.notes);
+        assert!(!std::fs::read_to_string(home.join(".gemini/settings.json")).unwrap().contains("devcat"));
+        for (f, text) in broken {
+            assert_eq!(std::fs::read_to_string(home.join(f)).unwrap(), text, "left as it was");
+        }
         let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
     }
 
