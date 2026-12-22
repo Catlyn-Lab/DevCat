@@ -3,7 +3,7 @@
 // desktop chat (./AgentChat.tsx) and the phone / browser version (mobile/src/screens/agentchat.tsx),
 // so nothing here may import Tauri.
 import { AppWindow, Bot, Boxes, ClipboardList, Database, DatabaseBackup, DatabaseZap, FileDown, FilePen, FilePlus, FileText, FolderSearch, GitBranch, Globe, ListTodo, MessageCircleQuestion, NotebookPen, Plug, ScrollText, Search, SquareTerminal, StickyNote, Wrench, History, BookOpen } from "lucide-react";
-import type { AgentApprovalRequest, AgentBlock, AgentContext, AgentDecision, AgentLiveEvent, AgentModel, AgentPolicy, AgentQuestion, AgentSessionEvent, AgentUsage } from "../../lib/types";
+import type { AgentShell, AgentApprovalRequest, AgentBlock, AgentContext, AgentDecision, AgentLiveEvent, AgentModel, AgentPolicy, AgentQuestion, AgentSessionEvent, AgentUsage } from "../../lib/types";
 
 /** `plan`: its plan waits for the user (`plan_ready`, the text is `input.plan`). */
 export type ToolStatus = "pending" | "approval" | "question" | "plan" | "running" | "done" | "error" | "denied";
@@ -101,6 +101,8 @@ export interface ChatView {
   context: AgentContext | null;
   /** Input tokens of the last model call: how much of the context window the conversation fills. */
   contextTokens: number;
+  /** Its commands in the background. */
+  shells?: AgentShell[];
   /** The permission mode, when a queued message tightened it or a plan was started. */
   policy?: AgentPolicy;
   /** Messages it didn't read (it stopped), back for the chat box. */
@@ -244,6 +246,8 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
     case "turnStart":
       items.push({ kind: "user", key: key(), text: e.text, attachments: e.attachments ?? [] });
       return { items, busy: true, error: null };
+    case "shells":
+      return { shells: e.shells };
     case "userCommand":
       items.push({ kind: "tool", key: key(), id: e.id, name: "shell", input: { command: e.command }, status: "pending", output: "", request: null, mine: true });
       return { items, busy: true, error: null };
@@ -462,6 +466,16 @@ export const todoList = (input: Record<string, unknown> | null): Todo[] => (Arra
 const gitArgs = (input: Record<string, unknown> | null) => (Array.isArray(input?.args) ? input.args.map(String) : []);
 
 /** How a tool step reads: icon, verb, target and changed lines. */
+/** Whether a `shell` call starts a command that goes on in the background. */
+export const inBackground = (input: Record<string, unknown> | null) => [input?.background, input?.run_in_background].some((v) => v === true || v === "true");
+
+/** "2 running", or what became of them. */
+export function shellsLabel(shells: AgentShell[]) {
+  const n = shells.filter((s) => s.state === "running").length;
+  if (n) return `${n} running`;
+  return shells.length === 1 ? `Background command ${shells[0].state === "stopped" ? "stopped" : "ended"}` : `${shells.length} background commands ended`;
+}
+
 export function describe(name: string, input: Record<string, unknown> | null, status: ToolStatus, cwd?: string) {
   const done = status === "done" || status === "error" || status === "denied";
   const i = input ?? {};
@@ -474,7 +488,10 @@ export function describe(name: string, input: Record<string, unknown> | null, st
     case "skill_save": return { icon: BookOpen, verb: done ? "Saved the skill" : "Saving the skill", target: str(i.name) };
     case "chat_search": return { icon: History, verb: done ? "Searched earlier chats" : "Searching earlier chats", target: str(i.query) || (i.session ? "reading one" : "listing them") };
     case "tool_search": return { icon: Search, verb: done ? "Looked for tools" : "Looking for tools", target: str(i.query) };
-    case "shell": return { icon: SquareTerminal, verb: done ? "Ran" : "Running", target: str(i.command) };
+    case "shell": if (inBackground(input)) return { icon: SquareTerminal, verb: done ? "Started in the background" : "Starting in the background", target: str(i.command) };
+      return { icon: SquareTerminal, verb: done ? "Ran" : "Running", target: str(i.command) };
+    case "shell_output": return { icon: SquareTerminal, verb: done ? "Read the output of" : "Reading the output of", target: str(i.id) };
+    case "shell_stop": return { icon: SquareTerminal, verb: done ? "Stopped" : "Stopping", target: str(i.id) };
     case "git": return { icon: GitBranch, verb: done ? "Ran" : "Running", target: `git ${gitArgs(i).map((a) => (/^$|\s/.test(a) ? `"${a}"` : a)).join(" ")}` };
     case "ask_user": return { icon: MessageCircleQuestion, verb: done ? "Asked" : "Asking", target: str(i.question) };
     case SUBAGENT: return { icon: Bot, verb: done ? "Asked a helper" : "Asking a helper", target: str(i.description) || str(i.prompt).split("\n")[0] };
@@ -634,7 +651,7 @@ export function approvalTitle(name: string, kind: AgentApprovalRequest["kind"], 
   if (name === "devcat_notes") return "Read your DevCat notes?";
   if (name === "devcat_note_write") return i.id ? "Change a DevCat note?" : "Save a new DevCat note?";
   if (kind === "query") return `Read from ${str(i.connection)}?`;
-  if (kind === "exec") return "Run this command?";
+  if (kind === "exec") return inBackground(input) ? "Run this command in the background? It goes on until it's stopped or the chat closes" : "Run this command?";
   if (kind === "fetch") return "Fetch this page?";
   if (kind === "edit-outside") return "Edit a file outside the project?";
   return `${name === "write" ? "Write" : "Edit"} ${basename(str(i.path))}?`;

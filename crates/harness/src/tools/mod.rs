@@ -253,6 +253,14 @@ impl Registry {
         self.tools.push(t);
     }
 
+    /// Put `t` in the place of the tool of its name.
+    pub fn replace(&mut self, t: Arc<dyn Tool>) {
+        let name = t.spec().name;
+        if let Some(at) = self.tools.iter_mut().find(|have| have.spec().name == name) {
+            *at = t;
+        }
+    }
+
     /// The same tools without `names`.
     pub fn without(&self, names: &[&str]) -> Registry {
         Registry { tools: self.tools.iter().filter(|t| !names.contains(&t.spec().name.as_str())).cloned().collect() }

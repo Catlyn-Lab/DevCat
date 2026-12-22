@@ -164,17 +164,7 @@ fn joined(out: Capped, err: Capped) -> String {
 /// takes too long is an error with what it printed until then. `what` names the program in errors.
 pub(super) async fn run_process(mut cmd: tokio::process::Command, ctx: &ToolCtx, limit: Duration, what: &str) -> Result<(String, Option<i32>), ToolOutput> {
     cmd.current_dir(&ctx.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    #[cfg(unix)]
-    // Its own session: no terminal to take over (see #2), and the whole group can be killed.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc_setsid();
-            Ok(())
-        });
-    }
-    // DevCat has no console of its own: without this, Windows opens one per command and it flashes
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    own_group(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| ToolOutput::err(format!("Couldn't start {what}: {e}")))?;
     // On a timeout or a stop (this future is dropped), what the command started goes with it.
     // Killing only the shell would leave a build or an install running: it keeps its locks, and
@@ -193,6 +183,35 @@ pub(super) async fn run_process(mut cmd: tokio::process::Command, ctx: &ToolCtx,
     // it ended by itself: what it left running on purpose stays
     tree.done();
     Ok((joined(out, err), status.ok().and_then(|s| s.code())))
+}
+
+/// Its own session: no terminal to take over (see #2), and the whole group can be killed.
+fn own_group(cmd: &mut tokio::process::Command) {
+    #[cfg(unix)]
+    // SAFETY: only an async-signal-safe call between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc_setsid();
+            Ok(())
+        });
+    }
+    // DevCat has no console of its own: without this, Windows opens one per command and it flashes
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+/// Starts a chat's background commands on this computer (`crate::jobs`), as [`Shell`] would.
+pub struct Local;
+
+#[async_trait]
+impl crate::jobs::Starter for Local {
+    async fn start(&self, command: &str, ctx: &ToolCtx) -> Result<crate::jobs::Started, ToolOutput> {
+        let (mut cmd, guard) = command_for(command, ctx).map_err(|e| ToolOutput::err(format!("Not run: the sandbox is on and couldn't be used. {e}")))?;
+        cmd.current_dir(&ctx.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        own_group(&mut cmd);
+        let child = cmd.spawn().map_err(|e| ToolOutput::err(format!("Couldn't start {}: {e}", shell_name())))?;
+        Ok(crate::jobs::Started { child, group: true, mark: None, keep: Box::new(guard) })
+    }
 }
 
 /// The output of a finished process for the model: an error unless it exited with 0.

@@ -1,10 +1,10 @@
 // `vite --mode demo`: a DevCat Agent that answers a message with a made-up turn, event by event as
 // the backend sends them (`agent-event`), so the chat can be looked at while it works. What the
 // message says picks the turn: see `script`.
-import type { AgentBlock, AgentLiveEvent } from "../lib/types";
+import type { AgentBlock, AgentLiveEvent, AgentShell } from "../lib/types";
 
 type Emit = (event: string, payload: unknown) => void;
-type Step = AgentLiveEvent | { wait: number };
+type Step = AgentLiveEvent | { wait: number } | { background: string };
 
 const usage = { input_tokens: 12_400, output_tokens: 310, cache_read_tokens: 9_800 };
 const running = new Map<string, { stopped: boolean; queued: string[] }>();
@@ -52,6 +52,20 @@ function script(text: string): Step[] {
       const c = i % 3 ? call("read", { path: `src/file${i}.ts` }) : call("edit", { path: `src/file${i}.ts`, old_string: numbered(40, "old"), new_string: numbered(44, i % 2 ? "new" : "old") });
       return [{ type: "step", content: [{ type: "tool_use", ...c }], usage }, start(c), result(c, i % 3 ? numbered(80, "     1\tline") : "Edited (1 replacement).")] as Step[];
     }).flat().concat([{ wait: 1000 * Number(/for (\d+)s/.exec(text)?.[1] ?? 0) }], step("Done."));
+  }
+  // "dev server": started in the background, asked about, read, and left running
+  if (/dev server/.test(text)) {
+    const dev = call("shell", { command: "pnpm dev --port 5199", background: true });
+    const get = call("shell", { command: "curl -s localhost:5199 | head -3" });
+    const out = call("shell_output", { id: "job_1" });
+    return [
+      ...step("I'll start the dev server.", dev), { type: "approval", request: { toolUseId: dev.id, tool: "shell", kind: "exec", summary: "pnpm dev --port 5199", input: { command: "pnpm dev --port 5199", background: true } } }, { wait: 1500 },
+      start(dev), { wait: 400 }, { background: "pnpm dev --port 5199" }, result(dev, "Started in the background as job_1. Read what it prints with `shell_output`, stop it with `shell_stop`. So far:\n  VITE v8.1.0  ready in 412 ms\n  ➜  Local: http://localhost:5199/"),
+      ...step("", get), ...shell(get, ["<!doctype html>", "<html lang=\"en\">", "  <head>"], 100),
+      ...step("", out), start(out), { wait: 200 }, result(out, "job_1 is running, for 3 s so far (output up to byte 118).\n[GET] / 200"),
+      ...(/twice/.test(text) ? [{ background: "pnpm test --watch" }] : []),
+      { wait: /slowly/.test(text) ? 6000 : 0 }, ...step("The dev server runs at http://localhost:5199 and answers."),
+    ];
   }
   if (/total/.test(text)) return fixTotal();
   const read = call("read", { path: "src/cart/total.ts" });
@@ -107,6 +121,7 @@ export function demoSend(sessionId: string, text: string, mentions: string[], em
       if ("wait" in s) await new Promise((r) => setTimeout(r, s.wait));
       if (run.stopped) break;
       if ("wait" in s) continue;
+      if ("background" in s) { demoShell(sessionId, s.background, emit); continue; }
       if (s.type === "toolCall") open = { id: s.id, said: "" };
       if (s.type === "toolProgress" && open) open.said += s.chunk;
       send(emit, sessionId, s);
@@ -118,6 +133,33 @@ export function demoSend(sessionId: string, text: string, mentions: string[], em
     running.delete(sessionId);
     send(emit, sessionId, { type: "turnEnd", end: run.stopped ? "stopped" : "answered", error: null, usage, title: "Demo chat", elapsedMs: Date.now() - began });
   })();
+  return null;
+}
+
+// Background commands: each prints a line a second.
+const shells = new Map<string, AgentShell[]>();
+const told = (emit: Emit, sessionId: string) => send(emit, sessionId, { type: "shells", shells: [...(shells.get(sessionId) ?? [])] });
+function demoShell(sessionId: string, command: string, emit: Emit) {
+  const list = shells.get(sessionId) ?? [];
+  shells.set(sessionId, [...list, { id: `job_${Number(list[list.length - 1]?.id.slice(4) ?? 0) + 1}`, command, startedMs: Date.now(), endedMs: null, state: "running", code: null }]);
+  told(emit, sessionId);
+}
+const demoShells = (sessionId: string) => shells.get(sessionId) ?? [];
+export const demoCloseShells = (sessionId: string) => { shells.delete(sessionId); return null; };
+export function demoShellOutput(sessionId: string, id: string, since: number) {
+  const s = demoShells(sessionId).find((x) => x.id === id);
+  if (!s) throw "That command isn't kept anymore.";
+  const n = Math.floor(((s.endedMs ?? Date.now()) - s.startedMs) / 1000);
+  const all = ["  VITE v8.1.0  ready in 412 ms", "  ➜  Local: http://localhost:5199/", ...Array.from({ length: n }, (_, i) => `[GET] /page-${i + 1} 200`)].join("\n") + "\n";
+  return { text: all.slice(since), next: all.length, cut: false };
+}
+/** `id` null: all of them (Stop, with the agent's). */
+export async function demoShellStop(sessionId: string, id: string | null, emit: Emit) {
+  await new Promise((r) => setTimeout(r, 300));
+  const list = demoShells(sessionId);
+  const over = id && list.find((s) => s.id === id)?.state !== "running";
+  shells.set(sessionId, over ? list.filter((s) => s.id !== id) : list.map((s) => (s.state === "running" && (!id || s.id === id) ? { ...s, state: "stopped", endedMs: Date.now() } : s)));
+  told(emit, sessionId);
   return null;
 }
 
@@ -148,6 +190,7 @@ export function demoRunCommand(sessionId: string, command: string, emit: Emit) {
     else {
       let said = "";
       for (const s of shell(c, lines, 200, /fail/.test(command) ? 1 : 0)) {
+        if ("background" in s) continue;
         if ("wait" in s) { await new Promise((r) => setTimeout(r, s.wait)); continue; }
         if (run.stopped) { send(emit, sessionId, result(c, `${said}Stopped by the user.`, true) as AgentLiveEvent); break; }
         if (s.type === "toolProgress") said += s.chunk;

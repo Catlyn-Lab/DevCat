@@ -4,7 +4,7 @@
 import type {
   Bookmark, ColumnInfo, ConnectionConfig, NetProfile, NetStatus, Note, Project, QueryResult, TableDataPage, TableStructure, TreeNode,
 } from "../lib/types";
-import { demoApprove, demoRunCommand, demoSend, demoStop } from "./demoAgent";
+import { demoApprove, demoCloseShells, demoShellOutput, demoShellStop, demoRunCommand, demoSend, demoStop } from "./demoAgent";
 
 type Emit = (event: string, payload: unknown) => void;
 
@@ -515,19 +515,24 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
       if (!first) chatsOpened++;
       if (!ghost && !focus && (id ? id !== "demo-chat" : !first)) return {
         sessionId: id ?? `demo-new-${chatsOpened}`, title: "", model: "claude-sonnet-5", providerName: "DevCat Agent", busy: false,
-        events: id && !id.startsWith("demo-new") ? agentEvents.slice(0, 7) : [], usage: usage(0, 0), context: agentContext(false, false), live: [], seq: 0,
+        events: id && !id.startsWith("demo-new") ? agentEvents.slice(0, 7) : [], usage: usage(0, 0), context: agentContext(false, false), live: [], seq: 0, shells: [],
       };
       return {
         sessionId: ghost ? "demo-ghost" : "demo-chat", title: ghost ? "" : "Refunds in the last 30 days", model: "claude-sonnet-5", providerName: "DevCat Agent",
-        busy: false, events: ghost ? [] : agentEvents, usage: ghost ? usage(0, 0) : usage(51700, 1020), context: agentContext(ghost, focus), live: [], seq: 0,
+        busy: false, events: ghost ? [] : agentEvents, usage: ghost ? usage(0, 0) : usage(51700, 1020), context: agentContext(ghost, focus), live: [], seq: 0, shells: [],
       };
     }
     case "agent_send": return demoSend(String(args.sessionId), String(args.text), (args.mentions as string[]) ?? [], emit);
     case "agent_files": return { files: args.sessionId === "demo-ghost" ? [] : ["docs/", "src/", "src/cart/", "src/checkout/", "README.md", "package.json", "docs/release notes.md", "src/cart/total.ts", "src/cart/tax.ts", "src/checkout/pay.ts", ...Array.from({ length: 80 }, (_, i) => `src/checkout/step${i + 1}.tsx`)], truncated: false };
     case "agent_run_command": return demoRunCommand(String(args.sessionId), String(args.command), emit);
     case "agent_approve": return demoApprove(String(args.toolUseId), args.decision as { decision: string });
-    case "agent_stop": return demoStop(String(args.sessionId));
-    case "agent_close": case "agent_policy": return null;
+    case "agent_stop":
+      if (args.shells) void demoShellStop(String(args.sessionId), null, emit);
+      return demoStop(String(args.sessionId));
+    case "agent_shell_output": return demoShellOutput(String(args.sessionId), String(args.id), Number(args.since));
+    case "agent_shell_stop": return demoShellStop(String(args.sessionId), String(args.id), emit);
+    case "agent_close": return demoCloseShells(String(args.sessionId));
+    case "agent_policy": return null;
     case "integrations_status": return integrations;
     // Sync MCP already set up (no "let your agents use your connections?" suggestion in the shots)
     case "mcp_sync_preview": return { changes: [], lookalikes: [], agents: ["Claude Code", "Codex", "Cursor", "Gemini CLI"], notes: [], enabled: true, dismissed: false };

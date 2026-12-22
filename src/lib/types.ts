@@ -663,7 +663,9 @@ export interface AgentContext {
 }
 /** `live`: while a turn runs, its events so far (after `events`); `seq`: the number of the last one
  *  (later `agent-event`s carry higher ones). */
-export interface AgentOpened { sessionId: string; title: string; model: string; providerName: string; busy: boolean; events: AgentSessionEvent[]; usage: AgentUsage; context: AgentContext; live?: AgentLiveEvent[]; seq?: number }
+export interface AgentOpened { sessionId: string; title: string; model: string; providerName: string; busy: boolean; events: AgentSessionEvent[]; usage: AgentUsage; context: AgentContext; live?: AgentLiveEvent[]; seq?: number; shells?: AgentShell[] }
+/** A command the agent keeps running in the background of a chat. `code`: null when it was killed. */
+export interface AgentShell { id: string; command: string; startedMs: number; endedMs: number | null; state: "running" | "ended" | "stopped"; code: number | null }
 /** When a scheduled job runs: every N minutes, or at a time of day on some weekdays (1 = Monday … 7 = Sunday; none = every day). */
 export type AgentJobSchedule = { kind: "every"; minutes: number } | { kind: "daily"; time: string; days: number[] };
 export interface AgentJobRun { startedMs: number; sessionId: string | null; end: "answered" | "stepLimit" | "stopped" | "error" | null; error: string | null; finishedMs: number | null }
@@ -737,6 +739,8 @@ export type AgentLiveEvent =
   | { type: "queued"; text: string; attachments?: string[]; /** It made the running turn's mode stricter. */ policy?: AgentPolicy }
   /** A queued message is now in the conversation, or (`blocked`) a hook refused it. */
   | { type: "userMessage"; text: string; blocked?: boolean }
+  /** All of the chat's background commands: one started, ended or was taken off the list. */
+  | { type: "shells"; shells: AgentShell[] }
   /** The user runs a command from the chat box (`!command`): the events of a call with this id follow. */
   | { type: "userCommand"; id: string; command: string }
   | { type: "userCommandEnd"; error: string | null }

@@ -149,7 +149,7 @@ export async function openChat(tabId: string, cwd: string, providerId: string, s
     // A turn still running: its events so far come after the log.
     patch(tabId, (c) => applyAll({
       ...c, sessionId: o.sessionId, providerId, title: o.title, model: o.model, providerName: o.providerName, busy: o.busy, opening: false,
-      items: itemsFromLog(o.events), usage: o.usage, context: o.context, contextTokens: lastContext(o.events),
+      items: itemsFromLog(o.events), usage: o.usage, context: o.context, contextTokens: lastContext(o.events), shells: o.shells ?? [],
     }, o.live ?? []));
     // then what was sent while it opened (minus what `live` already had)
     if (early.length) queue(tabId, o.sessionId, early);
@@ -220,9 +220,10 @@ export async function send(tabId: string, text: string, mentions: string[] = [])
   }
 }
 
-export function stop(tabId: string) {
+/** Stop the agent; its background commands go on unless `shells`. */
+export function stop(tabId: string, shells = false) {
   const c = useAgent.getState().chats[tabId];
-  if (c?.sessionId) void api.agentStop(c.sessionId).catch(() => {});
+  if (c?.sessionId) void api.agentStop(c.sessionId, shells).catch(() => {});
 }
 
 export async function answer(tabId: string, toolUseId: string, decision: AgentDecision) {
@@ -385,6 +386,7 @@ async function switchChat(tabId: string, sessionId: string | null, title: string
   const c = useAgent.getState().chats[tabId];
   const tab = useTabs.getState().tabs.find((t) => t.id === tabId);
   if (!c?.sessionId || c.busy || !tab || tab.type !== "claude") return;
+  if (!(await mayEndShells(tabId, sessionId ? "Go on with another chat?" : "Clear the chat?", "Stop & go on"))) return;
   const old = c.sessionId;
   // (no session until the other one is open: a message sent meanwhile mustn't go to the old one)
   patch(tabId, () => ({ ...emptyChat(), providerId: c.providerId, providerName: c.providerName, attachments: c.attachments, policy: c.policy, sandbox: c.sandbox, effort: c.effort }));
@@ -399,6 +401,12 @@ async function switchChat(tabId: string, sessionId: string | null, title: string
   // the model picked for this chat stays, as in Claude Code
   if (c.model) patch(tabId, () => ({ model: c.model }));
   useTabs.getState().update(tabId, { sessionId: id, ...(tab.connId || tab.ghost ? {} : { title: `${basename(tab.cwd)} · ${c.providerName}` }) } as never);
+}
+
+/** Before a chat ends: its background commands end with it. */
+export async function mayEndShells(tabId: string, title: string, confirmLabel: string): Promise<boolean> {
+  const n = useAgent.getState().chats[tabId]?.shells?.filter((s) => s.state === "running").length ?? 0;
+  return !n || confirmDialog({ title, message: `${n === 1 ? "A command runs" : `${n} commands run`} in the background of this chat. ${n === 1 ? "It stops" : "They stop"} when the chat ends.`, confirmLabel, danger: true });
 }
 
 /** `/clear`: a new chat in this tab. */

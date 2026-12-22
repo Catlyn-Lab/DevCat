@@ -29,6 +29,8 @@ import { CostDialog, HelpDialog, ModelDialog, ResumeDialog } from "./SlashDialog
 import { openMemory } from "../memory/MemoryDialog";
 import { FileIcon as TypeIcon } from "../files/FileIcon";
 import { fuzzy } from "../files/fuzzy";
+import { useContextMenu } from "../connections/ContextMenu";
+import { ShellsBar, useRunningShells } from "./Shells";
 import { Highlight } from "../files/QuickOpen";
 import { mention, mentionAt, mentionsIn, shellCommand } from "./mentions";
 
@@ -1213,6 +1215,8 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
   const [dismissed, setDismissed] = useState<string | null>(null);
   const slash = /^\/(\S*)$/.exec(text);
   // (not while stepping through what was sent: ↑ / ↓ keep doing that)
+  const shellsRunning = useRunningShells(tabId);
+  const stopMenu = useContextMenu();
   // `!command`: the chat box is a shell for this one message. No message can wait for one that runs
   const ownCommand = chat.busy && chat.items.some((i) => i.kind === "tool" && i.mine && (i.status === "pending" || i.status === "running" || i.status === "approval"));
   const shell = shellCommand(text);
@@ -1405,6 +1409,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
           <span className="text-faint">or keep chatting to change it</span>
         </div>
       )}
+      <ShellsBar tabId={tabId} />
       <div role="status" className={clsx("flex flex-wrap justify-center gap-1.5 text-[12px] text-muted", (now || later || notice) && "mb-1.5")}>
         {notice && <span className="rounded-full border border-line bg-raised px-3 py-0.5 text-fg">{notice}</span>}
         {now && <span className="rounded-full border border-line bg-raised px-3 py-0.5"><span className="font-medium text-fg">{now.label}</span> · {now.hint}</span>}
@@ -1517,7 +1522,15 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
             )}
           </span>
           {chat.busy && (
-            <button onClick={() => stop(tabId)} title="Stop (Esc)" className="solid flex size-8 items-center justify-center rounded-full bg-fg text-app transition hover:opacity-85"><Square className="size-3 fill-current" /></button>
+            <button onClick={(e) => {
+              if (!shellsRunning) return stop(tabId);
+              // (from the keyboard there's no pointer: at the button)
+              const r = e.currentTarget.getBoundingClientRect();
+              stopMenu.show({ clientX: r.left, clientY: r.top - 72 }, [
+                { label: "Stop the agent", onClick: () => stop(tabId) },
+                { label: `Stop the agent and its ${shellsRunning === 1 ? "background command" : `${shellsRunning} background commands`}`, onClick: () => stop(tabId, true) },
+              ]);
+            }} aria-label="Stop" aria-haspopup={shellsRunning ? "menu" : undefined} title={shellsRunning ? "Stop the agent (Esc), or its background commands too" : "Stop (Esc)"} className="solid flex size-8 items-center justify-center rounded-full bg-fg text-app transition hover:opacity-85"><Square className="size-3 fill-current" /></button>
           )}
           {(!chat.busy || text.trim() || chat.attachments.length > 0) && (
             <button onClick={() => void submit()} disabled={!text.trim() && !chat.attachments.length} aria-label={shell !== null ? "Run the command" : "Send"} title={shell !== null ? "Run this command (Enter)" : chat.busy ? "Send now: it reads it after its current step (Enter)" : "Send (Enter) · new line: Shift+Enter or Ctrl+Enter"}
@@ -1527,6 +1540,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
         </div>
         </div>
       </div>
+      {stopMenu.element}
       {dialog?.kind === "model" && <ModelDialog tabId={tabId} models={models} typed={dialog.typed ?? ""} onClose={closeDialog} />}
       {dialog?.kind === "resume" && <ResumeDialog tabId={tabId} cwd={cwd} onClose={closeDialog} />}
       {dialog?.kind === "cost" && <CostDialog tabId={tabId} models={models} onClose={closeDialog} />}

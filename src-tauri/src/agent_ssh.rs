@@ -764,6 +764,36 @@ impl Tool for Shell {
     }
 }
 
+/// A command in the background: $1 = folder, $2 = shell, $3 = the command. It runs in its own process
+/// group, and the script waits for it. Another one reads the connection (stdin): when that closes (a
+/// stop, the chat closed, DevCat quit, the network gone), the group is stopped.
+const BACKGROUND: &str = r#"exec 2>&1
+cd "$1" || exit 1
+exec 3<&0
+if command -v setsid >/dev/null 2>&1; then setsid "$2" -lc "$3" </dev/null 3<&- &
+else set -m; "$2" -lc "$3" </dev/null 3<&- & set +m; fi
+job=$!
+(cat <&3; kill -TERM -- "-$job"; sleep 2; kill -KILL -- "-$job") >/dev/null 2>&1 &
+wait "$job"
+code=$?
+kill -KILL -- "-$job" 2>/dev/null
+exit "$code""#;
+
+/// Starts a chat's background commands on its host (`devcat_harness::jobs`).
+pub struct InBackground(pub Arc<Host>);
+
+#[async_trait]
+impl devcat_harness::jobs::Starter for InBackground {
+    async fn start(&self, command: &str, _: &ToolCtx) -> Result<devcat_harness::jobs::Started, ToolOutput> {
+        let h = &self.0;
+        let t = h.target()?;
+        let sh = if h.shell == "sh" { "sh" } else { "bash" };
+        let script = format!("printf '%s' {}\n{BACKGROUND}", q(MARK));
+        let (child, askpass) = remote::start(&t, &script, &[p(&normalize(&h.root)), q(sh), q(command)], true).await.map_err(|e| ToolOutput::err(e.to_string()))?;
+        Ok(devcat_harness::jobs::Started { child, group: false, mark: Some(MARK.into()), keep: Box::new(askpass) })
+    }
+}
+
 /// $1 = folder, $2 = `1` for a reading call, then git's arguments. stdout and stderr together.
 const GIT: &str = r#"exec 2>&1
 cd "$1" || exit 1
@@ -996,6 +1026,51 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn background_commands_run_on_the_host_and_end_with_the_connection() {
+        use devcat_harness::jobs::{Jobs, SHELL_OUTPUT, SHELL_STOP};
+        let (dir, h) = project();
+        let ctx = ToolCtx::at(&h.uri);
+        let alive = |pid: &str| std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().is_ok_and(|o| !o.stdout.is_empty() && !o.stdout.starts_with(b"Z"));
+        let gone = async |pid: &str| {
+            for _ in 0..150 {
+                if !alive(pid) { return true }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            false
+        };
+        for how in ["stop", "close"] {
+            let jobs = Jobs::default();
+            let mut t = devcat_harness::tools::Registry::default();
+            t.add(Shell(h.clone()));
+            devcat_harness::jobs::add(&mut t, Arc::new(InBackground(h.clone())), &jobs);
+            let out = t.get("shell").unwrap().run(json!({ "command": "sleep 300 & echo $! > child; pwd; echo up; wait", "background": true }), &ctx).await;
+            assert!(!out.is_error && out.content.ends_with("up") && out.content.contains(h.root.rsplit('/').next().unwrap()), "{}", out.content);
+            let child = std::fs::read_to_string(dir.join("child")).unwrap();
+            assert!(alive(&child));
+            if how == "stop" {
+                let out = t.get(SHELL_STOP).unwrap().run(json!({ "id": "job_1" }), &ctx).await;
+                assert!(out.content.starts_with("job_1 was stopped"), "{}", out.content);
+            } else {
+                jobs.close();
+            }
+            assert!(gone(&child).await, "{how}: it runs on at the host");
+        }
+        // its exit code and its last words come over
+        let jobs = Jobs::default();
+        let mut t = devcat_harness::tools::Registry::default();
+        t.add(Shell(h.clone()));
+        devcat_harness::jobs::add(&mut t, Arc::new(InBackground(h.clone())), &jobs);
+        t.get("shell").unwrap().run(json!({ "command": "echo a; sleep 2; echo b >&2; exit 5", "background": true }), &ctx).await;
+        for _ in 0..100 {
+            if jobs.running() == 0 { break }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let end = t.get(SHELL_OUTPUT).unwrap().run(json!({ "id": "job_1" }), &ctx).await;
+        assert!(end.content.starts_with("job_1 has ended with exit code 5") && end.content.ends_with("\nb"), "{}", end.content);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn the_probe_finds_the_folder_and_its_rules() {
         let (dir, h) = project();

@@ -541,6 +541,8 @@ pub fn run() {
             agent::agent_files,
             agent::agent_run_command,
             agent::agent_stop,
+            agent::agent_shell_output,
+            agent::agent_shell_stop,
             agent::agent_policy,
             agent::agent_approve,
             agent::agent_close,

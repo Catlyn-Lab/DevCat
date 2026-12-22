@@ -3,7 +3,7 @@
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
 import { escape, nextPolicy, numberKey, tooSoon } from "./keys.ts";
-import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, diffRows, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, resultLine, retryLabel, toBlocks, turnStart, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
+import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, diffRows, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, resultLine, retryLabel, shellsLabel, toBlocks, turnStart, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import { mention, mentionAt, mentionsIn, shellCommand } from "./mentions.ts";
 import { fuzzy } from "../files/fuzzy.ts";
 import { allCommands, findModel, whatToDo } from "./slash.ts";
@@ -284,6 +284,16 @@ eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ bus
   eq(["clean", "x\n(exit code 1)", "Not run: the user's permission rule `x` refuses it.", "The user declined this call."].map((o) => [log(o).status, log(o).output === o, log(o).mine]),
     [["done", true, true], ["error", true, true], ["denied", true, true], ["denied", true, true]], "read back from the log");
   eq(toBlocks(after.items!).map((b) => b.kind), ["item", "item", "item"], "not folded");
+}
+
+// --- commands in the background
+{
+  const sh = (id: string, state: "running" | "ended" | "stopped", code: number | null = null) => ({ id, command: "pnpm dev", startedMs: 1, endedMs: state === "running" ? null : 2, state, code });
+  const view = { items: [], busy: false, error: null } as unknown as ChatView;
+  eq(applyAll(view, [{ type: "shells", shells: [sh("job_1", "running")] }, { type: "shells", shells: [sh("job_1", "stopped")] }]).shells?.map((s) => s.state), ["stopped"], "the last list counts");
+  eq([[sh("1", "running"), sh("2", "ended", 1)], [sh("1", "running"), sh("2", "running")], [sh("1", "ended", 1)], [sh("1", "stopped")]].map(shellsLabel), ["1 running", "2 running", "Background command ended", "Background command stopped"], "the chip");
+  eq([describe("shell", { command: "pnpm dev", background: true }, "done").verb, describe("shell", { command: "ls" }, "done").verb, describe("shell_stop", { id: "job_1" }, "done").verb], ["Started in the background", "Ran", "Stopped"], "the steps");
+  eq([approvalTitle("shell", "exec", { command: "x", background: true }).startsWith("Run this command in the background?"), approvalTitle("shell", "exec", { command: "x" })], [true, "Run this command?"], "the card says it goes on");
 }
 
 console.log("agent model: ok");

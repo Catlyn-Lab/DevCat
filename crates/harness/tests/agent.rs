@@ -2791,6 +2791,43 @@ async fn a_typed_command_that_could_wreck_the_computer_asks() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The model starts a server in the background, asks it something, reads its output and stops it. A
+/// deny rule holds for a background command as for any other.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_in_the_background_is_used_and_stopped() {
+    use devcat_harness::jobs::{self, Jobs};
+    if !std::process::Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        return; // (no server to start here)
+    }
+    let (dir, mut session) = project().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let ask = format!("for i in 1 2 3 4 5 6 7 8 9 10; do python3 -c \"import urllib.request as u; print(u.urlopen('http://127.0.0.1:{port}/').status)\" 2>/dev/null && exit; sleep 0.5; done; exit 1");
+    let model = Scripted::new(vec![
+        vec![tool("a", "shell", json!({ "command": format!("echo $$ > pid; exec python3 -u -m http.server {port} --bind 127.0.0.1"), "background": true }))],
+        vec![tool("b", "shell", json!({ "command": ask }))],
+        vec![tool("c", "shell_output", json!({ "id": "job_1" }))],
+        vec![tool("d", "shell_stop", json!({ "id": "job_1" }))],
+        vec![tool("e", "shell", json!({ "command": "touch watched; sleep 300", "background": true }))],
+        vec![text("done")],
+    ]);
+    let (jobs, mut tools) = (Jobs::default(), Registry::standard());
+    jobs::add(&mut tools, Arc::new(devcat_harness::tools::shell::Local), &jobs);
+    let mut agent = Agent::new(model, tools, Policy::Bypass, Arc::new(DenyAll), "system".into());
+    with_rules(&agent, &dir.join("proj"), &[(devcat_harness::rules::Effect::Deny, "Bash(touch:*)")]);
+    let mut results = Vec::new();
+    agent.turn(&mut session, "go", &Cancel::default(), &mut |e| if let AgentEvent::ToolResult { content, .. } = e { results.push(content) }).await.unwrap();
+    assert!(results[0].starts_with("Started in the background as job_1"), "{}", results[0]);
+    assert_eq!(results[1], "200");
+    assert!(results[2].starts_with("job_1 is running") && results[2].contains("GET / HTTP/1.1"), "{}", results[2]);
+    assert!(results[3].starts_with("job_1 was stopped"), "{}", results[3]);
+    assert!(results[4].contains("permission rule"), "{}", results[4]);
+    assert_eq!((jobs.running(), jobs.list().len()), (0, 1));
+    let pid = std::fs::read_to_string(dir.join("proj/pid")).unwrap();
+    assert!(!std::process::Command::new("ps").args(["-p", pid.trim()]).output().unwrap().status.success(), "the server runs on");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A command's output reaches the chat while it runs, in pieces that aren't too close together,
 /// and the model still gets all of it as the result.
 #[cfg(unix)]

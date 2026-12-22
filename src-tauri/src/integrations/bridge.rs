@@ -207,7 +207,7 @@ async fn command(t: &Arc<dyn Transport>, l: &Link, name: &str, args: &str) {
         }
         "stop" => match current(l) {
             Some(s) if l.perms.requests => {
-                let _ = agent::agent_stop(s).await;
+                let _ = agent::agent_stop(s, None).await;
                 say(t, &l.chat_id, "⏹ Stopped.").await;
             }
             _ => say(t, &l.chat_id, "Nothing to stop.").await,

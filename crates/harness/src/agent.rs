@@ -156,7 +156,7 @@ pub use crate::guard::MAX_SAME_CALL;
 pub const MAX_HELPERS: usize = 4;
 
 /// Tools a helper doesn't get: the ones that change something, talk to the user or start helpers.
-const HELPER_HIDDEN: &[&str] = &["write", "edit", "shell", TODO_WRITE, ASK_USER, SUBAGENT];
+const HELPER_HIDDEN: &[&str] = &["write", "edit", "shell", crate::jobs::SHELL_OUTPUT, crate::jobs::SHELL_STOP, TODO_WRITE, ASK_USER, SUBAGENT];
 
 /// Added to a helper's system prompt.
 const HELPER: &str = "\

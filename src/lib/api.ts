@@ -252,7 +252,12 @@ export const api = {
   agentAttach: (sessionId: string, name: string, data: string) => invoke<string>("agent_attach", { sessionId, name, data }),
   /** Switch the permission mode while the agent works: it counts from its next tool call on. */
   agentPolicy: (sessionId: string, policy: AgentPolicy) => invoke<void>("agent_policy", { sessionId, policy }),
-  agentStop: (sessionId: string) => invoke<void>("agent_stop", { sessionId }),
+  /** `shells`: also its background commands; else they go on. */
+  agentStop: (sessionId: string, shells = false) => invoke<void>("agent_stop", { sessionId, shells }),
+  /** What a background command printed after its first `since` bytes. */
+  agentShellOutput: (sessionId: string, id: string, since: number) => invoke<{ text: string; next: number; cut: boolean }>("agent_shell_output", { sessionId, id, since }),
+  /** Stop a background command, or take one that has ended off the list. */
+  agentShellStop: (sessionId: string, id: string) => invoke<void>("agent_shell_stop", { sessionId, id }),
   agentApprove: (sessionId: string, toolUseId: string, decision: AgentDecision) => invoke<void>("agent_approve", { sessionId, toolUseId, decision }),
   agentClose: (sessionId: string) => invoke<void>("agent_close", { sessionId }),
   /** Rename a saved DevCat Agent chat. */

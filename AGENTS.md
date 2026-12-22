@@ -419,6 +419,14 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
   through the chat's own `shell` without asking, except for ask rules and the danger floor; deny rules refuse it. In
   the log it's a `User` event with the hook `Shell`, so it's never a title or a message to go back to, and it ends
   with `userCommandEnd`, not `turnEnd`.
+- **Commands in the background** (`jobs.rs` in the harness; `shell` with `background`, `shell_output`, `shell_stop`)
+  belong to one chat (`Run::jobs`) and die with it: `agent::close` and `shutdown_all` kill them, and so does dropping
+  the last `Jobs`. Starting one is a `shell` call, so approvals, rules, the danger floor and the sandbox hold. Only
+  chats of this computer's window get them (`background()` in `agent.rs`), and ticket agents where the board allows
+  commands: a phone's, scheduled, delegated or chat app's chat has nobody to see them run. On an SSH host the script
+  (`BACKGROUND` in `agent_ssh.rs`) stops the process group when the connection's stdin closes: keep it so, or a lost
+  connection leaves the command there. The `shells` event always has the whole list and isn't replayed
+  (`AgentOpened::shells` is). Whatever ends a chat in the window asks first (`mayEndShells`).
 - **Slash commands are text, never programs** (`commands.rs`): a template from a repository doesn't run its
   `` !`command` `` lines; what it asks for goes to the model as the message's context, and the log keeps what the user
   typed. Ghost chats have none. DevCat's own are in `features/agent/slash.ts`: `window` ones run in the chat's window and

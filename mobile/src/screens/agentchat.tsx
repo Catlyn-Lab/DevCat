@@ -5,11 +5,11 @@
 import clsx from "clsx";
 import {
   ArrowDown, ArrowUp, Ban, BookOpen, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, File as FileIcon, FilePen, FileText, FolderOpen, Layers, MessageCircleQuestion, MoreVertical, Paperclip, Plug,
-  ClipboardList, Ghost, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, TriangleAlert, Webhook, X,
+  ClipboardList, Ghost, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, SquareTerminal, TriangleAlert, Webhook, X,
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, planOutcome, planStart, retryLabel, str, summarize, toBlocks, whyAsks, writing,
+  PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, planOutcome, planStart, retryLabel, shellsLabel, str, summarize, toBlocks, whyAsks, writing,
   type ChatView, type Item, type ToolItem, type ToolStatus,
 } from "../../../src/features/agent/model";
 import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPlanAnswer, AgentPolicy } from "../../../src/lib/types";
@@ -100,7 +100,7 @@ function useChat(cwd: string, providerId: string, initial: string | null, ghost:
         opened = { seq };
         const base: Chat = {
           sessionId: o.sessionId, title: o.title, model: o.model, providerName: o.providerName, busy: o.busy, error: null,
-          items: itemsFromLog(o.events), usage: o.usage ?? ZERO, context: o.context, contextTokens: lastContext(o.events),
+          items: itemsFromLog(o.events), usage: o.usage ?? ZERO, context: o.context, contextTokens: lastContext(o.events), shells: o.shells ?? [],
         };
         setChat((prev) => ({ ...applyAll(base, [...(o.live ?? []), ...later]), model: prev?.sessionId === o.sessionId ? prev.model : o.model }));
         setError(null);
@@ -248,6 +248,12 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
                 <span className="selectable min-w-0 flex-1 break-words">{error}</span>
                 <button aria-label="Dismiss" onClick={() => setError(null)}><X className="size-4" /></button>
               </div>
+            </div>
+          )}
+          {/* (stopped at the computer: only told here) */}
+          {chat.shells?.some((s) => s.state === "running") && (
+            <div className="flex items-center gap-1.5 px-4 pt-1 text-[12px] text-muted">
+              <SquareTerminal className="size-3.5 shrink-0 text-ok" /><span className="shrink-0">{shellsLabel(chat.shells)} in the background on the computer</span>
             </div>
           )}
           <EditedFiles items={chat.items} cwd={cwd} />

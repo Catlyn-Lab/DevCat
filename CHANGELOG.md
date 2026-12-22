@@ -69,6 +69,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   the chat's folder (also on an SSH host), and the agent gets what's in the ones you pick with your message. `!git
   status` runs the command yourself in that folder and shows its output, and the agent sees it with your next
   message. Your permission rules hold for both.
+- **DevCat Agent: commands that keep running** (#244): the agent can start a dev server, a watcher or a long build in
+  the background, go on working and read its output later, also on an SSH host. A chip above the chat box shows what
+  runs, for how long and what it prints, with a Stop button. Stop asks whether the agent's commands stop too, and all
+  of them stop when the chat closes or DevCat quits.
 - **DevCat Agent: a reply cut off at the output limit says so** (#179): one that was all thinking is told to go on, and
   a turn that is still cut off after three more tries ends with "stopped at the output limit" instead of looking
   answered. `agent_delegate` reports it.
