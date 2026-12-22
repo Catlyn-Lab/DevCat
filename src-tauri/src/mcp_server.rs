@@ -640,7 +640,7 @@ mod tests {
         let ssh = Server::new(Scope { mcp: true, ssh: true, review: true, ..Scope::default() }, None);
         handle(&ssh, json!({ "id": 0, "method": "initialize", "params": { "clientInfo": { "name": "claude-code" } } })).await.unwrap();
         let tools = names(&handle(&ssh, json!({ "id": 6, "method": "tools/list" })).await.unwrap());
-        for t in ["ssh_read", "ssh_glob", "ssh_grep", "ssh_run", "ssh_write", "ssh_edit", "review_list", "review_read", "review_act"] {
+        for t in ["ssh_read", "ssh_glob", "ssh_grep", "ssh_run", "ssh_write", "ssh_edit", "review_list", "review_read", "review_act", "review_console", "review_network", "review_screenshot", "review_wait"] {
             assert!(tools.iter().any(|n| n == t), "{t}: {tools:?}");
         }
         let on = |name: &str, args: Value| handle(&ssh, json!({ "id": 7, "method": "tools/call", "params": { "name": name, "arguments": args } }));

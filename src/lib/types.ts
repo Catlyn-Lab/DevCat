@@ -113,6 +113,47 @@ export interface ReviewChanged {
   saved: boolean;
 }
 
+/** One console entry of a reviewed page (telemetry.rs), without credentials. */
+export interface ReviewLogEntry {
+  id: number;
+  /** Which load of the page it belongs to. */
+  section: number;
+  level: "error" | "warn" | "info" | "log" | "debug";
+  text: string;
+  /** `src/auth.ts:42:7`. */
+  at: string | null;
+  time: number;
+}
+
+/** One request of a reviewed page; its headers and body come from `reviewRequest`. */
+export interface ReviewRequest {
+  id: number;
+  section: number;
+  kind: string;
+  method: string;
+  url: string;
+  /** 0: no answer, or not known. */
+  status: number;
+  ms: number | null;
+  size: number | null;
+  mime: string | null;
+  time: number;
+  error: string | null;
+  failed: boolean;
+}
+
+export interface ReviewRequestDetail {
+  requestHeaders: [string, string][];
+  responseHeaders: [string, string][];
+  body: string | null;
+  bodyCut: boolean;
+}
+
+/** `review://log` payload (with the review's `id`): how much there is; `errors` since the last load. */
+export interface ReviewLogCounts { errors: number; console: number; network: number; section: number; last: number }
+
+export interface ReviewLogPart { console: ReviewLogEntry[]; network: ReviewRequest[]; counts: ReviewLogCounts; last: number }
+
 /** `review://page` payload: a page finished loading; `inspectable` is false on other origins. */
 export interface ReviewPage {
   id: string;

@@ -624,6 +624,13 @@ untrusted**: anyone's code can run in it. Keep these rules:
 - **What the page says is data**: an agent gets it through `agent::page_data` (marked, between lines the page can't
   know), without credentials (`redact.rs`); values of secret fields don't leave the page (`isSecretField`). What an agent
   types is never in a tool's `summary` (it goes into the MCP activity log). An agent's requests never return the secret.
+- **Console and network** (`review/telemetry.rs`): `inspector.js` wraps `console.*`, `fetch` and `XMLHttpRequest` and
+  sends batches (`telemetry`). A hook calls the original with the page's own arguments and never throws or changes what
+  the page gets. The log is per review, in memory, capped, and cleaned **when it comes in** (`redact`, sensitive headers,
+  the review's secret), so the drawer (`LogDrawer.tsx`) and the agents see the same. DevCat's own IPC requests are skipped.
+  Windows uses the same hooks, not DevTools Protocol events.
+- **Screenshots** (`review/capture.rs`) are taken by the webview, only while it shows the review's own site (checked
+  before and after). A whole page is taken screen by screen (`tile` / `untile` in `inspector.js`).
 - **Desktop only**, like the SSH workbench and rooms: keep `review_*` out of `src-tauri/src/remote/dispatch.rs`,
   `mobile/` and the browser build.
 

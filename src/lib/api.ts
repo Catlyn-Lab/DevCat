@@ -11,7 +11,7 @@ import type {
   TodoChange, TodoList, TodoSummary,
   Note, ConnectionConfig, ExecOptions, NetKind, NetProfile, NetProfileFull, NetHelperStatus, NetStatus, NetTools, Project, McpSyncPlan, McpAuditEntry, Memory, MemoryKind, MemoryPlace, PlaceMemories, ClaudeImportPlan, MemorySyncReport, MemoryPeer, MemoryPeersStatus, MemoryTicket, MemoryPeerReport, MemorySyncActivity, SshConfigHost, ForwardStatus, TrafficSample, HistoryEntry, NodeKind, QueryResult, RowChange,
   SavedQuery, SchemaSnapshot, TableDataPage, TableDataRequest, TableRef, TableStructure, TreeNode, Bookmark,
-  ReviewDoc, ReviewInfo, ReviewRendered,
+  ReviewDoc, ReviewInfo, ReviewLogPart, ReviewRendered, ReviewRequestDetail,
 } from "./types";
 
 export const api = {
@@ -44,7 +44,8 @@ export const api = {
   todosEnabled: () => invoke<boolean>("todos_enabled"),
   todosSetEnabled: (enabled: boolean) => invoke<void>("todos_set_enabled", { enabled }),
 
-  // page review (Review tab). Events: "review://changed" (ReviewChanged), "review://page" (ReviewPage)
+  // page review (Review tab). Events: "review://changed" (ReviewChanged), "review://page" (ReviewPage),
+  // "review://new-window" and "review://agent" (ReviewTab.tsx), "review://log" (ReviewLogCounts)
   reviewStart: (target: { url: string } | { path: string }, projectId?: string | null) =>
     invoke<ReviewInfo>("review_start", { target, projectId: projectId ?? null }),
   /** Logical px of the window; the first call creates the page. Hidden pages stay loaded. */
@@ -66,6 +67,9 @@ export const api = {
   reviewImageRemove: (id: string, n: number, name: string) => invoke<ReviewDoc>("review_image_remove", { id, n, name }),
   /** One of the review's images as a data: URL. */
   reviewImage: (id: string, name: string) => invoke<string>("review_image", { id, name }),
+  /** The page's console entries and requests newer than `after`. */
+  reviewLog: (id: string, after: number) => invoke<ReviewLogPart>("review_log", { id, after }),
+  reviewRequest: (id: string, request: number) => invoke<ReviewRequestDetail>("review_request", { id, request }),
   /** The review's text for a terminal in `cwd`: on an SSH host its images are copied there first. */
   reviewTextFor: (cwd: string, text: string) => invoke<string>("review_text_for", { cwd, text }),
 

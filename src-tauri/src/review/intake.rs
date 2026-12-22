@@ -39,6 +39,8 @@ pub enum InspectorMsg {
     NewWindow { url: String },
     /// The answer to a request DevCat made for an agent (`review/agent.rs`), by its request id.
     Result { req: String, ok: bool, value: Value },
+    /// What the page logged and requested since the last batch (`telemetry.rs` caps and cleans it).
+    Telemetry(super::telemetry::Batch),
 }
 
 /// The most an answer to an agent's request may weigh, as JSON.
@@ -134,7 +136,7 @@ pub fn parse(raw: &serde_json::Value) -> AppResult<InspectorMsg> {
             }
         }
         InspectorMsg::Edit { n, comment } => InspectorMsg::Edit { n, comment: comment_field(&comment)? },
-        m @ InspectorMsg::Remove { .. } => m,
+        m @ (InspectorMsg::Remove { .. } | InspectorMsg::Telemetry(_)) => m,
         InspectorMsg::NewWindow { url } => {
             let url = clean(&url, false);
             if url.chars().count() > MAX_URL {

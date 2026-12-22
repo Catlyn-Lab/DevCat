@@ -234,6 +234,37 @@ pub async fn review_close(app: AppHandle, window: Window, state: St, id: String)
     Ok(())
 }
 
+/// What the drawer shows of the page's log: the entries after `after`, without headers and bodies.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LogPart {
+    console: Vec<super::telemetry::Entry>,
+    network: Vec<super::telemetry::Request>,
+    counts: super::telemetry::Counts,
+    last: u64,
+}
+
+/// The console entries and requests of the review's page that are newer than `after` (0: all).
+#[tauri::command]
+pub async fn review_log(window: Window, id: String, after: u64) -> AppResult<LogPart> {
+    owned(&id, &window)?;
+    review_store().log(&id, |l| LogPart {
+        console: l.console.iter().filter(|e| e.id > after).cloned().collect(),
+        network: l.network.iter().filter(|r| r.id > after).cloned().collect(),
+        counts: l.counts(),
+        last: l.last_id(),
+    })
+}
+
+/// One request's headers and body, for the drawer: what `review_network` gives an agent.
+#[tauri::command]
+pub async fn review_request(window: Window, id: String, request: u64) -> AppResult<super::telemetry::Detail> {
+    owned(&id, &window)?;
+    review_store()
+        .log(&id, |l| l.network.iter().find(|r| r.id == request).map(|r| r.detail.clone()))?
+        .ok_or_else(|| AppError::Msg("That request isn't kept any more".into()))
+}
+
 fn images_root() -> AppResult<std::path::PathBuf> {
     webview::images_root().ok_or_else(|| AppError::Msg("DevCat's data folder isn't set".into()))
 }

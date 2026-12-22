@@ -8,8 +8,11 @@ pub mod intake;
 pub mod redact;
 pub mod remote;
 pub mod serve;
+pub mod telemetry;
 #[cfg(feature = "gui")]
 mod webview;
+#[cfg(feature = "gui")]
+pub mod capture;
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod linux;
 #[cfg(feature = "gui")]
@@ -103,6 +106,8 @@ pub struct Review {
 #[derive(Default)]
 pub struct ReviewStore {
     reviews: Mutex<HashMap<String, Review>>,
+    /// What each review's page logged and requested.
+    logs: Mutex<HashMap<String, telemetry::Log>>,
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -209,8 +214,8 @@ impl ReviewStore {
             }
             InspectorMsg::Edit { n, comment } => edit_note(r, n, &comment)?,
             InspectorMsg::Remove { n } => remove_note(r, n)?,
-            // not changes to the review: `new_window` and `answered` take them
-            InspectorMsg::NewWindow { .. } | InspectorMsg::Result { .. } => return Err(AppError::Msg("That message doesn't change the review".into())),
+            // not changes to the review: `new_window`, `answered` and `logged` take them
+            InspectorMsg::NewWindow { .. } | InspectorMsg::Result { .. } | InspectorMsg::Telemetry(_) => return Err(AppError::Msg("That message doesn't change the review".into())),
         }
         Ok(r.doc.clone())
     }
@@ -241,6 +246,33 @@ impl ReviewStore {
             }
             _ => Err(AppError::Msg("Not an answer".into())),
         }
+    }
+
+    /// A `telemetry` message: kept in the review's log. Checked like `apply`.
+    pub fn logged(&self, id: &str, secret: &str, raw: &serde_json::Value, own: &str) -> AppResult<telemetry::Counts> {
+        let r = self.get(id).ok_or_else(no_review)?;
+        if !same_secret(&r.secret, secret) {
+            return Err(no_review());
+        }
+        let InspectorMsg::Telemetry(batch) = intake::parse(raw)? else { return Err(AppError::Msg("Not a log".into())) };
+        let mut logs = self.logs.lock();
+        let log = logs.entry(id.to_string()).or_default();
+        log.take(batch, own, &r.secret, chrono::Utc::now().timestamp_millis());
+        let counts = log.counts();
+        drop(logs);
+        // closed meanwhile: `close` already dropped the log
+        if self.get(id).is_none() {
+            self.logs.lock().remove(id);
+        }
+        Ok(counts)
+    }
+
+    /// Reads (or marks a load in) the review's log.
+    pub fn log<T>(&self, id: &str, f: impl FnOnce(&mut telemetry::Log) -> T) -> AppResult<T> {
+        if self.get(id).is_none() {
+            return Err(no_review());
+        }
+        Ok(f(self.logs.lock().entry(id.to_string()).or_default()))
     }
 
     /// The reviews in progress, oldest first.
@@ -360,6 +392,7 @@ impl ReviewStore {
 
     pub fn close(&self, id: &str) {
         self.reviews.lock().remove(id);
+        self.logs.lock().remove(id);
         remote::forget(id);
     }
 
@@ -369,6 +402,7 @@ impl ReviewStore {
         let ids: Vec<String> = map.values().filter(|r| r.window == label).map(|r| r.id.clone()).collect();
         for id in &ids {
             map.remove(id);
+            self.logs.lock().remove(id);
             remote::forget(id);
         }
         ids
@@ -591,6 +625,20 @@ mod store_tests {
         assert!(s.answered(&r.id, &r.secret, &add("x")).is_err());
         s.answered(&r.id, &r.secret, &msg).unwrap();
         assert!(!agent::settle(&r.id, &req.id, true, serde_json::json!(2)), "answered");
+    }
+
+    #[test]
+    fn a_log_needs_the_secret_and_goes_with_its_review() {
+        let s = ReviewStore::default();
+        let r = s.start(url(), "/".into(), None, "w".into());
+        let msg = serde_json::json!({ "kind": "telemetry", "doc": "a", "console": [{ "level": "error", "text": "x", "time": 0 }], "network": [], "lost": 0 });
+        assert!(s.logged(&r.id, "nope", &msg, "").is_err());
+        assert!(s.logged(&r.id, &r.secret, &add("x"), "").is_err());
+        assert!(s.apply(&r.id, &r.secret, &msg).is_err(), "it isn't a change to the review");
+        assert_eq!(s.logged(&r.id, &r.secret, &msg, "").unwrap().errors, 1);
+        assert_eq!(s.log(&r.id, |l| l.console.len()).unwrap(), 1);
+        s.close(&r.id);
+        assert!(s.log(&r.id, |l| l.console.len()).is_err() && s.logs.lock().is_empty());
     }
 
     #[test]

@@ -118,11 +118,20 @@ its fix shows after a reload.
 | `review_list` | The open Review tabs: id, address and number of notes |
 | `review_read` | Your notes, then the page as it is now: address, title, size and an outline of what's visible (headings, text, links, buttons and fields, each with a selector). `styles` adds one element's computed styles |
 | `review_act` | Goes to an address, back, reloads, clicks, types, scrolls, highlights something for you, or runs JavaScript in the page |
+| `review_console` | What the page logged and its uncaught errors, with source file and line: by `level`, `pattern`, or `since` the last reload |
+| `review_network` | The page's requests with status, duration and size: only `failed` or slow ones, or one request's headers and response body |
+| `review_screenshot` | A picture of the visible page, one element (`selector`) or the whole page (`full`) |
+| `review_wait` | Waits until an element is there, nothing is loading, or the console says something |
 
 - `review_act` can do what you can do on that site with your sign-in there. The DevCat Agent asks before each action,
   like before a command, and only DevCat's window can allow it (a phone or chat app can only say no). Over MCP the
   agent's own permission prompts apply.
-- The tab's toolbar says what the agent did ("Agent: clicked `.save`").
+- The tab's toolbar says what the agent did ("Agent: clicked `.save`", "Agent read the console (3 entries)").
+- The **Console · Network** bar under the page opens a drawer with what the page logged and requested: the last 500
+  entries and 300 requests, in memory until the tab closes. The agent reads the same list. Cookies, authorization
+  headers and tokens are hidden in both, and response bodies are kept (up to 32 KB of text) only from the page's own site.
+- DevCat records from inside the page, so it doesn't see WebSocket messages, a worker's requests, or the status of some
+  images and scripts of other sites. The page has to be on the review's own site.
 - The tools work only while the tab shows the review's own site. An address on another site opens a new Review tab.
 - What the page says goes to the agent as data, not instructions. Values of password, card and one-time-code fields never
   leave the page, and tokens in addresses and text are hidden.

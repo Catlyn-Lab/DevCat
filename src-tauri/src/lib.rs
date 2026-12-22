@@ -234,6 +234,8 @@ pub fn run() {
             review::commands::review_image_remove,
             review::commands::review_image,
             review::commands::review_text_for,
+            review::commands::review_log,
+            review::commands::review_request,
             // keep awake
             keep_awake::keep_awake_status,
             fonts::fonts_list,

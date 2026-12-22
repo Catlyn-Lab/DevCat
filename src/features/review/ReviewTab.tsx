@@ -21,6 +21,7 @@ import { useContextMenu } from "../connections/ContextMenu";
 import { confirmDialog } from "../connections/dialogs";
 import { useNotes } from "../notes/store";
 import { useOverlayCovers } from "./overlay";
+import { LogDrawer } from "./LogDrawer";
 import { nextPlace, type Place } from "./place";
 import { openReview } from "./store";
 
@@ -83,7 +84,7 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
       win.listen<{ id: string; url: string }>("review://new-window", ({ payload: p }) => {
         if (p.id === idRef.current) openReview({ url: p.url });
       }),
-      // what an agent did with the page (review_read, review_act), in the status line
+      // what an agent read or did (every review_* tool), in the status line
       win.listen<{ id: string; text: string }>("review://agent", ({ payload: p }) => {
         if (p.id === idRef.current) setStatus(p.text);
       }),
@@ -163,7 +164,10 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
       </Toolbar>
       {menu.element}
       <div className="flex min-h-0 flex-1">
-        <PageArea tabId={tab.id} id={st?.id ?? null} error={startError} onSize={setArea} />
+        <div className="flex min-w-0 flex-1 flex-col">
+          <PageArea tabId={tab.id} id={st?.id ?? null} error={startError} onSize={setArea} />
+          {st && <LogDrawer id={st.id} />}
+        </div>
         <Sidebar st={st} onError={setStatus} />
       </div>
       {st && finishing && <FinishDialog id={st.id} onClose={() => setFinishing(false)} />}
@@ -282,7 +286,7 @@ function PageArea({ tabId, id, error, onSize }:
   useEffect(() => () => { if (frame.current) cancelAnimationFrame(frame.current); }, []);
 
   return (
-    <div ref={ref} className="relative min-w-0 flex-1 bg-app">
+    <div ref={ref} className="relative min-h-0 min-w-0 flex-1 bg-app">
       {error ? (
         <ErrorBox error={error} />
       ) : !placed ? (

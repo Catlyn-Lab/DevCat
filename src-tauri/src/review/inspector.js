@@ -822,6 +822,353 @@
     Promise.resolve().then(fn).then(jsonable).then(function (v) { answer(req, true, v); }, function (e) { answer(req, false, why(e)); });
   }
 
+  // Console and network ---------------------------------------------------------------------------
+  // What `review_console`, `review_network` and the tab's Console · Network drawer show: console
+  // calls, uncaught errors, fetch / XMLHttpRequest and the resources the page loads, sent to DevCat
+  // in batches (telemetry.rs keeps the last ones). Nothing here may change what the page sees: the
+  // originals are called with the page's own arguments, and every hook's own work is in a try.
+  var CLOCK = W.Date || Date, perf = W.performance, nativeFetch = W.fetch;
+  var MAX_ENTRIES = 200, MAX_WEIGHT = 400000, MAX_BODY = 32768;
+  var docId = newDoc(), pending = { console: [], network: [] }, weight = 0, lost = 0, teleTimer = 0, sending = null;
+  var inflight = 0, lastNet = now(), brokenUrls = {}, resources = [];
+  function newDoc() { return Math.random().toString(36).slice(2) + CLOCK.now().toString(36); }
+  function now() { return CLOCK.now(); }
+  function cutTo(s, max) { s = String(s); return s.length > max ? s.slice(0, max) + "…" : s; }
+  function push(kind, e, size) {
+    if (pending[kind].length >= MAX_ENTRIES || weight + size > MAX_WEIGHT) { lost++; return; }
+    weight += size;
+    pending[kind].push(e);
+    later();
+  }
+  function later() { if (!teleTimer) teleTimer = setT(flush, 250); }
+  function flush() {
+    if (teleTimer) { clearT(teleTimer); teleTimer = 0; }
+    takeResources();
+    if (!pending.console.length && !pending.network.length && !lost) return sending || Promise.resolve();
+    var msg = { kind: "telemetry", doc: docId, console: pending.console, network: pending.network, lost: lost };
+    pending = { console: [], network: [] }; weight = 0; lost = 0;
+    var before = sending;
+    try {
+      sending = Promise.resolve(rawInvoke("plugin:devcat-review|msg", { review: review, secret: secret, msg: msg })).then(function () {}, function () {});
+    } catch (_) { return Promise.resolve(); }
+    return before ? Promise.all([before, sending]) : sending;
+  }
+
+  // "file.js:12:3" of the first frame with a web address: ours have none (an injected script).
+  function framesOf(stack, max) {
+    var out = [], lines = String(stack || "").split("\n");
+    for (var i = 0; i < lines.length && out.length < max; i++) {
+      var m = /((?:https?|blob):[^\s()]+:\d+(?::\d+)?)\)?\s*$/.exec(lines[i]);
+      if (!m) continue;
+      var name = /^\s*at (?:async )?([^\s(]+) \(/.exec(lines[i]) || /^([^@\s]+)@/.exec(lines[i]);
+      out.push({ at: cutTo(m[1], 500), name: name ? cutTo(name[1], 100) : "" });
+    }
+    return out;
+  }
+  // A value as the console shows it, short; getters aren't run.
+  function preview(v, depth) {
+    if (typeof v === "string") return depth ? JSON.stringify(cutTo(v, 200)) : cutTo(v, 4000);
+    if (v === null || typeof v !== "object" && typeof v !== "function") return typeof v === "bigint" ? v + "n" : String(v);
+    if (typeof v === "function") return "ƒ " + (v.name || "");
+    if (isError(v)) return errorText(v, depth);
+    if (v.nodeType === 1) return "<" + v.localName + classesOf(v).map(function (c) { return "." + c; }).join("") + ">";
+    if (v.nodeType) return v.nodeName;
+    if (depth > 2) return Array.isArray(v) ? "[…]" : "{…}";
+    var arr = Array.isArray(v), keys = arr ? null : Object.keys(v), n = arr ? v.length : keys.length, out = [], room = 1500;
+    for (var i = 0; i < n && i < 30 && room > 0; i++) {
+      var k = arr ? i : keys[i], d = Object.getOwnPropertyDescriptor(v, k);
+      var s = !d ? "" : "value" in d ? preview(d.value, depth + 1) : "(…)";
+      room -= s.length;
+      out.push(arr ? s : k + ": " + s);
+    }
+    if (i < n) out.push("… " + (n - i) + " more");
+    var ctor = "";
+    try { ctor = !arr && v.constructor && v.constructor !== Object && v.constructor.name ? v.constructor.name + " " : ""; } catch (_) {}
+    return ctor + (arr ? "[" : "{") + out.join(", ") + (arr ? "]" : "}");
+  }
+  function isError(v) { return Object.prototype.toString.call(v) === "[object Error]" || v instanceof Error || (W.Error && v instanceof W.Error); }
+  function errorText(e, depth) {
+    var s = cutTo((e.name || "Error") + (e.message ? ": " + e.message : ""), 2000);
+    if (depth) return s;
+    return s + framesOf(e.stack, 5).map(function (f) { return "\n    at " + (f.name ? f.name + " " : "") + f.at; }).join("");
+  }
+  function sayArgs(args) {
+    var list = Array.prototype.slice.call(args), out = [];
+    if (typeof list[0] === "string" && list.length > 1 && /%[sdifoOc]/.test(list[0])) {
+      var rest = list.slice(1);
+      out.push(cutTo(list[0], 4000).replace(/%([sdifoOc%])/g, function (m, t) {
+        if (t === "%") return "%";
+        if (!rest.length) return m;
+        var v = rest.shift();
+        return t === "c" ? "" : preview(v, 0);
+      }));
+      list = rest;
+    }
+    for (var i = 0; i < list.length && i < 20; i++) out.push(preview(list[i], 0));
+    return cutTo(out.join(" "), 4000);
+  }
+  function say(level, text, at) {
+    if (/^IPC custom protocol failed|^\[TAURI\]/.test(text)) return; // DevCat's own channel, not the page
+    push("console", { level: level, text: text, at: at || null, time: now() }, text.length + 200);
+  }
+  function hookConsole(c) {
+    if (!c) return;
+    [["log", "log"], ["info", "info"], ["warn", "warn"], ["error", "error"], ["debug", "debug"], ["trace", "log"], ["dir", "log"], ["table", "log"], ["assert", "error"]].forEach(function (p) {
+      var orig = c[p[0]];
+      if (typeof orig !== "function") return;
+      try {
+        c[p[0]] = function () {
+          try {
+            if (p[0] !== "assert" || !arguments[0]) {
+              if (pending.console.length >= MAX_ENTRIES) lost++;
+              else {
+                var f = framesOf(new Error().stack, 1)[0];
+                say(p[1], p[0] === "assert" ? "Assertion failed: " + sayArgs(Array.prototype.slice.call(arguments, 1)) : sayArgs(arguments), f && f.at);
+              }
+            }
+          } catch (_) {}
+          return orig.apply(this, arguments);
+        };
+      } catch (_) {}
+    });
+  }
+
+  function absolute(u) { try { return new URLCtor(String(u), D.baseURI || loc.href).href; } catch (_) { return String(u); } }
+  // The web's own requests: not DevCat's channel, and not data the page made itself.
+  function onWeb(u) { return /^https?:/i.test(u) && !/^https?:\/\/(ipc|tauri|asset)\.localhost(?=[:/]|$)/i.test(u); }
+  var SENSITIVE = /^(set-)?cookie2?$|authorization|token|secret|api-?key|csrf|xsrf|session/i;
+  function headerList(h) {
+    var out = [];
+    try {
+      if (!h) return out;
+      new W.Headers(h).forEach(function (v, k) { if (out.length < 60) out.push([cutTo(k, 100), SENSITIVE.test(k) ? "<hidden>" : cutTo(v, 1000)]); });
+    } catch (_) {}
+    return out;
+  }
+  function ownSite(u) {
+    try { var o = new URLCtor(u).origin; return o === loc.origin || sameSite(loc.origin, o); } catch (_) { return false; }
+  }
+  function readable(type) { return /json|text\/|xml|javascript|graphql|urlencoded/i.test(type || "") && !/event-stream/i.test(type || ""); }
+  function pushRequest(e) {
+    e.url = cutTo(e.url, 2000);
+    lastNet = now();
+    push("network", e, JSON.stringify(e).length);
+  }
+  // The first 32 KB of a response as text, read from a copy; the page's own is untouched.
+  function readBody(r) {
+    var reader = r.clone().body.getReader(), dec = new W.TextDecoder(), text = "";
+    return new Promise(function (ok) {
+      var t = setT(function () { end(true); }, 3000);
+      function end(cut) {
+        clearT(t);
+        if (cut) try { reader.cancel().catch(function () {}); } catch (_) {}
+        ok({ text: text.slice(0, MAX_BODY), cut: cut || text.length > MAX_BODY });
+      }
+      (function next() {
+        reader.read().then(function (p) {
+          if (p.done) return end(false);
+          text += dec.decode(p.value, { stream: true });
+          if (text.length > MAX_BODY) end(true); else next();
+        }).catch(function () { end(true); });
+      })();
+    });
+  }
+  function hookFetch() {
+    if (typeof nativeFetch !== "function") return;
+    W.fetch = function (input, init) {
+      var q = null;
+      try {
+        var isReq = W.Request && input instanceof W.Request;
+        var url = isReq ? input.url : absolute(input);
+        if (onWeb(url)) q = { type: "fetch", url: url, method: cutTo((init && init.method || isReq && input.method || "GET"), 20).toUpperCase(), time: now(), requestHeaders: headerList(init && init.headers || isReq && input.headers) };
+      } catch (_) {}
+      if (!q) return nativeFetch.apply(W, arguments);
+      inflight++;
+      var out;
+      try { out = nativeFetch.apply(W, arguments); } catch (e) { inflight--; throw e; }
+      // (a derived promise: a failure the page doesn't handle stays an unhandled rejection)
+      return out.then(function (r) {
+        inflight--; lastNet = now();
+        try { fetched(q, r); } catch (_) {}
+        return r;
+      }, function (e) {
+        inflight--;
+        try {
+          q.ms = now() - q.time;
+          q.error = e && e.name === "AbortError" ? "canceled" : cutTo(e && e.message || "failed", 300);
+          pushRequest(q);
+        } catch (_) {}
+        throw e;
+      });
+    };
+  }
+  function fetched(q, r) {
+    q.ms = now() - q.time;
+    q.status = r.status;
+    q.responseHeaders = headerList(r.headers);
+    q.mime = r.headers.get("content-type") || "";
+    var len = parseInt(r.headers.get("content-length"), 10);
+    if (len >= 0) q.size = len;
+    if (r.type === "opaque" || !r.body || !readable(q.mime) || !ownSite(r.url || q.url)) return pushRequest(q);
+    readBody(r).then(function (b) {
+      q.body = b.text; q.bodyCut = b.cut;
+      if (q.size == null && !b.cut) q.size = b.text.length;
+      pushRequest(q);
+    });
+  }
+  function hookXhr() {
+    var P = W.XMLHttpRequest && W.XMLHttpRequest.prototype;
+    if (!P || typeof W.WeakMap !== "function") return;
+    var known = new W.WeakMap(), nOpen = P.open, nHeader = P.setRequestHeader, nSend = P.send, listen = W.EventTarget && W.EventTarget.prototype.addEventListener || P.addEventListener;
+    P.open = function (m, u) {
+      try { var url = absolute(u); known.set(this, onWeb(url) ? { type: "xhr", method: cutTo(m, 20).toUpperCase(), url: url, requestHeaders: [] } : null); } catch (_) {}
+      return nOpen.apply(this, arguments);
+    };
+    P.setRequestHeader = function (k, v) {
+      try { var q = known.get(this); if (q && q.requestHeaders.length < 60) q.requestHeaders.push([cutTo(k, 100), SENSITIVE.test(k) ? "<hidden>" : cutTo(v, 1000)]); } catch (_) {}
+      return nHeader.apply(this, arguments);
+    };
+    P.send = function () {
+      var x = this, q = null;
+      try { q = known.get(this); } catch (_) {}
+      if (q) {
+        q.time = now(); inflight++;
+        [["error", "Network error"], ["timeout", "Timed out"], ["abort", "canceled"]].forEach(function (p) { listen.call(x, p[0], function () { q.error = p[1]; }, { once: true }); });
+        listen.call(x, "loadend", function () {
+          inflight--;
+          try {
+            q.ms = now() - q.time;
+            q.status = x.status || 0;
+            q.mime = x.getResponseHeader("content-type") || "";
+            q.responseHeaders = String(x.getAllResponseHeaders() || "").split(/\r?\n/).filter(Boolean).slice(0, 60).map(function (l) {
+              var i = l.indexOf(":"), k = l.slice(0, i);
+              return [cutTo(k, 100), SENSITIVE.test(k) ? "<hidden>" : cutTo(l.slice(i + 1).trim(), 1000)];
+            });
+            if (!q.error && readable(q.mime) && ownSite(x.responseURL || q.url)) {
+              var t = x.responseType, body = t === "" || t === "text" ? x.responseText : t === "json" ? JSON.stringify(x.response) : null;
+              if (typeof body === "string") { q.size = body.length; q.body = body.slice(0, MAX_BODY); q.bodyCut = body.length > MAX_BODY; }
+            }
+            pushRequest(q);
+          } catch (_) {}
+        }, { once: true });
+      }
+      try { return nSend.apply(this, arguments); } catch (e) { if (q) inflight--; throw e; }
+    };
+  }
+  // Scripts, styles, images…: timing entries, and the error event of the ones that didn't load.
+  function takeResources() {
+    var list = resources; resources = [];
+    list.forEach(function (e) {
+      var broken = brokenUrls[e.name] === true;
+      if (broken) brokenUrls[e.name] = "sent";
+      else if (brokenUrls[e.name]) return;
+      var status = e.responseStatus || 0;
+      pushRequest({ type: e.initiatorType === "navigation" ? "document" : e.initiatorType || "other", method: "GET", url: e.name, status: status, ms: Math.round(e.duration),
+        size: e.encodedBodySize || e.transferSize || null, time: Math.round((perf.timeOrigin || now()) + e.startTime), error: broken && status < 400 ? "Didn't load" : null });
+    });
+    for (var u in brokenUrls) if (brokenUrls[u] === true) {
+      brokenUrls[u] = "sent";
+      pushRequest({ type: "resource", method: "GET", url: u, status: 0, ms: null, time: now(), error: "Didn't load" });
+    }
+  }
+  function hookResources() {
+    if (typeof W.PerformanceObserver !== "function") return;
+    try {
+      new W.PerformanceObserver(function (l) {
+        l.getEntries().forEach(function (e) {
+          if (!onWeb(e.name) || e.initiatorType === "fetch" || e.initiatorType === "xmlhttprequest" || resources.length >= MAX_ENTRIES) return;
+          resources.push(e); lastNet = now(); later();
+        });
+      }).observe({ type: "resource", buffered: true });
+    } catch (_) {}
+    W.addEventListener("load", function () {
+      // after the handlers: the navigation entry has its duration then
+      setT(function () { try { var n = perf.getEntriesByType("navigation")[0]; if (n) { resources.unshift(n); later(); } } catch (_) {} }, 0);
+    });
+  }
+  function watch() {
+    hookConsole(W.console);
+    hookFetch();
+    hookXhr();
+    hookResources();
+    W.addEventListener("error", function (e) {
+      try {
+        var t = e.target;
+        if (t && t !== W && t.nodeType === 1) {
+          var url = absolute(t.currentSrc || t.src || t.href || "");
+          if (onWeb(url) && !brokenUrls[url] && Object.keys(brokenUrls).length < 500) { brokenUrls[url] = true; later(); }
+          return;
+        }
+        var text = isError(e.error) ? errorText(e.error, 0) : cutTo(e.message || "Error", 2000);
+        say("error", "Uncaught " + text.replace(/^Uncaught /, ""), e.filename ? e.filename + ":" + (e.lineno || 0) + (e.colno ? ":" + e.colno : "") : null);
+      } catch (_) {}
+    }, true);
+    W.addEventListener("unhandledrejection", function (e) {
+      try {
+        var f = isError(e.reason) ? framesOf(e.reason.stack, 1)[0] : null;
+        say("error", "Uncaught (in promise) " + preview(e.reason, 0), f && f.at);
+      } catch (_) {}
+    });
+    D.addEventListener("securitypolicyviolation", function (e) {
+      try {
+        if (/^(ipc|tauri)\b/.test(e.blockedURI || "") || !onWeb(e.blockedURI || "") && !/^(inline|eval|data|blob)/.test(e.blockedURI || "")) return;
+        say("error", "Blocked by the page's Content Security Policy (" + e.violatedDirective + "): " + cutTo(e.blockedURI, 500), e.sourceFile ? e.sourceFile + ":" + e.lineNumber : null);
+      } catch (_) {}
+    });
+    W.addEventListener("pagehide", function () { flush(); });
+    // shown again from the back-forward cache: a new section, like a load
+    W.addEventListener("pageshow", function (e) { if (e.persisted) docId = newDoc(); });
+  }
+
+  // Requests of the reading tools -----------------------------------------------------------------
+  ops.flush = function () { return flush().then(function () { return { doc: docId }; }); };
+  ops.waiting = function (a) {
+    var found = false;
+    if (a.selector) {
+      try { found = !!queryOne(a.selector); } catch (_) { fail("Not a CSS selector: " + String(a.selector).slice(0, 200)); }
+    }
+    return { found: found, idle: inflight === 0 && D.readyState === "complete" && now() - lastNet >= 500 };
+  };
+  function pause(ms) { return new Promise(function (ok) { setT(ok, ms); }); }
+  function jump(y) { try { W.scrollTo({ left: W.scrollX, top: y, behavior: "instant" }); } catch (_) { W.scrollTo(W.scrollX, y); } }
+  function sizes() { return { width: W.innerWidth, height: W.innerHeight, y: Math.round(W.scrollY || 0), pageHeight: D.documentElement.scrollHeight }; }
+  ops.rect = function (a) {
+    var e = need(a.selector);
+    try { e.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" }); } catch (_) {}
+    return pause(150).then(function () {
+      var r = rectOf(e), s = sizes();
+      var x = Math.max(0, r.left), y = Math.max(0, r.top), right = Math.min(s.width, r.left + r.width), bottom = Math.min(s.height, r.top + r.height);
+      if (right - x < 1 || bottom - y < 1) fail("That element isn't shown on the page.");
+      s.rect = { x: x, y: y, width: right - x, height: bottom - y };
+      s.cut = r.width - (right - x) > 1 || r.height - (bottom - y) > 1;
+      return s;
+    });
+  };
+  // A whole page, screen by screen: what sticks to the screen is in the first one only.
+  var tiled = null;
+  ops.tile = function (a) {
+    if (!tiled) {
+      tiled = { y: W.scrollY || 0, hidden: [] };
+    }
+    jump(+a.y || 0);
+    if (+a.y > 0 && !tiled.hidden.length) {
+      var all = D.querySelectorAll("body *");
+      for (var i = 0; i < all.length && i < 8000; i++) {
+        var p = getCS(all[i]).position;
+        if ((p === "fixed" || p === "sticky") && all[i] !== host) { tiled.hidden.push([all[i], all[i].style.getPropertyValue("visibility"), all[i].style.getPropertyPriority("visibility")]); }
+      }
+      tiled.hidden.forEach(function (h) { h[0].style.setProperty("visibility", "hidden", "important"); });
+    }
+    return pause(150).then(sizes);
+  };
+  ops.untile = function () {
+    if (!tiled) return {};
+    var t = tiled; tiled = null;
+    t.hidden.forEach(function (h) { if (h[1]) h[0].style.setProperty("visibility", h[1], h[2]); else h[0].style.removeProperty("visibility"); });
+    jump(t.y);
+    return {};
+  };
+
   // Install -------------------------------------------------------------------------------------
   function install() {
     var root = D.documentElement;
@@ -914,6 +1261,7 @@
     else W.addEventListener("load", hello);
   }
 
+  try { watch(); } catch (_) {}
   if (D.documentElement) install();
   else D.addEventListener("DOMContentLoaded", install);
   return undefined;

@@ -97,6 +97,14 @@ mod gui {
         saved: bool,
     }
 
+    /// `review://log`: the page logged or requested something; the drawer reads it (`review_log`).
+    #[derive(Serialize, Clone)]
+    struct Logged<'a> {
+        id: &'a str,
+        #[serde(flatten)]
+        counts: super::super::telemetry::Counts,
+    }
+
     /// Tells the review's window (its tab) that the review changed.
     pub fn emit_changed(app: &AppHandle, r: &Review) {
         let changed = ReviewChanged { id: &r.id, doc: &r.doc, missing: &r.missing, saved: r.saved };
@@ -124,6 +132,13 @@ mod gui {
         // the answer to a request made for an agent: nothing in the review changes
         if msg.get("kind").and_then(|k| k.as_str()) == Some("result") {
             review_store().answered(&review, &secret, &msg)?;
+            return Ok(MsgReply { notes: vec![] });
+        }
+        // what the page logged and requested: kept for the drawer and the agents' reading tools
+        if msg.get("kind").and_then(|k| k.as_str()) == Some("telemetry") {
+            let counts = review_store().logged(&review, &secret, &msg, &url.origin().ascii_serialization())?;
+            let ev = Logged { id: &r.id, counts };
+            let _ = webview.app_handle().emit_to(EventTarget::webview_window(r.window.as_str()), "review://log", ev);
             return Ok(MsgReply { notes: vec![] });
         }
         review_store().apply(&review, &secret, &msg)?;

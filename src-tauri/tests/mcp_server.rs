@@ -55,7 +55,8 @@ async fn serves_the_folders_connections() {
     let rest = [
         "devcat_connections", "devcat_connection_test", "db_history", "db_saved_query_save", "devcat_open_file", "db_open_query", "devcat_connection_add", "devcat_connection_edit",
         "agent_jobs", "agent_job_save", "agent_job_run", "net_status", "net_profile_save", "db_schema", "db_query", "db_ddl", "db_import", "db_dump",
-        "db_export", "review_list", "review_read", "review_act", "devcat_notes", "devcat_note_write",
+        "db_export", "review_list", "review_read", "review_act", "review_console", "review_network", "review_screenshot", "review_wait",
+        "devcat_notes", "devcat_note_write",
     ]
     .map(|n| format!("mcp__devcat__{n}"));
     assert_eq!(names[memory.len()..], rest, "and no To do tools: the list is off until the user turns it on");

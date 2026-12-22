@@ -562,6 +562,10 @@ export function describe(name: string, input: Record<string, unknown> | null, st
     case "devcat_open_file": return { icon: AppWindow, verb: done ? "Opened in DevCat" : "Opening in DevCat", target: rel(str(i.path), cwd) };
     case "review_list": return { icon: MousePointerClick, verb: done ? "Listed page reviews" : "Listing page reviews", target: "" };
     case "review_read": return { icon: MousePointerClick, verb: done ? "Read the reviewed page" : "Reading the reviewed page", target: str(i.styles) };
+    case "review_console": return { icon: MousePointerClick, verb: done ? "Read the page's console" : "Reading the page's console", target: str(i.pattern) || str(i.level) };
+    case "review_network": return { icon: MousePointerClick, verb: done ? "Read the page's requests" : "Reading the page's requests", target: typeof i.id === "number" ? `#${i.id}` : str(i.pattern) };
+    case "review_screenshot": return { icon: MousePointerClick, verb: done ? "Took a screenshot of the page" : "Taking a screenshot of the page", target: str(i.selector) || (i.full === true ? "whole page" : "") };
+    case "review_wait": return { icon: MousePointerClick, verb: done ? "Waited for the page" : "Waiting for the page", target: str(i.selector) || str(i.console_pattern) || "network" };
     case "review_act": return { icon: MousePointerClick, ...pageAction(i, done) };
     case "devcat_note_write": return { icon: NotebookPen, verb: done ? (i.id ? "Updated a note" : "Saved a note") : "Saving a note", target: noteTitle(str(i.body)) };
     case "todo_write": {
@@ -726,6 +730,9 @@ export function approvalTitle(name: string, kind: AgentApprovalRequest["kind"], 
   if (name === "devcat_notes") return "Read your DevCat notes?";
   if (name === "devcat_note_write") return i.id ? "Change a DevCat note?" : "Save a new DevCat note?";
   if (name === "review_act") return str(i.action) === "eval" ? "Run this JavaScript in the reviewed page, as you signed in there?" : "Do this in the reviewed page, as you signed in there?";
+  if (name === "review_screenshot") return "Take a screenshot of the page in the Review tab?";
+  if (name === "review_console" || name === "review_network") return "Read what the page in the Review tab logged and requested?";
+  if (name === "review_wait") return "Watch the page in the Review tab?";
   if (name === "review_read") return "Read the page in the Review tab?";
   if (kind === "query") return `Read from ${str(i.connection)}?`;
   if (kind === "exec") return inBackground(input) ? "Run this command in the background? It goes on until it's stopped or the chat closes" : "Run this command?";

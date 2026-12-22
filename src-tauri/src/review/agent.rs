@@ -1,5 +1,5 @@
 //! An agent's look at the reviewed page and its actions there (`agent_tools/review.rs`:
-//! `review_list`, `review_read`, `review_act`). DevCat asks the inspector
+//! `review_list`, `review_read`, `review_act` and the reading tools). DevCat asks the inspector
 //! (`window.__devcatReview.agent({req, op, arg})`, `run` for JavaScript) and the page answers with
 //! a `result` message through the review's one channel, matched to the request by a random id.
 //!
@@ -149,6 +149,13 @@ mod gui {
         let _ = app.emit_to(EventTarget::webview_window(r.window.as_str()), "review://agent", Did { id: &r.id, text: &text });
     }
 
+    /// The review's webview, while it shows the review's own site.
+    pub fn own_page(app: &AppHandle, r: &Review) -> Result<Webview, String> {
+        let wv = page_of(app, r)?;
+        own_site(r, &wv)?;
+        Ok(wv)
+    }
+
     fn page_of(app: &AppHandle, r: &Review) -> Result<Webview, String> {
         webview::find(app, &r.id).ok_or_else(|| "The review's page isn't loaded yet: it loads when the user looks at the Review tab for the first time. Ask them to open that tab.".to_string())
     }
@@ -174,7 +181,7 @@ mod gui {
 
     /// Asks the page and waits for its answer. An action that leaves the page may never be
     /// answered: `leaves` takes a new page that started to load as the answer.
-    async fn ask(app: &AppHandle, r: &Review, scripts: impl Fn(&str) -> Vec<String>, leaves: bool) -> Result<Value, String> {
+    async fn ask(app: &AppHandle, r: &Review, scripts: impl Fn(&str) -> Vec<String>, leaves: bool, within: Duration) -> Result<Value, String> {
         let wv = page_of(app, r)?;
         let at = own_site(r, &wv)?;
         let mut req = Request::new(&r.id);
@@ -196,17 +203,60 @@ mod gui {
             biased;
             a = &mut req.answer => a.ok(),
             _ = left, if leaves => Some(Answer { ok: true, value: json!({}) }),
-            _ = tokio::time::sleep(ANSWER) => None,
+            _ = tokio::time::sleep(within) => None,
         };
         match answered {
             Some(Answer { ok: true, value }) => Ok(value),
             Some(Answer { value, .. }) => Err(redact::text(value.as_str().unwrap_or("The page couldn't do that"))),
-            None => Err(format!("The page didn't answer within {} s (still loading, busy, or a dialog is open in it).", ANSWER.as_secs())),
+            None => Err(format!("The page didn't answer within {} s (still loading, busy, or a dialog is open in it).", within.as_secs())),
         }
     }
 
     pub async fn op(app: &AppHandle, r: &Review, op: &str, arg: Value) -> Result<Value, String> {
-        ask(app, r, |req| vec![format!("window.__devcatReview.agent({})", json!({ "req": req, "op": op, "arg": arg }))], matches!(op, "click" | "type")).await
+        ask(app, r, |req| vec![format!("window.__devcatReview.agent({})", json!({ "req": req, "op": op, "arg": arg }))], matches!(op, "click" | "type"), ANSWER).await
+    }
+
+    /// Has the page send what it logged and requested up to now, and marks its load in the log, so
+    /// "since the last reload" is right even when the page said nothing yet. A page that doesn't
+    /// answer (or another site's) changes nothing: what is in the log is still there to read.
+    pub async fn catch_up(app: &AppHandle, r: &Review) {
+        let call = |req: &str| vec![format!("window.__devcatReview.agent({})", json!({ "req": req, "op": "flush" }))];
+        if let Ok(v) = ask(app, r, call, false, Duration::from_secs(2)).await {
+            if let Some(doc) = v["doc"].as_str() {
+                let _ = review_store().log(&r.id, |l| l.section_of(doc));
+            }
+        }
+    }
+
+    /// `review_wait`: until an element is there, the network is quiet, or the console says
+    /// something. Gives what happened, or that it didn't within `within`.
+    pub async fn wait(app: &AppHandle, r: &Review, selector: Option<&str>, idle: bool, pattern: Option<&regex::Regex>, since: u64, within: Duration) -> Result<String, String> {
+        let begun = std::time::Instant::now();
+        let took = || format!("after {:.1} s", begun.elapsed().as_secs_f32());
+        loop {
+            if let Some(p) = pattern {
+                let hit = review_store()
+                    .log(&r.id, |l| l.console.iter().find(|e| e.id > since && p.is_match(&e.text)).cloned())
+                    .map_err(|e| e.to_string())?;
+                if let Some(e) = hit {
+                    return Ok(format!("The console said it {} (entry #{}):\n{}", took(), e.id, page_data("entry", cut_lines(&e.text, 2000).0)));
+                }
+            } else {
+                let call = |req: &str| vec![format!("window.__devcatReview.agent({})", json!({ "req": req, "op": "waiting", "arg": { "selector": selector } }))];
+                match ask(app, r, call, false, Duration::from_secs(2)).await {
+                    Ok(v) if selector.is_some() && v["found"] == true => return Ok(format!("The element is on the page {}.", took())),
+                    Ok(v) if idle && v["idle"] == true => return Ok(format!("The network is quiet {}: nothing is loading.", took())),
+                    // a selector the page can't read never becomes one
+                    Err(e) if e.starts_with("Not a CSS selector") => return Err(e),
+                    // between two pages nobody answers
+                    _ => {}
+                }
+            }
+            if begun.elapsed() >= within {
+                return Err(format!("It didn't happen within {} s.", within.as_secs()));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
     }
 
     /// Runs `js` in the page: as an expression, else as statements (`return` gives the value).
@@ -223,6 +273,7 @@ mod gui {
                 ]
             },
             true,
+            ANSWER,
         )
         .await
     }
