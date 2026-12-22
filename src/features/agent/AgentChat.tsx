@@ -4,10 +4,10 @@
 // carries the permission mode, model and token use.
 import clsx from "clsx";
 import {
-  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
+  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, CircleHelp, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
 } from "lucide-react";
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Button, Empty, Spinner } from "../../components/ui";
+import { Button, Dialog, Empty, Spinner, dialogOpen } from "../../components/ui";
 import type { AgentModel, AgentPolicy, AiProvider } from "../../lib/types";
 import { api } from "../../lib/api";
 import { useTabs } from "../../store/tabs";
@@ -17,7 +17,8 @@ import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { GHOST_SUGGESTIONS, HARNESS, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, retryLabel, stillChanged, str, summarize, toBlocks, todoList, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
-import { EFFORTS, answer, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox } from "./store";
+import { EFFORTS, answer, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
+import { composing, escape, nextPolicy, numberKey } from "./keys";
 import { useClaude } from "../claude/store";
 import { isRemote } from "../../lib/remotePath";
 import { PermissionsDialog } from "./Permissions";
@@ -82,13 +83,32 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
     el.scrollTop = el.scrollHeight;
   };
 
+  // Esc stops the agent; twice while it's idle, with nothing written: back to an earlier message.
+  // What uses Esc itself (a list, a card, a dialog) marked the key as taken, or is on top.
+  const lastEsc = useRef(0);
+  const [earlier, setEarlier] = useState(false);
+  const closeEarlier = useCallback(() => setEarlier(false), []);
+  const onEsc = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Escape" || e.defaultPrevented || dialogOpen() || e.target instanceof HTMLSelectElement) return;
+    const empty = !e.currentTarget.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.value;
+    const { act, last } = escape(e.nativeEvent, { busy: chat.busy, empty }, lastEsc.current, Date.now());
+    lastEsc.current = last;
+    if (act) {
+      e.preventDefault();
+      // (this key would reach the dialog it opens, and close it)
+      e.stopPropagation();
+    }
+    if (act === "stop") stop(tabId);
+    if (act === "back" && chat.items.some((i) => i.kind === "user" && !i.queued && i.text)) setEarlier(true);
+  };
+
   const lastUser = chat.items.map((i) => i.kind).lastIndexOf("user");
   const blocks = useMemo(() => toBlocks(chat.items), [chat.items]);
   const [dragging, setDragging] = useState(false);
   // Files from the system (their bytes) or from DevCat's Files tree (their paths).
   const hasFiles = (e: React.DragEvent) => [...e.dataTransfer.types].some((t) => t === "Files" || t === DRAG_PATHS);
   return (
-    <div data-agent-chat className="relative flex h-full flex-col"
+    <div data-agent-chat tabIndex={-1} onKeyDown={onEsc} className="relative flex h-full flex-col outline-none focus-visible:outline-none"
       onDragOver={(e) => { if (hasFiles(e)) { e.preventDefault(); setDragging(true); } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
       onDrop={(e) => {
@@ -149,8 +169,51 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
         </div>
       )}
       <Composer tabId={tabId} cwd={cwd} visible={visible} provider={provider} onPermissions={() => setPermissions(true)} />
+      {earlier && <EarlierMessages tabId={tabId} onClose={closeEarlier} />}
       {permissions && <PermissionsDialog tabId={tabId} onClose={closePermissions} />}
     </div>
+  );
+}
+
+/** Esc Esc: the messages you sent in this chat, newest first, to go back to one of them. */
+function EarlierMessages({ tabId, onClose }: { tabId: string; onClose: () => void }) {
+  const items = useAgent((s) => s.chats[tabId]?.items);
+  const ghost = useAgent((s) => !!s.chats[tabId]?.context?.ghost);
+  const host = useAgent((s) => !!s.chats[tabId]?.context?.host);
+  const mine = useMemo(() => (items ?? []).flatMap((i) => (i.kind === "user" && !i.queued && i.text ? [i] : [])).reverse(), [items]);
+  const [at, setAt] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => { list.current?.querySelectorAll<HTMLElement>("[data-message]")[at]?.focus(); }, [at]);
+  // the chat box has the keyboard again when this closes
+  useEffect(() => {
+    const box = list.current?.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
+    return () => box?.focus({ preventScroll: true });
+  }, []);
+  const edit = (n: number) => {
+    onClose();
+    // a ghost chat keeps no copy to go back to: its message comes back to the chat box
+    if (ghost) writeAgain(tabId, mine[n].text);
+    else void editMessage(tabId, mine[n].key);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (composing(e.nativeEvent) || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+    e.preventDefault();
+    setAt((n) => (n + (e.key === "ArrowDown" ? 1 : mine.length - 1)) % mine.length);
+  };
+  return (
+    <Dialog open onClose={onClose} title="Go back to a message" width={560}>
+      <p className="mb-2 text-[12px] text-muted">{ghost ? "Pick a message to write it again." : "Editing a message starts a new chat from there; this one stays as it is, in Sessions."}</p>
+      <div ref={list} onKeyDown={onKey} className="flex flex-col gap-0.5">
+        {mine.map((m, n) => (
+          <div key={m.key} className={clsx("flex items-center gap-2 rounded-md pr-2", n === at ? "bg-hover" : "hover:bg-hover/60")}>
+            <button data-message tabIndex={n === at ? 0 : -1} onFocus={() => setAt(n)} onClick={() => edit(n)} title={ghost ? "Write it again" : "Edit"}
+              className="line-clamp-2 min-w-0 flex-1 rounded-md px-2.5 py-1.5 text-left text-[12.5px] whitespace-pre-wrap text-fg">{m.text}</button>
+            {n === at && <Button size="sm" onClick={() => edit(n)}>{ghost ? "Write again" : "Edit"} <kbd className="ml-1 opacity-60">↵</kbd></Button>}
+            {n === at && !ghost && !host && <Button size="sm" variant="ghost" title="Put the project's files back to how they were before this message (shows what changes first)" onClick={() => { onClose(); void restoreFiles(tabId, m.key); }}>Restore files</Button>}
+          </div>
+        ))}
+      </div>
+    </Dialog>
   );
 }
 
@@ -441,7 +504,7 @@ function EffortPicker({ tabId }: { tabId: string }) {
   const e = EFFORTS.find((x) => x.id === effort) ?? EFFORTS[0];
   return (
     <label title={`Thinking: ${e.label}, ${e.hint}. For the next messages; providers that don't reason may refuse anything but Auto.`}
-      className={clsx("relative flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-colors", effort === "auto" ? "border-line text-muted hover:border-faint hover:text-fg" : "border-accent/40 bg-accent/10 text-accent")}>
+      className={clsx("relative flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] whitespace-nowrap transition-colors", effort === "auto" ? "border-line text-muted hover:border-faint hover:text-fg" : "border-accent/40 bg-accent/10 text-accent")}>
       <Brain className="size-3.5" />
       {effort === "auto" ? "Thinking" : e.label}
       <ChevronDown className="size-3 opacity-60" />
@@ -516,16 +579,26 @@ function Diff({ before, after, max = 200 }: { before: string; after: string; max
 /** A tool call waiting for the user: what it will do, and Allow / Always allow / Deny. */
 function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const req = item.request!;
+  const card = useKeyboardBack();
   if (req.confirm != null) return <ConfirmCard item={item} tabId={tabId} />;
   const i = item.input ?? {};
   const title = approvalTitle(item.name, req.kind, item.input);
   const always = alwaysAllow(item.name, req, true);
   const deny = () => void answer(tabId, item.id, { decision: "deny" });
+  const allow = () => void answer(tabId, item.id, { decision: "allow" });
+  // 1 Allow, 2 Always allow, 3 Deny: the numbers stay when there's no "always"
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") { e.preventDefault(); deny(); }
+    if (composing(e.nativeEvent)) return;
+    if (e.key === "Escape") { e.preventDefault(); return deny(); }
+    const n = numberKey(e.nativeEvent, 3, isTyping(e.target));
+    if (n === null || (n === 1 && !always)) return;
+    e.preventDefault();
+    if (n === 0) allow();
+    else if (n === 1) void answer(tabId, item.id, always!.decision);
+    else deny();
   };
   return (
-    <div onKeyDown={onKey} className="rounded-lg border border-accent/40 bg-accent/5 p-3">
+    <div ref={card} onKeyDown={onKey} tabIndex={-1} className="group/card rounded-lg border border-accent/40 bg-accent/5 p-3 outline-none focus-visible:outline-none">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><ShieldAlert className="size-4 text-accent" />{title}</div>
       {item.name === "shell" && <Code>{str(i.command)}</Code>}
       {item.name === "db_query" && <Code>{str(i.query)}</Code>}
@@ -538,15 +611,32 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
       {req.warning && <div className="mt-2 flex items-start gap-1.5 text-[12.5px] text-danger"><ShieldAlert className="mt-0.5 size-3.5 shrink-0" />{req.warning} It asks every time, whatever this chat's permissions.</div>}
       {req.rule && <div className="mt-2 text-[12px] text-muted">Asks in every mode because of {req.rule}.</div>}
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        <Button ref={focusIfIdle} size="sm" variant="primary" className="group" onClick={() => void answer(tabId, item.id, { decision: "allow" })}>Allow <kbd className="ml-1 hidden opacity-60 group-focus:inline">↵</kbd></Button>
+        <Button ref={focusIfIdle} size="sm" variant="primary" title="Allow (Enter or 1)" onClick={allow}>Allow <CardKey n={1} /></Button>
         {always && <Button size="sm" title={always.code ? `Always allow ${always.what} ${always.where}` : undefined} onClick={() => void answer(tabId, item.id, always.decision)}>
-          <span className="flex min-w-0 items-center gap-1">Always allow {always.code ? <code className="max-w-[260px] truncate font-mono text-[11.5px]">{always.what}</code> : always.what} {always.where}</span>
+          <span className="flex min-w-0 items-center gap-1">Always allow {always.code ? <code className="max-w-[260px] truncate font-mono text-[11.5px]">{always.what}</code> : always.what} {always.where} <CardKey n={2} /></span>
         </Button>}
-        <Button size="sm" variant="ghost" onClick={deny}>Deny <kbd className="ml-1 opacity-60">Esc</kbd></Button>
+        <Button size="sm" variant="ghost" title="Deny (Esc or 3)" onClick={deny}>Deny <CardKey n={3} /></Button>
       </div>
     </div>
   );
 }
+
+/** A number key of a card, shown while the card has the keyboard. */
+const CardKey = ({ n }: { n: number }) => <kbd className="ml-1 hidden opacity-60 group-focus-within/card:inline">{n}</kbd>;
+
+/** A card that goes away with the keyboard in it gives it to the chat, not to nothing: Esc still
+ *  stops the agent, and the next card can take it. */
+function useKeyboardBack() {
+  const card = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = card.current;
+    const pane = el?.closest<HTMLElement>("[data-agent-chat]");
+    return () => { if (el?.contains(document.activeElement)) pane?.focus({ preventScroll: true }); };
+  }, []);
+  return card;
+}
+
+const isTyping = (el: EventTarget) => el instanceof HTMLElement && el.matches("input, textarea, select, [contenteditable=true]");
 
 /** A call that can't be undone (dropping a database), confirmed twice: Drop…, then typing its name. */
 function ConfirmCard({ item, tabId }: { item: ToolItem; tabId: string }) {
@@ -586,9 +676,17 @@ function ConfirmCard({ item, tabId }: { item: ToolItem; tabId: string }) {
 function QuestionCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const q = item.question!;
   const [own, setOwn] = useState("");
+  const card = useKeyboardBack();
   const reply = (text: string) => void answerQuestion(tabId, item.id, text);
+  // 1–9 pick an option while the card has the keyboard (in the answer's own field they're text)
+  const onKey = (e: KeyboardEvent) => {
+    const n = numberKey(e.nativeEvent, q.options.length, isTyping(e.target));
+    if (n === null) return;
+    e.preventDefault();
+    reply(q.options[n]);
+  };
   return (
-    <div className="rounded-lg border border-accent/40 bg-accent/5 p-3">
+    <div ref={card} onKeyDown={onKey} tabIndex={-1} className="rounded-lg border border-accent/40 bg-accent/5 p-3 outline-none focus-visible:outline-none">
       <div className="mb-2.5 flex items-start gap-2 text-[13px] text-fg">
         <MessageCircleQuestion className="mt-0.5 size-4 shrink-0 text-accent" />
         <span className="whitespace-pre-wrap">{q.question}</span>
@@ -776,6 +874,15 @@ function ContextMeter({ tabId, models }: { tabId: string; models: AgentModel[] }
   );
 }
 
+const SHORTCUTS = [
+  "Enter: send  ·  Shift+Enter: new line",
+  "Esc: stop the agent",
+  "Esc Esc (nothing written): go back to an earlier message",
+  "Shift+Tab: Plan, Ask first, Auto-edit",
+  "↑ / ↓: messages you sent",
+  "1 – 9: pick an answer; 1 / 2 / 3: Allow, Always allow, Deny",
+].join("\n");
+
 type SlashCommand = { name: string; description: string; argumentHint: string; skill: boolean };
 const COMPACT: SlashCommand = { name: "compact", description: "Summarize the conversation now, to free the context window", argumentHint: "[what to keep]", skill: false };
 const PERMISSIONS: SlashCommand = { name: "permissions", description: "See and change what runs without asking, always asks or never runs", argumentHint: "", skill: false };
@@ -788,6 +895,14 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
   const [models, setModels] = useState<AgentModel[]>([]);
   useEffect(() => { void connectionModels(provider).then(setModels); }, [provider]);
   const box = useRef<HTMLTextAreaElement>(null);
+  // the mode Shift+Tab went to, shown for a moment
+  const [switched, setSwitched] = useState<AgentPolicy | null>(null);
+  useEffect(() => {
+    if (!switched) return;
+    const t = setTimeout(() => setSwitched(null), 2_000);
+    return () => clearTimeout(t);
+  }, [switched]);
+  const now = POLICIES.find((p) => p.id === switched);
   // `/…`: the folder's commands and skills to pick from (a ghost chat has none)
   const ghost = !!chat.context?.ghost;
   const [commands, setCommands] = useState<SlashCommand[]>([]);
@@ -861,7 +976,16 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
     return true;
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (composing(e.nativeEvent)) return;
+    // the next permission mode, also with the command list open
+    if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      if (e.repeat) return;
+      const next = nextPolicy(chat.policy);
+      setPolicy(tabId, next);
+      setSwitched(next);
+      return;
+    }
     // the command list: ↑ / ↓ choose, Tab or Enter take it, Esc closes it
     if (matches.length) {
       const at = Math.min(pick, matches.length - 1);
@@ -926,6 +1050,9 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
           <span className="text-faint">or keep chatting to change it</span>
         </div>
       )}
+      <div role="status" className={clsx("flex justify-center text-[12px] text-muted", now && "mb-1.5")}>
+        {now && <span className="rounded-full border border-line bg-raised px-3 py-0.5"><span className="font-medium text-fg">{now.label}</span> · {now.hint}</span>}
+      </div>
       <div className="rounded-2xl border border-line bg-panel shadow-[0_6px_24px_rgba(0,0,0,0.25)] transition-[border-color,box-shadow] focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_14%,transparent)]">
         {chat.attachments.length > 0 && (
           <div className="flex flex-wrap gap-1.5 px-3 pt-3">
@@ -955,12 +1082,14 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
             const files = [...e.clipboardData.files];
             if (files.length) { e.preventDefault(); void attach(tabId, files); }
           }}
-          placeholder={chat.busy ? "Working… send a message and it reads it after its current step" : "Ask DevCat Agent to build, fix or explain something  ·  Ctrl+Enter for a new line  ·  / for commands"}
+          placeholder={chat.busy ? "Working… send a message and it reads it after its current step  ·  Esc to stop" : "Ask DevCat Agent to build, fix or explain something  ·  Ctrl+Enter for a new line  ·  / for commands"}
           className="block max-h-[240px] min-h-[52px] w-full resize-none border-0 bg-transparent px-4 pt-3.5 pb-1 text-[13.5px] leading-relaxed text-fg outline-none placeholder:text-faint focus-visible:outline-none"
           // the composer's border shows focus; no second outline around the text box
           style={{ outline: "none", boxShadow: "none" }}
         />
-        <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-2.5">
+        <div className="@container">
+        {/* wide: one row, the model's name gives way; narrow (a ghost window): the row wraps */}
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-1 pb-2.5 @min-[640px]:flex-nowrap">
           <button title="Attach files (or drop them here, or paste an image)" aria-label="Attach files"
             onClick={async () => {
               const picked = await pickFiles({ multiple: true, title: "Attach files" }).catch(() => null);
@@ -968,7 +1097,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
               if (list.length) void attach(tabId, list.map(String));
             }}
             className="flex size-7 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg"><Paperclip className="size-3.5" /></button>
-          <label title={policy.hint} className={clsx("relative flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-colors",
+          <label title={policy.hint} className={clsx("relative flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] whitespace-nowrap transition-colors",
             chat.policy === "bypass" ? "border-warn/40 bg-warn/10 text-warn" : chat.policy === "plan" ? "border-accent/40 bg-accent/10 text-accent" : "border-line text-muted hover:border-faint hover:text-fg")}>
             <PolicyIcon className="size-3.5" />
             {policy.label}
@@ -979,7 +1108,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
           </label>
           {!isRemote(cwd) && <SandboxChip tabId={tabId} />}
           <EffortPicker tabId={tabId} />
-          <label className="relative flex h-7 max-w-[240px] cursor-pointer items-center gap-1.5 rounded-full bg-hover/70 px-2.5 text-[12px] text-muted hover:text-fg"
+          <label className="relative flex h-7 max-w-[240px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full bg-hover/70 px-2.5 text-[12px] text-muted hover:text-fg"
             title={models.length ? `Model for the next messages (${chat.providerName})` : `${chat.providerName}: ${chat.model}`}>
             <Cpu className="size-3.5 shrink-0" /><span className="truncate">{chat.model}</span>
             {models.length > 0 && <ChevronDown className="size-3 shrink-0 opacity-60" />}
@@ -990,7 +1119,9 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
               </select>
             )}
           </label>
-          <span className="ml-auto flex items-center gap-2 text-[11px] text-faint">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <span className="flex items-center gap-2 text-[11px] whitespace-nowrap text-faint">
+            <button type="button" title={SHORTCUTS} aria-label={`Keyboard shortcuts. ${SHORTCUTS}`} className="flex size-5 items-center justify-center rounded-full hover:bg-hover hover:text-fg"><CircleHelp className="size-3.5" /></button>
             <ContextMeter tabId={tabId} models={models} />
             {tokens > 0 && cacheRate !== null && cacheRate > 0 && <span title="Share of this chat's input the provider read from its cache">{cacheRate}% cached</span>}
             {cost !== null && price && (
@@ -998,12 +1129,14 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
             )}
           </span>
           {chat.busy && (
-            <button onClick={() => stop(tabId)} title="Stop" className="solid flex size-8 items-center justify-center rounded-full bg-fg text-app transition hover:opacity-85"><Square className="size-3 fill-current" /></button>
+            <button onClick={() => stop(tabId)} title="Stop (Esc)" className="solid flex size-8 items-center justify-center rounded-full bg-fg text-app transition hover:opacity-85"><Square className="size-3 fill-current" /></button>
           )}
           {(!chat.busy || text.trim() || chat.attachments.length > 0) && (
             <button onClick={() => void submit()} disabled={!text.trim() && !chat.attachments.length} title={chat.busy ? "Send now: it reads it after its current step (Enter)" : "Send (Enter) · new line: Shift+Enter or Ctrl+Enter"}
               className="flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:brightness-110 disabled:bg-hover disabled:text-faint"><ArrowUp className="size-4" /></button>
           )}
+          </div>
+        </div>
         </div>
       </div>
     </div>

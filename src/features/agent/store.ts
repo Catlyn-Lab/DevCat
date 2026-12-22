@@ -296,6 +296,11 @@ export function dismissError(tabId: string) {
   patch(tabId, () => ({ error: null }));
 }
 
+/** Put a message back in the chat box to write it again. */
+export function writeAgain(tabId: string, text: string) {
+  patch(tabId, () => ({ draft: text }));
+}
+
 /** The chat box took the unsent messages back. */
 export function clearDraft(tabId: string) {
   patch(tabId, () => ({ draft: null }));

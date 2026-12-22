@@ -2,6 +2,7 @@
 // (features/agent/model.ts), for the parts a long turn leans on: a step that's tried again, a
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
+import { escape, nextPolicy, numberKey } from "./keys.ts";
 import { ZERO, applyAll, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, retryLabel, toBlocks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
@@ -101,5 +102,18 @@ eq(always("edit", {}), "edits in this chat -> allow-for-session", "edits stay fo
 
 const ruled = applyAll({ ...chat(), items: [{ kind: "tool", key: "t1", id: "t1", name: "shell", input: { command: "rm x" }, status: "pending", output: "", request: null }] }, [{ type: "toolResult", id: "t1", content: "Not run: the user's permission rule `Bash(rm:*)` refuses it.", is_error: true }]).items[0];
 eq(ruled.kind === "tool" && [ruled.status, byRule(ruled.output)], ["denied", true], "a call a rule refuses reads as refused, not as failed");
+
+// the keyboard (keys.ts)
+const key = (k: string, more: object = {}) => ({ key: k, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...more });
+eq((["plan", "ask", "auto-edit", "bypass"] as const).map(nextPolicy), ["ask", "auto-edit", "plan", "plan"], "Shift+Tab never goes to full access");
+eq([numberKey(key("2"), 3, false), numberKey(key("4"), 3, false), numberKey(key("0"), 3, false), numberKey(key("2"), 3, true), numberKey(key("2", { metaKey: true }), 3, false), numberKey(key("2", { shiftKey: true }), 3, false), numberKey(key("2", { isComposing: true }), 3, false)],
+  [1, null, null, null, null, 1, null], "a number picks an option that's there, never while typing, composing or with a modifier");
+const esc = (chat: { busy: boolean; empty: boolean }, last: number, now: number, more: object = {}) => escape(key("Escape", more), chat, last, now);
+eq(esc({ busy: true, empty: false }, 0, 1_000), { act: "stop", last: 0 }, "Esc stops the agent, whatever is written");
+eq(esc({ busy: false, empty: true }, 0, 1_000), { act: null, last: 1_000 }, "one Esc does nothing when idle");
+eq(esc({ busy: false, empty: true }, 1_000, 1_500), { act: "back", last: 0 }, "the second one goes back");
+eq(esc({ busy: false, empty: true }, 1_000, 1_700), { act: null, last: 1_700 }, "too late: it's a first one again");
+eq(esc({ busy: false, empty: false }, 1_000, 1_100), { act: null, last: 0 }, "not with something written");
+eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ busy: true, empty: true }, 0, 1, { keyCode: 229 }).act, esc({ busy: true, empty: true }, 0, 1, { repeat: true }).act], [null, null, null], "the input method keeps its Esc, and a held key counts once");
 
 console.log("agent model: ok");

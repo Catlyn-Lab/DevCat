@@ -41,6 +41,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   too. The agent also follows the allow, ask and deny rules you have for Claude Code, and `/permissions` lists them and
   removes them. Allow rules that come with a project count only after you accept them there. "Always allow" on the
   phone covers the same command, for that chat.
+- **DevCat Agent: keyboard** (#240): **Esc** stops the agent, and twice with an empty chat box it lists your earlier
+  messages to edit or to restore the files from. **Shift+Tab** goes through Plan, Ask first and Auto-edit. **1 to 9**
+  answer a question, and 1, 2 and 3 are Allow, Always allow and Deny on an approval card. The **?** in the chat box
+  lists them.
 - **DevCat Agent: a command that times out keeps its output** (#238): the agent gets what the command printed until
   then, and a command that prints a lot no longer takes all of it in memory (the first and last 1 MB of each stream
   are kept).

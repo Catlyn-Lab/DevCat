@@ -117,6 +117,8 @@ export function ErrorBox({ error }: { error: string }) {
 
 /** Open dialogs, innermost last — only the topmost one reacts to Escape. */
 const dialogStack: symbol[] = [];
+/** Whether a dialog is open: it takes Esc, whatever has the focus behind it. */
+export const dialogOpen = () => dialogStack.length > 0;
 
 /** Esc and a click outside close a dialog only while nothing would be lost: once the user typed in
  *  it (or `dirty` says so, for dialogs that know better), it takes Cancel or ✕. */
