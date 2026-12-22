@@ -116,23 +116,24 @@ export function ErrorBox({ error }: { error: string }) {
 }
 
 /** Open dialogs, innermost last — only the topmost one reacts to Escape. */
-const dialogStack: { saved: () => void }[] = [];
+const dialogStack: { saved: (value?: unknown) => void }[] = [];
 
-/** Call after a save (or a discard) that keeps the dialog open: what was typed isn't at risk any more. */
-export function dialogSaved() {
-  dialogStack[dialogStack.length - 1]?.saved();
+/** Call after a save (or a discard) that keeps the dialog open: what was typed isn't at risk any more.
+ *  With `value` (what was saved), only the fields that hold it are forgotten. */
+export function dialogSaved(value?: unknown) {
+  dialogStack[dialogStack.length - 1]?.saved(value);
 }
 
 /** Esc and a click outside ask before they close a dialog that would lose something: a field the user
- *  typed in that is still there, or what `dirty` says, for dialogs that know better. */
+ *  typed in, or what `dirty` says, for dialogs that know better. */
 export function Dialog({ open, onClose, title, children, footer, width = 560, dirty }:
   { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode; width?: number; dirty?: boolean }) {
-  // the fields typed in; one that left the page (a form closed, another tab) took its text with it
+  // the fields typed in; also one that left the page: a form with tabs keeps its value
   const typed = useRef(new Set<Element>());
   const [asking, setAsking] = useState(false);
   useEffect(() => { if (!open) { typed.current.clear(); setAsking(false); } }, [open]);
   const dismiss = () => {
-    if (dirty ?? [...typed.current].some((el) => el.isConnected)) setAsking(true);
+    if (dirty ?? typed.current.size > 0) setAsking(true);
     else onClose();
   };
   const dismissRef = useRef(dismiss);
@@ -141,7 +142,15 @@ export function Dialog({ open, onClose, title, children, footer, width = 560, di
   const [depth, setDepth] = useState(0);
   useEffect(() => {
     if (!open) return;
-    const me = { saved: () => typed.current.clear() };
+    const me = {
+      saved: (value?: unknown) => {
+        if (value === undefined) return typed.current.clear();
+        const saved = JSON.stringify(value);
+        for (const el of typed.current) {
+          if (saved.includes(JSON.stringify((el as HTMLInputElement).value.trim()))) typed.current.delete(el);
+        }
+      },
+    };
     dialogStack.push(me);
     setDepth(dialogStack.length);
     const h = (e: KeyboardEvent) => {

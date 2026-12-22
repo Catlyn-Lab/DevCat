@@ -192,7 +192,7 @@ export function SettingsDialog({ open, onClose, room, view }: { open: boolean; o
             <div className="font-semibold">The room</div>
             <div className="flex items-end gap-2">
               <Field label="Name" className="flex-1"><Input value={name} onChange={(e) => setName(e.target.value)} /></Field>
-              <Button disabled={!name.trim() || name === view.settings.name} onClick={() => void run(async () => { await rooms.settings(room, { name }); dialogSaved(); }, "Renamed")}>Rename</Button>
+              <Button disabled={!name.trim() || name === view.settings.name} onClick={() => void run(async () => { await rooms.settings(room, { name }); dialogSaved(name); }, "Renamed")}>Rename</Button>
             </div>
             <Checkbox
               label="Agents may edit directly inside a part they claimed (otherwise they only suggest, and a person accepts)"
@@ -203,7 +203,7 @@ export function SettingsDialog({ open, onClose, room, view }: { open: boolean; o
               <Field label="Add a keeper" hint="Run `devcat keeper` on an always-on machine and paste its id. It keeps changes for whoever is away, sealed: it can't read them." className="flex-1">
                 <Input value={keeper} onChange={(e) => setKeeper(e.target.value)} placeholder="64 hex characters" className="font-mono text-[11.5px]" />
               </Field>
-              <Button disabled={!/^[0-9a-f]{64}$/i.test(keeper.trim())} onClick={() => void run(async () => { await rooms.keeperAdd(room, keeper.trim()); setKeeper(""); dialogSaved(); }, "Keeper added")}>Add</Button>
+              <Button disabled={!/^[0-9a-f]{64}$/i.test(keeper.trim())} onClick={() => void run(async () => { await rooms.keeperAdd(room, keeper.trim()); setKeeper(""); dialogSaved(keeper.trim()); }, "Keeper added")}>Add</Button>
             </div>
           </div>
         )}

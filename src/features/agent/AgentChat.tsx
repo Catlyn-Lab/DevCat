@@ -416,6 +416,14 @@ function focusIfIdle(el: HTMLElement | null) {
   return cancel;
 }
 
+/** A card with the focus still lets the user just type: a character goes to the chat's composer. Space
+ *  stays with the focused button. */
+function typeToComposer(e: KeyboardEvent) {
+  if (e.key.length !== 1 || e.key === " " || e.metaKey || e.ctrlKey || e.altKey) return;
+  if ((e.target as Element).matches("input, textarea")) return;
+  e.currentTarget.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus();
+}
+
 /** What a step did: the diff of an edit, the file written, the command and its output. */
 function ToolDetails({ item, cwd }: { item: ToolItem; cwd: string }) {
   const i = item.input ?? {};
@@ -518,6 +526,7 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const deny = () => void answer(tabId, item.id, { decision: "deny" });
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); deny(); }
+    else typeToComposer(e);
   };
   return (
     <div onKeyDown={onKey} className="group/card rounded-lg border border-accent/40 bg-accent/5 p-3">
@@ -551,6 +560,7 @@ function ConfirmCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const deny = () => void answer(tabId, item.id, { decision: "deny" });
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); deny(); }
+    else typeToComposer(e);
   };
   return (
     <div onKeyDown={onKey} className="group/card rounded-lg border border-danger/50 bg-danger/5 p-3">
@@ -582,7 +592,7 @@ function QuestionCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const [own, setOwn] = useState("");
   const reply = (text: string) => void answerQuestion(tabId, item.id, text);
   return (
-    <div className="rounded-lg border border-accent/40 bg-accent/5 p-3">
+    <div onKeyDown={typeToComposer} className="rounded-lg border border-accent/40 bg-accent/5 p-3">
       <div className="mb-2.5 flex items-start gap-2 text-[13px] text-fg">
         <MessageCircleQuestion className="mt-0.5 size-4 shrink-0 text-accent" />
         <span className="whitespace-pre-wrap">{q.question}</span>

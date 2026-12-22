@@ -324,7 +324,7 @@ function NotifyTab() {
 
   const save = async (next: NotifySettings) => {
     setS(next);
-    try { setS(await mobileApi.notifySave(next)); dialogSaved(); } catch (e) { toast.error(errMsg(e)); }
+    try { setS(await mobileApi.notifySave(next)); dialogSaved(next); } catch (e) { toast.error(errMsg(e)); }
   };
   const test = async () => {
     setTesting(true);
