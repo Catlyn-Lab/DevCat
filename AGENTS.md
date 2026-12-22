@@ -263,7 +263,8 @@ DevCat Mobile drives Claude Code through the same stream-json runner as the desk
 
 - **A run belongs to the phone that started it** (`runner::phone_owner`): only it sends, answers, interrupts, changes
   the mode or stops; other phones and read-only ones only watch; the computer's own runs (reviews, jobs) aren't
-  reachable at all. `claude-msg` / `claude-exit` go only to phones attached to that run id.
+  reachable at all. `claude-msg` / `claude-exit` go only to phones attached to that run id. A run that waits for an
+  answer notifies the phone and stays up to 12 hours while its phone is paired with full access (`remote::reap_now`).
 - **Permissions**: a read-only phone can't start or answer anything. Bypass permissions is a full-access phone's choice,
   as with DevCat Agent chats; a connection's own arguments never choose the mode (`runner::without_permission_args`).
   A permission answer saves only rules Claude Code suggested for that prompt, and changes a tool's input only to give

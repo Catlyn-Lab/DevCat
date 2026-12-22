@@ -390,7 +390,8 @@ pub(crate) fn reap_claude_run(run_id: String, grace: Duration) {
                 return;
             }
             let owner = crate::claude::runner::owner_of(&run_id).flatten();
-            let paired = REMOTE.get().is_none_or(|rm| rm.host.store.devices().iter().any(|d| Some(crate::claude::runner::phone_owner(&d.id)) == owner));
+            // a phone made read-only can't answer either
+            let paired = REMOTE.get().is_none_or(|rm| rm.host.store.devices().iter().any(|d| d.access == "full" && Some(crate::claude::runner::phone_owner(&d.id)) == owner));
             if reap_now(busy, asking, asked_for, paired) {
                 let _ = crate::claude::runner::claude_stop(run_id).await;
                 return;

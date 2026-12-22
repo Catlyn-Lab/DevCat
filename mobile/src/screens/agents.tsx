@@ -341,6 +341,13 @@ export function Terminal({ id }: { id: string }) {
       else write("\r");
       return;
     }
+    // Enter after the text would answer a menu with what it has selected, unless that choice takes text
+    const menu = xt.current ? scanChoices(xt.current) : choices;
+    const picked = menu.find((c) => c.current);
+    if (picked && !/\b(tell|type)\b/i.test(picked.label)) {
+      toast("A menu is open. Pick a choice first, then send your text.");
+      return;
+    }
     write(text);
     // A separate Enter, so the program doesn't treat it as part of a paste.
     setTimeout(() => write("\r"), 60);
