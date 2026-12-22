@@ -170,9 +170,10 @@ export default function DataGrid(props: DataGridProps) {
     if (!props.find) return;
     const h = (e: KeyboardEvent) => {
       if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "f") return;
-      // only the grid on screen (other tabs are display: none), and not from a field or an editor
-      // elsewhere (those have their own find)
-      if (!scrollRef.current?.getClientRects().length) return;
+      // only the grid on screen (a hidden tab is `invisible`, so it still has a box), and not from a
+      // field or an editor elsewhere (those have their own find)
+      const grid = scrollRef.current;
+      if (!grid?.getClientRects().length || getComputedStyle(grid).visibility === "hidden") return;
       const t = e.target;
       if (t instanceof Element && !rootRef.current?.contains(t) && t.closest("input, textarea, select, [contenteditable=true], .cm-editor, .xterm")) return;
       e.preventDefault();

@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { useTabVisible, useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
 import { TerminalPane } from "../claude/TerminalPane";
+import { useTabActivity } from "../claude/activity";
+import { useCloseConfirm } from "../connections/dialogs";
 import clsx from "clsx";
 import { Monitor } from "lucide-react";
 import { pathText, programBase } from "../computers/running";
@@ -29,6 +31,9 @@ export default function TerminalTab({ tab }: { tab: TerminalTabT }) {
     // a terminal on another computer says which one: `zsh · akbars-macbook-pro`
     useTabs.getState().update(tab.id, { title: tab.computer && tab.computerName && title !== name ? `${title} · ${tab.computerName}` : title });
   };
+  // closing ends the program (not one it is only attached to): ask while it's printing
+  const working = useTabActivity(tab.id).working;
+  useCloseConfirm(tab.id, working && !tab.attach, { title: "Close while it's working?", message: "Closing the tab ends the program running in this terminal.", confirmLabel: "End & close", danger: true });
   // the tab menu's Detach needs to know which terminal on the other computer this tab shows
   useEffect(() => {
     if (!tab.computer) return;
@@ -40,7 +45,7 @@ export default function TerminalTab({ tab }: { tab: TerminalTabT }) {
     <div className="flex h-full flex-col">
       {tab.computer && <ComputerBadge computer={tab.computer} name={tab.computerName} attached={!!tab.attach} />}
       <div className="min-h-0 flex-1">
-        <TerminalPane cwd={tab.cwd} program={tab.program ?? null} providerId={tab.providerId} getArgs={tab.args ? async () => tab.args! : undefined} name={paneName(tab)} visible={visible} focus={focused} attachId={tab.attach} computer={tab.computer} computerName={tab.computerName} shiftEnterNewline={!!tab.computer && isClaude(tab)} onPty={setPty} onTitle={onTitle} />
+        <TerminalPane cwd={tab.cwd} program={tab.program ?? null} providerId={tab.providerId} getArgs={tab.args ? async () => tab.args! : undefined} name={paneName(tab)} visible={visible} focus={focused} attachId={tab.attach} computer={tab.computer} computerName={tab.computerName} shiftEnterNewline={!!tab.computer && isClaude(tab)} onPty={setPty} onTitle={onTitle} activityId={tab.id} activityQuiet />
       </div>
       <QuickBar ptyId={pty} cwd={tab.cwd} computer={tab.computer} />
     </div>

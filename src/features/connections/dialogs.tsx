@@ -1,8 +1,9 @@
 // Promise-based confirm / prompt dialogs. <DialogHost/> is mounted once by ConnectionDialog
 // (which AppShell mounts globally), so any feature can `await confirmDialog(...)`.
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { create } from "zustand";
 import { Button, Dialog, Input } from "../../components/ui";
+import { setCloseGuard } from "../../store/tabs";
 
 interface ConfirmOpts {
   title: string;
@@ -29,6 +30,16 @@ const useDialogs = create<{ pending: Pending | null }>(() => ({ pending: null })
 
 export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
   return new Promise((resolve) => useDialogs.setState({ pending: { type: "confirm", opts, resolve } }));
+}
+
+/** Ask with `opts` before tab `tabId` closes, while `when` is true. */
+export function useCloseConfirm(tabId: string, when: boolean, opts: ConfirmOpts) {
+  const latest = useRef(opts);
+  latest.current = opts;
+  useEffect(() => {
+    if (!when) return;
+    return setCloseGuard(tabId, () => confirmDialog(latest.current));
+  }, [tabId, when]);
 }
 
 export function promptDialog(opts: PromptOpts): Promise<string | null> {

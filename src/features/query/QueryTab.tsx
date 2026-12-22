@@ -11,24 +11,18 @@ import { dialectOf, type ConnectionKind } from "../../lib/types";
 import { useConnections } from "../../store/connections";
 import { useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
-import { confirmDialog, promptDialog } from "../connections/dialogs";
+import { confirmDialog, promptDialog, useCloseConfirm } from "../connections/dialogs";
 import { notifyHistoryChanged } from "../history/useHistoryData";
 import { defaultSchema, formatterLanguage, isSqlKind } from "../table/sqlDialect";
 import { invalidateCompletion, prefetchCompletion, registerCompletion, setModelContext } from "./completion";
 import QueryToolbar, { type ExplainMode } from "./QueryToolbar";
 import ResultsPanel, { type RunMessage, type RunState } from "./ResultsPanel";
-import { splitScript, statementAt } from "./statements";
+import { isRisky, isWrite, splitScript, statementAt } from "./statements";
 import { ensureOpen, useConnectionMeta } from "./useConnectionMeta";
 
 type QueryTabT = Extract<Tab, { type: "query" }>;
 
 const languageFor = (k?: ConnectionKind) => (k === "mongodb" ? "javascript" : k === "redis" ? "redis" : "sql");
-
-const isRisky = (s: string) =>
-  /^\s*(drop|truncate)\b/i.test(s) ||
-  (/^\s*(delete|update)\b/i.test(s) && !/\bwhere\b/i.test(s)) ||
-  /^\s*alter\b[\s\S]*\bdrop\b/i.test(s);
-const WRITE = /^\s*(insert|update|delete|drop|truncate|alter|create|replace|merge|grant|revoke|rename)\b/i;
 
 let runSeq = 0;
 
@@ -36,6 +30,9 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
   const conn = useConnections((s) => s.connections.find((c) => c.id === tab.connId));
   const update = useTabs((s) => s.update);
   const kind = conn?.kind;
+  // a deleted connection keeps the editor (the SQL is only here) and the picker
+  const lastKind = useRef<ConnectionKind>(kind ?? "postgres");
+  if (kind) lastKind.current = kind;
   const dialect = kind ? dialectOf(kind) : "none";
   const database = tab.database ?? null;
   const schema = tab.schema ?? null;
@@ -77,6 +74,9 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
   // Persist editor content into the tab (debounced) + dirty flag.
   const persistTimer = useRef<number | undefined>(undefined);
   const onChange = (value: string | undefined) => {
+    // the dot and the close confirm don't wait for the debounce
+    const changed = (value ?? "") !== baseline.current;
+    if (changed !== !!tab.dirty) update(tab.id, { dirty: changed });
     window.clearTimeout(persistTimer.current);
     persistTimer.current = window.setTimeout(() => {
       const v = value ?? "";
@@ -86,6 +86,8 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
   useEffect(() => () => window.clearTimeout(persistTimer.current), []);
 
   const getText = () => editorRef.current?.getValue() ?? "";
+  // the typed SQL lives only in the tab: closing it loses it
+  useCloseConfirm(tab.id, !!tab.dirty, { title: "Unsaved query", message: "The SQL in this tab isn't saved.", confirmLabel: "Discard & close", danger: true });
 
   /** Script to run: selection, statement under cursor, or everything. */
   const pickScript = (all: boolean): string | null => {
@@ -118,12 +120,12 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
     if (!kind || !conn) return;
     const trimmed = script.trim();
     if (!trimmed) return;
-    if (conn.readOnly && isSqlKind(kind) && splitScript(trimmed, kind).some((s) => WRITE.test(s.text))) {
+    if (conn.readOnly && isSqlKind(kind) && splitScript(trimmed, kind).some((s) => isWrite(s.text, kind))) {
       toast.error("This connection is read-only", { description: "Write statements are blocked." });
       return;
     }
     if (conn.color === "#ef4444" && isSqlKind(kind)) {
-      const risky = splitScript(trimmed, kind).filter((s) => isRisky(s.text));
+      const risky = splitScript(trimmed, kind).filter((s) => isRisky(s.text, kind));
       if (risky.length) {
         const ok = await confirmDialog({
           title: "Run on production?",
@@ -276,16 +278,13 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
     padding: { top: 6 },
   }), []);
 
-  if (!conn) {
-    return <ErrorBox error="This tab's connection no longer exists. Pick another connection or close the tab." />;
-  }
-
   return (
     <div className="flex h-full flex-col">
-      {conn.color && <div className="h-0.5 shrink-0" style={{ background: conn.color }} />}
+      {!conn && <ErrorBox error="This tab's connection no longer exists. Pick another connection or close the tab." />}
+      {conn?.color && <div className="h-0.5 shrink-0" style={{ background: conn.color }} />}
       <QueryToolbar
         tab={tab}
-        kind={conn.kind}
+        kind={lastKind.current}
         databases={meta.databases}
         schemas={meta.schemas}
         metaError={meta.error}
@@ -308,7 +307,7 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
           <Editor
             theme="devcat"
             path={modelPath}
-            language={languageFor(kind)}
+            language={languageFor(lastKind.current)}
             defaultValue={tab.initialSql ?? ""}
             beforeMount={(m) => registerCompletion(m)}
             onMount={onMount}
@@ -318,7 +317,7 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
         </Panel>
         <Separator className="h-px bg-line hover:bg-accent data-[separator=active]:bg-accent" />
         <Panel minSize="12%">
-          <ResultsPanel run={run} running={running} startedAt={startedAt} connId={conn.id} database={database} dialect={dialect} />
+          <ResultsPanel run={run} running={running} startedAt={startedAt} connId={tab.connId} database={database} dialect={dialect} />
         </Panel>
       </Group>
     </div>

@@ -10,7 +10,7 @@ import { dialectOf, type TableRef, type TableStructure } from "../../lib/types";
 import { useConnections } from "../../store/connections";
 import { useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
-import { confirmDialog } from "../connections/dialogs";
+import { confirmDialog, useCloseConfirm } from "../connections/dialogs";
 import { openQuery } from "../connections/openers";
 import { defaultColumnType, generateAlterTable, generateCreateTable, isCommentOnly, toExecutableScript, toScript } from "./ddlGen";
 import { ColumnsEditor } from "./designer/ColumnsEditor";
@@ -55,12 +55,15 @@ export default function TableDesignerTab({ tab }: { tab: DesignTab }) {
   const [refLoading, setRefLoading] = useState(false);
   const [refError, setRefError] = useState<string | null>(null);
   const nameInput = useRef<HTMLInputElement>(null);
+  /** The design as loaded or reset: a new table differs from it once the user edited something. */
+  const pristine = useRef<DesignState | null>(null);
+  const reset = (s: DesignState | null) => { pristine.current = s; setState(s); };
 
   const load = useCallback(async () => {
     setSaveError(null);
     if (!table) {
       setOriginal(null);
-      setState(dialect === "none" ? null : newTableState(dialect));
+      reset(dialect === "none" ? null : newTableState(dialect));
       return;
     }
     setLoading(true);
@@ -68,7 +71,7 @@ export default function TableDesignerTab({ tab }: { tab: DesignTab }) {
     try {
       const s = await api.tableStructure(tab.connId, table);
       setOriginal(s);
-      setState(fromStructure(s, table.name));
+      reset(fromStructure(s, table.name));
     } catch (e) {
       setLoadError(errMsg(e));
     } finally {
@@ -132,6 +135,8 @@ export default function TableDesignerTab({ tab }: { tab: DesignTab }) {
   useEffect(() => {
     if (!!tab.dirty !== dirty) useTabs.getState().update(tab.id, { dirty });
   }, [dirty, tab.dirty, tab.id]);
+  const edited = isNew ? state !== pristine.current : changeCount > 0;
+  useCloseConfirm(tab.id, edited, { title: "Unsaved changes", message: "The unsaved edits to this table design will be lost.", confirmLabel: "Discard & close", danger: true });
 
   const save = async () => {
     if (!state || saving || readOnly) return;
@@ -175,8 +180,8 @@ export default function TableDesignerTab({ tab }: { tab: DesignTab }) {
   const discard = async () => {
     if (dirty && !isNew && !(await confirmDialog({ title: "Discard changes?", message: "All unsaved edits to this table will be lost.", confirmLabel: "Discard", danger: true }))) return;
     setSaveError(null);
-    if (original && table) setState(fromStructure(original, table.name));
-    else setState(newTableState(dialect));
+    if (original && table) reset(fromStructure(original, table.name));
+    else reset(newTableState(dialect));
   };
 
   const reload = async () => {

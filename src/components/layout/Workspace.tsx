@@ -424,7 +424,7 @@ function tabMenuItems(t: Tab): MenuItem[] {
       : []),
     // A terminal on another computer ends its program when the tab closes; Detach leaves it running there.
     ...(t.type === "terminal" && t.computer && !t.attach
-      ? [{ label: `Detach (leave it running on ${t.computerName ?? "the computer"})`, icon: <Unplug className="size-3.5" />, onClick: () => { detachRemoteTab(t.id); s.close(t.id); } } as MenuItem]
+      ? [{ label: `Detach (leave it running on ${t.computerName ?? "the computer"})`, icon: <Unplug className="size-3.5" />, onClick: () => { detachRemoteTab(t.id); s.close(t.id, true); } } as MenuItem]
       : []),
     // pinned files show at the top of the AI workspace's Files (features/files/pins.ts)
     ...(t.type === "file"

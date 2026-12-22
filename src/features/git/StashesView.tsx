@@ -26,8 +26,16 @@ export async function stashChanges(repo: string, dlg: Dialogs) {
   if (r) await gitAction(repo, "Stash", () => api.gitStashSave(repo, r.value || null, r.checked), { done: "Changes stashed" });
 }
 
+/** Where the stash is now: ones made or dropped since the list was read (in a terminal, by an
+ *  agent) move the indexes, so it's found again by its commit. */
+async function indexNow(repo: string, s: GitStash): Promise<number> {
+  const found = (await api.gitStashList(repo)).find((x) => x.sha === s.sha);
+  if (!found) throw new Error(`${s.name} “${s.message}” is no longer in the stash list`);
+  return found.index;
+}
+
 export async function applyStash(repo: string, s: GitStash, pop: boolean) {
-  await gitAction(repo, `${pop ? "Pop" : "Apply"} ${s.name}`, () => api.gitStashApply(repo, s.index, pop));
+  await gitAction(repo, `${pop ? "Pop" : "Apply"} ${s.name}`, async () => api.gitStashApply(repo, await indexNow(repo, s), pop));
 }
 
 export async function dropStash(repo: string, dlg: Dialogs, s: GitStash) {
@@ -37,7 +45,7 @@ export async function dropStash(repo: string, dlg: Dialogs, s: GitStash) {
     ok: "Drop",
     danger: true,
   });
-  if (ok) await gitAction(repo, `Drop ${s.name}`, () => api.gitStashDrop(repo, s.index), { done: `Dropped ${s.name}` });
+  if (ok) await gitAction(repo, `Drop ${s.name}`, async () => api.gitStashDrop(repo, await indexNow(repo, s)), { done: `Dropped ${s.name}` });
 }
 
 export function StashesView({ repo, dlg, active }: { repo: string; dlg: Dialogs; active: boolean }) {

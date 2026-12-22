@@ -78,7 +78,7 @@ export function AppearanceDialog() {
   const dark = a.mode === "system" ? window.matchMedia("(prefers-color-scheme: dark)").matches : a.mode === "dark";
   const glassShown = GLASS_SUPPORTED && (a.glass === "always" || (a.glass === "dark" && dark));
   return (
-    <Dialog open={open} onClose={() => setOpen(false)} width={640}
+    <Dialog open={open} onClose={() => setOpen(false)} width={640} dirty={false}
       title={<span className="flex items-center gap-2"><PaletteIcon className="size-4" />Appearance</span>}
       footer={<div className="flex w-full justify-between">
         <Button variant="ghost" disabled={!!target && !own} onClick={() => store.reset(target)}>

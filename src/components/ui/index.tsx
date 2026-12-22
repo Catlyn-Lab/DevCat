@@ -1,12 +1,12 @@
 // Small set of shared UI primitives. Keep them dumb and composable.
 import clsx from "clsx";
 import { Loader2, X, type LucideIcon } from "lucide-react";
-import { useEffect, useState, type ButtonHTMLAttributes, type PointerEvent as ReactPointerEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type Ref, type PointerEvent as ReactPointerEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 
 type Variant = "primary" | "ghost" | "danger" | "default";
 
 export function Button({ variant = "default", size = "md", className, loading, children, ...p }:
-  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md"; loading?: boolean }) {
+  ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md"; loading?: boolean; ref?: Ref<HTMLButtonElement> }) {
   return (
     <button
       {...p}
@@ -118,8 +118,15 @@ export function ErrorBox({ error }: { error: string }) {
 /** Open dialogs, innermost last — only the topmost one reacts to Escape. */
 const dialogStack: symbol[] = [];
 
-export function Dialog({ open, onClose, title, children, footer, width = 560 }:
-  { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode; width?: number }) {
+/** Esc and a click outside close a dialog only while nothing would be lost: once the user typed in
+ *  it (or `dirty` says so, for dialogs that know better), it takes Cancel or ✕. */
+export function Dialog({ open, onClose, title, children, footer, width = 560, dirty }:
+  { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode; width?: number; dirty?: boolean }) {
+  const typed = useRef(false);
+  useEffect(() => { if (!open) typed.current = false; }, [open]);
+  const keepRef = useRef(dirty);
+  keepRef.current = dirty;
+  const dismiss = () => { if (!(keepRef.current ?? typed.current)) onClose(); };
   // A dialog opened from another one (e.g. "Delete?" from a settings dialog) goes on top of it.
   const [depth, setDepth] = useState(0);
   useEffect(() => {
@@ -128,7 +135,7 @@ export function Dialog({ open, onClose, title, children, footer, width = 560 }:
     dialogStack.push(me);
     setDepth(dialogStack.length);
     const h = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && dialogStack[dialogStack.length - 1] === me) onClose();
+      if (e.key === "Escape" && dialogStack[dialogStack.length - 1] === me) dismiss();
     };
     window.addEventListener("keydown", h);
     return () => {
@@ -164,11 +171,16 @@ export function Dialog({ open, onClose, title, children, footer, width = 560 }:
   };
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" style={{ zIndex: 50 + depth }} onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" style={{ zIndex: 50 + depth }} onMouseDown={dismiss}>
       <div
         className="flex max-h-[88vh] flex-col rounded-lg border border-line bg-panel shadow-2xl"
         style={{ width, transform: offset.x || offset.y ? `translate(${offset.x}px, ${offset.y}px)` : undefined }}
         onMouseDown={(e) => e.stopPropagation()}
+        onInput={(e) => {
+          // text only: switches and pickers often apply at once
+          const t = e.target;
+          if (t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && !["checkbox", "radio", "range", "color", "search"].includes(t.type))) typed.current = true;
+        }}
       >
         <div className="flex h-10 cursor-move select-none items-center justify-between border-b border-line px-4" onPointerDown={startDrag}>
           <div className="font-semibold">{title}</div>

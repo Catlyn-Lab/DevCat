@@ -10,6 +10,7 @@ import type { NetKind, NetProfile, NetProfileFull, NetStatus, NetTools } from ".
 import { useConnections } from "../../store/connections";
 import { useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
+import { useCloseConfirm } from "../connections/dialogs";
 import { InstallToolButton } from "./InstallToolButton";
 import { connectProfile, deleteProfile, disconnectProfile, draftFor, isHelperRejection, useNetTabNav } from "./actions";
 import { IdentityRows, SectionTitle } from "./formBits";
@@ -133,6 +134,7 @@ export default function NetworkTab({ tab }: { tab: NetworkTabSpec }) {
   const text = data?.text ?? "";
   const dirty = !!data && snap(data.p, data.text) !== data.baseline;
   useEffect(() => { useTabs.getState().update(tab.id, { dirty }); }, [dirty, tab.id]);
+  useCloseConfirm(tab.id, dirty, { title: "Unsaved changes", message: "The unsaved changes to this network profile will be lost.", confirmLabel: "Discard & close", danger: true });
 
   const set = useCallback((patch: Partial<NetProfile>) => setData((d) => (d ? { ...d, p: { ...d.p, ...patch } } : d)), []);
   const setText = useCallback((t: string) => setData((d) => (d ? { ...d, text: t } : d)), []);
@@ -179,7 +181,7 @@ export default function NetworkTab({ tab }: { tab: NetworkTabSpec }) {
 
   const remove = async () => {
     if (!p) return;
-    if (!profileId) { useTabs.getState().close(tab.id); return; }
+    if (!profileId) { useTabs.getState().close(tab.id, true); return; }
     await deleteProfile({ id: profileId, name: p.name });
   };
 

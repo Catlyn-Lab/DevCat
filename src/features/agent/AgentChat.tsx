@@ -4,7 +4,7 @@
 // carries the permission mode, model and token use.
 import clsx from "clsx";
 import {
-  ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
+  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button, Empty, Spinner } from "../../components/ui";
@@ -58,6 +58,7 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
   const chat = useAgent((s) => s.chats[tabId])!;
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const [scrolledUp, setScrolledUp] = useState(false);
 
   // Follow new content while the view is at the bottom.
   useLayoutEffect(() => {
@@ -66,7 +67,16 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
   }, [chat.items]);
   const onScroll = () => {
     const el = scroller.current;
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (!el) return;
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    setScrolledUp(!stick.current);
+  };
+  const jumpToLatest = () => {
+    const el = scroller.current;
+    if (!el) return;
+    stick.current = true;
+    setScrolledUp(false);
+    el.scrollTop = el.scrollHeight;
   };
 
   const lastUser = chat.items.map((i) => i.kind).lastIndexOf("user");
@@ -75,7 +85,7 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
   // Files from the system (their bytes) or from DevCat's Files tree (their paths).
   const hasFiles = (e: React.DragEvent) => [...e.dataTransfer.types].some((t) => t === "Files" || t === DRAG_PATHS);
   return (
-    <div className="relative flex h-full flex-col"
+    <div data-agent-chat className="relative flex h-full flex-col"
       onDragOver={(e) => { if (hasFiles(e)) { e.preventDefault(); setDragging(true); } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
       onDrop={(e) => {
@@ -99,7 +109,8 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
           <Ghost className="size-3.5" />Ghost chat: no history, no memory. Everything here is deleted when you close it.
         </div>
       )}
-      <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto">
+      <div className="relative min-h-0 flex-1">
+      <div ref={scroller} onScroll={onScroll} className="h-full overflow-y-auto">
         <div className="mx-auto flex max-w-[780px] flex-col gap-3 px-5 pt-6 pb-4">
           {chat.items.length === 0 ? (
             <Welcome tabId={tabId} cwd={cwd} />
@@ -110,6 +121,13 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
           )}
           {chat.busy && blocks[blocks.length - 1]?.kind !== "steps" && <Working items={chat.items} />}
         </div>
+      </div>
+      {scrolledUp && (
+        <button onClick={jumpToLatest} title="Scroll to the latest message"
+          className="absolute bottom-2 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-raised px-3 py-1 text-[12px] text-muted shadow-lg hover:text-fg">
+          <ArrowDown className="size-3.5" />Latest
+        </button>
+      )}
       </div>
       {chat.error && (
         <div className="mx-auto flex w-full max-w-[780px] items-start gap-2 px-5">
@@ -379,6 +397,15 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
   );
 }
 
+/** A card that waits for the user takes the keyboard only when nobody is typing: its Enter or
+ *  Space would otherwise answer it in place of the composer, an editor or a terminal (both of those
+ *  type into a textarea). Also not while the composer holds a message. */
+function focusIfIdle(el: HTMLElement | null) {
+  if (!el || document.activeElement?.matches("input, textarea, select, [contenteditable=true], [role=textbox]")) return;
+  if (el.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.value) return;
+  el.focus();
+}
+
 /** What a step did: the diff of an edit, the file written, the command and its output. */
 function ToolDetails({ item, cwd }: { item: ToolItem; cwd: string }) {
   const i = item.input ?? {};
@@ -495,7 +522,7 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
       {/* a command a person must always allow: it asks every time, whatever the chat's setting */}
       {req.warning && <div className="mt-2 flex items-start gap-1.5 text-[12.5px] text-danger"><ShieldAlert className="mt-0.5 size-3.5 shrink-0" />{req.warning} It asks every time, whatever this chat's permissions.</div>}
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        <Button autoFocus size="sm" variant="primary" onClick={() => void answer(tabId, item.id, { decision: "allow" })}>Allow <kbd className="ml-1 opacity-60">↵</kbd></Button>
+        <Button ref={focusIfIdle} size="sm" variant="primary" className="group" onClick={() => void answer(tabId, item.id, { decision: "allow" })}>Allow <kbd className="ml-1 hidden opacity-60 group-focus:inline">↵</kbd></Button>
         {!req.warning && <Button size="sm" onClick={() => void answer(tabId, item.id, { decision: "allow-for-session" })}>
           Always allow {allowAllLabel(item.name)} in this chat
         </Button>}
@@ -522,7 +549,7 @@ function ConfirmCard({ item, tabId }: { item: ToolItem; tabId: string }) {
       {!typing ? (
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           <Button size="sm" variant="danger" onClick={() => setTyping(true)}>Drop…</Button>
-          <Button autoFocus size="sm" variant="ghost" onClick={deny}>Cancel <kbd className="ml-1 opacity-60">Esc</kbd></Button>
+          <Button ref={focusIfIdle} size="sm" variant="ghost" onClick={deny}>Cancel <kbd className="ml-1 opacity-60">Esc</kbd></Button>
         </div>
       ) : (
         <form className="mt-2.5 flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); if (typed.trim() === want) void answer(tabId, item.id, { decision: "confirm", text: typed }); }}>
@@ -553,7 +580,7 @@ function QuestionCard({ item, tabId }: { item: ToolItem; tabId: string }) {
       {q.options.length > 0 && (
         <div className="mb-2 flex flex-col gap-1.5">
           {q.options.map((o, n) => (
-            <button key={n} onClick={() => reply(o)} autoFocus={n === 0}
+            <button key={n} onClick={() => reply(o)} ref={n === 0 ? focusIfIdle : undefined}
               className="flex items-center gap-2.5 rounded-md border border-line bg-panel px-3 py-2 text-left text-[12.5px] text-fg hover:border-accent/60 hover:bg-hover">
               <span className="flex size-5 shrink-0 items-center justify-center rounded border border-line font-mono text-[10.5px] text-muted">{n + 1}</span>{o}
             </button>
@@ -561,7 +588,7 @@ function QuestionCard({ item, tabId }: { item: ToolItem; tabId: string }) {
         </div>
       )}
       <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (own.trim()) reply(own); }}>
-        <input value={own} onChange={(e) => setOwn(e.target.value)} autoFocus={!q.options.length}
+        <input value={own} onChange={(e) => setOwn(e.target.value)} ref={q.options.length ? undefined : focusIfIdle}
           placeholder={q.options.length ? "Or answer in your own words…" : "Your answer…"}
           className="h-8 min-w-0 flex-1 rounded-md border border-line bg-panel px-2.5 text-[12.5px] text-fg outline-none placeholder:text-faint focus:border-accent/60 focus-visible:outline-none" />
         <Button size="sm" variant="primary" type="submit" disabled={!own.trim()}>Answer</Button>
@@ -591,9 +618,12 @@ function CompactedRow({ item, cwd }: { item: Extract<Item, { kind: "compacted" }
   );
 }
 
-/** The agent's checklist (its latest `todo_write`), above the composer while the agent works. */
+/** The agent's checklist (its latest `todo_write`), above the composer: while the agent works, and
+ *  after that (folded to one line) as long as an item is open. */
 function TodoPanel({ items, busy }: { items: Item[]; busy: boolean }) {
-  const [open, setOpen] = useState(true);
+  // open while the agent works, folded after; a click holds until the turn starts or ends
+  const [toggled, setToggled] = useState<{ busy: boolean; open: boolean } | null>(null);
+  const open = toggled?.busy === busy ? toggled.open : busy;
   const todos = useMemo(() => {
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i];
@@ -608,19 +638,17 @@ function TodoPanel({ items, busy }: { items: Item[]; busy: boolean }) {
     }
     return [];
   }, [items]);
-  // the plan shows the turn's progress: when the turn ends it goes (the conversation keeps each
-  // update), even if the model left an item open
-  if (!todos.length || !busy) return null;
   const done = todos.filter((t) => t.status === "completed").length;
-  const current = todos.find((t) => t.status === "in_progress");
+  if (!todos.length || (!busy && done === todos.length)) return null;
+  const current = todos.find((t) => t.status === "in_progress") ?? (busy ? undefined : todos.find((t) => t.status === "pending"));
   return (
     <div className="mx-auto mt-2 w-full max-w-[780px] px-5">
       <div className="rounded-xl border border-line bg-panel/70 text-[12px]">
-        <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left">
+        <button onClick={() => setToggled({ busy, open: !open })} aria-expanded={open} className="flex w-full min-w-0 items-center gap-2 px-3 py-1.5 text-left">
           <ListTodo className="size-3.5 shrink-0 text-muted" />
           <span className="shrink-0 text-fg">Plan</span>
           <span className="shrink-0 text-faint">{done}/{todos.length}</span>
-          {!open && current && <span className="min-w-0 truncate text-muted">· {current.content}</span>}
+          {!open && current && <span className="min-w-0 truncate text-muted">· {busy ? "" : "next: "}{current.content}</span>}
           <ChevronDown className={clsx("ml-auto size-3 shrink-0 text-faint transition-transform", !open && "-rotate-90")} />
         </button>
         {open && (
@@ -709,7 +737,7 @@ function ContextMeter({ tabId, models }: { tabId: string; models: AgentModel[] }
             </div>
             <div className="mb-3 text-[11.5px] text-muted">
               {fmtTokens(used)} of {win.exact ? "" : "~"}{fmtTokens(win.tokens)} tokens used ({pct}%){win.exact ? "" : ". Window size is a guess for this model"}.
-              {pct >= 85 && " Start a new session soon: the oldest messages will stop fitting."}
+              {" The conversation is summarized automatically at 80% or earlier; /compact does it now."}
             </div>
             <div className="flex flex-col gap-1">
               <Row label="Model">{chat.model}</Row>
@@ -894,6 +922,7 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
         )}
         <textarea
           ref={box}
+          data-composer
           rows={2}
           value={text}
           onChange={(e) => { setText(e.target.value); setRecall(null); setPick(0); }}
@@ -944,9 +973,10 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
               <span title={`Estimated at ${chat.model}'s list price: $${price.input.toFixed(2)} in, $${price.output.toFixed(2)} out${price.cacheRead !== null ? `, $${price.cacheRead.toFixed(2)} cached` : ""} per million tokens (OpenRouter's catalog when the provider doesn't say)`}>≈{fmtCost(cost)}</span>
             )}
           </span>
-          {chat.busy && !text.trim() && !chat.attachments.length ? (
+          {chat.busy && (
             <button onClick={() => stop(tabId)} title="Stop" className="solid flex size-8 items-center justify-center rounded-full bg-fg text-app transition hover:opacity-85"><Square className="size-3 fill-current" /></button>
-          ) : (
+          )}
+          {(!chat.busy || text.trim() || chat.attachments.length > 0) && (
             <button onClick={() => void submit()} disabled={!text.trim() && !chat.attachments.length} title={chat.busy ? "Send now: it reads it after its current step (Enter)" : "Send (Enter) · new line: Shift+Enter or Ctrl+Enter"}
               className="flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:brightness-110 disabled:bg-hover disabled:text-faint"><ArrowUp className="size-4" /></button>
           )}

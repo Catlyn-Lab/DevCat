@@ -100,7 +100,8 @@ export class ActivityDetector {
   private titleMode = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private tabId: string) {}
+  /** `quiet`: only say whether it works; a finished run isn't marked or announced. */
+  constructor(private tabId: string, private quiet = false) {}
 
   input() { this.lastInput = Date.now(); }
   resize() { this.lastInput = Date.now(); }
@@ -153,7 +154,8 @@ export class ActivityDetector {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.working = false;
-    finished(this.tabId, Date.now() - this.workStart);
+    if (this.quiet) patch(this.tabId, { working: false, since: Date.now() });
+    else finished(this.tabId, Date.now() - this.workStart);
   }
 
   private armIdle() {

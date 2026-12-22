@@ -106,6 +106,8 @@ export interface TerminalPaneProps {
   shiftEnterNewline?: boolean;
   /** Track whether the program is working (AI agent tabs): key in the activity store. */
   activityId?: string;
+  /** Only track it: no "finished" dot, badge or Dock bounce (a plain terminal tab). */
+  activityQuiet?: boolean;
   /** Show a terminal that's already running (a phone started it) instead of starting one. It keeps
    *  the size it has (the phone's, which the phone shows it at): this view neither fits to its
    *  pane nor resizes it, it follows the size. Closing it leaves the program running; when the
@@ -125,13 +127,13 @@ export function isTerminalReport(d: string): boolean {
   return /^\x1b\[(?:[IO]|[?>]?[\d;]*[cRn]|[\d;?]*\$y)$/.test(d) || /^\x1b[\]P]/.test(d);
 }
 
-export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onTitle, beforeRestart, shiftEnterNewline, activityId, attachId, computer, computerName }: TerminalPaneProps) {
+export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onTitle, beforeRestart, shiftEnterNewline, activityId, activityQuiet, attachId, computer, computerName }: TerminalPaneProps) {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
   const ptyRef = useRef<string | null>(null);
   const exitedRef = useRef(false);
   const activity = useRef<ActivityDetector | null>(null);
-  if (activityId && !activity.current) activity.current = new ActivityDetector(activityId);
+  if (activityId && !activity.current) activity.current = new ActivityDetector(activityId, activityQuiet);
   useEffect(() => () => activity.current?.dispose(), []);
   /** The next start was requested with Enter after an exit. */
   const enterRestart = useRef(false);

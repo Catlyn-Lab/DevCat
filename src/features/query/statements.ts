@@ -73,6 +73,48 @@ export function statementAt(spans: StmtSpan[], offset: number): StmtSpan | null 
   return best ?? spans[0];
 }
 
+/** `sql` with its comments gone and its quoted text emptied, so that words are looked for in the
+ *  code only. MySQL runs what is in `/*!…*\/`, so that stays. */
+export function stripSql(sql: string, kind: ConnectionKind): string {
+  let out = "";
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if ((ch === "-" && next === "-") || (ch === "#" && kind === "mysql")) { i = lineEnd(sql, i); out += "\n"; continue; }
+    if (ch === "/" && next === "*") {
+      const j = sql.indexOf("*/", i + 2);
+      const end = j < 0 ? n : j + 2;
+      out += kind === "mysql" && sql[i + 2] === "!" ? ` ${sql.slice(i + 3, j < 0 ? n : j).replace(/^\d+/, "")} ` : " ";
+      i = end;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") { i = skipQuoted(sql, i, ch, kind === "mysql"); out += ch + ch; continue; }
+    if (ch === "[" && kind === "mssql") { const j = sql.indexOf("]", i + 1); i = j < 0 ? n : j + 1; out += "[]"; continue; }
+    if (ch === "$" && kind === "postgres") {
+      const m = /^\$[A-Za-z_]*\$/.exec(sql.slice(i, i + 64));
+      if (m) { const j = sql.indexOf(m[0], i + m[0].length); i = j < 0 ? n : j + m[0].length; out += "''"; continue; }
+    }
+    out += ch;
+    i++;
+  }
+  return out.trim();
+}
+
+/** A statement that changes data or the schema (a read-only connection blocks it). */
+export function isWrite(sql: string, kind: ConnectionKind): boolean {
+  return /^(insert|update|delete|drop|truncate|alter|create|replace|merge|grant|revoke|rename)\b/i.test(stripSql(sql, kind));
+}
+
+/** A statement to confirm on production: it drops, or deletes or updates every row. */
+export function isRisky(sql: string, kind: ConnectionKind): boolean {
+  const s = stripSql(sql, kind);
+  return /^(drop|truncate)\b/i.test(s) ||
+    (/^(delete|update)\b/i.test(s) && !/\bwhere\b/i.test(s)) ||
+    /^alter\b[\s\S]*\bdrop\b/i.test(s);
+}
+
 function lineEnd(s: string, i: number) {
   const j = s.indexOf("\n", i);
   return j < 0 ? s.length : j + 1;

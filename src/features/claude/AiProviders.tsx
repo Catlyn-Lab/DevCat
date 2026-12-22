@@ -337,6 +337,9 @@ export function AiConnectionsDialog() {
   const detect = useProviders((s) => s.detect);
   const selectedId = useProviders((s) => s.selectedId);
   const [form, setForm] = useState<Form | null>(null);
+  /** The form as it was opened or saved: what differs from it is lost on another pick. */
+  const [clean, setClean] = useState<Form | null>(null);
+  const openForm = (f: Form | null) => { setForm(f); setClean(f); };
   const [saving, setSaving] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [test, setTest] = useState<{ running: boolean; result?: AiDetect; error?: string } | null>(null);
@@ -348,14 +351,21 @@ export function AiConnectionsDialog() {
     void detectProviders(true);
     const list = useProviders.getState().providers;
     const p = manage.newKind ? blankProvider(manage.newKind) : list.find((x) => x.id === manage.editId) ?? list[0];
-    setForm(p ? toForm(p) : null);
+    openForm(p ? toForm(p) : null);
     setTest(null);
     setShowKey(false);
   }, [manage]);
 
   if (!manage) return null;
   const set = (p: Partial<Form>) => setForm((f) => (f ? { ...f, ...p } : f));
-  const pick = (p: AiProvider) => { setForm(toForm(p)); setTest(null); setShowKey(false); };
+  const dirty = JSON.stringify(form) !== JSON.stringify(clean);
+  const pick = async (p: AiProvider) => {
+    if (p.id && p.id === form?.id) return;
+    if (dirty && !(await confirmDialog({ title: "Discard changes?", message: <>Your unsaved changes to <b>{form?.name || "the new connection"}</b> will be lost.</>, confirmLabel: "Discard", danger: true }))) return;
+    openForm(toForm(p));
+    setTest(null);
+    setShowKey(false);
+  };
   const kind = form ? KINDS[form.kind] : null;
   const keyVar = form ? form.apiKeyEnv.trim() || kind?.keyEnv || "" : "";
 
@@ -366,7 +376,7 @@ export function AiConnectionsDialog() {
       const saved = await saveProvider(fromForm(form));
       // A newly added connection is what the user wants to chat with next.
       if (!form.id) selectProvider(saved.id);
-      setForm(toForm(saved));
+      openForm(toForm(saved));
       const cli = saved.kind === "antigravity" ? "Antigravity" : "Claude Code";
       toast.success(`Saved ${saved.name}`, saved.ownLogin && !saved.login ? { description: `Start a new chat with it: ${cli} asks you to log in with the other account.` } : undefined);
     } catch (e) {
@@ -409,7 +419,7 @@ export function AiConnectionsDialog() {
     try {
       await deleteProvider(form.id);
       const list = useProviders.getState().providers;
-      setForm(toForm(list.find((p) => p.id === form.id) ?? list[0]));
+      openForm(toForm(list.find((p) => p.id === form.id) ?? list[0]));
     } catch (e) {
       toast.error(errMsg(e));
     }
@@ -432,6 +442,7 @@ export function AiConnectionsDialog() {
     <Dialog
       open
       onClose={closeManageProviders}
+      dirty={dirty}
       title={<span className="flex items-center gap-2"><Bot className="size-4" />AI connections</span>}
       width={780}
       footer={
@@ -461,7 +472,7 @@ export function AiConnectionsDialog() {
           {providers.map((p) => (
             <button
               key={p.id}
-              onClick={() => pick(p)}
+              onClick={() => void pick(p)}
               className={clsx("flex items-center gap-2 rounded px-2 py-1.5 text-left", form?.id === p.id ? "bg-hover text-fg" : "text-muted hover:bg-hover/60 hover:text-fg")}
             >
               <StatusDot state={installState(p, detect)} />
@@ -489,7 +500,7 @@ export function AiConnectionsDialog() {
           <Select
             className="mt-2 h-7 text-xs"
             value=""
-            onChange={(e) => { if (e.target.value) pick(blankProvider(e.target.value as AiKind, providers)); }}
+            onChange={(e) => { if (e.target.value) void pick(blankProvider(e.target.value as AiKind, providers)); }}
           >
             <option value="">+ Add connection…</option>
             {KIND_ORDER.map((k) => (
