@@ -157,7 +157,7 @@ async fn a_tools_images_go_out_as_image_blocks() {
     let data = tmp("data");
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    std::fs::write(data.join("agent-bridge.json"), json!({ "v": 4, "port": port, "token": "t", "pid": 1 }).to_string()).unwrap();
+    std::fs::write(data.join("agent-bridge.json"), json!({ "v": 5, "port": port, "token": "t", "pid": 1 }).to_string()).unwrap();
     tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
@@ -173,4 +173,90 @@ async fn a_tools_images_go_out_as_image_blocks() {
     // read back by DevCat's own MCP client: the text, and the image beside it
     assert_eq!(out.content, "the page\n[image 1×1 png]");
     assert_eq!(out.images, [devcat_harness::Block::Image { media_type: "image/png".into(), data: PIXEL.into() }]);
+}
+
+/// `devcat mcp sync | status | off | on | config | remove` against a made-up home folder, and the
+/// pause and a project's allowed agents as a running server sees them.
+#[tokio::test]
+async fn the_commands_sync_pause_and_remove() {
+    let (data, home) = (tmp("data"), tmp("home"));
+    std::fs::create_dir_all(home.join(".cursor")).unwrap();
+    let mine = r#"{"mcpServers":{"web":{"command":"npx"}}}"#;
+    std::fs::write(home.join(".cursor/mcp.json"), mine).unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_devcat"))
+            .arg("mcp")
+            .args(args)
+            .args(["--data-dir".as_ref(), data.as_os_str(), "--home".as_ref(), home.as_os_str()])
+            .env("HOME", &home)
+            .env("DEVCAT_TEST_MEMORY_SECRETS", "1")
+            .output()
+            .unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let config = || std::fs::read_to_string(home.join(".cursor/mcp.json")).unwrap();
+
+    let (ok, said) = run(&["status"]);
+    assert!(ok && said.contains("Cursor: not set up") && said.contains("AI access: on"), "{said}");
+    assert_eq!(config(), mine, "status writes nothing");
+    let (ok, said) = run(&["sync"]);
+    assert!(ok && said.contains("Cursor: added"), "{said}");
+    let v: Value = serde_json::from_str(&config()).unwrap();
+    assert_eq!(v["mcpServers"]["devcat"]["args"].as_array().unwrap()[..3], [json!("mcp"), json!("--agent"), json!("cursor")]);
+    assert_eq!(v["mcpServers"]["web"]["command"], "npx");
+    assert!(run(&["status"]).1.contains("Cursor: synced"));
+    let (ok, said) = run(&["config", "--agent", "zed"]);
+    assert!(ok && said.contains("context_servers"), "{said}");
+
+    // a project only Codex reaches: this client is another agent
+    let shop = |agents: &str| {
+        std::fs::write(data.join("projects.json"), json!([{ "id": "shop", "name": "Shop", "order": 0, "agents": [agents] }]).to_string()).unwrap();
+    };
+    std::fs::write(data.join("connections.json"), json!([{ "id": "c1", "name": "shop-db", "kind": "sqlite", "filePath": data.join("shop.db"), "projectId": "shop" }]).to_string()).unwrap();
+    shop("codex");
+    let tools = start(&data, &[]).await;
+    assert!(!call(&tools, "devcat_connections", json!({})).await.content.contains("shop-db"));
+    shop("devcat-agent");
+    assert!(call(&tools, "devcat_connections", json!({})).await.content.contains("shop-db"));
+
+    // paused from a terminal: the running server refuses at once, and logs it
+    assert!(run(&["off"]).0);
+    let refused = call(&tools, "devcat_connections", json!({})).await;
+    assert!(refused.is_error && refused.content.contains("paused") && !refused.content.contains("shop-db"), "{}", refused.content);
+    assert!(run(&["status"]).1.contains("AI access: paused"));
+    assert!(std::fs::read_to_string(data.join("mcp-audit.jsonl")).unwrap().contains("paused AI access"));
+    assert!(run(&["on"]).0);
+    assert!(!call(&tools, "devcat_connections", json!({})).await.is_error);
+
+    let (ok, said) = run(&["remove"]);
+    assert!(ok && said.contains("Cursor: removed"), "{said}");
+    let v: Value = serde_json::from_str(&config()).unwrap();
+    assert_eq!(v["mcpServers"], json!({ "web": { "command": "npx" } }));
+    for d in [data, home] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+/// A folder says itself which remote it's a clone of: it gets the project's connections only once
+/// the user allowed it (the window writes the answer, here the test).
+#[tokio::test]
+async fn a_clone_of_a_projects_remote_waits_for_the_user() {
+    let (data, repo) = (tmp("data"), tmp("clone"));
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".git/config"), "[remote \"origin\"]\n\turl = https://github.com/acme/shop.git\n").unwrap();
+    std::fs::write(data.join("projects.json"), json!([{ "id": "shop", "name": "Shop", "order": 0, "remotes": ["github.com/acme/shop"] }]).to_string()).unwrap();
+    std::fs::write(data.join("connections.json"), json!([{ "id": "c1", "name": "shop-db", "kind": "sqlite", "filePath": data.join("shop.db"), "projectId": "shop" }]).to_string()).unwrap();
+    let tools = start(&data, &["--folder", &repo.to_string_lossy()]).await;
+    let list = call(&tools, "devcat_connections", json!({})).await.content;
+    assert!(!list.contains("shop-db") && list.contains("hasn't allowed this folder"), "{list}");
+    let asked: Vec<PathBuf> = std::fs::read_dir(data.join("clone-requests")).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!(asked.len(), 1);
+    let clone: Value = serde_json::from_slice(&std::fs::read(&asked[0]).unwrap()).unwrap();
+    assert_eq!((clone["remote"].as_str(), clone["project"].as_str()), (Some("github.com/acme/shop"), Some("shop")));
+    std::fs::write(data.join("project-clones.json"), json!({ "allowed": [clone] }).to_string()).unwrap();
+    let list = call(&tools, "devcat_connections", json!({})).await.content;
+    assert!(list.contains("shop-db") && !list.contains("hasn't allowed"), "{list}");
+    for d in [data, repo] {
+        let _ = std::fs::remove_dir_all(d);
+    }
 }

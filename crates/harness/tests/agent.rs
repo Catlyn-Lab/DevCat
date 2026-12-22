@@ -1099,7 +1099,7 @@ impl Model for Dimming {
         };
         // steps 3 and 4: the second picture was refused; step 4 brings nothing new
         if n >= 3 {
-            on(Delta::ImagesRefused { blind: true });
+            on(Delta::ImagesRefused { blind: true, left: vec![] });
         }
         let content = match n {
             1 => vec![tool("seen", "picture", json!({}))],

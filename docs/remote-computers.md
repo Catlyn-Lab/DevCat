@@ -1,6 +1,6 @@
 # Remote computers: a terminal on another computer, as a desktop tab (design)
 
-Status: PR 1 built (pair, open a terminal or Claude Code there, reconnect, revoke); PR 2 built (running-terminals list, attach UI, resize-follow, path badge), together with any coding agent (every terminal AI connection of the computer, not only Claude Code). PR 3 built (files of the Mac open on the PC; the Mac's notifications on the PC). Scope: a **remote terminal mirror**, plus those two.
+Status: PR 1 built (pair, open a terminal or Claude Code there, reconnect, revoke); PR 2 built (running-terminals list, attach UI, resize-follow, path badge), together with any coding agent (every terminal AI connection of the computer, not only Claude Code). PR 3 built (files of the Mac open on the PC; the Mac's notifications on the PC). PR 4 built (the workspace in the sidebar, past sessions of every agent, a closed tab ends its program); the plan sections of PR 1 and PR 2 below describe the dialogs it replaced. Scope: a **remote terminal mirror**, plus those two.
 
 ## Why
 
@@ -22,7 +22,7 @@ akbarharyadi (windows)?", with Full / Read-only. The PC now lists "akbars-macboo
 a dot: online, connecting, offline. The Mac lists the PC among its paired devices, where it can be renamed,
 set to read-only or removed, like a phone.
 
-**Open a terminal there.** Computers → the Mac → "New terminal…" asks for a folder (the Mac's DevCat
+**Open a terminal there.** Computers → the Mac: pick a folder (the Mac's DevCat
 projects and recent Claude Code folders first, then browse; the path is the Mac's) and what to run:
 a shell, or a coding agent: any of the Mac's AI connections that run in a terminal (Claude Code, Antigravity,
 Codex, Gemini, Cursor, opencode, a custom one…; not the built-in DevCat Agent, which has no CLI). A terminal tab opens in the focused
@@ -30,9 +30,43 @@ pane, titled `zsh · akbars-macbook-pro`, with a computer badge. Keys, paste, re
 local tab; the program runs on the Mac. The Mac's window shows it too, as a background tab (what #268 does
 for a phone's terminal).
 
-**Attach to a running one (PR 2).** Computers → the Mac → "Running terminals" lists the Mac's terminals
-(its own tabs, phones', this PC's). Clicking one opens it in a tab in attach mode: the screen so far, then
-live output. Closing that tab only stops showing it.
+**Work there as in the AI Workspace.** Computers → the Mac opens its workspace in the sidebar (it replaces the
+"New terminal…" and "Running terminals" dialogs):
+
+- The folder, with the Mac's projects, its folders with Claude history and "Browse folders". The PC remembers it.
+- The connection for new chats: the Mac's AI connections and accounts that run in a terminal.
+- **New chat** and **Terminal**.
+- **Running**: the Mac's terminals (its own tabs, phones', this PC's). A click shows one in a tab.
+- **Sessions**: the past sessions of every coding agent in that folder. A click resumes one with a connection of its
+  own agent. If the session already runs in a terminal there, the click shows that terminal.
+
+**Past sessions of every agent, and copy.** `ai_sessions(cwd)` lists them and `ai_conversation(kind, cwd, sessionId)`
+gives one as Markdown (user and assistant text only). The AI Workspace uses the same commands and the same list.
+
+| Agent | What DevCat reads | Resume |
+|---|---|---|
+| Claude Code | `~/.claude/projects` | `--resume <id>` |
+| DevCat Agent | DevCat's own chats | opens in DevCat; from another computer it can only be read |
+| Codex | `$CODEX_HOME/sessions` | `resume <id>` |
+| Antigravity CLI | `~/.gemini/antigravity-cli`, and the folder of each account | `--conversation <id>` |
+| opencode | `opencode.db` | `--session <id>` |
+| Command Code | `~/.commandcode/projects` | `--resume <id>` |
+| Gemini CLI | `~/.gemini/tmp/<project>/chats` | `--resume <id>` |
+| Copilot CLI | `~/.copilot/session-state` | `--resume=<id>` |
+| Hermes | `state.db` | `--resume <id>` |
+| Aider | `.aider.chat.history.md` in the folder | not possible for one past chat |
+| Cursor, a custom command | nothing: the store is not documented or not known | – |
+
+The Gemini, Copilot, Hermes and Aider readers follow those tools' published source or types, not files of a real
+install. The history of the Antigravity app (not the CLI) is not read. A copied conversation or resume command goes
+to the clipboard of the computer the user sits at. An older DevCat on the Mac has no `ai_sessions`: the list then
+shows Claude Code's sessions and says to update DevCat there.
+
+**Close a tab.** Closing the tab ends the program on the Mac. The PC asks first ("End on <computer>", "Keep running",
+"Cancel") when the program works or waits for an answer, when the Mac's window or another device started it, when
+another device or tab shows it, or when the Mac doesn't answer. **Detach** in the tab menu closes the tab and leaves
+the program running. A quit, a window close, "Move to new window", a lost connection and a crash never end it.
+With a read-only pairing, or while the Mac is offline, only the tab closes.
 
 **Offline and reconnect.** The tab keeps its screen and prints a dim line, `[connection to
 akbars-macbook-pro lost, reconnecting…]`. Programs on the Mac keep running: terminals don't stop when a
@@ -84,8 +118,8 @@ scope and stay refused (see Security).
 - **Tauri commands**: `computers_list`, `computers_pair(link)`, `computers_forget(id)`,
   `computers_call(id, cmd, args)`. `computers_call` has its own allowlist: `pty_open`, `pty_attach`,
   `pty_detach`, `pty_write`, `pty_resize`, `pty_close`, `agents`, `home_dir`, `list_projects`,
-  `claude_projects`, `fs_list` (folder picker, folders only in the UI), `ai_providers_list`, and for file paste
-  `paste_dir`, `fs_upload`, `fs_upload_cancel`. A bug or a
+  `claude_projects`, `claude_sessions`, `ai_sessions`, `ai_conversation`, `fs_list` (folder picker, folders only in
+  the UI), `ai_providers_list`, and for file paste `paste_dir`, `fs_upload`, `fs_upload_cancel`. A bug or a
   bad page in this window then can't drive anything else the Mac would allow.
 - **Events**: the Mac's events arrive as one window event, `computer-event` { computer, event, payload },
   and connection state as `computer-conn`. Never re-emitted under their own names: a remote `pty-output`
@@ -166,6 +200,9 @@ Small and additive:
   computer, untrusted members), memory sync (its own channel and pairing), page review (an untrusted page
   in the Mac's webview), the agent bridge (127.0.0.1 on the Mac by design), setup export / import (every
   secret, the user's act in the window). A remote terminal is a shell; it doesn't widen any of these.
+- **Past conversations need Full access.** `ai_sessions` and `ai_conversation` are the only commands added to the
+  dispatcher for this feature. A paired computer or phone with Full access may call them; a Read-only device is
+  refused on the Mac (`dispatch::FULL_ONLY`). They refuse SSH folders and hide secrets before the text leaves the Mac.
 - **Secrets don't cross** beyond what the user prints in the terminal, as on a phone. The Mac's activity log
   records `pty_open` / `pty_close` with the PC's name (keystrokes aren't logged, `NOT_AUDITED`).
 - **On the Mac**, "Stay awake while phones are paired" (DevCat → Mobile) keeps it reachable; that's the

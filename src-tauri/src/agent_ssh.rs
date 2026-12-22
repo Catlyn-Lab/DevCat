@@ -173,6 +173,11 @@ impl Host {
         let r = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.code == 0 && r.starts_with('/')).then(|| normalize(&r))
     }
+
+    /// Whether there is something at `path` on the host, links followed (true when the host can't say).
+    pub async fn exists(&self, path: &str) -> bool {
+        self.run(r#"test -e "$1""#, &[p(path)], None, FILE_TIMEOUT).await.map_or(true, |out| out.code == 0)
+    }
 }
 
 /// A path for a script's arguments: `~` / `~/…` expand on the host.

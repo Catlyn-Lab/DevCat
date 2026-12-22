@@ -7,9 +7,9 @@ import type {
   UpdateInfo,
   GitRepo, GitLogQuery, GitCommit, GitCommitDetail, GitBlame, GitRefs, GitStash, CommitAction, RemoteOpts,
   AiDetect, AiProvider, AiUsage,
-  ClaudeInfo, ClaudeProject, ClaudeStartOptions, FileEntry, FilePreview, FileVersions, GitStatus, SessionMeta,
+  ClaudeInfo, ClaudeProject, ClaudeStartOptions, FileEntry, FilePreview, FileVersions, GitStatus, SessionMeta, AiSession, AiSessions, AiConversation,
   TodoChange, TodoList, TodoSummary,
-  Note, ConnectionConfig, ExecOptions, NetKind, NetProfile, NetProfileFull, NetHelperStatus, NetStatus, NetTools, Project, McpSyncPlan, McpAuditEntry, Memory, MemoryKind, MemoryPlace, PlaceMemories, ClaudeImportPlan, MemorySyncReport, MemoryPeer, MemoryPeersStatus, MemoryTicket, MemoryPeerReport, MemorySyncActivity, SshConfigHost, ForwardStatus, TrafficSample, HistoryEntry, NodeKind, QueryResult, RowChange,
+  Note, ConnectionConfig, ExecOptions, NetKind, NetProfile, NetProfileFull, NetHelperStatus, NetStatus, NetTools, Project, McpSyncPlan, McpApproval, ProjectClone, ProjectClones, McpAuditEntry, Memory, MemoryKind, MemoryPlace, PlaceMemories, ClaudeImportPlan, MemorySyncReport, MemoryPeer, MemoryPeersStatus, MemoryTicket, MemoryPeerReport, MemorySyncActivity, SshConfigHost, ForwardStatus, TrafficSample, HistoryEntry, NodeKind, QueryResult, RowChange,
   SavedQuery, SchemaSnapshot, TableDataPage, TableDataRequest, TableRef, TableStructure, TreeNode, Bookmark,
   ReviewDoc, ReviewInfo, ReviewLogPart, ReviewRendered, ReviewRequestDetail, GithubImageAsk, GithubImageSource,
 } from "./types";
@@ -96,10 +96,18 @@ export const api = {
   moveConnections: (ids: string[], projectId: string | null) => invoke<void>("move_connections", { ids, projectId }),
   reorderProjects: (ids: string[]) => invoke<Project[]>("reorder_projects", { ids }),
   // Sync MCP: DevCat's MCP server in Claude Code / Codex / Cursor / Gemini / Command Code configs
-  mcpSyncPreview: (off?: string[]) => invoke<McpSyncPlan>("mcp_sync_preview", { off: off ?? null }),
-  mcpSyncApply: (replace: string[], off: string[]) => invoke<McpSyncPlan>("mcp_sync_apply", { replace, off }),
+  mcpSyncPreview: (off?: string[], accept?: string[]) => invoke<McpSyncPlan>("mcp_sync_preview", { off: off ?? null, accept: accept ?? null }),
+  mcpSyncApply: (replace: string[], off: string[], accept: string[]) => invoke<McpSyncPlan>("mcp_sync_apply", { replace, off, accept }),
   mcpSyncRemove: () => invoke<McpSyncPlan>("mcp_sync_remove"),
   mcpSyncDismiss: () => invoke<void>("mcp_sync_dismiss"),
+  mcpSyncConfig: (agent: string) => invoke<{ file: string; text: string }>("mcp_sync_config", { agent }),
+  mcpPaused: () => invoke<boolean>("mcp_paused"),
+  mcpSetPaused: (on: boolean) => invoke<void>("mcp_set_paused", { on }),
+  mcpApprovalPending: () => invoke<McpApproval[]>("mcp_approval_pending"),
+  mcpApprovalAnswer: (id: string, ok: boolean) => invoke<void>("mcp_approval_answer", { id, ok }),
+  // Clones of a project's git remotes: agents get the project there once the user allowed the folder
+  projectClones: () => invoke<ProjectClones>("project_clones"),
+  projectCloneAnswer: (clone: ProjectClone, allow: boolean | null) => invoke<void>("project_clone_answer", { clone, allow }),
   mcpAudit: (limit = 300) => invoke<McpAuditEntry[]>("mcp_audit", { limit }),
   mcpAuditClear: () => invoke<void>("mcp_audit_clear"),
   // Memory every coding agent shares (served by `devcat mcp`)
@@ -204,6 +212,9 @@ export const api = {
     invoke<string>("claude_review", { cwd, scope, base: base ?? null, model: model ?? null }),
   claudeProjects: () => invoke<ClaudeProject[]>("claude_projects"),
   claudeSessions: (cwd: string) => invoke<SessionMeta[]>("claude_sessions", { cwd }),
+  /** Every coding agent's past sessions of a folder, newest first. */
+  aiSessions: (cwd: string) => invoke<AiSessions>("ai_sessions", { cwd }),
+  aiConversation: (cwd: string, s: Pick<AiSession, "id" | "kind" | "providerId">) => invoke<AiConversation>("ai_conversation", { kind: s.kind, cwd, sessionId: s.id, providerId: s.providerId ?? null }),
   claudeTranscript: (cwd: string, sessionId: string) => invoke<unknown[]>("claude_transcript", { cwd, sessionId }),
   /** Tokens the context of a tab's session holds now (null: not known). `sinceMs` and `exclude` find the session
    *  its Claude moved on to (/clear, /resume): the folder's newest since the launch that no other tab is on. */

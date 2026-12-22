@@ -1,13 +1,15 @@
 // A terminal tab: a login shell in a folder (local, or on an SSH host / saved SSH session), on its
-// own, apart from any agent chat. Closing the tab ends the shell.
+// own, apart from any agent chat. Closing the tab ends the shell (on another computer: closeTab.ts).
 import { useEffect, useRef, useState } from "react";
 import { useTabVisible, useTabs } from "../../store/tabs";
-import type { Tab } from "../../tabs/types";
+import { tabTitle, type Tab } from "../../tabs/types";
 import { TerminalPane } from "../claude/TerminalPane";
 import { useTabActivity } from "../claude/activity";
 import { useCloseConfirm } from "../connections/dialogs";
 import clsx from "clsx";
 import { Monitor } from "lucide-react";
+import { useRemoteClose } from "../computers/closeTab";
+import { closeHint } from "../computers/closing";
 import { pathText, programBase } from "../computers/running";
 import { shownState, useComputers } from "../computers/store";
 import { QuickBar } from "./QuickBar";
@@ -19,7 +21,10 @@ export default function TerminalTab({ tab }: { tab: TerminalTabT }) {
   // on screen (fitted, drawing) vs where the user is (takes the keyboard): with split panes they differ
   const visible = useTabVisible(tab.id);
   const focused = useTabs((s) => s.activeId === tab.id) && visible;
-  const [pty, setPty] = useState<string | null>(null);
+  const [pty, setPtyState] = useState<string | null>(null);
+  // no terminal yet (the open call is on its way), unlike one that ended
+  const [starting, setStarting] = useState(true);
+  const setPty = (id: string | null) => { setPtyState(id); setStarting(false); };
   // The tab shows the title the program sets (a shell's user@host:dir, Claude Code's task), like
   // a terminal app's tab; back to the session's name when there's none. Windows' console starts a
   // program's title as its own path (an SSH session's ssh.exe, a Docker shell's docker.exe), and
@@ -33,19 +38,23 @@ export default function TerminalTab({ tab }: { tab: TerminalTabT }) {
   };
   // closing ends the program (not one it is only attached to): ask while it's printing
   const working = useTabActivity(tab.id).working;
-  useCloseConfirm(tab.id, working && (!tab.attach || !!tab.own), { title: "Close while it's working?", message: "Closing the tab ends the program running in this terminal.", confirmLabel: "End & close", danger: true });
-  // the tab menu's Detach needs to know which terminal on the other computer this tab shows
+  useCloseConfirm(tab.id, working && (!tab.attach || !!tab.own) && !tab.computer, { title: "Close while it's working?", message: "Closing the tab ends the program running in this terminal.", confirmLabel: "End & close", danger: true });
+  // on another computer: ended there, or asked about first (it works, or isn't this computer's own)
+  const shown = pty ?? (starting ? tab.attach ?? null : null);
+  const own = !tab.attach || tab.mine === true;
+  useRemoteClose({ id: tab.id, title: tabTitle(tab), computer: tab.computer, computerName: tab.computerName, pty: shown, starting: starting && !tab.attach, own, working });
+  // the tab menu (Move to new window) needs to know which terminal on the other computer this tab shows
   useEffect(() => {
     if (!tab.computer) return;
-    noteRemoteTab(tab.id, tab.computer, pty, !!tab.attach);
+    noteRemoteTab(tab.id, tab.computer, shown);
     return () => forgetRemoteTab(tab.id);
-  }, [tab.id, tab.computer, tab.attach, pty]);
+  }, [tab.id, tab.computer, shown]);
   return (
     // no background: the terminal draws on the work area's (Appearance → Terminal)
     <div className="flex h-full flex-col">
-      {tab.computer && <ComputerBadge computer={tab.computer} name={tab.computerName} attached={!!tab.attach} />}
+      {tab.computer && <ComputerBadge computer={tab.computer} name={tab.computerName} own={own} origin={tab.origin} />}
       <div className="min-h-0 flex-1">
-        <TerminalPane cwd={tab.cwd} program={tab.program ?? null} providerId={tab.providerId} getArgs={tab.args ? async () => tab.args! : undefined} name={paneName(tab)} visible={visible} focus={focused} attachId={tab.attach} own={tab.own} computer={tab.computer} computerName={tab.computerName} shiftEnterNewline={(!!tab.computer || !!tab.own) && isClaude(tab)} onPty={setPty} onTitle={onTitle} activityId={tab.id} activityQuiet />
+        <TerminalPane cwd={tab.cwd} program={tab.program ?? null} providerId={tab.providerId} getArgs={tab.args ? async () => tab.args! : undefined} name={paneName(tab)} visible={visible} focus={focused} attachId={tab.attach} own={tab.own} computer={tab.computer} computerName={tab.computerName} shiftEnterNewline={(!!tab.computer || !!tab.own) && isClaude(tab)} onPty={setPty} onStart={() => setStarting(true)} onTitle={onTitle} activityId={tab.id} activityQuiet />
       </div>
       <QuickBar ptyId={pty} cwd={tab.cwd} computer={tab.computer} />
     </div>
@@ -58,8 +67,8 @@ function isClaude(tab: TerminalTabT): boolean {
 }
 
 /** The strip above a terminal on another computer: which one, how the connection travels (direct /
- *  relay, round-trip time) and whether this computer may type there. */
-function ComputerBadge({ computer, name, attached }: { computer: string; name?: string; attached: boolean }) {
+ *  relay, round-trip time), and what closing the tab does. */
+function ComputerBadge({ computer, name, own, origin }: { computer: string; name?: string; own: boolean; origin?: string }) {
   const c = useComputers((s) => s.computers.find((x) => x.id === computer));
   const conn = useComputers((s) => s.conn[computer]);
   const path = useComputers((s) => s.paths[computer]);
@@ -71,8 +80,7 @@ function ComputerBadge({ computer, name, attached }: { computer: string; name?: 
       <Monitor className="size-3" />
       <span className="truncate">{name ?? "Another computer"}</span>
       {text && <span className="shrink-0 text-faint">· {text}</span>}
-      {attached && <span className="shrink-0 text-faint">· attached: closing the tab leaves it running there</span>}
-      {c?.access === "readonly" && <span className="shrink-0 text-warn">· read-only</span>}
+      <span className={clsx("truncate", c?.access === "readonly" ? "text-warn" : "text-faint")} title="The tab menu's Detach closes the tab and leaves the program running there">· {closeHint({ name: name ?? "the computer", readonly: c?.access === "readonly", own, origin })}</span>
     </div>
   );
 }

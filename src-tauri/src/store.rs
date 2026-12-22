@@ -62,6 +62,9 @@ impl ConnectionStore {
                 if cfg.mcp_access.is_none() {
                     cfg.mcp_access = existing.mcp_access;
                 }
+                if cfg.mcp_confirm.is_none() {
+                    cfg.mcp_confirm = existing.mcp_confirm;
+                }
                 *existing = cfg.clone()
             }
             None => {

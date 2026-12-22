@@ -209,6 +209,9 @@ impl Tool for DockerAction {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+            return e;
+        }
         let (Some(action), Some(id)) = (arg(&input, "action"), arg(&input, "container")) else { return ToolOutput::err("Missing `action` or `container`.") };
         if !["start", "stop", "restart", "pause", "unpause", "kill"].contains(&action.as_str()) {
             return ToolOutput::err(format!("Unknown `action` {action}: start, stop, restart, pause, unpause or kill (removing is `docker_remove`, DevCat Agent only)."));
@@ -262,6 +265,9 @@ impl Tool for DockerRemove {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+            return e;
+        }
         let Some(id) = arg(&input, "id") else { return ToolOutput::err("Missing `id`.") };
         let kind = arg(&input, "kind").unwrap_or_else(|| "container".into());
         let res = match kind.as_str() {

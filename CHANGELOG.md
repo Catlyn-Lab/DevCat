@@ -12,6 +12,37 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Sync MCP: Claude Desktop, GitHub Copilot, Windsurf, Cline and Zed** (#18): Sync MCP can put DevCat's server in
+  their configs too, edited in place so comments and your other servers stay. If you already synced, DevCat only offers
+  them: tick the ones you want in Sync MCP. **Copy config** gives the entry for any other agent.
+- **Sync MCP keeps configs right** (#18): while DevCat (or `devcat serve`) is open, an entry that was removed or changed
+  comes back in the agents you ticked. An agent installed later is offered first. What you added to DevCat's entry
+  (environment, timeouts, switched off in OpenCode) stays, and so does a `devcat mcp` server you added under another name.
+- **Pause AI access** (#18): a switch in Sync MCP, or `devcat mcp off` / `on`. While paused every DevCat tool an agent
+  calls is refused.
+- **Ask before an agent changes data** (#18): a connection with AI access Full has a new option, **Ask me before an
+  agent changes data**. DevCat's window shows the query or action and waits for your yes; with the window closed the
+  change is refused.
+- **Restart your agents once after this update**: an agent that already runs still uses the old DevCat server, which
+  doesn't obey the pause and doesn't ask before a change.
+- **Projects: git remotes and allowed agents** (#18): in **Code folders & MCP**, add a git remote so its clones count
+  as the project's folder, and limit a project to some agents. DevCat asks you once for each clone, since a folder can
+  claim any remote.
+- **`devcat mcp sync | status | remove`** (#18): Sync MCP from a terminal, also for a computer with no window.
+- **Remote computers: work there as in the AI Workspace**: Sidebar → **Computers** → a computer now shows its folder,
+  its AI connections and accounts, **New chat**, **Terminal**, what runs there, and the past sessions of the folder.
+  One click resumes a session. If the session already runs there, the click shows that terminal.
+- **Remote computers: a closed tab ends its program there**: DevCat asks first if the program works, if someone else
+  started it, or if another device shows it: **End on (computer)**, **Keep running** or **Cancel**. **Detach** in the
+  tab menu leaves it running. A quit, a closed window, "Move to new window" or a lost connection no longer ends
+  anything on the other computer.
+- **Sessions of every coding agent, and copy**: the Sessions list in the AI Workspace and in Computers shows Claude
+  Code, DevCat Agent, Codex, Antigravity, Gemini, Copilot, opencode, Command Code, Hermes and Aider, with a filter.
+  Right-click a session or its tab → **Copy conversation** (Markdown, secrets hidden) or **Copy resume command**.
+  Of a history over 50 MB DevCat reads only a part, and says so.
+  Cursor has no history that DevCat can read, and Aider can't resume one past chat. DevCat Mobile has the same
+  sessions under Session history → **Other agents**. Another computer or a phone needs Full access for this, and the
+  other computer needs this version of DevCat.
 - **A crashed window page no longer costs your sessions** (#250): when a window's page crashes (macOS and Windows),
   DevCat loads it again and brings its terminals back in tabs, with Claude Code and its sub-agents still running.
   Edits that weren't saved are gone. A window that only stops answering is left alone.
@@ -23,7 +54,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **Many open files use less memory** (#250): the 20 file tabs you looked at last stay loaded (5 for HTML pages); older
   ones load again when you go back to them. Tabs with unsaved edits always stay.
 - **MCP activity log**: starting a new log file no longer delays an agent's call or drops what another agent logs at
-  that moment (#250). `devcat mcp` works on up to 32 calls at a time; more wait their turn.
+  that moment (#250). `devcat mcp` works on up to 32 calls at a time; 128 more wait their turn
+  without holding up anything else, and one beyond that hears that DevCat is busy.
 - **Page review: agents can read and use the reviewed page** (#185): with a page open in a Review tab, the DevCat Agent
   and agents over MCP (Claude Code, Codex, …) get `review_list`, `review_read` (your notes and an outline of the page,
   with selectors) and `review_act` (navigate, back, reload, click, type, scroll, highlight, run JavaScript). Actions
@@ -55,7 +87,7 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   Agent's model, and shows as a thumbnail under the tool call in the chat (desktop and phone; click for full size).
   `devcat mcp` passes images on to the agent that asked, also through the running app. PNG, JPEG, GIF and WebP, up to
   5 MB and 8 per call; larger ones than 2000 pixels are scaled down. A model that can't see images gets a note
-  instead, and the chat says so.
+  instead, and the chat says so. If the provider refuses one image, only that image is left out.
 - **DevCat Agent connections: max output tokens and thinking off** (#180): AI connections → a DevCat Agent connection
   has **Max output tokens** (empty: 16000, as before) and, for Anthropic-style APIs, **Thinking: Off**. A level picked
   in a chat still applies. Claude 5.5 and later (Haiku apart) can't turn thinking off, so nothing is sent for them.

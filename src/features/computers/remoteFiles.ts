@@ -6,10 +6,10 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
 import { IS_MAIN_WINDOW } from "../../lib/windows";
 import { openTab, useTabs } from "../../store/tabs";
-import { KINDS } from "../claude/providers";
 import { findRemoteTab } from "../terminal/ptyBackend";
 import { callError, computersApi, type RemoteCopy } from "./api";
-import { baseName, programLabel, remoteTabKey, remoteTitle, type RunningTerminal } from "./running";
+import { openRunning } from "./open";
+import { baseName, type AgentsAnswer } from "./running";
 import { useComputers } from "./store";
 
 /** The tab key of a copy: one tab per file of a computer, whatever copy shows it. */
@@ -42,11 +42,10 @@ async function openNoted(computer: string, open: { kind?: string; ptyId?: string
   const c = useComputers.getState().computers.find((x) => x.id === computer);
   if (!c) return;
   try {
-    const r = await computersApi.call<{ terminals?: RunningTerminal[] }>(computer, "agents");
+    const r = await computersApi.call<AgentsAnswer>(computer, "agents");
     const t = r.terminals?.find((x) => x.id === open.ptyId);
     if (!t) return void toast(`That terminal on ${c.name} has ended`);
-    const label = programLabel(t.program, KINDS);
-    openTab({ type: "terminal", cwd: t.cwd, computer, computerName: c.name, program: t.program, attach: t.id, agentLabel: label }, remoteTitle(label, t.cwd, c.name), remoteTabKey(computer, t.id));
+    openRunning(c, t);
   } catch (e) {
     toast.error(callError(e));
   }

@@ -76,7 +76,11 @@ connections, schema, query, dump, export, drop, k8s get / logs, `brief`; `db.rs`
 `rabbitmq.rs`, `network.rs` VPNs and tunnels, `ssh.rs` SSH sessions (see above), `workspace.rs` adding and editing
 connections, history, scheduled jobs, tickets):
 built into the DevCat Agent, and served to other agents by `devcat mcp` (`mcp_server.rs`, `tools_for`), which Sync
-MCP (`mcp_sync.rs`) writes into Claude Code / Codex / Cursor / Gemini configs. Keep one implementation: a new tool
+MCP (`mcp_sync.rs`) writes into the agents' configs (`AGENTS`; the same code serves `devcat mcp sync|status|remove`,
+`mcp_cli.rs`). Sync writes only into agents the user accepted (`SyncState::accepted`; a
+new one is offered, never written by itself), changes only the entry named `devcat`, keeps what the user added to it
+and, in a config that may hold comments, edits in place (`jsonc_servers`). Once synced, the DevCat that serves `devcat mcp` watches the configs
+(`mcp_sync::watch`). Add an agent only with a config format its own docs give. Keep one implementation: a new tool
 goes in `agent_tools/` and both get it. `for_scope` only offers tools for what the folder has (no Docker tools
 without a Docker connection), and `devcat mcp` tells the agent when that changes (`notifications/tools/list_changed`).
 Which connections, network profiles, notes and ticket boards an agent sees follows its folder (`agent_tools::Scope`,
@@ -118,6 +122,14 @@ the repository's hooks unless the board allows commands, and no git at all in a 
 (config, attributes, hooks) changed while the agent worked (`tickets::worker::git_setup`), nor in a worktree
 board's clone whose shared settings changed since its job started (`shared_setup`: another run's agent).
 
+Over MCP the user holds three more things (`mcp_gate.rs`, `models.rs`). **Pause AI access** refuses every tool call.
+**Ask me before an agent changes data** (`ConnectionConfig::mcp_confirm`): every tool that changes data calls
+`mcp_gate::ask_first` after its other checks, so a new one must too; it refuses with no window or in an unattended run,
+and the answer is a window command only, never an agent's, a phone's or a chat app's. A project can be mapped to git
+remotes: a clone counts as a code folder once the user allowed that folder (`project_clones.rs`, by path, `origin` and
+project; the answer is a window command only), because a folder's `.git/config` can claim any remote. It
+can be limited to some agents (`Project::agents`, applied by `projects_for`): that goes by the name an agent gives itself, so it isn't a security boundary.
+
 A connection behind a tunnel profile (SSH or Kubernetes port-forward) connects to the matching forward's live local
 port (`network::route`, used by `db::ssh::open_endpoint` and RabbitMQ's client). A driver that uses it keeps
 `Endpoint::through` and returns it from `Driver::through`, so `state::cached` drops the session once the tunnel
@@ -149,10 +161,16 @@ Full, and a Read-only pairing can only watch.
 
 - **Same dispatcher, nothing new on the host.** Pairing, approval, Full / Read-only, revoke and every
   refusal live in `remote/dispatch.rs`. Don't add a command or relax a check there for the desktop
-  client. Host wording says "device", not "phone".
+  client. Host wording says "device", not "phone". **One exception**, at the owner's request (22 Dec 2026):
+  `ai_sessions` and `ai_conversation` (`ai/history.rs`), the past sessions of every coding agent in a folder and one
+  of them as Markdown. Any paired device with **Full** access may call them, a computer or a phone. A Read-only
+  device is refused (`dispatch::FULL_ONLY`, `may_call`), SSH folders are refused, and secrets in titles, prompts
+  and text are hidden on the host before they are sent (`chat_search::redact`). The host does all of this; never
+  move a check to the client. The exception covers these two commands only. The test
+  `past_conversations_need_full_access` guards it.
 - **`computers_call` has its own allowlist** (`computers::CALLS`: `pty_*`, `agents`, `home_dir`,
-  `list_projects`, `claude_projects`, `fs_list`, `ai_providers_list`, and for a pasted file `paste_dir`,
-  `fs_upload`, `fs_upload_cancel`). Adding to it is a security change: say why in the PR, and keep the
+  `list_projects`, `claude_projects`, `claude_sessions`, `ai_sessions`, `ai_conversation`, `fs_list`,
+  `ai_providers_list`, and for a pasted file `paste_dir`, `fs_upload`, `fs_upload_cancel`). Adding to it is a security change: say why in the PR, and keep the
   test that lists what must stay out. `fs_upload` writes a file on the other computer, so
   `computers_call` accepts it only with `dir` equal to the `paste_dir` that computer last returned and
   never with `overwrite: true` (`check_upload`); without that, a bad page in the window could write any file there.
@@ -193,14 +211,18 @@ Full, and a Read-only pairing can only watch.
   `notify-rust` elsewhere, never `tauri-plugin-notification`, whose page script would reach the review webview),
   by this computer's own notify settings, once per (computer, `boot`, `seq`). While a computer drives a host (typed there in
   the last hour) and the host's window is focused, the host sends the note to the computers only (`notify::audience`). DevCat never overrides Focus Assist / Do not disturb.
-- Closing a remote tab ends its program there; the tab menu's **Detach** leaves it running. Closing the window
-  (`pagehide` → `closeRemoteTerminals`) and quitting (`computers::shutdown`, from `OPEN`: the ptys this app opened)
-  close them too, best effort. After a crash or a network that never comes back the program keeps running there
-  and can't be re-attached from this computer yet. Every `online` event makes the tabs attach again (re-pairing
+- **Only the user's own close of a tab ends its program there** (`features/computers/closeTab.ts`, the tab's close
+  guard, sends `pty_close`). It asks first when the program works or waits, when another device or the host's window
+  started it, when another device or tab shows it, or when the host doesn't say (`closing.ts`, `closePlan`). The host
+  tells it with `mine` and `viewers` in `agents`; this app counts its own tabs (`computers::Views`, `tabsHere`).
+  Everything else only detaches: the tab menu's **Detach**, "Move to new window", a window close, a quit
+  (`computers::shutdown`), a lost network, a crash. Never add a `pty_close` to an unmount, `pagehide` or a shutdown.
+  What keeps running is under **Running** in the sidebar. Every `online` event makes the tabs attach again (re-pairing
   replaces the session without an `offline`); a failed retry that is "not paired" or Forget marks the tabs removed.
   `machines.json` has one writer: the client's `Store` (rename goes through it, not a second `Store`).
   `cargo test --no-default-features --lib computers` pairs, calls, gets events and is revoked against the host's
-  `TestBackend`; `node --experimental-strip-types --test scripts/remote-queue.test.mjs` checks the write queue.
+  `TestBackend`; `node --experimental-strip-types --test scripts/remote-*.test.mjs scripts/ai-history.test.mjs`
+  checks the write queue, what a closed tab asks and ends, and the session lists.
 
 ## Several Claude Code and Antigravity accounts
 

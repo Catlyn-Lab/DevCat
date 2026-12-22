@@ -5,7 +5,7 @@ import { useEffect } from "react";
 import { phone, startEvents } from "./lib/rpc";
 import { loadMachines, nav, selectMachine, startStateEvents, toast, useApp } from "./lib/store";
 import type { Route } from "./lib/types";
-import { NewChat, Sessions, Terminal, Transcript } from "./screens/agents";
+import { Conversation, NewChat, Sessions, Terminal, Transcript } from "./screens/agents";
 import { Chats } from "./screens/chats";
 import { Terminals } from "./screens/terminals";
 import { AgentChat } from "./screens/agentchat";
@@ -33,6 +33,7 @@ function screen(r: Route) {
     case "terminal": return <Terminal id={r.id} />;
     case "newchat": return <NewChat cwd={r.cwd} />;
     case "sessions": return <Sessions cwd={r.cwd} />;
+    case "conversation": return <Conversation cwd={r.cwd} session={r.session} />;
     case "transcript": return <Transcript cwd={r.cwd} sessionId={r.sessionId} title={r.title} />;
     case "agentchat": return <AgentChat cwd={r.cwd} providerId={r.providerId} sessionId={r.sessionId} first={r.first} firstFiles={r.firstFiles} ghost={r.ghost} />;
     case "claudechat": return <ClaudeChat cwd={r.cwd} providerId={r.providerId} sessionId={r.sessionId} first={r.first} firstFiles={r.firstFiles} />;

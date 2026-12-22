@@ -1,6 +1,7 @@
 // Demo data for `vite --mode demo` (README screenshots / video, see promo/). Answers the commands
 // that need a database, VPN, cluster or agent with made-up data; everything else (git, files)
 // still goes to the Rust devbridge. Nothing here is real: names, hosts and rows are invented.
+import { demoComputers } from "./demoComputers";
 import type {
   Bookmark, ColumnInfo, ConnectionConfig, NetProfile, NetStatus, Note, Project, QueryResult, TableDataPage, TableStructure, TreeNode,
 } from "../lib/types";
@@ -327,7 +328,7 @@ const agentProvider = {
   id: "p-agent", name: "DevCat Agent", kind: "agent" as const, args: [], env: [], hasApiKey: true,
   agent: { protocol: "anthropic" as const, baseUrl: "https://api.example.com", model: "claude-sonnet-5" },
 };
-const providersList = [{ id: "claude", name: "Claude Code", kind: "claude" as const, args: [], env: [], builtin: true }, agentProvider];
+const providersList = [{ id: "claude", name: "Claude Code", kind: "claude" as const, args: [], env: [], builtin: true }, agentProvider, { id: "p-codex", name: "OpenAI Codex", kind: "codex" as const, args: [], env: [] }, { id: "p-cursor", name: "Cursor", kind: "cursor" as const, args: [], env: [] }];
 const usage = (i: number, o: number) => ({ input_tokens: i, output_tokens: o, cache_read_tokens: Math.floor(i * 0.6) });
 
 /** A chat opened from the shop-db connection: it looks at refunds, then dumps the database. */
@@ -382,6 +383,8 @@ const integrations = {
 };
 
 export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emit): unknown {
+  const c = demoComputers(cmd, args, emit);
+  if (c !== undefined) return c;
   switch (cmd) {
     case "list_projects": return projects;
     case "list_connections": return connections;
@@ -465,6 +468,12 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
     case "remote_audit": return audit;
     case "mcp_audit": return mcpAudit;
     case "mcp_audit_clear": return null;
+    case "mcp_paused": return false;
+    case "mcp_set_paused": return null;
+    case "mcp_approval_pending": return [];
+    case "project_clones": return { waiting: [], allowed: [], refused: [] };
+    case "project_clone_answer": return null;
+    case "mcp_sync_config": return { file: "~/.cursor/mcp.json", text: "{}\n" };
     case "remote_qr": return bridgeQr(String(args.text));
     case "remote_pair_start": {
       const appLink = `devcat://pair?v=1&id=${remoteStatus.id}&code=K7Q2X9MPLA&name=Acme%20MacBook%20Pro&addr=192.168.1.24%3A47100`;
@@ -536,7 +545,7 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
     case "agent_policy": return null;
     case "integrations_status": return integrations;
     // Sync MCP already set up (no "let your agents use your connections?" suggestion in the shots)
-    case "mcp_sync_preview": return { changes: [], lookalikes: [], agents: ["Claude Code", "Codex", "Cursor", "Gemini CLI", "OpenCode"], off: [], notes: [], enabled: true, dismissed: false };
+    case "mcp_sync_preview": return { changes: [], lookalikes: [], agents: ["Claude Code", "Codex", "Cursor", "Gemini CLI", "OpenCode"], off: [], offered: [], notes: [], enabled: true, dismissed: false };
     default: return undefined;
   }
 }

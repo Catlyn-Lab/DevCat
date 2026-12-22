@@ -1099,6 +1099,7 @@ mod integration {
             options: Default::default(),
             read_only: false,
             mcp_access: None,
+            mcp_confirm: None,
         }
     }
 

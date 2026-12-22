@@ -52,6 +52,8 @@ export interface ConnectionConfig {
   /** What agents may do with it: off (hidden from every agent), read (MCP agents only read) or full.
    *  Missing on connections saved before the setting: they follow the project's `mcpWrites`. */
   mcpAccess?: McpAccess | null;
+  /** Ask in DevCat's window before an agent over MCP changes data here. */
+  mcpConfirm?: boolean | null;
 }
 
 export type McpAccess = "off" | "read" | "full";
@@ -173,6 +175,25 @@ export interface Project {
   folders?: string[];
   /** Agents over MCP may change data on its connections that have no AI access of their own. */
   mcpWrites?: boolean;
+  /** Git remotes (`github.com/acme/shop`): a clone the user allows counts as a code folder. */
+  remotes?: string[] | null;
+  /** The only agents over MCP that reach what's in the project; empty: every agent. */
+  agents?: string[] | null;
+}
+
+/** A clone of a project's git remote (src-tauri/src/project_clones.rs). */
+export interface ProjectClone { path: string; remote: string; project: string }
+
+/** The clones that wait for the user's yes, and the ones they answered. */
+export interface ProjectClones { waiting: ProjectClone[]; allowed: ProjectClone[]; refused: ProjectClone[] }
+
+/** A change an agent waits to run (src-tauri/src/mcp_gate.rs). */
+export interface McpApproval {
+  id: string;
+  agent: string;
+  connection: string;
+  tool: string;
+  statement: string;
 }
 
 /** Sync MCP: what it changes (or changed) in the coding agents' configs. */
@@ -183,8 +204,11 @@ export interface McpSyncPlan {
   agents: string[];
   /** Agents the user switched off: DevCat removes its server from them and leaves them alone. */
   off: string[];
+  /** Agents found that the user neither ticked nor switched off yet: DevCat leaves them alone. */
+  offered: string[];
   notes: string[];
   enabled: boolean;
+  /** "Not now": to setting it up, or once synced to every agent in `offered`. */
   dismissed: boolean;
 }
 
@@ -612,6 +636,18 @@ export interface SessionMeta {
   /** Tokens the session's context holds: what each further step reads again. */
   contextTokens?: number | null;
 }
+/** A past session of any coding agent (ai/history.rs). */
+export interface AiSession extends SessionMeta {
+  kind: AiKind;
+  /** The connection whose own login it belongs to (Antigravity accounts); absent: any of its kind. */
+  providerId?: string | null;
+  /** The CLI's arguments that go on with it; empty: it can't resume one session. */
+  resume: string[];
+}
+/** `notes`: agents whose history can't be read, and why (`failed`: it is there, but reading it failed). */
+export interface AiSessions { sessions: AiSession[]; notes: { kind: AiKind; why: string; failed: boolean }[] }
+/** A conversation as Markdown; `hidden`: values that looked like secrets were left out. */
+export interface AiConversation { markdown: string; messages: number; hidden: boolean }
 /** Raw stream-json object from the CLI (system / assistant / user / stream_event / result / control_*). */
 export type ClaudeMsg = { type: string; subtype?: string; [k: string]: unknown };
 

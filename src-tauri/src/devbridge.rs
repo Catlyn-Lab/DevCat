@@ -185,6 +185,8 @@ async fn call(cmd: &str, args: &Value) -> Result<Value, Value> {
         "remote_resolve_dir" => out(c!(crate::claude::remote::remote_resolve_dir, "uri")),
         "fs_preview" => out(c!(files::fs_preview, "path")),
         "ai_providers_list" => out(c!(crate::ai::ai_providers_list)),
+        "ai_sessions" => out(c!(crate::ai::history::ai_sessions, "cwd")),
+        "ai_conversation" => out(c!(crate::ai::history::ai_conversation, "kind", "cwd", "sessionId", "providerId")),
         "ai_usage" => out(c!(crate::ai::usage::ai_usage, "providerId", "refresh")),
         "ai_provider_save" => out(c!(crate::ai::ai_provider_save, "provider")),
         "ai_provider_delete" => out(c!(crate::ai::ai_provider_delete, "id")),
@@ -197,9 +199,16 @@ async fn call(cmd: &str, args: &Value) -> Result<Value, Value> {
         "list_projects" => out(bridge_stores().1.list()),
         // the app's command (same throwaway folder): it also keeps synced MCP configs right
         "save_project" => out(crate::commands::projects::save_project(crate::state::St::get(), arg(args, "project")?).await),
-        "mcp_sync_preview" => out(c!(crate::mcp_sync::mcp_sync_preview, "off")),
-        "mcp_sync_apply" => out(c!(crate::mcp_sync::mcp_sync_apply, "replace", "off")),
+        "mcp_sync_preview" => out(c!(crate::mcp_sync::mcp_sync_preview, "off", "accept")),
+        "mcp_sync_apply" => out(c!(crate::mcp_sync::mcp_sync_apply, "replace", "off", "accept")),
         "mcp_sync_remove" => out(c!(crate::mcp_sync::mcp_sync_remove)),
+        "mcp_sync_config" => out(c!(crate::mcp_sync::mcp_sync_config, "agent")),
+        "mcp_paused" => out(c!(crate::mcp_gate::mcp_paused)),
+        "mcp_set_paused" => out(c!(crate::mcp_gate::mcp_set_paused, "on")),
+        "mcp_approval_pending" => out(c!(crate::mcp_gate::mcp_approval_pending)),
+        "mcp_approval_answer" => out(c!(crate::mcp_gate::mcp_approval_answer, "id", "ok")),
+        "project_clones" => out(c!(crate::project_clones::project_clones)),
+        "project_clone_answer" => out(c!(crate::project_clones::project_clone_answer, "clone", "allow")),
         "mcp_sync_dismiss" => out(c!(crate::mcp_sync::mcp_sync_dismiss)),
         "mcp_audit" => out(c!(crate::mcp_audit::mcp_audit, "limit")),
         "mcp_audit_clear" => out(c!(crate::mcp_audit::mcp_audit_clear)),
@@ -273,6 +282,8 @@ pub async fn serve(port: u16) -> std::io::Result<()> {
     // an empty ~/.claude.json and ~/.codex), never the real ones.
     crate::mcp_sync::init(d.clone());
     crate::mcp_audit::init(d.clone());
+    crate::mcp_gate::init(d.clone());
+    crate::project_clones::init(d.clone());
     crate::memory::init(d.clone());
     crate::todos::init(d.clone());
     let home = std::env::var_os("DEVBRIDGE_MCP_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| {

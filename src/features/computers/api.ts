@@ -30,7 +30,7 @@ export interface ConnEvent {
 /** How the connection to a computer travels right now ("computer-path"): direct or through a relay, and the round-trip time. */
 export interface ConnPath { direct: boolean; rttMs: number; relay?: string | null }
 
-/** The computer's folder / connection lists the "New terminal…" dialog picks from. */
+/** The computer's folder / connection lists the folder menu and the folder dialog pick from. */
 export interface RemoteEntry { name: string; path: string; isDir: boolean }
 export interface RemoteProject { id: string; name: string; folders?: string[] }
 
@@ -41,8 +41,9 @@ export const computersApi = {
   forget: (id: string) => invoke<Computer[]>("computers_forget", { id }),
   /** Connect now; rejects with why not. */
   connect: (id: string) => invoke<void>("computers_connect", { id }),
-  /** Run an allowed call there (src-tauri/src/computers.rs `CALLS`). */
-  call: <T = unknown>(id: string, cmd: string, args?: Record<string, unknown>) => invoke<T>("computers_call", { id, cmd, args: args ?? null }),
+  /** Run an allowed call there (src-tauri/src/computers.rs `CALLS`). `view`: the tab a `pty_open`,
+   *  `pty_attach` or `pty_detach` is for (`viewId`): the computer stops sending when the last one leaves. */
+  call: <T = unknown>(id: string, cmd: string, args?: Record<string, unknown>, view?: string) => invoke<T>("computers_call", { id, cmd, args: args ?? null, view: view ?? null }),
   /** A piece of a file of THIS computer, to copy to another one (`computers_read_local`; not a call there). */
   readLocal: (path: string, offset: number, len: number) => invoke<{ data: string; size: number; eof: boolean }>("computers_read_local", { path, offset, len }),
   /** A read-only copy of a file of that computer, to open here (`computers_open_file`: a file an agent there

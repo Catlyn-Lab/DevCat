@@ -38,9 +38,9 @@ pub fn for_scope(scope: &Scope) -> Vec<Arc<dyn Tool>> {
 }
 
 /// Whether the agent (over MCP: in `scope`) may see notes of project `pid` (None: General).
-fn reaches(scope: &Option<Arc<Scope>>, st: &St, pid: Option<&str>) -> bool {
+fn reaches(scope: &Option<Arc<Scope>>, pid: Option<&str>) -> bool {
     let Some(scope) = scope else { return true };
-    let projects = st.projects.list().unwrap_or_default();
+    let projects = crate::agent_tools::projects_for(scope);
     let current = scope.current(&projects);
     crate::agent_tools::in_reach(pid, &projects, current.as_ref())
 }
@@ -120,7 +120,7 @@ impl Tool for Notes {
     async fn run(&self, input: Value, _: &ToolCtx) -> ToolOutput {
         let Some(st) = St::try_get() else { return ToolOutput::err("Notes need the DevCat app.") };
         let all = match st.notes.list() {
-            Ok(n) => n.into_iter().filter(|n| reaches(&self.0, &st, n.project_id.as_deref())).collect::<Vec<_>>(),
+            Ok(n) => n.into_iter().filter(|n| reaches(&self.0, n.project_id.as_deref())).collect::<Vec<_>>(),
             Err(e) => return ToolOutput::err(format!("Couldn't read the notes: {e}")),
         };
         let names = projects(&st);
@@ -221,12 +221,12 @@ impl Tool for NoteWrite {
             None => None,
         };
         if let Some(Some(p)) = &project
-            && !reaches(&self.0, &st, Some(p))
+            && !reaches(&self.0, Some(p))
         {
             return ToolOutput::err("That project's notes are kept to its own code folders.");
         }
         let note = match arg(&input, "id") {
-            Some(id) => match st.notes.list().ok().and_then(|all| all.into_iter().find(|n| n.id == id && reaches(&self.0, &st, n.project_id.as_deref()))) {
+            Some(id) => match st.notes.list().ok().and_then(|all| all.into_iter().find(|n| n.id == id && reaches(&self.0, n.project_id.as_deref()))) {
                 Some(old) => Note { body: body.to_string(), project_id: project.unwrap_or(old.project_id.clone()), ..old },
                 None => return ToolOutput::err(format!("There's no note with id {id}; leave `id` out to create one.")),
             },

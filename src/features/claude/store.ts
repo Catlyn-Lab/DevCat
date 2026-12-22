@@ -44,6 +44,8 @@ export interface TabState {
   cwd: string;
   /** The tab runs Claude Code (sessions, launch options and reviews apply); false = another AI CLI. */
   isClaude: boolean;
+  /** Another agent's past session this tab goes on with: its CLI's arguments. */
+  resume: string[] | null;
   /** The tab runs Cursor's CLI (its chat id, model and mode apply). */
   isCursor: boolean;
   /** Session the next `claude` launch resumes, or the Cursor chat the next `cursor-agent` launch resumes (null = fresh). */
@@ -74,7 +76,7 @@ export interface TabState {
 const newReview = (): ReviewState => ({ runId: null, status: "idle", scope: "uncommitted", base: "main", model: "", progress: [] });
 
 const newTab = (cwd: string, sessionId: string | null): TabState => ({
-  cwd, isClaude: true, isCursor: false, sessionId, sessionFresh: false, options: { model: "", permissionMode: "", cursorMode: "" }, launched: null, launchedAt: null, ptyId: null, startSeq: 0,
+  cwd, isClaude: true, isCursor: false, resume: null, sessionId, sessionFresh: false, options: { model: "", permissionMode: "", cursorMode: "" }, launched: null, launchedAt: null, ptyId: null, startSeq: 0,
 
   repo: null, git: null, gitError: null, gitLoading: false, gitTick: 0, diffFocus: null, review: newReview(),
 });
@@ -105,9 +107,9 @@ function patchReview(tabId: string, p: Partial<ReviewState> | ((r: ReviewState) 
 
 
 /** Create the tab's state if missing. */
-export function ensureTab(tabId: string, cwd: string, sessionId: string | null | undefined) {
+export function ensureTab(tabId: string, cwd: string, sessionId: string | null | undefined, resume?: string[] | null) {
   initClaude();
-  if (!get(tabId)) useClaude.setState((st) => ({ tabs: { ...st.tabs, [tabId]: newTab(cwd, sessionId ?? null) } }));
+  if (!get(tabId)) useClaude.setState((st) => ({ tabs: { ...st.tabs, [tabId]: { ...newTab(cwd, sessionId ?? null), resume: resume?.length ? resume : null } } }));
 }
 
 export async function loadInfo(force = false) {
@@ -123,21 +125,21 @@ export async function loadInfo(force = false) {
 
 // ---------- claude terminal ----------
 
-/** Whether the tab runs Claude Code or Cursor (set by the tab from its AI connection). Other agents
- *  have no session the tab can resume. */
+/** Whether the tab runs Claude Code or Cursor (set by the tab from its AI connection). Another agent
+ *  goes on with the session the tab was opened on (`resume`), if any. */
 export function setTabAgent(tabId: string, isClaude: boolean, isCursor: boolean) {
   const s = get(tabId);
   if (!s || (s.isClaude === isClaude && s.isCursor === isCursor)) return;
-  patch(tabId, { isClaude, isCursor, ...(isClaude || isCursor ? {} : { sessionId: null, sessionFresh: false }) });
+  patch(tabId, { isClaude, isCursor, ...(isClaude || isCursor ? { resume: null } : s.resume ? {} : { sessionId: null, sessionFresh: false }) });
 }
 
-/** CLI args for the next launch (Claude: session / model / permission mode; others: none); records what was launched. */
+/** CLI args for the next launch (Claude: session / model / permission mode; others: the past session the tab was opened on); records what was launched. */
 export function claudeLaunchArgs(tabId: string): string[] {
   const s = get(tabId);
   if (!s) return [];
   if (!s.isClaude) {
     patch(tabId, { launched: null, launchedAt: Date.now() });
-    return [];
+    return s.resume ?? [];
   }
   const args: string[] = [];
   // A new chat's id that detectSession never confirmed (its launch was cancelled, or it got no
@@ -255,7 +257,7 @@ export async function restartClaude(tabId: string) {
 
 /** Restart the agent with a fresh session. */
 export function newSession(tabId: string) {
-  patch(tabId, (s) => ({ sessionId: null, sessionFresh: false, startSeq: s.startSeq + 1 }));
+  patch(tabId, (s) => ({ sessionId: null, sessionFresh: false, resume: null, startSeq: s.startSeq + 1 }));
 }
 
 /** Paste text into the claude prompt without submitting it (bracketed paste). */

@@ -1,6 +1,6 @@
 # Sync MCP
 
-Let Claude Code, Codex, Cursor, Gemini CLI, Command Code and OpenCode use your DevCat connections, with the access you choose for each one.
+Let Claude Code, Codex, Cursor and your other coding agents use your DevCat connections, with the access you choose for each one.
 
 DevCat has its own MCP server, `devcat mcp`. Agents connected to it can list your connections, read schemas, run
 queries (SQL, MongoDB, Redis), work with Kubernetes, Docker and RabbitMQ, connect and set up your VPNs and tunnels,
@@ -18,8 +18,11 @@ connection string.
 4. Click **Sync**, then start a new agent session.
 
 After the first sync, DevCat keeps the agents' configs up to date as your projects change, and repairs the entry
-when DevCat moves (after an update, say). Connections are read on every call, so a new connection reaches the
-agents right away, without syncing again.
+when DevCat moves (after an update, say). While DevCat (or `devcat serve`) is open it watches the configs: an entry
+that was removed or changed comes back. DevCat writes only into the agents you ticked: one you install later, or one
+that a new version of DevCat supports, is offered first. What you add to DevCat's entry (environment variables,
+timeouts) stays, and so does a `devcat mcp` server you added yourself under another name. Connections are read on every call, so a new connection reaches the agents
+right away, without syncing again.
 
 To leave an agent out, untick it in the dialog and click **Sync**: DevCat takes its own entry out of that agent and
 doesn't add it back. **Remove from all agents** takes it out of every agent and stops the automatic sync, until you
@@ -33,6 +36,34 @@ click **Sync** again. Your other servers and settings stay.
 | Gemini CLI | `~/.gemini/settings.json` |
 | Command Code | `~/.commandcode/mcp.json` |
 | OpenCode | `~/.config/opencode/opencode.json` (or `opencode.jsonc`; one with comments is left alone, and the dialog shows what to add) |
+| Claude Desktop | `claude_desktop_config.json` in Claude's app folder, on Windows also in the folder of a Microsoft Store (MSIX) install (restart Claude Desktop after a sync) |
+| GitHub Copilot (VS Code, Copilot CLI) | `~/.copilot/mcp-config.json` |
+| Windsurf (Devin Desktop) | `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\` on Windows), and `~/.codeium/windsurf/mcp_config.json` |
+| Cline (CLI) | `~/.cline/data/settings/cline_mcp_settings.json` |
+| Zed | `~/.config/zed/settings.json` (`%APPDATA%\Zed\` on Windows), under `context_servers` |
+
+The last five are edited in place: your comments and layout stay.
+
+For any other agent, or the Cline extension and VS Code's own `mcp.json`, pick it under **Set up by hand** and click
+**Copy config**.
+
+## Pause AI access
+
+Tick **Pause AI access** in the Sync MCP dialog, or run `devcat mcp off`: every DevCat tool an agent calls is
+refused at once, until you untick it or run `devcat mcp on`.
+
+An agent that already ran when DevCat was updated from a version without the pause still uses the old server. That
+one obeys neither the pause nor **Ask me before an agent changes data**: restart such agents once.
+
+## Ask before a change
+
+A connection with AI access **Full** has **Ask me before an agent changes data**. Each change an agent over MCP asks
+for then waits for your answer in DevCat's window, which shows the agent, the connection and exactly what would run.
+No answer within 45 seconds, or no window (`devcat serve`, DevCat closed), and it's refused.
+
+## From a terminal
+
+`devcat mcp sync`, `status`, `remove`, `off`, `on` and `config --agent <id>` do the same without a window.
 
 ## Rooms
 
@@ -42,9 +73,16 @@ and proposing team memory, as your agent. They need the DevCat app open; with it
 
 ## Which connections an agent sees
 
-Give a project its **code folders** (project menu → **Code folders & MCP…**). Its connections then go only to
-agents working in those folders, the DevCat Agent included. Connections in no project, or in a project without
-folders, go to every folder.
+Give a project its **code folders** or **git remotes** (project menu → **Code folders & MCP…**). Its connections
+then go only to agents working in those folders, or in a clone of those repositories that you allowed, the DevCat
+Agent included. A clone is a folder whose git remote `origin` is one of the project's. DevCat asks you once for each
+such folder, because a downloaded folder can claim any remote; the same dialog lists your answers. The worktrees of an
+allowed clone are allowed too.
+Connections in no project, or in a project with neither, go to every folder.
+
+**Only some agents may reach this project** (same dialog) hides the project's connections, network profiles and
+notes from every other agent over MCP. DevCat goes by the name an agent gives itself, so this keeps honest agents
+apart; it isn't a barrier against a program that pretends to be another.
 
 ## AI / MCP access
 
@@ -98,5 +136,6 @@ folder); **Clear** empties it.
   connections every folder gets (`none`), or one project.
 - `--folder <path>`: the folder for `auto`.
 - `--data-dir <path>`: DevCat's data folder, if not the app's.
+- `--agent <id>`: which agent the config is for (Sync MCP writes it).
 
 Sync MCP edits files on this computer, so it isn't available from DevCat Mobile.
