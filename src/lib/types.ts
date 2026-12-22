@@ -488,7 +488,7 @@ export interface AntigravitySettings { auth: AntigravityAuth; credentialsFile: s
 /** A model an agent connection offers; `price` is its list price in US dollars per million tokens. */
 export interface AgentModel { id: string; context: number | null; price?: { input: number; output: number; cacheRead: number | null } | null }
 
-export interface AgentSettings { protocol: "openai-chat" | "openai-responses" | "anthropic"; baseUrl: string; model: string; /** Steps per turn before it pauses; 0 = no limit, absent = 200. */ maxSteps?: number | null; /** Coding agents may hand it work (`agent_delegate`). */ delegate?: boolean; /** Looks back over chats and saves what's worth keeping to memory. */ learn?: boolean; /** Another DevCat Agent connection's id, used while this one's provider fails. */ fallback?: string | null }
+export interface AgentSettings { protocol: "openai-chat" | "openai-responses" | "anthropic"; baseUrl: string; model: string; /** Steps per turn before it pauses; 0 = no limit, absent = 200. */ maxSteps?: number | null; /** Coding agents may hand it work (`agent_delegate`). */ delegate?: boolean; /** Looks back over chats and saves what's worth keeping to memory. */ learn?: boolean; /** Another DevCat Agent connection's id, used while this one's provider fails. */ fallback?: string | null; /** Most tokens a reply may take; absent = 16000. */ maxTokens?: number | null; /** Ask the model not to think (Anthropic-style APIs). */ thinkingOff?: boolean }
 export interface AiEnvVar { key: string; value: string }
 /** Saved AI connection: the coding-agent CLI the AI workspace terminal runs. */
 export interface AiProvider {

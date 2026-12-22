@@ -196,6 +196,8 @@ struct Run {
     ghost: Option<String>,
     /// How hard the model thinks, as the chat last chose (None: the provider's default).
     effort: Mutex<Option<devcat_harness::Effort>>,
+    /// The connection's output limit and "thinking off" the model was built with.
+    limits: Mutex<(u32, bool)>,
     /// A chat in a folder on an SSH host: the host its tools work on (`agent_ssh.rs`).
     remote: Option<Arc<crate::agent_ssh::Host>>,
     /// It has the `ssh_*` tools for the user's SSH sessions (`agent_tools/ssh.rs`).
@@ -884,6 +886,7 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
         viewed: AtomicBool::new(false),
         log: Mutex::new(log),
         since: AtomicU64::new(now_ms()),
+        limits: Mutex::new((cfg.max_tokens, cfg.thinking_off)),
         cfg,
         turn: tokio::sync::Mutex::new((agent, session)),
         inbox,
@@ -1474,10 +1477,13 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
         let chosen = run.model.lock().clone();
         let want = model.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| chosen.clone());
         let effort = effort.unwrap_or(*run.effort.lock());
+        // the connection's limits as they are now (changed in AI connections since the chat opened)
+        let limits = crate::ai::agent_limits(&run.provider_id).unwrap_or(*run.limits.lock());
         // (also when a fallback took the last steps: each message tries the chosen model again)
-        if want != chosen || effort != *run.effort.lock() || agent.model.name() != want {
-            agent.model = model_of(&run.provider_id, devcat_harness::LlmConfig { model: want.clone(), effort, ..run.cfg.clone() });
+        if want != chosen || effort != *run.effort.lock() || limits != *run.limits.lock() || agent.model.name() != want {
+            agent.model = model_of(&run.provider_id, devcat_harness::LlmConfig { model: want.clone(), effort, max_tokens: limits.0, thinking_off: limits.1, ..run.cfg.clone() });
             *run.effort.lock() = effort;
+            *run.limits.lock() = limits;
             if want != chosen && run.ghost.is_none() {
                 let _ = model_save(&run.id, &run.provider_id, &want, &run.cfg.model);
             }
@@ -1848,7 +1854,7 @@ mod tests {
             viewed: AtomicBool::new(true),
             log: Mutex::default(),
             since: AtomicU64::new(0),
-            cfg: devcat_harness::LlmConfig { protocol: devcat_harness::Protocol::Anthropic, base_url: String::new(), api_key: None, model: "busy".into(), max_tokens: 0, effort: None },
+            cfg: devcat_harness::LlmConfig { protocol: devcat_harness::Protocol::Anthropic, base_url: String::new(), api_key: None, model: "busy".into(), max_tokens: 0, effort: None, thinking_off: false },
             turn: tokio::sync::Mutex::new((agent, session)),
             inbox,
             policy: policy.clone(),
@@ -1861,6 +1867,7 @@ mod tests {
             mcp: Mutex::default(),
             ghost: None,
             effort: Mutex::new(None),
+            limits: Mutex::new((0, false)),
             remote: None,
             ssh_tools: false,
             restored: Mutex::default(),

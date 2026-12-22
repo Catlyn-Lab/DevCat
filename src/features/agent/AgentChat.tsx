@@ -554,18 +554,20 @@ function ToolDetails({ item, cwd }: { item: ToolItem; cwd: string }) {
   );
 }
 
-/** How hard the model thinks before it answers, for the next messages. */
-function EffortPicker({ tabId }: { tabId: string }) {
+/** How hard the model thinks before it answers, for the next messages. `off`: the connection turns
+ *  thinking off, which is what "Auto" then means. */
+function EffortPicker({ tabId, off }: { tabId: string; off: boolean }) {
   const effort = useAgent((s) => s.chats[tabId]?.effort ?? "auto");
-  const e = EFFORTS.find((x) => x.id === effort) ?? EFFORTS[0];
+  const efforts = off ? EFFORTS.map((x) => (x.id === "auto" ? { ...x, label: "Off", hint: "the connection turns thinking off" } : x)) : EFFORTS;
+  const e = efforts.find((x) => x.id === effort) ?? efforts[0];
   return (
-    <label title={`Thinking: ${e.label}, ${e.hint}. For the next messages; providers that don't reason may refuse anything but Auto.`}
+    <label title={`Thinking: ${e.label}, ${e.hint}. For the next messages; providers that don't reason may refuse anything but ${efforts[0].label}.`}
       className={clsx("relative flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] whitespace-nowrap transition-colors", effort === "auto" ? "border-line text-muted hover:border-faint hover:text-fg" : "border-accent/40 bg-accent/10 text-accent")}>
       <Brain className="size-3.5" />
-      {effort === "auto" ? "Thinking" : e.label}
+      {effort === "auto" ? (off ? "Thinking off" : "Thinking") : e.label}
       <ChevronDown className="size-3 opacity-60" />
       <select value={effort} onChange={(ev) => setEffort(tabId, ev.target.value as Effort)} className="absolute inset-0 cursor-pointer opacity-0" aria-label="Thinking effort">
-        {EFFORTS.map((x) => <option key={x.id} value={x.id}>{x.label}: {x.hint}</option>)}
+        {efforts.map((x) => <option key={x.id} value={x.id}>{x.label}: {x.hint}</option>)}
       </select>
     </label>
   );
@@ -1260,7 +1262,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
             </select>
           </label>
           {!isRemote(cwd) && <SandboxChip tabId={tabId} />}
-          <EffortPicker tabId={tabId} />
+          <EffortPicker tabId={tabId} off={!!provider.agent?.thinkingOff && provider.agent.protocol === "anthropic"} />
           <label className="relative flex h-7 max-w-[240px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full bg-hover/70 px-2.5 text-[12px] text-muted hover:text-fg"
             title={models.length ? `Model for the next messages (${chat.providerName})` : `${chat.providerName}: ${chat.model}`}>
             <Cpu className="size-3.5 shrink-0" /><span className="truncate">{chat.model}</span>

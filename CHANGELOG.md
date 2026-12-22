@@ -12,6 +12,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **DevCat Agent connections: max output tokens and thinking off** (#180): AI connections → a DevCat Agent connection
+  has **Max output tokens** (empty: 16000, as before) and, for Anthropic-style APIs, **Thinking: Off**. A level picked
+  in a chat still applies. Claude 5.5 and later (Haiku apart) can't turn thinking off, so nothing is sent for them.
+  Open chats use a change from the next message.
 - **No silent loss of work**: tabs with unsaved edits and working agents or terminals ask before they close, a dialog
   you typed in asks before Esc or a click outside closes it, and Revert, switching AI connections and Redis "Discard?"
   now wait for your answer.

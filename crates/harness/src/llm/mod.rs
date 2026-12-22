@@ -40,6 +40,11 @@ pub struct LlmConfig {
     /// about it is sent). Each adapter says it the way its API does (see [`Effort`]).
     #[serde(default)]
     pub effort: Option<Effort>,
+    /// The connection says not to think: applies while no `effort` is chosen (a level chosen in
+    /// the chat wins). Only the Messages API has a switch for it (`thinking: {type: "disabled"}`);
+    /// for the OpenAI-style APIs nothing is sent.
+    #[serde(default)]
+    pub thinking_off: bool,
 }
 
 /// How much the model reasons before it answers. Anthropic: adaptive thinking with
