@@ -1331,7 +1331,8 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
   };
   /** Step through what was sent in this folder; false when there's nowhere to go. */
   const step = (back: boolean, el: HTMLTextAreaElement) => {
-    const own = chat.items.flatMap((i) => (i.kind === "user" && !i.queued ? [i.text] : []));
+    // (a `!` message in the chat may be from a phone or a bot: ↑ must not bring it back as a command)
+    const own = chat.items.flatMap((i) => (i.kind === "user" && !i.queued && shellCommand(i.text) === null ? [i.text] : []));
     const list = chat.context?.ghost ? own : historyFor(cwd, own);
     const at = recall?.at ?? list.length;
     const next = back ? at - 1 : at + 1;
