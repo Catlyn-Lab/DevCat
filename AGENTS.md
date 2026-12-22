@@ -166,7 +166,8 @@ Full, and a Read-only pairing can only watch.
   of them as Markdown. Any paired device with **Full** access may call them, a computer or a phone. A Read-only
   device is refused (`dispatch::FULL_ONLY`, `may_call`), SSH folders are refused, and secrets in titles, prompts
   and text are hidden on the host before they are sent (`chat_search::redact`). The host does all of this; never
-  move a check to the client. The exception covers these two commands only. The test
+  move a check to the client. `ai_folders` (23 Dec 2026) has the same
+  rule: it lists the folders that hold those sessions. The exception covers these three commands only. The test
   `past_conversations_need_full_access` guards it.
 - **`computers_call` has its own allowlist** (`computers::CALLS`: `pty_*`, `agents`, `home_dir`,
   `list_projects`, `claude_projects`, `claude_sessions`, `ai_sessions`, `ai_conversation`, `fs_list`,
