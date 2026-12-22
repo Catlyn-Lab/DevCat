@@ -15,7 +15,7 @@ import { Markdown } from "../claude/Markdown";
 import { openManageProviders } from "../claude/providers";
 import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
-import { GHOST_SUGGESTIONS, HARNESS, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
+import { GHOST_SUGGESTIONS, HARNESS, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, resultLine, stillChanged, str, summarize, toBlocks, todoList, turnStart, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
 import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
 import { composing, escape, nextPolicy, numberKey, tooSoon } from "./keys";
@@ -23,6 +23,7 @@ import { useClaude } from "../claude/store";
 import { isRemote } from "../../lib/remotePath";
 import { PermissionsDialog } from "./Permissions";
 import { historyFor, remember } from "./history";
+import { useStepsView } from "./prefs";
 
 export default function AgentChat({ tabId, cwd, connId = null, ghost = false, provider, visible, onReview }: { tabId: string; cwd: string; connId?: string | null; ghost?: boolean; provider: AiProvider; visible: boolean; onReview: () => void }) {
   const chat = useAgent((s) => s.chats[tabId]);
@@ -69,6 +70,15 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [chat.items]);
+  // (also when something in it grows by itself: a diff that's drawn once it's in view)
+  const content = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = scroller.current, inner = content.current;
+    if (!el || !inner) return;
+    const grown = new ResizeObserver(() => { if (stick.current) el.scrollTop = el.scrollHeight; });
+    grown.observe(inner);
+    return () => grown.disconnect();
+  }, []);
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
@@ -108,8 +118,10 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
     if (act === "back" && chat.items.some((i) => i.kind === "user" && !i.queued && i.text)) setEarlier(true);
   };
 
-  const lastUser = chat.items.map((i) => i.kind).lastIndexOf("user");
-  const blocks = useMemo(() => toBlocks(chat.items), [chat.items]);
+  // the turn that's running shows each step on its own row (unless set to compact), the ones before fold
+  const lastUser = useMemo(() => turnStart(chat.items), [chat.items]);
+  const expanded = useStepsView((s) => s.steps === "expanded") && chat.busy;
+  const blocks = useMemo(() => toBlocks(chat.items, expanded ? lastUser : undefined), [chat.items, expanded, lastUser]);
   const [dragging, setDragging] = useState(false);
   // Files from the system (their bytes) or from DevCat's Files tree (their paths).
   const hasFiles = (e: React.DragEvent) => [...e.dataTransfer.types].some((t) => t === "Files" || t === DRAG_PATHS);
@@ -140,7 +152,7 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
       )}
       <div className="relative min-h-0 flex-1">
       <div ref={scroller} onScroll={onScroll} className="h-full overflow-y-auto">
-        <div className="mx-auto flex max-w-[780px] flex-col gap-3 px-5 pt-6 pb-4">
+        <div ref={content} className="mx-auto flex max-w-[780px] flex-col gap-3 px-5 pt-6 pb-4">
           {chat.items.length === 0 ? (
             <Welcome tabId={tabId} cwd={cwd} />
           ) : (
@@ -249,11 +261,13 @@ function Welcome({ tabId, cwd }: { tabId: string; cwd: string }) {
   );
 }
 
-/** A run of steps folded into one line; the step in progress shows under it while it runs. */
-function Steps({ items, tabId, cwd, live, working }: { items: Item[]; tabId: string; cwd: string; live: boolean; working: boolean }) {
+/** A run of steps folded into one line; the step in progress shows under it while it runs, and so do
+ *  the ones that failed. Drawn again only when one of its steps changed. */
+const Steps = memo(function Steps({ items, tabId, cwd, live, working }: { items: Item[]; tabId: string; cwd: string; live: boolean; working: boolean }) {
   const [open, setOpen] = useState(false);
   const s = summarize(items);
   const current = live ? items[items.length - 1] : null;
+  const shown = open ? items : items.filter((i) => i === current || (i.kind === "tool" && i.status === "error"));
   return (
     <div className="flex flex-col gap-1">
       <button onClick={() => setOpen(!open)} aria-expanded={open}
@@ -264,16 +278,14 @@ function Steps({ items, tabId, cwd, live, working }: { items: Item[]; tabId: str
         {s.failed > 0 && <span className="shrink-0 text-[11.5px] text-danger">· {s.failed} failed</span>}
         <ChevronRight className={clsx("ml-auto size-3 shrink-0 text-faint transition", open && "rotate-90")} />
       </button>
-      {open ? (
+      {shown.length > 0 && (
         <div className="ml-[7px] flex flex-col gap-1 border-l border-line pl-3">
-          {items.map((it) => <ItemView key={it.key} item={it} tabId={tabId} cwd={cwd} working={working} />)}
+          {shown.map((it) => <ItemView key={it.key} item={it} tabId={tabId} cwd={cwd} working={working} />)}
         </div>
-      ) : current && (
-        <div className="ml-[7px] border-l border-line pl-3"><ItemView key={current.key} item={current} tabId={tabId} cwd={cwd} working={working} /></div>
       )}
     </div>
   );
-}
+}, (a, b) => a.live === b.live && a.working === b.working && a.tabId === b.tabId && a.cwd === b.cwd && a.items.length === b.items.length && a.items.every((it, n) => it === b.items[n]));
 
 /** "Thinking…" while the model hasn't started its answer or a tool yet. */
 function Working({ items }: { items: Item[] }) {
@@ -458,12 +470,15 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
   const Icon = d.icon;
   const size = writing(item);
   const stale = !working && (item.status === "pending" || item.status === "running");
+  // what an edit changes shows without a click (not one that was refused or failed)
+  const diff = !!item.input && (item.name === "edit" || item.name === "write") && (item.status === "done" || item.status === "running" || item.status === "pending");
+  const result = useMemo(() => resultLine(item), [item]);
   if (item.status === "approval" && item.request) return <ApprovalCard item={item} tabId={tabId} />;
   if (item.status === "question" && item.question) return <QuestionCard item={item} tabId={tabId} />;
   if (item.name === PLAN_READY && str(item.input?.plan)) return item.status === "plan" ? <PlanCard item={item} tabId={tabId} cwd={cwd} /> : <PlanRow item={item} cwd={cwd} stale={stale} />;
   return (
     <div className="text-[12.5px]">
-      <button onClick={() => setChoice(!(choice ?? !!live))} aria-expanded={choice ?? !!live} className="group flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60">
+      <button onClick={() => setChoice(!(choice ?? (!!live || diff)))} aria-expanded={choice ?? (!!live || diff)} className="group flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60">
         <Icon className="size-3.5 shrink-0 text-muted" />
         <span className={clsx("shrink-0", item.status === "denied" ? "text-faint line-through" : "text-fg")}>{d.verb}</span>
         <span className="min-w-0 truncate font-mono text-[12px] text-muted" title={str(item.input?.path) || undefined}>{d.target}</span>
@@ -474,7 +489,7 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {item.status === "denied" && <span className="text-[11px] text-faint">{byRule(item.output) ? "refused by a rule" : "declined"}</span>}
           {stale ? <X className="size-3.5 text-faint" /> : <StatusIcon status={item.status} />}
-          <ChevronRight className={clsx("size-3 text-faint opacity-0 transition group-hover:opacity-100", open && "rotate-90 opacity-100")} />
+          <ChevronRight className={clsx("size-3 text-faint opacity-0 transition group-hover:opacity-100", (open || (diff && choice !== false)) && "rotate-90 opacity-100")} />
         </span>
       </button>
       {item.name === SUBAGENT && item.status === "running" && !stale && !open && !!item.helper?.length && (
@@ -483,7 +498,9 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
       {!stale && !open && size && item.progress?.preview && (
         <pre aria-hidden className="mt-0.5 ml-[22px] flex h-[4.6em] flex-col justify-end overflow-hidden border-l border-line pl-2.5 font-mono text-[11px] leading-snug whitespace-pre text-faint">{item.progress.preview.split("\n").slice(-4).join("\n")}</pre>
       )}
-      {open && <ToolDetails item={item} cwd={cwd} />}
+      {!open && result && <div className={clsx("ml-[22px] truncate text-[11.5px]", item.status === "error" ? "text-danger" : "text-faint")}>{result}</div>}
+      {diff && choice !== false && <div className="mt-1 ml-5 flex flex-col gap-1.5"><Changes input={item.input!} write={item.name === "write"} /></div>}
+      {open && !diff && <ToolDetails item={item} cwd={cwd} />}
       {live && choice !== false && <LiveOutput text={live} />}
     </div>
   );
@@ -556,8 +573,7 @@ function ToolDetails({ item, cwd }: { item: ToolItem; cwd: string }) {
   if (item.name === SUBAGENT) return <HelperDetails item={item} cwd={cwd} />;
   return (
     <div className="mt-1 ml-5 flex flex-col gap-1.5">
-      {item.name === "edit" && editChanges(i).map((c, n) => <Diff key={n} before={c.before} after={c.after} />)}
-      {item.name === "write" && <Diff before="" after={str(i.content)} max={60} />}
+      {(item.name === "edit" || item.name === "write") && <Changes input={i} write={item.name === "write"} />}
       {item.name === "shell" && <Code>{`$ ${str(i.command)}`}</Code>}
       {item.output && !(item.name === "write" || item.name === "edit") && <Code muted={item.status !== "error"} danger={item.status === "error"}>{item.output}</Code>}
       {item.output && (item.name === "write" || item.name === "edit") && (item.status === "error" || item.status === "denied") && <Code danger>{item.output}</Code>}
@@ -628,19 +644,67 @@ function Code({ children, muted, danger }: { children: ReactNode; muted?: boolea
   );
 }
 
-function Diff({ before, after, max = 200 }: { before: string; after: string; max?: number }) {
-  const rows = useMemo(() => diffRows(before, after), [before, after]);
-  const shown = rows.slice(0, max);
+/** Lines of a diff that show before "Show more", and all it ever shows. */
+const DIFF_LINES = 12;
+const DIFF_MOST = 2_000;
+
+/** What an `edit` or `write` call changes in the file. */
+function Changes({ input, write, max = DIFF_LINES }: { input: Record<string, unknown>; write: boolean; max?: number }) {
+  if (write) return str(input.content) ? <Diff before="" after={str(input.content)} max={max} /> : null;
+  return editChanges(input).map((c, n) => <Diff key={n} before={c.before} after={c.after} max={max} />);
+}
+
+/** Whether an element has been in view: a long chat works out only the diffs someone looks at. */
+function useSeen() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => {
+    if (seen || !ref.current) return;
+    const look = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) setSeen(true); });
+    look.observe(ref.current);
+    return () => look.disconnect();
+  }, [seen]);
+  return [ref, seen] as const;
+}
+
+/** A diff, its first `max` lines until it's opened (more than a few of them scroll: a card asks about
+ *  them, so they're all there). */
+function Diff({ before, after, max }: { before: string; after: string; max: number }) {
+  const [ref, seen] = useSeen();
+  const [all, setAll] = useState(false);
+  const rows = useMemo(() => (seen ? diffRows(before, after) : []), [seen, before, after]);
+  // from just before the first change when it's folded: what stays the same above it says little
+  const first = rows.findIndex(([sign]) => sign !== " ");
+  const from = all || rows.length <= max ? 0 : Math.min(Math.max(0, first - 2), rows.length - max);
+  const shown = rows.slice(from, all ? DIFF_MOST : from + max);
+  const more = rows.length - max;
   return (
-    <div className="max-h-80 overflow-auto rounded-md border border-line bg-panel py-1 font-mono text-[11.5px] leading-relaxed">
-      {shown.map(([sign, text], n) => (
-        <div key={n} className={clsx("flex whitespace-pre-wrap px-2", sign === "+" ? "bg-ok/10 text-ok" : "bg-danger/10 text-danger")}>
-          <span className="w-4 shrink-0 select-none opacity-70">{sign}</span><span className="text-fg/90">{text || " "}</span>
-        </div>
-      ))}
-      {rows.length > max && <div className="px-2 text-faint">… {rows.length - max} more lines</div>}
+    <div ref={ref} className="overflow-hidden rounded-md border border-line bg-panel font-mono text-[11.5px] leading-relaxed">
+      <div className={clsx("py-1", all ? "max-h-[60vh] overflow-auto" : max > DIFF_LINES && "max-h-80 overflow-auto")}>
+        {/* (as high as it will be, so the chat doesn't jump) */}
+        {!seen && <div style={{ height: `${Math.min(max, Math.max(1, lineCount(before, max) + lineCount(after, max))) * 1.625}em` }} />}
+        {shown.map(([sign, text], n) => (
+          <div key={n} className={clsx("flex whitespace-pre-wrap px-2", sign === "+" ? "bg-ok/10 text-ok" : sign === "-" ? "bg-danger/10 text-danger" : "text-faint")}>
+            <span className="w-4 shrink-0 select-none opacity-70">{sign === "-" ? "−" : sign}</span><span className={clsx("min-w-0 break-words", sign === " " ? "text-muted" : "text-fg/90")}>{text || " "}</span>
+          </div>
+        ))}
+        {all && rows.length > DIFF_MOST && <div className="px-2 text-faint">… {rows.length - DIFF_MOST} more lines</div>}
+      </div>
+      {more > 0 && (
+        <button onClick={() => setAll(!all)} aria-expanded={all} className="w-full border-t border-line px-2 py-0.5 text-left font-sans text-[11.5px] text-muted hover:bg-hover/60 hover:text-fg">
+          {all ? "Show less" : `Show ${more} more line${more === 1 ? "" : "s"}`}
+        </button>
+      )}
     </div>
   );
+}
+
+/** Lines in `s`, counted up to `max`. */
+function lineCount(s: string, max: number) {
+  if (!s) return 0;
+  let n = 1;
+  for (let i = s.indexOf("\n"); i >= 0 && i < s.length - 1 && n < max; i = s.indexOf("\n", i + 1)) n++;
+  return n;
 }
 
 /** A tool call waiting for the user: what it will do, and Allow / Always allow / Deny. */
@@ -674,8 +738,8 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
       {item.name === "db_query" && <Code>{str(i.query)}</Code>}
       {item.name === "devcat_note_write" && <Code>{str(i.body)}</Code>}
       {item.name === "skill_save" && <><div className="mb-1 text-[12px] text-muted">{str(i.description)}</div><Code>{str(i.body)}</Code></>}
-      {item.name === "edit" && <><div className="mb-1 font-mono text-[11.5px] text-muted">{str(i.path)}</div>{editChanges(i).map((c, n) => <Diff key={n} before={c.before} after={c.after} />)}</>}
-      {item.name === "write" && <><div className="mb-1 font-mono text-[11.5px] text-muted">{str(i.path)}</div><Diff before="" after={str(i.content)} max={40} /></>}
+      {item.name === "edit" && <><div className="mb-1 font-mono text-[11.5px] text-muted">{str(i.path)}</div><Changes input={i} write={false} max={200} /></>}
+      {item.name === "write" && <><div className="mb-1 font-mono text-[11.5px] text-muted">{str(i.path)}</div><Changes input={i} write max={200} /></>}
       {!["shell", "edit", "write", "db_query", "devcat_note_write", "skill_save"].includes(item.name) && <Code>{req.summary}</Code>}
       {/* a command a person must always allow: it asks every time, whatever the chat's setting */}
       {req.warning && <div className="mt-2 flex items-start gap-1.5 text-[12.5px] text-danger"><ShieldAlert className="mt-0.5 size-3.5 shrink-0" />{req.warning} It asks every time, whatever this chat's permissions.</div>}

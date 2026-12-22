@@ -605,7 +605,7 @@ export function Diff({ before, after, max = 200 }: { before: string; after: stri
   return (
     <div className="selectable max-h-80 overflow-auto rounded-lg border border-line bg-panel py-1 font-mono text-[11.5px] leading-relaxed">
       {rows.slice(0, max).map(([sign, text], n) => (
-        <div key={n} className={clsx("flex px-2 break-all whitespace-pre-wrap", sign === "+" ? "bg-ok/10 text-ok" : "bg-danger/10 text-danger")}>
+        <div key={n} className={clsx("flex px-2 break-all whitespace-pre-wrap", sign === "+" ? "bg-ok/10 text-ok" : sign === "-" ? "bg-danger/10 text-danger" : "text-faint")}>
           <span className="w-4 shrink-0 opacity-70">{sign}</span><span className="text-fg/90">{text || " "}</span>
         </div>
       ))}

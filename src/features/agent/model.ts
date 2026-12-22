@@ -9,8 +9,8 @@ import type { AgentApprovalRequest, AgentBlock, AgentContext, AgentDecision, Age
 export type ToolStatus = "pending" | "approval" | "question" | "plan" | "running" | "done" | "error" | "denied";
 
 export type Item =
-  /** `queued`: sent while the agent worked, not read yet. */
-  | { kind: "user"; key: string; text: string; attachments: string[]; queued?: boolean }
+  /** `queued`: sent while the agent worked, not read yet; `during`: read by a turn that was under way. */
+  | { kind: "user"; key: string; text: string; attachments: string[]; queued?: boolean; during?: boolean }
   | { kind: "answer"; key: string; text: string; thinking: string; streaming: boolean; thinkingMs: number | null; thinkingStart: number | null }
   /** `helper`: for a `subagent` call, the tool calls its helper made (live only; they're in the
    *  helper's own session). `live`: the last lines a running command printed so far. */
@@ -237,7 +237,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       // the oldest one waiting is the one it read (or a hook refused: it goes, the hook's note says why)
       const i = items.findIndex((x) => x.kind === "user" && x.queued);
       if (i >= 0 && e.blocked) items.splice(i, 1);
-      else if (i >= 0) items[i] = { ...(items[i] as Extract<Item, { kind: "user" }>), queued: false };
+      else if (i >= 0) items[i] = { ...(items[i] as Extract<Item, { kind: "user" }>), queued: false, during: true };
       return { items };
     }
     case "context":
@@ -401,6 +401,18 @@ export function editChanges(input: Record<string, unknown> | null): { before: st
   return [{ before: str(i.old_string), after: str(i.new_string) }];
 }
 const lines = (s: string) => (s ? s.replace(/\n$/, "").split("\n").length : 0);
+
+/** Lines an edit adds and removes, as its diff shows them (worked out once per call). */
+const changed = new WeakMap<object, { plus: number; minus: number }>();
+function editSize(input: Record<string, unknown> | null) {
+  let n = input && changed.get(input);
+  if (!n) {
+    const rows = editChanges(input).flatMap((c) => diffRows(c.before, c.after));
+    n = { plus: rows.filter(([s]) => s === "+").length, minus: rows.filter(([s]) => s === "-").length };
+    if (input) changed.set(input, n);
+  }
+  return n;
+}
 export function basename(p: string): string {
   const parts = p.replace(/[\\/]+$/, "").split(/[\\/]/);
   return parts[parts.length - 1] || p;
@@ -437,7 +449,7 @@ export function describe(name: string, input: Record<string, unknown> | null, st
   switch (name) {
     case "read": return { icon: FileText, verb: done ? "Read" : "Reading", target: rel(str(i.path), cwd) };
     case "write": return { icon: FilePlus, verb: done ? "Wrote" : "Writing", target: rel(str(i.path), cwd), plus: lines(str(i.content)), minus: 0 };
-    case "edit": { const c = editChanges(i); return { icon: FilePen, verb: done ? "Edited" : "Editing", target: rel(str(i.path), cwd), plus: c.reduce((n, e) => n + lines(e.after), 0), minus: c.reduce((n, e) => n + lines(e.before), 0) }; }
+    case "edit": return { icon: FilePen, verb: done ? "Edited" : "Editing", target: rel(str(i.path), cwd), ...editSize(input) };
     case "glob": return { icon: FolderSearch, verb: done ? "Found files" : "Finding files", target: str(i.pattern) };
     case "grep": return { icon: Search, verb: done ? "Searched" : "Searching", target: str(i.pattern) };
     case "skill_save": return { icon: BookOpen, verb: done ? "Saved the skill" : "Saving the skill", target: str(i.name) };
@@ -523,8 +535,18 @@ export const isStopHook = (event: string) => event === "Stop" || event === "Suba
 
 export type Block = { kind: "item"; item: Item; n: number } | { kind: "steps"; items: Item[]; last: number };
 
-/** Runs of two or more steps become one foldable group; everything else shows as it is. */
-export function toBlocks(items: Item[]): Block[] {
+/** Where the last turn starts: the message that began it (not one sent while it ran). */
+export function turnStart(items: Item[]): number {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === "user" && !it.queued && !it.during) return i;
+  }
+  return -1;
+}
+
+/** Runs of two or more steps become one foldable group; everything else shows as it is, and so does
+ *  each step from item `open` on (the turn that's running, unless the user wants it compact). */
+export function toBlocks(items: Item[], open = Infinity): Block[] {
   const out: Block[] = [];
   let run: { items: Item[]; start: number } | null = null;
   const flush = () => {
@@ -534,7 +556,7 @@ export function toBlocks(items: Item[]): Block[] {
     run = null;
   };
   items.forEach((it, n) => {
-    if (isStep(it)) {
+    if (n < open && isStep(it)) {
       if (run) run.items.push(it);
       else run = { items: [it], start: n };
     } else {
@@ -683,9 +705,83 @@ export function stillChanged(files: [string, { plus: number; minus: number }][],
   });
 }
 
-/** Lines of a diff for an edit (`before` → `after`), removed first. */
-export function diffRows(before: string, after: string) {
-  const del = before ? before.replace(/\n$/, "").split("\n").map((l) => ["-", l] as const) : [];
-  const add = after ? after.replace(/\n$/, "").split("\n").map((l) => ["+", l] as const) : [];
-  return [...del, ...add];
+/** More cells than this (lines before × lines after) aren't compared line by line. */
+const MAX_DIFF = 1_000_000;
+
+/** Lines of a diff for an edit (`before` → `after`): removed `-`, added `+`, and ` ` for the ones
+ *  that stay. */
+export function diffRows(before: string, after: string): (readonly ["-" | "+" | " ", string])[] {
+  const split = (s: string) => (s ? s.replace(/\n$/, "").split("\n") : []);
+  const a = split(before), b = split(after);
+  const rows: (readonly ["-" | "+" | " ", string])[] = [];
+  let start = 0, endA = a.length, endB = b.length;
+  while (start < endA && start < endB && a[start] === b[start]) rows.push([" ", a[start++]]);
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+  const n = endA - start, m = endB - start;
+  if (n && m && n * m <= MAX_DIFF) {
+    // the longest run of lines both have, from the end
+    const w = m + 1;
+    const common = new Uint32Array((n + 1) * w);
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) common[i * w + j] = a[start + i] === b[start + j] ? common[(i + 1) * w + j + 1] + 1 : Math.max(common[(i + 1) * w + j], common[i * w + j + 1]);
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      if (i < n && j < m && a[start + i] === b[start + j]) { rows.push([" ", a[start + i]]); i++; j++; }
+      else if (i < n && (j === m || common[(i + 1) * w + j] >= common[i * w + j + 1])) rows.push(["-", a[start + i++]]);
+      else rows.push(["+", b[start + j++]]);
+    }
+  } else {
+    for (let i = start; i < endA; i++) rows.push(["-", a[i]]);
+    for (let j = start; j < endB; j++) rows.push(["+", b[j]]);
+  }
+  for (let i = endA; i < a.length; i++) rows.push([" ", a[i]]);
+  return rows;
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+/** What came of a step, in a few words under its row: "120 lines", "3 matches", "Exit 1 · …". Empty
+ *  when the row says it all. */
+export function resultLine(t: ToolItem): string {
+  if (t.status !== "done" && t.status !== "error") return "";
+  const out = t.output.trimEnd();
+  if (!out) return "";
+  const all = out.split("\n");
+  const said = all.filter((l) => l.trim() && !/^\(.*\)$/.test(l.trim()));
+  if (t.name === "shell" || t.name === "git") {
+    const code = /^\(exit code (-?\d+)\)$/.exec(all[all.length - 1])?.[1];
+    const last = lastLines(said[said.length - 1] ?? "", 1).trim();
+    return [code ? `Exit ${code}` : "", last || (code ? "" : "No output")].filter(Boolean).join(" · ").slice(0, 300);
+  }
+  if (t.status === "error") return all[0].slice(0, 300);
+  switch (t.name) {
+    case "read": {
+      const part = /\(showing lines (\d+)-(\d+) of (\d+)/.exec(all[all.length - 1]);
+      if (part) return `Lines ${part[1]}–${part[2]} of ${part[3]}`;
+      const n = all.filter((l) => /^\s*\d+\t/.test(l)).length;
+      if (n) return count(n, "line");
+      return said.length ? (/^\s*\d+\t/.test(said[0]) ? "" : said.length === 1 ? said[0].slice(0, 300) : count(said.length, "entry", "entries")) : out === "(empty file)" ? "Empty file" : "Empty folder";
+    }
+    case "glob": {
+      if (out.startsWith("No ")) return out.replace(/\.$/, "");
+      const more = Number(/^\(and (\d+) more/.exec(all[all.length - 1])?.[1] ?? 0);
+      return `Found ${count(said.length + more, "file")}`;
+    }
+    case "grep": {
+      if (out.startsWith("No ")) return "No matches";
+      const total = /^\((\d+) (matches|files) in all/.exec(all[all.length - 1]);
+      if (total) return `${Number(total[1]).toLocaleString("en-US")} ${total[2]}`;
+      const mode = str(t.input?.output_mode);
+      if (mode === "files") return count(said.length, "file");
+      if (mode === "count") return `${count(said.reduce((n, l) => n + Number(/: (\d+)$/.exec(l)?.[1] ?? 0), 0), "match", "matches")} in ${count(said.length, "file")}`;
+      return count(said.filter((l) => /:\d+: /.test(l)).length || said.length, "match", "matches");
+    }
+    case "db_query": {
+      const rows = /^\((\d+ rows?)\b(?:.*?(\d+ ms)\)$)?/.exec(all[all.length - 1]);
+      return rows ? [rows[1], rows[2]].filter(Boolean).join(", ") : all[0].slice(0, 300);
+    }
+    case "web_fetch": return fmtBytes(out.length);
+    // the row, the diff or the panel above the chat box shows it
+    case "edit": case "write": case "todo_write": case SUBAGENT: return "";
+    default: return said.length > 1 ? `${said[0].slice(0, 200)} … ${count(said.length, "line")}` : (said[0] ?? out).slice(0, 300);
+  }
 }

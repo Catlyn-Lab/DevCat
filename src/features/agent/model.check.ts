@@ -3,7 +3,7 @@
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
 import { escape, nextPolicy, numberKey, tooSoon } from "./keys.ts";
-import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, retryLabel, toBlocks, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
+import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, diffRows, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, resultLine, retryLabel, toBlocks, turnStart, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -166,6 +166,58 @@ eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ bus
   ]);
   eq([shape(log), describe("plan_ready", null, "pending").verb], [["user", "tool:plan_ready:done"], "Writing the plan"], "a saved chat shows the settled plan");
   eq(approvalTitle("web_search", "fetch", { query: "q" }), "Search the web?", "a web search isn't a page fetch");
+}
+
+// --- the turn that's running shows each step; a finished one folds; a message sent meanwhile starts no turn
+{
+  const use = (id: string, name = "read") => ({ type: "tool_use" as const, id, name, input: { path: "a.ts" } });
+  const ran = (id: string, is_error = false): AgentLiveEvent[] => [{ type: "toolCall", id, name: "read", summary: "", input: { path: "a.ts" } }, { type: "toolResult", id, content: "     1\tx", is_error }];
+  const turn = [{ type: "turnStart", text: "go" }, { type: "step", content: [use("1"), use("2")], usage }, ...ran("1"), ...ran("2")] as AgentLiveEvent[];
+  let v = play([...turn, { type: "turnEnd", end: "answered", error: null, usage, title: "", elapsedMs: 1 }]);
+  eq(toBlocks(v.items, Infinity).map((b) => b.kind), ["item", "steps", "item"], "a finished turn folds");
+  v = applyAll(v, [{ type: "turnStart", text: "again" }, { type: "step", content: [use("3"), use("4")], usage }, ...ran("3"), { type: "queued", text: "also this" }]);
+  eq(turnStart(v.items), 4, "one that waits isn't the start of the turn");
+  eq(toBlocks(v.items, turnStart(v.items)).map((b) => b.kind), ["item", "steps", "item", "item", "item", "item", "item"], "each step of the running turn on its own, the one before folded");
+  v = applyAll(v, [...ran("4"), { type: "userMessage", text: "also this" }]);
+  eq(turnStart(v.items), 4, "nor is it once it's read");
+  eq(toBlocks(v.items).map((b) => b.kind), ["item", "steps", "item", "item", "steps", "item"], "compact: both fold");
+}
+
+// --- what came of a step
+{
+  const line = (name: string, output: string, input: Record<string, unknown> = {}, status: ToolItem["status"] = "done") => resultLine({ kind: "tool", key: "k", id: "i", name, input, status, output, request: null });
+  const cases: [string, string][] = [
+    [line("read", "     1\ta\n     2\tb"), "2 lines"],
+    [line("read", "    10\ta\n    11\tb\n\n(showing lines 10-11 of 1200: 2 lines asked for; use offset 12 to continue)"), "Lines 10–11 of 1200"],
+    [line("read", "src/\nREADME.md"), "2 entries"],
+    [line("read", "(empty file)"), "Empty file"],
+    [line("glob", "a.ts\nb.ts\n(and 40 more; narrow the pattern)"), "Found 42 files"],
+    [line("grep", "No matches."), "No matches"],
+    [line("grep", "a.ts:1: x\na.ts-2- y\nb.ts:9: x"), "2 matches"],
+    [line("grep", "a.ts:1: x\n(1240 matches in all; showing the first 1)"), "1,240 matches"],
+    [line("grep", "a.ts: 3\nb.ts: 1", { output_mode: "count" }), "4 matches in 2 files"],
+    [line("shell", "building\nDone in 2s"), "Done in 2s"],
+    [line("shell", "(no output)"), "No output"],
+    [line("shell", "x\nerror: no such file\n(exit code 2)", {}, "error"), "Exit 2 · error: no such file"],
+    [line("shell", "(exit code 1)", {}, "error"), "Exit 1"],
+    [line("db_query", "id\n1\n(1 row, 12 ms)"), "1 row, 12 ms"],
+    [line("db_query", "id\n(500 rows, the first 20 shown because the answer was getting long: write (all), 3 ms)"), "500 rows, 3 ms"],
+    [line("edit", "Edited a.ts (1 replacement)."), ""],
+    [line("edit", "`old_string` isn't in the file.", {}, "error"), "`old_string` isn't in the file."],
+    [line("shell", "x", {}, "running"), ""],
+  ];
+  eq(cases.map((c) => c[0]), cases.map((c) => c[1]), "result lines");
+}
+
+// --- a diff: the lines that stay, and what's counted
+{
+  const flat = (a: string, b: string) => diffRows(a, b).map(([s, t]) => s + t);
+  eq(flat("a\nb\nc\nd", "a\nB\nc\nnew\nd"), [" a", "-b", "+B", " c", "+new", " d"], "only what changed is marked");
+  eq([flat("", "x\ny"), flat("x\n", ""), flat("same", "same")], [["+x", "+y"], ["-x"], [" same"]], "all new, all gone, nothing");
+  const d = describe("edit", { path: "a", edits: [{ old_string: "a\nb", new_string: "a\nc\nd" }, { old_string: "x", new_string: "" }] }, "done");
+  eq([d.plus, d.minus], [2, 2], "what stays isn't counted");
+  const big = Array.from({ length: 3000 }, (_, n) => `l${n}`).join("\n");
+  eq(diffRows(big, big.replace(/l/g, "m")).length, 6000, "a huge one isn't compared line by line");
 }
 
 console.log("agent model: ok");

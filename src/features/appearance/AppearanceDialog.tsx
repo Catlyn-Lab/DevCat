@@ -11,6 +11,7 @@ import { FONT_DEFAULTS, MONO_CHOICES, SANS_CHOICES, UI_ZOOMS, fontInstalled, ins
 import { Segmented } from "../connections/dialog/formBits";
 import { useTerminalPrefs, type TerminalPrefs } from "./terminal";
 import { useTabLayout, type TabLayout } from "./tabs";
+import { useStepsView, type StepsView } from "../agent/prefs";
 import { GLASS_SUPPORTED, effectiveOf, useAppearance, type Appearance, type Glass, type GlassStyle, type Mode } from "./store";
 import { DARK_PRESETS, LIGHT_PRESETS, type Palette } from "./themes";
 
@@ -132,6 +133,7 @@ export function AppearanceDialog() {
           )}
         </Section>
         <TabsSection />
+        <AgentStepsSection />
         <FontsSection />
         <TerminalSection />
       </div>
@@ -219,6 +221,18 @@ function TabsSection() {
       hint={layout === "scroll" ? "One row of tabs: when it's full, scroll it sideways (the open tab is kept in view)." : "Every tab stays visible: when a row is full, the next tab goes on a new row below."}>
       <Segmented<TabLayout> value={layout} onChange={set}
         options={[{ value: "scroll", label: "One row, scrolling" }, { value: "wrap", label: "Wrap onto more rows" }]} />
+    </Section>
+  );
+}
+
+/** How a DevCat Agent chat shows its steps (global, like the fonts). */
+function AgentStepsSection() {
+  const { steps, set } = useStepsView();
+  return (
+    <Section title="DevCat Agent steps"
+      hint={steps === "expanded" ? "While the agent works, each step has its own row with its result, and edits show their diff. A finished turn folds into one line." : "Steps fold into one line while the agent works too; the step it's on shows under it."}>
+      <Segmented<StepsView> value={steps} onChange={set}
+        options={[{ value: "expanded", label: "Expanded" }, { value: "compact", label: "Compact" }]} />
     </Section>
   );
 }

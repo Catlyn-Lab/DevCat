@@ -56,6 +56,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   as they come, also for `git` and for commands on an SSH host, and folds when the command ends. A click folds or opens
   it at any time. What a command printed stays when you stop it, and on macOS a stop no longer misses a process that the
   command starts at that moment. The phone shows the last lines too.
+- **DevCat Agent: follow each step without a click** (#241): while the agent works, each step has its own row with a
+  short result (lines read, matches, exit code and last line, rows returned), and an edit shows its diff: only the lines
+  that change are marked, and a long one opens with **Show more**. A finished turn folds into one line as before, but its
+  failed steps stay in view. **Settings → Appearance → DevCat Agent steps** folds the running turn too.
 - **DevCat Agent: a reply cut off at the output limit says so** (#179): one that was all thinking is told to go on, and
   a turn that is still cut off after three more tries ends with "stopped at the output limit" instead of looking
   answered. `agent_delegate` reports it.
