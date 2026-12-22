@@ -28,7 +28,7 @@
     "check:tab-colors": "node --experimental-strip-types src/features/claude/tabColors.check.ts",
     "check:freeze": "node --experimental-strip-types src/features/terminal/outputAcks.check.ts",
     "check:todos": "node --experimental-strip-types src/features/todos/model.check.ts",
-    "check:review": "node src-tauri/src/review/inspector.check.mjs && node --experimental-strip-types src/features/review/overlay.check.ts"
+    "check:review": "node src-tauri/src/review/inspector.check.mjs && node --experimental-strip-types src/features/review/overlay.check.ts && node --experimental-strip-types src/features/review/log.check.ts && node --experimental-strip-types src/features/review/link.check.ts"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.1",

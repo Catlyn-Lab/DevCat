@@ -50,6 +50,8 @@ pub struct Gh {
     /// The repository's branches on GitHub and the commit each points at (`git/ref/heads/{b}`).
     /// The tests' git remote is a bare repository, so a branch DevCat pushes isn't here by itself.
     pub refs: HashMap<String, String>,
+    /// The files put on a branch with `contents/{path}`: branch, path and bytes.
+    pub files: Vec<(String, String, Vec<u8>)>,
     /// The mock's own address (`MockGithub::url`), set when it starts.
     pub base: String,
     /// The repository is public (else private, as `GET /repos/{o}/{r}` says).
@@ -262,6 +264,35 @@ fn answer(gh: &mut Gh, method: &str, target: &str, body: &str) -> (u16, Value) {
     match (method, parts.as_slice()) {
         ("GET", []) => (200, json!({ "full_name": gh.repo, "default_branch": gh.default_branch, "private": !gh.public, "has_issues": true,
             "permissions": { "admin": false, "maintain": false, "push": gh.push, "triage": gh.push, "pull": true } })),
+        // a branch of its own, and files on it
+        ("POST", ["git", "trees"]) => (201, json!({ "sha": "7ee0" })),
+        ("GET", ["git", "trees", branch]) => {
+            use sha1::Digest;
+            let sha = |b: &[u8]| hex::encode(sha1::Sha1::digest([format!("blob {}\0", b.len()).as_bytes(), b].concat()));
+            (200, json!({ "tree": gh.files.iter().filter(|(b, _, _)| b == branch).map(|(_, p, d)| json!({ "path": p, "type": "blob", "sha": sha(d) })).collect::<Vec<_>>() }))
+        }
+        ("POST", ["git", "commits"]) => (201, json!({ "sha": "c0117" })),
+        ("POST", ["git", "refs"]) => {
+            let name = body["ref"].as_str().unwrap_or_default().trim_start_matches("refs/heads/").to_string();
+            if gh.refs.contains_key(&name) {
+                return (422, json!({ "message": "Reference already exists" }));
+            }
+            gh.refs.insert(name, body["sha"].as_str().unwrap_or_default().into());
+            (201, json!({}))
+        }
+        ("PUT", ["contents", path @ ..]) => {
+            use base64::Engine;
+            let (branch, path) = (body["branch"].as_str().unwrap_or_default().to_string(), path.join("/"));
+            if !gh.push || !gh.refs.contains_key(&branch) {
+                return not_found();
+            }
+            if gh.files.iter().any(|(b, p, _)| (b, p) == (&branch, &path)) {
+                return (422, json!({ "message": "\"sha\" wasn't supplied." }));
+            }
+            let data = base64::engine::general_purpose::STANDARD.decode(body["content"].as_str().unwrap_or_default()).unwrap();
+            gh.files.push((branch, path, data));
+            (201, json!({ "commit": { "sha": "c0118" } }))
+        }
         ("GET", ["labels"]) => (200, if page > 1 { json!([]) } else { json!(gh.labels.iter().map(|l| json!({ "name": l, "color": "ededed" })).collect::<Vec<_>>()) }),
         ("POST", ["labels"]) => {
             let name = body["name"].as_str().unwrap_or_default().to_string();

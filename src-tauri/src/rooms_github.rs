@@ -165,6 +165,14 @@ fn origin_in(config: &str) -> Option<String> {
     None
 }
 
+/// The `origin` address of the git repository `dir` is in.
+pub(crate) fn origin_of(dir: &Path) -> Option<String> {
+    if dir.starts_with("ssh://") {
+        return None;
+    }
+    origin_in(&std::fs::read_to_string(git_config_of(dir)?).ok()?)
+}
+
 // ------------------------------------------------------------------ the client
 
 /// What a room may do on GitHub now: the tools on offer, from its settings and the token.

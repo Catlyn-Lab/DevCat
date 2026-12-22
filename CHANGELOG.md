@@ -24,6 +24,26 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   ones load again when you go back to them. Tabs with unsaved edits always stay.
 - **MCP activity log**: starting a new log file no longer delays an agent's call or drops what another agent logs at
   that moment (#250). `devcat mcp` works on up to 32 calls at a time; more wait their turn.
+- **Page review: agents can read and use the reviewed page** (#185): with a page open in a Review tab, the DevCat Agent
+  and agents over MCP (Claude Code, Codex, …) get `review_list`, `review_read` (your notes and an outline of the page,
+  with selectors) and `review_act` (navigate, back, reload, click, type, scroll, highlight, run JavaScript). Actions
+  ask first like a command, and the tab's toolbar says what the agent did. Only on the review's own site; passwords and
+  tokens are hidden. Not for phones, chat apps, scheduled jobs, ghost chats or ticket runs.
+- **Images in GitHub issues and pull requests** (#227): agents put a screenshot (`review_screenshot`) or an image of the
+  project where GitHub shows it with `github_attach_image`, which gives them the Markdown line. **Copy as GitHub image
+  link…** in the image viewer and in a Review tab's menu does the same for you. DevCat shows you the image, the repository
+  and whether it's public, and asks before every upload. The file goes on the repository's `devcat-assets` branch,
+  without its metadata.
+- **Page review linked to an agent session** (#184): **Review a page** in a Claude Code or DevCat Agent tab opens a
+  review linked to that session, and **Connect agent** in a Review tab links one that's open. The session gets each note
+  as you add it, and edits and removals too; or turn that off and send them together. For a page that isn't on this
+  computer it starts off, since such a page could add notes itself. Notes for Claude Code wait until its turn is over and
+  it asks nothing, so they never answer a permission prompt.
+- **Page review: console, network and screenshots** (#226): a **Console · Network** drawer under the reviewed page shows
+  what it logged and requested (closed by default, with a count of errors since the page loaded). Agents read the same
+  with `review_console` and `review_network`, see the page with `review_screenshot` (visible part, one element, or the
+  whole page), and wait for it with `review_wait`. Cookies, authorization headers and tokens are hidden, response bodies
+  are kept only from the page's own site, and everything is gone when the review closes.
 - **Sync MCP: OpenCode, per-agent switches and "Remove from all agents"** (#18): Sync MCP now also sets up OpenCode
   (`~/.config/opencode/opencode.json`; a config with comments is left alone and the dialog says what to add). Untick an
   agent in the dialog to take DevCat's server out of it and keep it out. **Remove from all agents** takes it out

@@ -135,6 +135,37 @@ eq(sourceOf(el("div", { attrs: { "data-source": "src/X.tsx:5" } })), "src/X.tsx:
 eq(sourceOf(el("div", { attrs: { "data-inspector-relative-path": "src/Y.vue", "data-inspector-line": "7" } })), "src/Y.vue:7", "inspector attrs");
 eq(sourceOf(el("div", { attrs: { "data-locatorjs": "src/Z.tsx:2" } })), "src/Z.tsx:2", "locatorjs");
 
+// What an agent reads --------------------------------------------------------------------------------
+{
+  const link = (e) => {
+    e.hasAttribute = (n) => n in e.attrs;
+    e.querySelector = (q) => query(e, q)[0] ?? null;
+    e.firstElementChild = e.children[0] ?? null;
+    e.children.forEach((c, i) => { c.previousElementSibling = e.children[i - 1] ?? null; c.nextElementSibling = e.children[i + 1] ?? null; link(c); });
+    e.firstChild = e.own ? { nodeType: 3, nodeValue: e.innerText, nextSibling: null } : null;
+    return e;
+  };
+  const t = (tag, props = {}, kids = []) => el(tag, { ...props, extra: { own: !!props.text && !kids.length, ...(props.extra || {}) } }, kids);
+  const body = t("body", {}, [
+    t("h2", { text: "Log   in" }), t("p", { text: "Welcome\nback" }), t("script", { text: "var secret" }), t("div", { cls: "off", text: "not shown" }),
+    t("a", { cls: "help", text: "Help", attrs: { href: "/help" } }),
+    t("input", { id: "user", attrs: { placeholder: "User" }, extra: { type: "text", value: "ann" } }),
+    t("input", { id: "pw", attrs: { type: "password", "aria-label": "Password" }, extra: { type: "password", value: "hunter2" } }),
+    t("input", { attrs: { type: "hidden", name: "csrf" }, extra: { type: "hidden", value: "zz" } }),
+    t("button", { cls: "go", text: "Go", extra: { disabled: true } }),
+  ]);
+  const root = link(t("html", {}, [body]));
+  root.body = body;
+  const style = (e) => ({ display: e.classList.includes("off") ? "none" : "block", visibility: "visible" });
+  const o = lib.outline(root, { style, skip: null, maxChars: 5000, maxNodes: 100 });
+  eq(o, { lines: ["## Log in  `h2`", "Welcome back", '[link] "Help" → /help  `.help`', '[field text] "User": "ann"  `#user`',
+    '[field password] "Password": filled in, hidden  `#pw`', '[button] "Go" (disabled)  `.go`'], cut: false }, "outline: visible things only, no password");
+  const short = lib.outline(root, { style, skip: null, maxChars: 40, maxNodes: 100 });
+  eq([short.cut, short.lines.length], [true, 2], "outline is cut at whole lines");
+  eq(lib.outline(root, { style, skip: null, maxChars: 5000, maxNodes: 3 }).cut, true, "and at the node limit");
+  eq(["password", "one-time-code", "cc-number", "email"].map((a) => lib.isSecretField(el("input", { attrs: { autocomplete: a } }))), [true, true, true, false], "secret fields by autocomplete");
+}
+
 // Hostile page globals ---------------------------------------------------------------------------
 function node(tag) {
   const n = {
@@ -212,7 +243,7 @@ const cfg = (o) => ({ origin: "http://localhost:9", review: "r1", secret: "s3cre
   w.win.__TAURI_INTERNALS__.invoke = () => { throw new Error("page replaced invoke"); };
   const g = w.win.__devcatReview;
   eq([typeof g, Object.isFrozen(g), Object.keys(w.win).includes("__devcatReview")], ["object", true, false], "global frozen, not enumerable");
-  eq(Object.keys(g).sort(), ["highlight", "scrollTo", "setInspect", "setNotes"], "global methods");
+  eq(Object.keys(g).sort(), ["agent", "highlight", "run", "scrollTo", "setInspect", "setNotes"], "global methods");
   eq(JSON.stringify(g).includes("s3cret"), false, "no secret on the global");
   eq(Object.getOwnPropertyDescriptor(w.win, "__devcatReview").configurable, false, "not configurable");
   eq(w.root.children.length, 1, "host appended");
@@ -220,6 +251,19 @@ const cfg = (o) => ({ origin: "http://localhost:9", review: "r1", secret: "s3cre
   eq([who, cmd, args.review, args.secret, args.msg], ["captured", "plugin:devcat-review|msg", "r1", "s3cret",
     { kind: "hello", page: "/pricing", width: 800, height: 600, missing: [] }], "hello through captured invoke");
   void captured;
+}
+{ // an agent's requests: answered through the captured invoke, with the request's id and nothing else
+  const w = fakeWorld("http://localhost:9", "/");
+  run(w, cfg());
+  const said = () => w.sent.map((s) => s[2]).filter((a) => a.msg.kind === "result").map((a) => [a.secret, a.msg.req, a.msg.ok, a.msg.value]);
+  w.win.__devcatReview.agent({ req: "r1", op: "toString", arg: {} });
+  w.win.__devcatReview.agent({ req: "r2", op: "click", arg: { selector: "#x" } });
+  w.win.__devcatReview.agent({ op: "snapshot" });
+  eq(said(), [["s3cret", "r1", false, "Unknown request"], ["s3cret", "r2", false, "No element on the page matches #x. Read the page again: it may have changed."]], "refusals are answered, a request without an id isn't");
+  w.win.__devcatReview.run("r3", async () => ({ a: 1 }));
+  w.win.__devcatReview.run("r3", async () => 2);
+  await new Promise((r) => setTimeout(r, 0));
+  eq(said().slice(2), [["s3cret", "r3", true, { value: { a: 1 } }]], "JavaScript runs once: the first form that parsed");
 }
 { // a page that pre-defined the global: inspector still runs
   const w = fakeWorld("http://localhost:9", "/f/r1/site/index.html", true);

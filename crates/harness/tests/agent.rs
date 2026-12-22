@@ -157,6 +157,50 @@ impl Tool for Drop {
     }
 }
 
+/// A tool that asks the user itself (it publishes).
+struct Publish(Arc<Mutex<usize>>);
+
+#[async_trait]
+impl Tool for Publish {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec { name: "publish".into(), description: "publish".into(), input_schema: json!({ "type": "object" }) }
+    }
+    fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
+        Kind::Exec
+    }
+    fn summary(&self, _: &Value) -> String {
+        "publish".into()
+    }
+    fn asks_itself(&self) -> bool {
+        true
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOutput {
+        *self.0.lock().unwrap() += 1;
+        ToolOutput::ok("asked")
+    }
+}
+
+#[tokio::test]
+async fn a_tool_that_asks_itself_is_not_asked_about_twice_but_can_be_refused() {
+    let run = |policy: Policy| async move {
+        let (dir, mut session) = project().await;
+        let ran = Arc::new(Mutex::new(0));
+        let mut tools = Registry::default();
+        tools.add(Publish(ran.clone()));
+        let model = Scripted::new(vec![vec![tool("a", "publish", json!({}))], vec![text("done")]]);
+        let approver = Arc::new(Answer(Decision::Allow, Mutex::default()));
+        let mut agent = Agent::new(model, tools, policy, approver.clone(), "s".into());
+        agent.turn(&mut session, "publish it", &Cancel::default(), &mut |_| {}).await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        let asked = approver.1.lock().unwrap().len();
+        let n = *ran.lock().unwrap();
+        (asked, n)
+    };
+    assert_eq!(run(Policy::Ask).await, (0, 1));
+    assert_eq!(run(Policy::Bypass).await, (0, 1));
+    assert_eq!(run(Policy::Plan).await, (0, 0));
+}
+
 #[tokio::test]
 async fn a_call_that_cant_be_undone_runs_only_with_its_name_typed() {
     let run = |decision: Decision, policy: Policy| async move {
@@ -1753,6 +1797,72 @@ async fn a_mode_that_needs_no_answer_settles_the_approval_that_waits() {
     let turn = agent.turn(&mut session, "wipe it", &cancel, &mut on);
     assert!(tokio::time::timeout(std::time::Duration::from_millis(400), turn).await.is_err());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A tool the user allows at the computer.
+struct Press(Arc<Mutex<usize>>);
+
+#[async_trait]
+impl Tool for Press {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec { name: "press".into(), description: "press".into(), input_schema: json!({ "type": "object" }) }
+    }
+    fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
+        Kind::Exec
+    }
+    fn summary(&self, _: &Value) -> String {
+        "press".into()
+    }
+    fn at_computer(&self) -> bool {
+        true
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOutput {
+        *self.0.lock().unwrap() += 1;
+        ToolOutput::ok("pressed")
+    }
+}
+
+/// Switches the mode while the user is asked, if it has one, and never answers.
+struct SwitchesMode(devcat_harness::LivePolicy, Option<devcat_harness::Mode>, Mutex<usize>);
+
+#[async_trait]
+impl Approver for SwitchesMode {
+    async fn decide(&self, _: &ApprovalRequest) -> (Decision, String) {
+        *self.2.lock().unwrap() += 1;
+        if let Some(m) = self.1 {
+            self.0.set(m);
+        }
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_mode_set_on_a_phone_runs_nothing_that_needs_a_yes_at_the_computer() {
+    use devcat_harness::Mode;
+    // the mode at the start, the one set while the call waits; how often it asked, and ran
+    let run = |start: Mode, then: Option<Mode>| async move {
+        let (dir, mut session) = project().await;
+        let ran = Arc::new(Mutex::new(0));
+        let mut tools = Registry::default();
+        tools.add(Press(ran.clone()));
+        let model = Scripted::new(vec![vec![tool("p1", "press", json!({}))], vec![text("done")]]);
+        let mut agent = Agent::new(model, tools, Policy::Ask, Arc::new(DenyAll), "s".into());
+        agent.policy.set(start);
+        let user = Arc::new(SwitchesMode(agent.policy.clone(), then, Mutex::default()));
+        agent.approver = user.clone();
+        let cancel = Cancel::default();
+        let mut on = |_| {};
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(400), agent.turn(&mut session, "press it", &cancel, &mut on)).await;
+        let _ = std::fs::remove_dir_all(dir);
+        let asked = *user.2.lock().unwrap();
+        let n = *ran.lock().unwrap();
+        (asked, n)
+    };
+    assert_eq!(run(Mode::away(Policy::Bypass), None).await, (1, 0), "a later call");
+    assert_eq!(run(Policy::Ask.into(), Some(Mode::away(Policy::Bypass))).await, (1, 0), "one that waits");
+    // the computer's own mode counts, also after a phone's
+    assert_eq!(run(Policy::Bypass.into(), None).await, (0, 1));
+    assert_eq!(run(Mode::away(Policy::Bypass), Some(Policy::Bypass.into())).await, (1, 1));
 }
 
 #[tokio::test]

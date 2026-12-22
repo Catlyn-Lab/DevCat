@@ -61,6 +61,11 @@ fn relay_config() -> RelayConfig {
     }
 }
 
+/// The rooms, if they run already (for someone who is in one).
+pub(crate) fn running() -> Option<&'static Node> {
+    NODE.get()
+}
+
 pub(crate) async fn node() -> AppResult<&'static Node> {
     NODE.get_or_try_init(|| async {
         let dir = DIR.get().ok_or_else(|| AppError::msg("Rooms aren't initialised"))?.clone();

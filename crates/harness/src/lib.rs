@@ -34,7 +34,7 @@ pub mod session;
 pub mod tools;
 
 pub use agent::{Agent, AgentEvent, Cancel, Inbox, MAX_STEPS, Model, TurnEnd, answer_of};
-pub use approval::{Approver, Decision, LivePolicy, Policy};
+pub use approval::{Approver, Decision, LivePolicy, Mode, Policy};
 pub use llm::{Effort, Llm, LlmConfig, Protocol};
 pub use message::{Block, Message, Role, Usage};
 pub use session::{Session, SessionEvent};
