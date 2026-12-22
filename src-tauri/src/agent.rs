@@ -1435,9 +1435,13 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
             }
             // The user's own switch comes by `agent_policy`. A message (which may come from a phone
             // or a chat app, with the mode chosen there) only makes a running turn stricter.
-            run.policy.tighten(policy);
+            let mut event = json!({ "type": "queued", "text": text, "attachments": attachments });
+            if run.policy.tighten(policy) {
+                // the chats' mode switches follow (desktop and phone)
+                event["policy"] = json!(policy);
+            }
             run.inbox.push_with(message, images, command);
-            run.approver.send_with(&mut live, json!({ "type": "queued", "text": text, "attachments": attachments }));
+            run.approver.send_with(&mut live, event);
             drop(live);
             chat_changed(&run.id);
             return Ok(None);
@@ -1632,7 +1636,13 @@ async fn crashed(run: &Arc<Run>, started: std::time::Instant, why: String) -> (V
 /// The next message brings its own mode.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn agent_policy(session_id: String, policy: Policy) -> AppResult<()> {
-    run_of(&session_id)?.policy.set(policy);
+    let run = run_of(&session_id)?;
+    let mut live = run.approver.live.lock();
+    run.policy.set(policy);
+    // a chat opened from here on must not go back to what a queued message set before this switch
+    for e in live.events.iter_mut().filter_map(Value::as_object_mut) {
+        e.remove("policy");
+    }
     Ok(())
 }
 
@@ -1863,8 +1873,13 @@ mod tests {
         // chat app, say) doesn't open up the turn that's running
         assert!(queue(Policy::Plan).await);
         assert_eq!(policy.get(), Policy::Plan);
+        let last = || run_of(&id).unwrap().approver.live.lock().events.last().unwrap().clone();
+        assert_eq!(last()["policy"], json!("plan"), "the chats are told");
         assert!(queue(Policy::Bypass).await);
         assert_eq!(policy.get(), Policy::Plan);
+        assert!(last().get("policy").is_none());
+        agent_policy(id.clone(), Policy::Ask).await.unwrap();
+        assert!(run_of(&id).unwrap().approver.live.lock().events.iter().all(|e| e.get("policy").is_none()));
         RUNS.lock().remove(&id);
         assert!(agent_policy(id, Policy::Ask).await.is_err(), "the chat is closed");
         let _ = std::fs::remove_dir_all(dir);

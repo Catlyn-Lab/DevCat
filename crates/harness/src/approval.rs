@@ -87,14 +87,15 @@ impl LivePolicy {
     }
     /// Switch to `policy` only if it allows less than the one now: what a message sent while the
     /// agent works may do (it can come from a phone or a chat app, with that place's own mode).
-    pub fn tighten(&self, policy: Policy) {
+    /// True when it switched.
+    pub fn tighten(&self, policy: Policy) -> bool {
         self.0.send_if_modified(|now| {
             let stricter = policy.freedom() < now.freedom();
             if stricter {
                 *now = policy;
             }
             stricter
-        });
+        })
     }
     /// Wait until the policy is one `is` says yes to, and return it (at once when it already is).
     pub(crate) async fn until(&self, is: impl Fn(Policy) -> bool + Send) -> Policy {

@@ -116,35 +116,55 @@ export function ErrorBox({ error }: { error: string }) {
 }
 
 /** Open dialogs, innermost last — only the topmost one reacts to Escape. */
-const dialogStack: symbol[] = [];
+const dialogStack: { saved: (value?: unknown) => void }[] = [];
 /** Whether a dialog is open: it takes Esc, whatever has the focus behind it. */
 export const dialogOpen = () => dialogStack.length > 0;
 
-/** Esc and a click outside close a dialog only while nothing would be lost: once the user typed in
- *  it (or `dirty` says so, for dialogs that know better), it takes Cancel or ✕. */
+/** Call after a save (or a discard) that keeps the dialog open: what was typed isn't at risk any more.
+ *  With `value` (what was saved), only the fields that hold it are forgotten. */
+export function dialogSaved(value?: unknown) {
+  dialogStack[dialogStack.length - 1]?.saved(value);
+}
+
+/** Esc and a click outside ask before they close a dialog that would lose something: a field the user
+ *  typed in, or what `dirty` says, for dialogs that know better. */
 export function Dialog({ open, onClose, title, children, footer, width = 560, dirty }:
   { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode; footer?: ReactNode; width?: number; dirty?: boolean }) {
-  const typed = useRef(false);
-  useEffect(() => { if (!open) typed.current = false; }, [open]);
-  const keepRef = useRef(dirty);
-  keepRef.current = dirty;
-  const dismiss = () => { if (!(keepRef.current ?? typed.current)) onClose(); };
+  // the fields typed in; also one that left the page: a form with tabs keeps its value
+  const typed = useRef(new Set<Element>());
+  const [asking, setAsking] = useState(false);
+  useEffect(() => { if (!open) { typed.current.clear(); setAsking(false); } }, [open]);
+  const dismiss = () => {
+    if (dirty ?? typed.current.size > 0) setAsking(true);
+    else onClose();
+  };
+  const dismissRef = useRef(dismiss);
+  dismissRef.current = dismiss;
   // A dialog opened from another one (e.g. "Delete?" from a settings dialog) goes on top of it.
   const [depth, setDepth] = useState(0);
   useEffect(() => {
     if (!open) return;
-    const me = Symbol("dialog");
+    const me = {
+      saved: (value?: unknown) => {
+        if (value === undefined) return typed.current.clear();
+        const saved = JSON.stringify(value);
+        for (const el of typed.current) {
+          if (saved.includes(JSON.stringify((el as HTMLInputElement).value.trim()))) typed.current.delete(el);
+        }
+      },
+    };
     dialogStack.push(me);
     setDepth(dialogStack.length);
     const h = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && dialogStack[dialogStack.length - 1] === me) dismiss();
+      if (e.key === "Escape" && dialogStack[dialogStack.length - 1] === me) dismissRef.current();
     };
     window.addEventListener("keydown", h);
     return () => {
       window.removeEventListener("keydown", h);
       dialogStack.splice(dialogStack.indexOf(me), 1);
     };
-  }, [open, onClose]);
+    // only `open`: pushing again on each new `onClose` would put this dialog above the ones it opened
+  }, [open]);
   // Dragged by its title bar; it opens centred again each time.
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   useEffect(() => { if (open) setOffset({ x: 0, y: 0 }); }, [open]);
@@ -173,7 +193,9 @@ export function Dialog({ open, onClose, title, children, footer, width = 560, di
   };
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" style={{ zIndex: 50 + depth }} onMouseDown={dismiss}>
+    <>
+    {/* preventDefault: the click must not take the focus from the question it opens */}
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" style={{ zIndex: 50 + depth }} onMouseDown={(e) => { e.preventDefault(); dismiss(); }}>
       <div
         className="flex max-h-[88vh] flex-col rounded-lg border border-line bg-panel shadow-2xl"
         style={{ width, transform: offset.x || offset.y ? `translate(${offset.x}px, ${offset.y}px)` : undefined }}
@@ -181,7 +203,8 @@ export function Dialog({ open, onClose, title, children, footer, width = 560, di
         onInput={(e) => {
           // text only: switches and pickers often apply at once
           const t = e.target;
-          if (t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && !["checkbox", "radio", "range", "color", "search"].includes(t.type))) typed.current = true;
+          if (t instanceof Element && !t.hasAttribute("data-filter")
+            && (t instanceof HTMLTextAreaElement || (t instanceof HTMLInputElement && !["checkbox", "radio", "range", "color", "search"].includes(t.type)))) typed.current.add(t);
         }}
       >
         <div className="flex h-10 cursor-move select-none items-center justify-between border-b border-line px-4" onPointerDown={startDrag}>
@@ -192,6 +215,16 @@ export function Dialog({ open, onClose, title, children, footer, width = 560, di
         {footer && <div className="flex items-center justify-end gap-2 border-t border-line px-4 py-2.5">{footer}</div>}
       </div>
     </div>
+    {asking && (
+      <Dialog open dirty={false} title="Discard changes?" width={380} onClose={() => setAsking(false)}
+        footer={<>
+          <Button autoFocus onClick={() => setAsking(false)}>Keep editing</Button>
+          <Button variant="danger" onClick={() => { setAsking(false); onClose(); }}>Discard</Button>
+        </>}>
+        <div className="text-[13px] text-fg/90">What you typed here will be lost.</div>
+      </Dialog>
+    )}
+    </>
   );
 }
 

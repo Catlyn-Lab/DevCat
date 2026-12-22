@@ -186,7 +186,8 @@ export async function send(tabId: string, text: string): Promise<boolean> {
     const models = provider ? await connectionModels(provider) : [];
     // where there's no sandbox, a saved "on" doesn't stop the chat
     const sandbox = c.sandbox && useSandbox.getState().available === true;
-    const sendIt = () => api.agentSend(c.sessionId!, text.trim(), c.policy, c.model || null, c.attachments, contextWindow(c.model, models).tokens, sandbox, c.effort);
+    // the mode as it is now: it may have been switched while the models were listed
+    const sendIt = () => api.agentSend(c.sessionId!, text.trim(), useAgent.getState().chats[tabId]?.policy ?? c.policy, c.model || null, c.attachments, contextWindow(c.model, models).tokens, sandbox, c.effort);
     try {
       await sendIt();
     } catch (e) {

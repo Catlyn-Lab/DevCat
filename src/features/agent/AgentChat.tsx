@@ -476,11 +476,38 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
 
 /** A card that waits for the user takes the keyboard only when nobody is typing: its Enter or
  *  Space would otherwise answer it in place of the composer, an editor or a terminal (both of those
- *  type into a textarea). Also not while the composer holds a message. */
+ *  type into a textarea). Also not while the composer holds a message. The chat's empty composer
+ *  keeps the focus after Enter, so the card takes it from there after a second without a key. */
 function focusIfIdle(el: HTMLElement | null) {
-  if (!el || document.activeElement?.matches("input, textarea, select, [contenteditable=true], [role=textbox]")) return;
-  if (el.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.value) return;
-  el.focus();
+  if (!el) return;
+  const composer = el.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
+  if (composer?.value) return;
+  const active = document.activeElement;
+  if (!composer || active !== composer) {
+    if (!active?.matches("input, textarea, select, [contenteditable=true], [role=textbox]")) el.focus();
+    return;
+  }
+  const cancel = () => { clearTimeout(timer); window.removeEventListener("keydown", cancel, true); };
+  const timer = setTimeout(() => {
+    cancel();
+    if (document.activeElement !== composer || composer.value) return;
+    el.dataset.unasked = "";
+    el.focus();
+  }, 1000);
+  window.addEventListener("keydown", cancel, true);
+  return cancel;
+}
+
+/** `focusIfIdle` took the focus here from the composer: the user didn't move it and may be about to
+ *  type, so a digit is text there, not Allow. Enter still answers. */
+const unasked = (el: EventTarget) => el instanceof Element && el.hasAttribute("data-unasked");
+
+/** A card with the focus still lets the user just type: a character goes to the chat's composer. Space
+ *  stays with the focused button. */
+function typeToComposer(e: KeyboardEvent) {
+  if (e.key.length !== 1 || e.key === " " || e.metaKey || e.ctrlKey || e.altKey) return;
+  if ((e.target as Element).matches("input, textarea")) return;
+  e.currentTarget.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus();
 }
 
 /** What a step did: the diff of an edit, the file written, the command and its output. */
@@ -590,8 +617,11 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const onKey = (e: KeyboardEvent) => {
     if (composing(e.nativeEvent)) return;
     if (e.key === "Escape") { e.preventDefault(); return deny(); }
+    // Enter held down since the card before must not answer this one
+    if (e.repeat && e.key === "Enter") return e.preventDefault();
     const n = numberKey(e.nativeEvent, 3, isTyping(e.target));
-    if (n === null || (n === 1 && !always)) return;
+    // (on a focus the user didn't move there, only Deny has a number: see `unasked`)
+    if (n === null || (n === 1 && !always) || (n !== 2 && unasked(e.target))) return typeToComposer(e);
     e.preventDefault();
     if (n === 0) allow();
     else if (n === 1) void answer(tabId, item.id, always!.decision);
@@ -621,17 +651,24 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   );
 }
 
-/** A number key of a card, shown while the card has the keyboard. */
-const CardKey = ({ n }: { n: number }) => <kbd className="ml-1 hidden opacity-60 group-focus-within/card:inline">{n}</kbd>;
+/** A number key of a card, shown while the card has the keyboard and the key works. */
+const CardKey = ({ n }: { n: number }) => <kbd className={clsx("ml-1 hidden opacity-60 group-focus-within/card:inline", n !== 3 && "group-has-[[data-unasked]:focus]/card:hidden!")}>{n}</kbd>;
 
 /** A card that goes away with the keyboard in it gives it to the chat, not to nothing: Esc still
- *  stops the agent, and the next card can take it. */
+ *  stops the agent, and the next card can take it. But from a text field, or from a focus the user
+ *  didn't move there, it goes back to the composer: the next card then waits for a pause again,
+ *  instead of getting keys meant as text. */
 function useKeyboardBack() {
   const card = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = card.current;
     const pane = el?.closest<HTMLElement>("[data-agent-chat]");
-    return () => { if (el?.contains(document.activeElement)) pane?.focus({ preventScroll: true }); };
+    return () => {
+      const at = document.activeElement;
+      if (!at || !el?.contains(at)) return;
+      const back = isTyping(at) || unasked(at) ? pane?.querySelector<HTMLTextAreaElement>("textarea[data-composer]") : pane;
+      back?.focus({ preventScroll: true });
+    };
   }, []);
   return card;
 }
@@ -644,18 +681,20 @@ function ConfirmCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const want = req.confirm!;
   const [typing, setTyping] = useState(false);
   const [typed, setTyped] = useState("");
+  const card = useKeyboardBack();
   const deny = () => void answer(tabId, item.id, { decision: "deny" });
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); deny(); }
+    else typeToComposer(e);
   };
   return (
-    <div onKeyDown={onKey} className="rounded-lg border border-danger/50 bg-danger/5 p-3">
+    <div ref={card} onKeyDown={onKey} className="group/card rounded-lg border border-danger/50 bg-danger/5 p-3">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><TriangleAlert className="size-4 text-danger" />{approvalTitle(item.name, req.kind, item.input)}</div>
       <Code>{req.summary}</Code>
       {!typing ? (
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           <Button size="sm" variant="danger" onClick={() => setTyping(true)}>Drop…</Button>
-          <Button ref={focusIfIdle} size="sm" variant="ghost" onClick={deny}>Cancel <kbd className="ml-1 opacity-60">Esc</kbd></Button>
+          <Button ref={focusIfIdle} size="sm" variant="ghost" onClick={deny}>Cancel <kbd className="ml-1 hidden opacity-60 group-focus-within/card:inline">Esc</kbd></Button>
         </div>
       ) : (
         <form className="mt-2.5 flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); if (typed.trim() === want) void answer(tabId, item.id, { decision: "confirm", text: typed }); }}>
@@ -680,8 +719,9 @@ function QuestionCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const reply = (text: string) => void answerQuestion(tabId, item.id, text);
   // 1–9 pick an option while the card has the keyboard (in the answer's own field they're text)
   const onKey = (e: KeyboardEvent) => {
+    if (e.repeat && e.key === "Enter") return e.preventDefault();
     const n = numberKey(e.nativeEvent, q.options.length, isTyping(e.target));
-    if (n === null) return;
+    if (n === null || unasked(e.target)) return typeToComposer(e);
     e.preventDefault();
     reply(q.options[n]);
   };

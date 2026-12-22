@@ -111,7 +111,7 @@ export default function QueryToolbar(p: Props) {
         </Button>
       )}
       <div className="flex items-center">
-        <Button size="sm" variant="ghost" onClick={p.onSave} title={`Save to saved queries (${MOD}S)`} className="rounded-r-none pr-1.5">
+        <Button size="sm" variant="ghost" onClick={p.onSave} disabled={!current} title={`Save to saved queries (${MOD}S)`} className="rounded-r-none pr-1.5">
           <Save className="size-3.5" /> Save
         </Button>
         <Button
@@ -119,6 +119,7 @@ export default function QueryToolbar(p: Props) {
           variant="ghost"
           className="rounded-l-none px-1"
           aria-label="More save options"
+          disabled={!current}
           onClick={(e) => dropdown(e, [
             { label: "Save", shortcut: `${MOD}S`, onClick: p.onSave },
             { label: "Save as new…", onClick: p.onSaveAs },

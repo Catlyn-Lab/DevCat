@@ -366,6 +366,11 @@ export function AiConnectionsDialog() {
     setTest(null);
     setShowKey(false);
   };
+  /** Close, ✕, Esc and a click outside: all ask while edits would be lost. */
+  const close = async () => {
+    if (dirty && !(await confirmDialog({ title: "Discard changes?", message: <>Your unsaved changes to <b>{form?.name || "the new connection"}</b> will be lost.</>, confirmLabel: "Discard", danger: true }))) return;
+    closeManageProviders();
+  };
   const kind = form ? KINDS[form.kind] : null;
   const keyVar = form ? form.apiKeyEnv.trim() || kind?.keyEnv || "" : "";
 
@@ -441,8 +446,8 @@ export function AiConnectionsDialog() {
   return (
     <Dialog
       open
-      onClose={closeManageProviders}
-      dirty={dirty}
+      onClose={() => void close()}
+      dirty={false}
       title={<span className="flex items-center gap-2"><Bot className="size-4" />AI connections</span>}
       width={780}
       footer={
@@ -459,7 +464,7 @@ export function AiConnectionsDialog() {
               )}
             </div>
           )}
-          <Button variant="ghost" onClick={closeManageProviders}>Close</Button>
+          <Button variant="ghost" onClick={() => void close()}>Close</Button>
           {form && form.id && form.id !== selectedId && (
             <Button onClick={() => selectProvider(form.id)} title="Use this connection for new chats">Use for new chats</Button>
           )}

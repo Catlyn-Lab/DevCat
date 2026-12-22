@@ -13,10 +13,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 ## Unreleased
 
 - **No silent loss of work**: tabs with unsaved edits and working agents or terminals ask before they close, a dialog
-  you typed in no longer closes on Esc or a click outside, and Revert, switching AI connections and Redis "Discard?"
+  you typed in asks before Esc or a click outside closes it, and Revert, switching AI connections and Redis "Discard?"
   now wait for your answer.
 - **Safer keys and confirms**: an approval card no longer takes focus while you type, Cmd+S no longer saves hidden
-  Redis tabs or inserts rows twice, a SQL comment no longer skips the production confirm, and a stash action finds its
+  Redis tabs or inserts rows twice, a SQL comment (nested ones too) no longer skips the production confirm, and a stash action finds its
   stash again before it runs.
 - **DevCat Agent chat**: Stop stays beside Send while you type, open todo items stay visible after a turn, and a
   "Latest" button jumps back to the end of the chat.
@@ -44,7 +44,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **DevCat Agent: keyboard** (#240): **Esc** stops the agent, and twice with an empty chat box it lists your earlier
   messages to edit or to restore the files from. **Shift+Tab** goes through Plan, Ask first and Auto-edit. **1 to 9**
   answer a question, and 1, 2 and 3 are Allow, Always allow and Deny on an approval card. The **?** in the chat box
-  lists them.
+  lists them. When a card takes the focus from the empty chat box by itself, the digits that would allow or answer
+  stay text for the box (Enter and 3 still work).
 - **DevCat Agent: a command that times out keeps its output** (#238): the agent gets what the command printed until
   then, and a command that prints a lot no longer takes all of it in memory (the first and last 1 MB of each stream
   are kept).

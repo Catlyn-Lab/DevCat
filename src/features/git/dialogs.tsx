@@ -101,6 +101,7 @@ function PromptDialog({ opts, onDone }: { opts: PromptOpts; onDone: (r: PromptRe
     <Dialog
       open
       onClose={cancel}
+      dirty={false}
       title={opts.title}
       width={460}
       footer={

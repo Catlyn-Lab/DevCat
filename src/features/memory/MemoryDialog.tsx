@@ -239,7 +239,7 @@ function Memories() {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
-        <Input className="flex-1" placeholder={`Search ${total} memor${total === 1 ? "y" : "ies"}`} value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <Input data-filter className="flex-1" placeholder={`Search ${total} memor${total === 1 ? "y" : "ies"}`} value={filter} onChange={(e) => setFilter(e.target.value)} />
         <Button onClick={() => setEditing({ place: { kind: "global" } })}><Plus className="size-3.5" />New memory</Button>
       </div>
       {total === 0 && (
