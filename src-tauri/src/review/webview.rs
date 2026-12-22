@@ -191,8 +191,10 @@ pub fn create(window: &Window, r: &Review, pos: LogicalPosition<f64>, size: Logi
         })
         .on_page_load(move |wv, p| {
             if p.event() != PageLoadEvent::Finished {
+                review_store().loading(&id, None);
                 return;
             }
+            review_store().loading(&id, Some(p.url().as_str()));
             let Some(r) = review_store().get(&id) else { return };
             let inspectable = channel::caller_allowed(&r, wv.label(), p.url(), serve::running_origin().as_deref());
             let ev = PageLoaded { id: r.id.clone(), url: p.url().to_string(), inspectable };

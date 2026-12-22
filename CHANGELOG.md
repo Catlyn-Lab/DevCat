@@ -12,6 +12,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Page review: agents can read and use the reviewed page** (#185): with a page open in a Review tab, the DevCat Agent
+  and agents over MCP (Claude Code, Codex, …) get `review_list`, `review_read` (your notes and an outline of the page,
+  with selectors) and `review_act` (navigate, back, reload, click, type, scroll, highlight, run JavaScript). Actions
+  ask first like a command, and the tab's toolbar says what the agent did. Only on the review's own site; passwords and
+  tokens are hidden. Not for phones, chat apps, scheduled jobs, ghost chats or ticket runs.
 - **Sync MCP: OpenCode, per-agent switches and "Remove from all agents"** (#18): Sync MCP now also sets up OpenCode
   (`~/.config/opencode/opencode.json`; a config with comments is left alone and the dialog says what to add). Untick an
   agent in the dialog to take DevCat's server out of it and keep it out. **Remove from all agents** takes it out

@@ -55,10 +55,15 @@ async fn serves_the_folders_connections() {
     let rest = [
         "devcat_connections", "devcat_connection_test", "db_history", "db_saved_query_save", "devcat_open_file", "db_open_query", "devcat_connection_add", "devcat_connection_edit",
         "agent_jobs", "agent_job_save", "agent_job_run", "net_status", "net_profile_save", "db_schema", "db_query", "db_ddl", "db_import", "db_dump",
-        "db_export", "devcat_notes", "devcat_note_write",
+        "db_export", "review_list", "review_read", "review_act", "devcat_notes", "devcat_note_write",
     ]
     .map(|n| format!("mcp__devcat__{n}"));
     assert_eq!(names[memory.len()..], rest, "and no To do tools: the list is off until the user turns it on");
+    // page review needs DevCat's window, and a ticket's run doesn't get it at all
+    let closed = call(&tools, "review_read", json!({})).await;
+    assert!(closed.is_error && closed.content.contains("open DevCat"), "{}", closed.content);
+    let ticket = start(&data, &["--folder", &repo.to_string_lossy(), "--unattended"]).await;
+    assert!(!ticket.is_empty() && !ticket.iter().any(|t| t.spec().name.contains("__review_")));
     // turned on (the To do panel's switch): the two tools are offered too
     std::fs::create_dir_all(data.join("todos")).unwrap();
     std::fs::write(data.join("todos").join(".settings.json"), r#"{"enabled":true}"#).unwrap();

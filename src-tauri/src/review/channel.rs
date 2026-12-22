@@ -121,6 +121,11 @@ mod gui {
             }
             return Ok(MsgReply { notes: r.doc.notes });
         }
+        // the answer to a request made for an agent: nothing in the review changes
+        if msg.get("kind").and_then(|k| k.as_str()) == Some("result") {
+            review_store().answered(&review, &secret, &msg)?;
+            return Ok(MsgReply { notes: vec![] });
+        }
         review_store().apply(&review, &secret, &msg)?;
         let now = review_store().get(&review).ok_or_else(no_review)?;
         emit_changed(webview.app_handle(), &now);

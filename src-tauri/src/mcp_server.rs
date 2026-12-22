@@ -45,8 +45,9 @@ and Gemini.
 ";
 
 pub fn main(args: &[String]) -> i32 {
-    // an agent on this computer: SSH sessions the user opened to agents too (not when unattended)
-    let mut scope = Scope { mcp: true, ssh: true, ..Scope::default() };
+    // an agent on this computer: SSH sessions the user opened to agents and
+    // the pages in Review tabs too (not when unattended)
+    let mut scope = Scope { mcp: true, ssh: true, review: true, ..Scope::default() };
     let (mut project, mut folder, mut data_dir) = (None::<String>, None::<PathBuf>, None::<PathBuf>);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -634,12 +635,12 @@ mod tests {
         // SSH sessions only where the scope allows them (a ticket's or a phone's run doesn't)
         assert!(!listed.contains("box-"), "{listed}");
         let names = |tools: &Value| tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(String::from)).collect::<Vec<_>>();
-        assert!(!names(&handle(&server, json!({ "id": 5, "method": "tools/list" })).await.unwrap()).iter().any(|n| n.starts_with("ssh_")));
+        assert!(!names(&handle(&server, json!({ "id": 5, "method": "tools/list" })).await.unwrap()).iter().any(|n| n.starts_with("ssh_") || n.starts_with("review_")));
 
-        let ssh = Server::new(Scope { mcp: true, ssh: true, ..Scope::default() }, None);
+        let ssh = Server::new(Scope { mcp: true, ssh: true, review: true, ..Scope::default() }, None);
         handle(&ssh, json!({ "id": 0, "method": "initialize", "params": { "clientInfo": { "name": "claude-code" } } })).await.unwrap();
         let tools = names(&handle(&ssh, json!({ "id": 6, "method": "tools/list" })).await.unwrap());
-        for t in ["ssh_read", "ssh_glob", "ssh_grep", "ssh_run", "ssh_write", "ssh_edit"] {
+        for t in ["ssh_read", "ssh_glob", "ssh_grep", "ssh_run", "ssh_write", "ssh_edit", "review_list", "review_read", "review_act"] {
             assert!(tools.iter().any(|n| n == t), "{t}: {tools:?}");
         }
         let on = |name: &str, args: Value| handle(&ssh, json!({ "id": 7, "method": "tools/call", "params": { "name": name, "arguments": args } }));

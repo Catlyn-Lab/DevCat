@@ -155,6 +155,10 @@ async fn press(t: &Arc<dyn Transport>, l: &Link, from: &Sender, ack: &Ack, token
                 let _ = t.ack(ack, "(This chat can't answer approvals anymore.)").await;
                 return;
             }
+            if allow && agent::waits_at_computer(&session, &tool_use_id) {
+                let _ = t.ack(ack, &format!("({})", agent::ANSWER_AT_COMPUTER)).await;
+                return;
+            }
             let decision = if allow { Decision::Allow } else { Decision::Deny { reason: Some(format!("Denied from {} by {}", t.kind().label(), from.name)) } };
             let done = match agent::agent_approve(session, tool_use_id, decision).await {
                 Ok(()) if allow => format!("✅ Allowed by {}", from.name),
@@ -460,6 +464,11 @@ async fn ask_approval(l: &Link, session: &str, name: &str, req: &Value, url: Opt
     if req.get("confirm").is_some_and(|c| !c.is_null()) {
         let msg = format!("🛑 {name}: the agent wants to {tool}\n{summary}\n\nThis can't be undone, so it's confirmed in DevCat on the computer (typing the name).");
         let _ = t.send(&l.chat_id, &Outgoing::text(msg)).await;
+        return;
+    }
+    // what only the computer's window allows (an action on a reviewed page)
+    if agent::at_computer(tool) {
+        let _ = t.send(&l.chat_id, &Outgoing::text(format!("🔐 {name}: the agent waits to use {tool}\n{summary}\n\n{}", agent::ANSWER_AT_COMPUTER))).await;
         return;
     }
     let tool_use_id = req["toolUseId"].as_str().unwrap_or("").to_string();

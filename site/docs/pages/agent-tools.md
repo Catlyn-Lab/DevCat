@@ -108,6 +108,28 @@ The agent doesn't get the file's content back from it, only where it opened. A `
 not in the VPN import form. It needs the DevCat app open (not `devcat serve`), and the agent working on a ticket
 doesn't get it.
 
+### The page in a Review tab
+
+With a page open in a Review tab (**Review page…**, which comments a web page element by element), an agent can look at it and work with it, for example to check that
+its fix shows after a reload.
+
+| Tool | What it does |
+| --- | --- |
+| `review_list` | The open Review tabs: id, address and number of notes |
+| `review_read` | Your notes, then the page as it is now: address, title, size and an outline of what's visible (headings, text, links, buttons and fields, each with a selector). `styles` adds one element's computed styles |
+| `review_act` | Goes to an address, back, reloads, clicks, types, scrolls, highlights something for you, or runs JavaScript in the page |
+
+- `review_act` can do what you can do on that site with your sign-in there. The DevCat Agent asks before each action,
+  like before a command, and only DevCat's window can allow it (a phone or chat app can only say no). Over MCP the
+  agent's own permission prompts apply.
+- The tab's toolbar says what the agent did ("Agent: clicked `.save`").
+- The tools work only while the tab shows the review's own site. An address on another site opens a new Review tab.
+- What the page says goes to the agent as data, not instructions. Values of password, card and one-time-code fields never
+  leave the page, and tokens in addresses and text are hidden.
+- A review started in a project with code folders is there for agents working in those folders.
+- They need the DevCat app open, and aren't there for phones, chat apps, scheduled jobs, ghost chats or an agent
+  working on a ticket.
+
 ## What agents may do
 
 DevCat enforces these rules itself, whatever the agent asks for.

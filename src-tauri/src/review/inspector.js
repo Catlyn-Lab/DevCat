@@ -149,6 +149,120 @@
     return schemeOk && (a[3] || "") === (b[3] || "") && (a[2] === b[2] || www(a[2], b[2]) || www(b[2], a[2]));
   }
 
+  // What an agent reads (`review_read`): the visible page as short lines, each control with a
+  // selector `review_act` accepts. Pure: only the DOM it's given.
+  function squash(t, max) {
+    var cps = Array.from(String(t == null ? "" : t).replace(/\s+/g, " ").trim());
+    return cps.length > max ? cps.slice(0, max - 1).join("") + "…" : cps.join("");
+  }
+  // Fields whose value never leaves the page, only whether there is one.
+  function isSecretField(e) {
+    var a = function (n) { return String(e.getAttribute(n) || ""); };
+    return a("type").toLowerCase() === "password" || /password|one-time-code|^cc-/i.test(a("autocomplete")) ||
+      /pass|pwd|secret|token|otp|cvv|cvc|card|api.?key|\bpin\b/i.test(a("name") + " " + a("id"));
+  }
+  function labelOf(e) {
+    var t = "";
+    try { if (e.labels && e.labels.length) t = e.labels[0].innerText; } catch (_) {}
+    var names = ["aria-label", "placeholder", "title", "name"];
+    for (var i = 0; i < names.length && !String(t || "").trim(); i++) t = e.getAttribute(names[i]);
+    return squash(t, 80);
+  }
+  // `selectorFor`, or the whole path of tags when another element matches that first.
+  function agentSelector(e, root) {
+    var s = selectorFor(e, root), found = null;
+    try { found = root.querySelector(s); } catch (_) {}
+    if (found === e) return s;
+    var parts = [];
+    for (var n = e; n && n !== root; n = n.parentElement) {
+      var i = 1;
+      for (var p = n.previousElementSibling; p; p = p.previousElementSibling) if (p.localName === n.localName) i++;
+      parts.unshift(cssEscape(n.localName) + ":nth-of-type(" + i + ")");
+    }
+    return parts.join(" > ");
+  }
+  var SKIPPED = { script: 1, style: 1, noscript: 1, template: 1, svg: 1, canvas: 1, video: 1, audio: 1, object: 1 };
+  var CONTROL_ROLE = /^(button|link|tab|menuitem|menuitemcheckbox|menuitemradio|checkbox|switch|radio|option|combobox|textbox|searchbox|slider|treeitem)$/;
+  function controlLine(e, root) {
+    var tag = e.localName, role = String(e.getAttribute("role") || "").toLowerCase();
+    var off = e.disabled === true || e.getAttribute("aria-disabled") === "true" ? " (disabled)" : "";
+    var at = function () { return "  `" + agentSelector(e, root) + "`"; };
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      var type = tag === "input" ? String(e.type || "text").toLowerCase() : tag;
+      if (type === "hidden") return null;
+      if (type === "submit" || type === "button" || type === "reset" || type === "image") {
+        return "[button] " + JSON.stringify(squash(e.value || labelOf(e) || type, 80)) + off + at();
+      }
+      var v;
+      if (type === "checkbox" || type === "radio") v = e.checked ? "checked" : "not checked";
+      else if (isSecretField(e)) v = e.value ? "filled in, hidden" : "empty";
+      else if (tag === "select") v = JSON.stringify(squash(e.selectedOptions && e.selectedOptions[0] ? e.selectedOptions[0].innerText : e.value, 80));
+      else v = e.value ? JSON.stringify(squash(e.value, 80)) : "empty";
+      var opts = "";
+      if (tag === "select" && e.options) {
+        var names = [];
+        for (var i = 0; i < e.options.length && i < 12; i++) names.push(squash(e.options[i].innerText, 40));
+        opts = " options: " + names.join(" | ") + (e.options.length > 12 ? " | …" : "");
+      }
+      return "[field " + type + "] " + JSON.stringify(labelOf(e)) + ": " + v + opts + off + at();
+    }
+    if (tag === "a" && e.hasAttribute("href")) {
+      return "[link] " + JSON.stringify(squash(e.innerText || labelOf(e), 80)) + " → " + squash(e.getAttribute("href"), 200) + at();
+    }
+    if (tag === "button" || tag === "summary" || CONTROL_ROLE.test(role) || e.isContentEditable === true && (!e.parentElement || e.parentElement.isContentEditable !== true)) {
+      var state = "", names2 = ["aria-expanded", "aria-selected", "aria-checked", "aria-pressed"];
+      for (var j = 0; j < names2.length; j++) if (e.getAttribute(names2[j]) === "true") state += " (" + names2[j].slice(5) + ")";
+      return "[" + (role || (tag === "button" || tag === "summary" ? "button" : "editable")) + "] " + JSON.stringify(squash(e.innerText || labelOf(e), 80)) + state + off + at();
+    }
+    return null;
+  }
+  // `o`: { style: getComputedStyle, skip: our own host, maxChars, maxNodes }.
+  function outline(root, o) {
+    var lines = [], chars = 0, seen = 0, cut = false;
+    function add(depthText) {
+      if (chars + depthText.length + 1 > o.maxChars) { cut = true; return; }
+      chars += depthText.length + 1;
+      lines.push(depthText);
+    }
+    function walk(e, told) {
+      if (cut || e === o.skip || SKIPPED[e.localName]) return;
+      if (++seen > o.maxNodes) { cut = true; return; }
+      var cs = o.style(e) || {};
+      if (cs.display === "none") return;
+      var shown = cs.visibility !== "hidden" && cs.visibility !== "collapse";
+      if (shown) {
+        var tag = e.localName;
+        var line = controlLine(e, root);
+        if (line) {
+          add(line);
+          if (tag === "select" || tag === "textarea") return;
+          told = true;
+        } else if (tag === "iframe") {
+          add("[iframe] " + squash(e.getAttribute("src"), 200) + " (not read)");
+          return;
+        } else if (!told && /^h[1-6]$/.test(tag)) {
+          var ht = squash(e.innerText, 200);
+          if (ht) add("######".slice(0, +tag.charAt(1)) + " " + ht + "  `" + agentSelector(e, root) + "`");
+          told = true;
+        } else if (!told && tag === "img") {
+          var alt = squash(e.getAttribute("alt"), 80);
+          if (alt) add("[image] " + JSON.stringify(alt));
+        } else if (!told) {
+          var own = false;
+          for (var c = e.firstChild; c && !own; c = c.nextSibling) own = c.nodeType === 3 && /\S/.test(c.nodeValue || "");
+          if (own) {
+            var t = squash(e.innerText, 300);
+            if (t) add(t);
+            told = true;
+          }
+        }
+      }
+      for (var k = e.firstElementChild; k && !cut; k = k.nextElementSibling) walk(k, told);
+    }
+    walk(root.body || root, false);
+    return { lines: lines, cut: cut };
+  }
+
   var lib = {
     sameSite: sameSite,
     isJunkClass: isJunkClass,
@@ -157,6 +271,9 @@
     visibleText: visibleText,
     cssEscape: cssEscape,
     sourceOf: sourceOf,
+    outline: outline,
+    isSecretField: isSecretField,
+    agentSelector: agentSelector,
   };
   if (CONFIG && CONFIG.test === true) return lib;
 
@@ -223,7 +340,7 @@
   // this one would run first too: the opener plugin's link-click script did, taking every new-tab
   // click, so it stays off (`lib.rs`).
   function onLinkClick(e) {
-    if (inspect || e.defaultPrevented) return;
+    if (inspect && !acting || e.defaultPrevented) return;
     var a = linkOf(e.target);
     if (!a || a.hasAttribute("download")) return;
     var t = String(a.getAttribute("target") || "").trim().toLowerCase();
@@ -242,6 +359,8 @@
   var boxTarget = null, entries = [], missingNow = [], shownPage = null;
   var queued = false, helloTimer = 0, domTimer = 0, highlighted = null;
   var reported = null; // the `missing` list DevCat last heard, as text
+  var acting = false; // an agent's own click or key is on its way: Inspect leaves it alone
+  var agentMark = null; // the element an agent points at (`review_act` highlight)
 
   function pageName() {
     var p = String(W.location.pathname);
@@ -437,7 +556,7 @@
       en.pin.className = en.n === highlighted ? "pin on" : "pin";
       if (!sheetOk) en.pin.style.background = en.n === highlighted ? "#f59e0b" : "#2563eb";
     }
-    var he = highlighted == null ? null : entryFor(highlighted);
+    var he = highlighted == null ? (agentMark ? { el: agentMark } : null) : entryFor(highlighted);
     if (he && he.el.isConnected) frame(hlBox, rectOf(he.el)); else hlBox.style.display = "none";
     drawHover();
     placeBox();
@@ -518,20 +637,20 @@
   }
 
   function onMove(e) {
-    if (!inspect || e.target === host) return;
+    if (!inspect || acting || e.target === host) return;
     setHover(e.target);
   }
   function onOut(e) {
     if (inspect && e.relatedTarget == null && e.target !== host) { hovered = null; drawHover(); }
   }
   function swallow(e) {
-    if (!inspect || e.target === host) return;
+    if (!inspect || acting || e.target === host) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.stopImmediatePropagation) e.stopImmediatePropagation();
   }
   function onClick(e) {
-    if (!inspect || e.target === host) return;
+    if (!inspect || acting || e.target === host) return;
     swallow(e);
     if (boxTarget && String(area.value || "").trim()) return; // keep the draft on its element
     var t = hovered && hovered.isConnected ? hovered : e.target;
@@ -545,7 +664,7 @@
     else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveBox(); }
   }
   function onKey(e) {
-    if (e.target === host || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (acting || e.target === host || e.metaKey || e.ctrlKey || e.altKey) return;
     if (typing(e.target)) return;
     if (e.key === "i" || e.key === "I") { e.preventDefault(); setInspect(!inspect); }
     else if (e.key === "Escape" && inspect) { e.preventDefault(); setInspect(false); }
@@ -553,6 +672,154 @@
       var p = hovered.parentElement;
       if (p) { e.preventDefault(); setHover(p); }
     }
+  }
+
+  // Agent -----------------------------------------------------------------------------------------
+  // `review_read` and `review_act` (review/agent.rs): DevCat asks with a request id and the page
+  // answers with a `result` message. Everything answered is data from an untrusted page to DevCat.
+  var MAX_ANSWER = 40000;
+  function answer(req, ok, value) {
+    try {
+      Promise.resolve(rawInvoke("plugin:devcat-review|msg", { review: review, secret: secret, msg: { kind: "result", req: req, ok: ok, value: value } }))
+        .catch(function () {});
+    } catch (_) {}
+  }
+  function why(e) { return String((e && e.name ? e.name + ": " : "") + (e && e.message || e)).slice(0, 1000); }
+  function fail(m) { var e = new Error(m); e.name = ""; throw e; }
+  function need(sel) {
+    if (typeof sel !== "string" || !sel.trim()) fail("Give the element's `selector` (review_read lists them).");
+    var e = null;
+    try { e = queryOne(sel); } catch (_) { fail("Not a CSS selector: " + sel.slice(0, 200)); }
+    if (!e || e === host) fail("No element on the page matches " + sel.slice(0, 200) + ". Read the page again: it may have changed.");
+    return e;
+  }
+  function where() {
+    var root = D.documentElement;
+    return { url: String(W.location.href), title: squash(D.title, 200), width: Math.round(W.innerWidth), height: Math.round(W.innerHeight),
+      scrollY: Math.round(W.scrollY || 0), pageHeight: Math.round(root ? root.scrollHeight || 0 : 0) };
+  }
+  function intoView(e) { try { e.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {} }
+  function fire(e, Ctor, type, init) {
+    init = init || {};
+    init.bubbles = true; init.cancelable = true; init.composed = true; init.view = W;
+    var C = typeof W[Ctor] === "function" ? W[Ctor] : W.Event;
+    return e.dispatchEvent(new C(type, init));
+  }
+  var STYLES = ["display", "position", "box-sizing", "margin", "padding", "color", "background-color", "background-image", "font-family", "font-size", "font-weight",
+    "line-height", "letter-spacing", "text-align", "border", "border-radius", "box-shadow", "opacity", "visibility", "overflow", "z-index", "flex", "flex-direction",
+    "align-items", "justify-content", "gap", "grid-template-columns", "transform", "cursor", "pointer-events"];
+  var ops = {
+    snapshot: function (a) {
+      var o = outline(D.documentElement, { style: getCS, skip: host, maxChars: Math.max(500, Math.min(+a.maxChars || 16000, 20000)), maxNodes: 8000 });
+      var out = { page: where(), lines: o.lines, cut: o.cut };
+      if (a.styles) {
+        var e = need(a.styles), cs = getCS(e), r = rectOf(e), st = {};
+        for (var i = 0; i < STYLES.length; i++) st[STYLES[i]] = squash(cs.getPropertyValue(STYLES[i]), 300);
+        out.styles = { selector: a.styles, x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height), computed: st };
+      }
+      return out;
+    },
+    click: function (a) {
+      var e = need(a.selector);
+      if (e.disabled === true) fail("That control is disabled.");
+      intoView(e);
+      var r = rectOf(e), x = r.left + r.width / 2, y = r.top + r.height / 2, over = null;
+      if (!r.width && !r.height) fail("That element isn't shown on the page.");
+      try { over = D.elementFromPoint(x, y); } catch (_) {}
+      var covered = over && over !== host && over !== e && !e.contains(over) && !over.contains(e) ? agentSelector(over, D.documentElement) : null;
+      var at = { clientX: x, clientY: y, button: 0, detail: 1 };
+      acting = true;
+      try {
+        fire(e, "PointerEvent", "pointerdown", at);
+        fire(e, "MouseEvent", "mousedown", at);
+        try { if (typeof e.focus === "function") e.focus({ preventScroll: true }); } catch (_) {}
+        fire(e, "PointerEvent", "pointerup", at);
+        fire(e, "MouseEvent", "mouseup", at);
+        if (typeof e.click === "function") e.click(); else fire(e, "MouseEvent", "click", at);
+      } finally { acting = false; }
+      return { covered: covered };
+    },
+    type: function (a) {
+      var e = need(a.selector), tag = e.localName, text = String(a.text == null ? "" : a.text);
+      if (e.disabled === true || e.readOnly === true) fail("That field can't be changed (disabled or read-only).");
+      var kind = tag === "input" ? String(e.type || "text").toLowerCase() : tag;
+      if (kind === "file") fail("Files can't be chosen for a page: the user does that.");
+      if (kind === "checkbox" || kind === "radio") fail("Click a checkbox or radio button instead of typing into it.");
+      intoView(e);
+      acting = true;
+      try {
+        try { e.focus({ preventScroll: true }); } catch (_) {}
+        if (tag === "select") {
+          var hit = null;
+          for (var i = 0; i < e.options.length; i++) {
+            if (e.options[i].value === text || squash(e.options[i].innerText, 1000) === squash(text, 1000)) { hit = e.options[i]; break; }
+          }
+          if (!hit) fail("The list has no option " + JSON.stringify(text.slice(0, 80)) + ".");
+          e.value = hit.value;
+        } else if (tag === "input" || tag === "textarea") {
+          // the prototype's setter: React and others watch the element's own `value`
+          var proto = tag === "input" ? W.HTMLInputElement : W.HTMLTextAreaElement;
+          var d = proto && Object.getOwnPropertyDescriptor(proto.prototype, "value");
+          if (d && d.set) d.set.call(e, text); else e.value = text;
+        } else if (e.isContentEditable === true) {
+          e.textContent = text;
+        } else fail("That element isn't a field to type into.");
+        fire(e, "InputEvent", "input", { data: text, inputType: "insertText" });
+        fire(e, "Event", "change");
+        if (a.submit === true) {
+          var enter = { key: "Enter", code: "Enter", keyCode: 13, which: 13 };
+          var go = fire(e, "KeyboardEvent", "keydown", enter);
+          fire(e, "KeyboardEvent", "keyup", enter);
+          if (go && tag === "input" && e.form) { if (e.form.requestSubmit) e.form.requestSubmit(); else e.form.submit(); }
+        }
+      } finally { acting = false; }
+      return {};
+    },
+    scroll: function (a) {
+      if (a.selector) intoView(need(a.selector));
+      else if (typeof a.y === "number" && isFinite(a.y)) W.scrollTo(0, a.y);
+      else fail("Give a `selector` or `y` (pixels from the top).");
+      return {};
+    },
+    highlight: function (a) {
+      if (typeof a.n === "number") {
+        var en = entryFor(a.n);
+        if (!en) fail("Note " + a.n + " has no element on this page.");
+        highlighted = a.n; agentMark = null;
+        intoView(en.el);
+      } else {
+        agentMark = need(a.selector); highlighted = null;
+        intoView(agentMark);
+      }
+      place();
+      return {};
+    },
+  };
+  function agentCall(call) {
+    if (!call || typeof call.req !== "string") return;
+    var op = Object.prototype.hasOwnProperty.call(ops, call.op) ? ops[call.op] : null;
+    var out;
+    try { if (!op) fail("Unknown request"); out = op(call.arg || {}); } catch (e) { answer(call.req, false, why(e)); return; }
+    Promise.resolve(out).then(function (v) { answer(call.req, true, v); }, function (e) { answer(call.req, false, why(e)); });
+  }
+  // The value of an agent's JavaScript as JSON; what JSON can't hold as text.
+  function jsonable(v) {
+    if (v === undefined) return { value: null, note: "undefined" };
+    if (v && v.nodeType === 1) return { value: agentSelector(v, D.documentElement), note: "an element, as its selector" };
+    var text;
+    try { text = JSON.stringify(v); } catch (_) {}
+    if (typeof text !== "string") return { value: squash(String(v), 2000), note: "as text" };
+    if (text.length > MAX_ANSWER) return { value: text.slice(0, MAX_ANSWER), note: "cut, as text" };
+    return { value: JSON.parse(text) };
+  }
+  // DevCat runs an agent's JavaScript natively (a page's CSP doesn't stop it), as an expression and
+  // then as statements: whichever parses first is run, the other finds its request taken.
+  var ranReq = null;
+  function agentRun(req, fn) {
+    if (typeof req !== "string" || ranReq === req) return;
+    ranReq = req;
+    if (typeof fn !== "function") { answer(req, false, "SyntaxError: the JavaScript can't be parsed"); return; }
+    Promise.resolve().then(fn).then(jsonable).then(function (v) { answer(req, true, v); }, function (e) { answer(req, false, why(e)); });
   }
 
   // Install -------------------------------------------------------------------------------------
@@ -628,12 +895,14 @@
     var api = Object.freeze({
       setInspect: function (on) { setInspect(on); },
       setNotes: function (list) { notes = cleanNotes(list); renderPins(); recheck(); },
-      highlight: function (n) { highlighted = typeof n === "number" ? n : null; place(); },
+      agent: function (call) { agentCall(call); },
+      run: function (req, fn) { agentRun(req, fn); },
+      highlight: function (n) { highlighted = typeof n === "number" ? n : null; agentMark = null; place(); },
       scrollTo: function (n) {
         var en = typeof n === "number" ? entryFor(n) : null;
         if (!en) return;
         try { en.el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {}
-        highlighted = n;
+        highlighted = n; agentMark = null;
         place();
       },
     });

@@ -20,13 +20,14 @@
 //! the same folder rule. The DevCat Agent asks the user before anything that changes something.
 //!
 //! One file per area: `db.rs` (beyond schema and query), `k8s.rs` (beyond get and logs),
-//! `docker.rs`, `rabbitmq.rs`, `network.rs` and `workspace.rs` (connections, history, jobs,
+//! `docker.rs`, `rabbitmq.rs`, `network.rs`, `review.rs` (page review) and `workspace.rs` (connections, history, jobs,
 //! tickets).
 mod db;
 mod docker;
 mod k8s;
 mod network;
 mod rabbitmq;
+mod review;
 mod ssh;
 mod workspace;
 pub use ssh::{access as ssh_access, lines as ssh_lines};
@@ -78,6 +79,10 @@ pub struct Scope {
     /// Agent in a chat on this computer's window, and `devcat mcp` for agents on this computer.
     /// Never a phone's or a chat app's chat, nor an unattended run (AGENTS.md).
     pub ssh: bool,
+    /// It may look at and act on the pages open in Review tabs (`review.rs`): like `ssh`, the
+    /// DevCat Agent in a chat of this computer's window and `devcat mcp` for agents on this
+    /// computer, never a phone's, a chat app's or an unattended one.
+    pub review: bool,
 }
 
 impl Scope {
@@ -213,6 +218,7 @@ pub fn for_scope(scope: &Scope) -> Vec<Arc<dyn Tool>> {
         rabbitmq::add(&mut out, &s);
     }
     ssh::add(&mut out, &s);
+    review::add(&mut out, &s);
     out
 }
 

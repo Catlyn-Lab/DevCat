@@ -83,6 +83,10 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
       win.listen<{ id: string; url: string }>("review://new-window", ({ payload: p }) => {
         if (p.id === idRef.current) openReview({ url: p.url });
       }),
+      // what an agent did with the page (review_read, review_act), in the status line
+      win.listen<{ id: string; text: string }>("review://agent", ({ payload: p }) => {
+        if (p.id === idRef.current) setStatus(p.text);
+      }),
     ];
     return () => offs.forEach((off) => void off.then((f) => f()).catch(() => {}));
   }, []);

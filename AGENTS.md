@@ -614,6 +614,16 @@ untrusted**: anyone's code can run in it. Keep these rules:
   the text by path, never inlined. Sending a review to an agent on an SSH host (`review_text_for`) copies only files
   `images::refs` finds under that folder, so text can't make it upload anything else. Unnamed images go at close and
   at start (`images::prune`).
+- **Agents reach the page only through the review tools** (`agent_tools/review.rs`, `review/agent.rs`), offered only
+  where `Scope::review` (the same chats as `Scope::ssh`: a chat of this computer's window, `devcat mcp`; never a phone's,
+  a chat app's, a scheduled, delegated, unattended, room or ghost chat), and only for reviews of a project the folder
+  sees (`in_reach`). DevCat asks the page (`__devcatReview.agent` / `run`) and the page answers with a `result`
+  message, matched by a random request id. Every request checks `may_tell_page`, and the script checks the origin again
+  where it runs. Reading is `Kind::Query`, every action `Kind::Exec`: a new action is never a read. An approval of one
+  is answered at the computer (`agent::AT_COMPUTER`): a phone or chat app may only deny it.
+- **What the page says is data**: an agent gets it through `agent::page_data` (marked, between lines the page can't
+  know), without credentials (`redact.rs`); values of secret fields don't leave the page (`isSecretField`). What an agent
+  types is never in a tool's `summary` (it goes into the MCP activity log). An agent's requests never return the secret.
 - **Desktop only**, like the SSH workbench and rooms: keep `review_*` out of `src-tauri/src/remote/dispatch.rs`,
   `mobile/` and the browser build.
 

@@ -2,7 +2,7 @@
 // items a chat draws, and how those items read (step rows, folded runs of steps). Shared by the
 // desktop chat (./AgentChat.tsx) and the phone / browser version (mobile/src/screens/agentchat.tsx),
 // so nothing here may import Tauri.
-import { AppWindow, Bot, Boxes, ClipboardList, Database, DatabaseBackup, DatabaseZap, FileDown, FilePen, FilePlus, FileText, FolderSearch, GitBranch, Globe, ListTodo, MessageCircleQuestion, NotebookPen, Plug, ScrollText, Search, SquareTerminal, StickyNote, Wrench, History, BookOpen } from "lucide-react";
+import { AppWindow, Bot, Boxes, ClipboardList, Database, DatabaseBackup, DatabaseZap, FileDown, FilePen, FilePlus, FileText, FolderSearch, GitBranch, Globe, ListTodo, MessageCircleQuestion, MousePointerClick, NotebookPen, Plug, ScrollText, Search, SquareTerminal, StickyNote, Wrench, History, BookOpen } from "lucide-react";
 import type { AgentShell, AgentApprovalRequest, AgentBlock, AgentContext, AgentDecision, AgentLiveEvent, AgentModel, AgentPolicy, AgentQuestion, AgentSessionEvent, AgentUsage } from "../../lib/types";
 
 /** `plan`: its plan waits for the user (`plan_ready`, the text is `input.plan`). */
@@ -560,6 +560,9 @@ export function describe(name: string, input: Record<string, unknown> | null, st
       ? { icon: StickyNote, verb: done ? "Read a note" : "Reading a note", target: str(i.id) }
       : { icon: StickyNote, verb: done ? "Searched notes" : "Searching notes", target: [str(i.query), str(i.project)].filter(Boolean).join(" · ") };
     case "devcat_open_file": return { icon: AppWindow, verb: done ? "Opened in DevCat" : "Opening in DevCat", target: rel(str(i.path), cwd) };
+    case "review_list": return { icon: MousePointerClick, verb: done ? "Listed page reviews" : "Listing page reviews", target: "" };
+    case "review_read": return { icon: MousePointerClick, verb: done ? "Read the reviewed page" : "Reading the reviewed page", target: str(i.styles) };
+    case "review_act": return { icon: MousePointerClick, ...pageAction(i, done) };
     case "devcat_note_write": return { icon: NotebookPen, verb: done ? (i.id ? "Updated a note" : "Saved a note") : "Saving a note", target: noteTitle(str(i.body)) };
     case "todo_write": {
       const todos = todoList(i);
@@ -575,6 +578,28 @@ export function describe(name: string, input: Record<string, unknown> | null, st
       }
       return { icon: Wrench, verb: name, target: "" };
   }
+}
+
+/** What `review_act` does with the reviewed page: "Clicked `.save`". */
+function pageAction(i: Record<string, unknown>, done: boolean): { verb: string; target: string } {
+  const on = str(i.selector) || (typeof i.n === "number" ? `note ${i.n}` : "");
+  switch (str(i.action)) {
+    case "navigate": return { verb: done ? "Went to" : "Going to", target: str(i.url) };
+    case "back": return { verb: done ? "Went back on the page" : "Going back on the page", target: "" };
+    case "reload": return { verb: done ? "Reloaded the page" : "Reloading the page", target: "" };
+    case "click": return { verb: done ? "Clicked" : "Clicking", target: on };
+    case "type": return { verb: done ? "Typed into" : "Typing into", target: on };
+    case "scroll": return { verb: done ? "Scrolled to" : "Scrolling to", target: on || `${Number(i.y) || 0} px` };
+    case "highlight": return { verb: done ? "Highlighted" : "Highlighting", target: on };
+    case "eval": return { verb: done ? "Ran JavaScript in the page" : "Running JavaScript in the page", target: str(i.js).replace(/\s+/g, " ") };
+    default: return { verb: done ? "Used the page" : "Using the page", target: "" };
+  }
+}
+
+/** What an action on a reviewed page would type or run, whole: its approval shows it. */
+export function pageActionText(input: Record<string, unknown> | null): string {
+  const i = input ?? {};
+  return str(i.action) === "eval" ? str(i.js) : str(i.action) === "type" ? str(i.text) : "";
 }
 
 /** What a helper is doing, under its card: "4 steps · Reading src/lib/api.ts". */
@@ -684,6 +709,8 @@ export function allowAllLabel(name: string) {
   if (name === "db_dump") return "dumps";
   if (name === "db_export") return "exports";
   if (name.startsWith("k8s_")) return "cluster reads";
+  if (name === "review_act") return "every action on reviewed pages, JavaScript too,";
+  if (name.startsWith("review_")) return "reading reviewed pages";
   if (name.startsWith("mcp__")) return "this tool";
   return "edits";
 }
@@ -698,6 +725,8 @@ export function approvalTitle(name: string, kind: AgentApprovalRequest["kind"], 
   if (name === "db_drop_database") return `Drop the database ${str(i.database)} on ${str(i.connection)}? This can't be undone`;
   if (name === "devcat_notes") return "Read your DevCat notes?";
   if (name === "devcat_note_write") return i.id ? "Change a DevCat note?" : "Save a new DevCat note?";
+  if (name === "review_act") return str(i.action) === "eval" ? "Run this JavaScript in the reviewed page, as you signed in there?" : "Do this in the reviewed page, as you signed in there?";
+  if (name === "review_read") return "Read the page in the Review tab?";
   if (kind === "query") return `Read from ${str(i.connection)}?`;
   if (kind === "exec") return inBackground(input) ? "Run this command in the background? It goes on until it's stopped or the chat closes" : "Run this command?";
   if (kind === "fetch") return "Fetch this page?";

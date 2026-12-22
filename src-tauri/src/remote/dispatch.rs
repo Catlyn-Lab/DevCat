@@ -421,6 +421,10 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             if decision == devcat_harness::Decision::AllowRule {
                 return Err(json!("Rules for a project are added in DevCat on the computer. Here you can allow it for this chat."));
             }
+            // An action on a reviewed page is allowed where the page is; a phone may still say no.
+            if !matches!(decision, devcat_harness::Decision::Deny { .. }) && crate::agent::waits_at_computer(&arg::<String>(args, "sessionId")?, &arg::<String>(args, "toolUseId")?) {
+                return Err(json!(crate::agent::ANSWER_AT_COMPUTER));
+            }
             out(crate::agent::agent_approve(a!("sessionId"), a!("toolUseId"), decision).await)
         }
         "agent_answer" => out(crate::agent::agent_answer(a!("sessionId"), a!("toolUseId"), a!("answer")).await),

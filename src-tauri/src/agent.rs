@@ -307,11 +307,31 @@ fn now_ms() -> u64 {
 
 type Asked<T> = Mutex<HashMap<String, oneshot::Sender<T>>>;
 
+/// Calls only the computer's window answers, never a phone or a chat app, though either may answer
+/// others in the same chat: page review is desktop only, and whoever allows an action on the page
+/// has to see that page (AGENTS.md, "Page review").
+const AT_COMPUTER: &[&str] = &["review_act"];
+
+/// A phone or chat app tried to allow a call of [`AT_COMPUTER`].
+pub const ANSWER_AT_COMPUTER: &str = "This is allowed in DevCat on the computer, where the page is.";
+
+/// Whether an approval of `tool` is for the computer's window only.
+pub fn at_computer(tool: &str) -> bool {
+    AT_COMPUTER.contains(&tool)
+}
+
+/// Whether the request `tool_use_id` waits for an answer at the computer ([`at_computer`]).
+pub fn waits_at_computer(session_id: &str, tool_use_id: &str) -> bool {
+    RUNS.lock().get(session_id).is_some_and(|r| r.approver.here.lock().contains(tool_use_id))
+}
+
 /// Asks the window: sends the request as an event and waits for `agent_approve` (for a question
 /// `agent_answer`, for a plan `agent_plan`).
 #[derive(Default)]
 struct UiApprover {
     session_id: String,
+    /// Requests waiting for the computer's window ([`AT_COMPUTER`]).
+    here: Mutex<std::collections::HashSet<String>>,
     /// Someone looks at this chat, so a plan can wait for them (not a job's, a delegated task's or a
     /// chat app's: those get the plan as the answer).
     plans: bool,
@@ -330,11 +350,17 @@ impl Approver for UiApprover {
         if crate::agent_jobs::is_delegated(&self.session_id) {
             return (Decision::Deny { reason: Some(crate::agent_jobs::DELEGATED_DENY.into()) }, "delegated".into());
         }
+        // (before it can be answered)
+        if at_computer(&req.tool) {
+            self.here.lock().insert(req.tool_use_id.clone());
+        }
         let rx = self.wait_for(&self.pending, &req.tool_use_id);
         self.send(json!({ "type": "approval", "request": req }));
         chat_changed(&self.session_id);
         crate::agent_jobs::waiting(&self.session_id, &req.summary);
-        match rx.answer().await {
+        let answer = rx.answer().await;
+        self.here.lock().remove(&req.tool_use_id);
+        match answer {
             Some(d) => (d, "user".into()),
             // the tab was closed or the turn stopped: fail closed
             None => (Decision::Deny { reason: Some("Nobody answered.".into()) }, "closed".into()),
@@ -852,6 +878,8 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
     // the user's SSH sessions they opened to agents (`ssh_*`): in a chat of this computer's window
     // only, never a phone's or a chat app's (AGENTS.md)
     scope.ssh = origin == "desktop" && ghost.is_none() && connections;
+    // and the pages open in Review tabs (`review_*`): the same chats
+    scope.review = scope.ssh;
     if let Some(c) = &focus {
         system.push_str("\n\n");
         system.push_str(&crate::agent_tools::brief(&scope, c).await);
@@ -2284,6 +2312,28 @@ mod tests {
         assert!(run_of(&id).unwrap().approver.live.lock().events.iter().all(|e| e.get("policy").is_none()));
         RUNS.lock().remove(&id);
         assert!(agent_policy(id, Policy::Ask).await.is_err(), "the chat is closed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An action on a reviewed page waits for the computer's window: a phone or a chat app sees that
+    /// it does (`waits_at_computer`), whoever else may answer in the chat.
+    #[tokio::test]
+    async fn an_action_on_a_reviewed_page_is_allowed_at_the_computer() {
+        let (run, dir) = open_chat(Default::default(), true).await;
+        let req = |tool: &str, id: &str| ApprovalRequest { tool_use_id: id.into(), tool: tool.into(), kind: devcat_harness::approval::Kind::Exec, summary: "x".into(), input: json!({}), confirm: None, warning: None, always: None, rule: None };
+        let (act, shell) = (req("review_act", "t1"), req("shell", "t2"));
+        let answers = async {
+            while run.approver.pending.lock().len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            assert!(waits_at_computer(&run.id, "t1") && !waits_at_computer(&run.id, "t2") && !waits_at_computer("gone", "t1"));
+            agent_approve(run.id.clone(), "t1".into(), Decision::Allow).await.unwrap();
+            agent_approve(run.id.clone(), "t2".into(), Decision::Allow).await.unwrap();
+        };
+        let ((a, _), (b, _), ()) = tokio::join!(run.approver.decide(&act), run.approver.decide(&shell), answers);
+        assert_eq!((a, b), (Decision::Allow, Decision::Allow));
+        assert!(!waits_at_computer(&run.id, "t1"), "answered");
+        RUNS.lock().remove(&run.id);
         let _ = std::fs::remove_dir_all(dir);
     }
 

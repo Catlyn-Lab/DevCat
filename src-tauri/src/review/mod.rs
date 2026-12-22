@@ -1,9 +1,11 @@
 //! Page review: reviewers click elements on a web page and comment; the review is saved as text.
 
+pub mod agent;
 pub mod channel;
 pub mod format;
 pub mod images;
 pub mod intake;
+pub mod redact;
 pub mod remote;
 pub mod serve;
 #[cfg(feature = "gui")]
@@ -13,7 +15,13 @@ mod linux;
 #[cfg(feature = "gui")]
 pub mod commands;
 #[cfg(feature = "gui")]
-pub use webview::{on_window_destroyed, set_data_dir};
+pub use webview::{images_root, on_window_destroyed, set_data_dir};
+
+/// Where a review's images are kept.
+#[cfg(feature = "gui")]
+pub fn images_dir(id: &str) -> Option<PathBuf> {
+    images_root().map(|root| root.join(id))
+}
 
 pub use intake::InspectorMsg;
 
@@ -84,6 +92,11 @@ pub struct Review {
     pub rev: u64,
     /// The text last shown to the user: (rev, styles, text).
     pub rendered: Option<(u64, bool, String)>,
+    /// Pages that started and finished loading in its webview: an agent's action waits for them.
+    pub loads: (u32, u32),
+    /// The address the webview last finished loading (from the webview, never from the page).
+    pub url: String,
+    pub started: std::time::Instant,
 }
 
 /// Reviews in progress, in memory only.
@@ -163,6 +176,9 @@ impl ReviewStore {
             load_url: String::new(),
             rev: 0,
             rendered: None,
+            loads: (0, 0),
+            url: String::new(),
+            started: std::time::Instant::now(),
         };
         self.reviews.lock().insert(r.id.clone(), r.clone());
         r
@@ -193,8 +209,8 @@ impl ReviewStore {
             }
             InspectorMsg::Edit { n, comment } => edit_note(r, n, &comment)?,
             InspectorMsg::Remove { n } => remove_note(r, n)?,
-            // not a change to the review: `new_window` takes it
-            InspectorMsg::NewWindow { .. } => return Err(AppError::Msg("That message doesn't change the review".into())),
+            // not changes to the review: `new_window` and `answered` take them
+            InspectorMsg::NewWindow { .. } | InspectorMsg::Result { .. } => return Err(AppError::Msg("That message doesn't change the review".into())),
         }
         Ok(r.doc.clone())
     }
@@ -210,6 +226,46 @@ impl ReviewStore {
             InspectorMsg::NewWindow { url } => Ok(url),
             _ => Err(AppError::Msg("Not a new-window message".into())),
         }
+    }
+
+    /// A `result` message: the page's answer to a request made for an agent. Checked like `apply`.
+    pub fn answered(&self, id: &str, secret: &str, raw: &serde_json::Value) -> AppResult<()> {
+        let r = self.get(id).ok_or_else(no_review)?;
+        if !same_secret(&r.secret, secret) {
+            return Err(no_review());
+        }
+        match intake::parse(raw)? {
+            InspectorMsg::Result { req, ok, value } => {
+                agent::settle(id, &req, ok, value);
+                Ok(())
+            }
+            _ => Err(AppError::Msg("Not an answer".into())),
+        }
+    }
+
+    /// The reviews in progress, oldest first.
+    pub fn list(&self) -> Vec<Review> {
+        let mut all: Vec<Review> = self.reviews.lock().values().cloned().collect();
+        all.sort_by_key(|r| r.started);
+        all
+    }
+
+    /// A page started (`None`) or finished loading (its address) in the review's webview.
+    pub fn loading(&self, id: &str, finished: Option<&str>) {
+        if let Some(r) = self.reviews.lock().get_mut(id) {
+            match finished {
+                None => r.loads.0 += 1,
+                Some(url) => {
+                    r.loads.1 = r.loads.0;
+                    r.url = url.to_string();
+                }
+            }
+        }
+    }
+
+    /// How many pages started and finished loading (0, 0 for a review that's gone).
+    pub fn loads(&self, id: &str) -> (u32, u32) {
+        self.reviews.lock().get(id).map(|r| r.loads).unwrap_or_default()
     }
 
     pub fn get(&self, id: &str) -> Option<Review> {
@@ -522,6 +578,33 @@ mod store_tests {
         assert!(s.apply(&r.id, "nope", &add("x")).is_err());
         assert!(s.get(&r.id).unwrap().doc.notes.is_empty());
         assert_eq!(s.apply(&r.id, &r.secret, &add("x")).unwrap().notes.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_needs_the_reviews_secret() {
+        let s = ReviewStore::default();
+        let r = s.start(url(), "/".into(), None, "w".into());
+        let req = agent::Request::new(&r.id);
+        let msg = serde_json::json!({ "kind": "result", "req": req.id, "ok": true, "value": 1 });
+        assert!(s.answered(&r.id, "nope", &msg).is_err());
+        assert!(s.apply(&r.id, &r.secret, &msg).is_err(), "it isn't a change to the review");
+        assert!(s.answered(&r.id, &r.secret, &add("x")).is_err());
+        s.answered(&r.id, &r.secret, &msg).unwrap();
+        assert!(!agent::settle(&r.id, &req.id, true, serde_json::json!(2)), "answered");
+    }
+
+    #[test]
+    fn loads_and_the_list() {
+        let s = ReviewStore::default();
+        let a = s.start(url(), "/".into(), None, "w".into());
+        let b = s.start(url(), "/".into(), None, "w".into());
+        assert_eq!(s.list().iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [a.id.clone(), b.id]);
+        s.loading(&a.id, None);
+        assert_eq!(s.loads(&a.id), (1, 0));
+        s.loading(&a.id, None); // a page left before it finished
+        s.loading(&a.id, Some("http://localhost:3000/x"));
+        assert_eq!((s.loads(&a.id), s.get(&a.id).unwrap().url.as_str()), ((2, 2), "http://localhost:3000/x"));
+        assert_eq!(s.loads("gone"), (0, 0));
     }
 
     #[test]
