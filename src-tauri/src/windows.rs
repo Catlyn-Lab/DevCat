@@ -88,6 +88,8 @@ pub fn on_destroyed(label: &str) {
     crate::infra::k8s::streams::stop_owned_by(label, None);
     crate::infra::k8s::release_window(label);
     crate::review::on_window_destroyed(label);
+    // (terminals on other computers keep running: this only stops showing them)
+    crate::computers::on_window_destroyed(label);
     let label = label.to_string();
     crate::rt::spawn(async move { crate::claude::runner::stop_owned_by(&label).await });
 }

@@ -4,6 +4,7 @@
 //! from the keychain straight into the child's environment and never reach the frontend.
 pub mod antigravity_account;
 pub mod claude_account;
+pub mod history;
 pub mod store;
 pub mod usage;
 

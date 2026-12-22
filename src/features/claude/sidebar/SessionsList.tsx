@@ -1,17 +1,23 @@
-// Past Claude Code sessions for the workspace folder (from ~/.claude/projects), newest first.
+// Past sessions of every coding agent for the workspace folder (ai/history.rs), newest first, with a
+// filter per agent. Also another computer's (Computers).
 import { homeDir, join } from "@tauri-apps/api/path";
 import clsx from "clsx";
-import { AlertTriangle, Copy, FileText, Gauge, GitBranch, MessageSquare, Pencil, SquareArrowOutUpRight, X } from "lucide-react";
+import { AlertTriangle, ClipboardCopy, Copy, FileText, Gauge, GitBranch, MessageSquare, MessageSquareText, Pencil, Plus, SquareArrowOutUpRight, X } from "lucide-react";
 import { memo, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { toast } from "sonner";
-import { Spinner } from "../../../components/ui";
+import { Select, Spinner } from "../../../components/ui";
 import { api } from "../../../lib/api";
 import { isRemote } from "../../../lib/remotePath";
-import type { SessionMeta } from "../../../lib/types";
+import type { AiConversation, AiKind, AiProvider, AiSession, AiSessions } from "../../../lib/types";
 import { useTabs } from "../../../store/tabs";
 import { useContextMenu, type MenuItem } from "../../connections/ContextMenu";
 import { copyText, relTime, revealPath } from "../../files/format";
+import { renameChat } from "../../agent/store";
+import { ConversationDialog } from "../ConversationDialog";
+import { copyConversation, loadConversation } from "../conversation";
+import { connectionFor, filterSessions, kindsOf, resumeCommand, shownNotes } from "../history";
 import { chatTabTitle, claudeTabKey, openClaudeWorkspace } from "../open";
+import { KINDS, openManageProviders, useProviders } from "../providers";
 import { useClaude } from "../store";
 import { contextHint, fmtTokens, LARGE_CONTEXT } from "../util";
 
@@ -25,28 +31,57 @@ function fmtCost(c?: number | null): string | null {
   return c < 0.01 ? "<$0.01" : `$${c.toFixed(c < 10 ? 2 : 0)}`;
 }
 
-export function SessionsList({ cwd, sessions, error, loading, query, setQuery, now, onRenamed }: {
+/** Another computer's sessions (Computers): how one opens, and which run there now. */
+export interface SessionsElsewhere {
+  /** The computer's name. */
+  name: string;
+  /** Its AI connections. */
+  providers: AiProvider[];
+  /** Why this session can't go on from here; null: `onOpen` opens it. */
+  blocked: (s: AiSession) => string | null;
+  onOpen: (s: AiSession) => void;
+  /** The session runs in a terminal there: what to say about it ("running", "needs you"). */
+  running: (id: string) => string | null;
+  load: (s: AiSession) => Promise<AiConversation>;
+}
+
+export function SessionsList({ cwd, sessions, notes, error, loading, query, setQuery, kind, setKind, now, onRenamed, elsewhere }: {
   cwd: string;
-  sessions: SessionMeta[] | null;
+  sessions: AiSession[] | null;
+  notes: AiSessions["notes"];
   error: string | null;
   loading: boolean;
   query: string;
   setQuery: (q: string) => void;
+  /** The agent whose sessions show; null: all. */
+  kind: AiKind | null;
+  setKind: (k: AiKind | null) => void;
   now: number;
-  onRenamed: (id: string, title: string) => void;
+  onRenamed?: (s: AiSession, title: string) => void;
+  elsewhere?: SessionsElsewhere;
 }) {
   const menu = useContextMenu();
   const activeId = useTabs((s) => s.activeId);
+  const own = useProviders((s) => s.providers);
+  const selectedId = useProviders((s) => s.selectedId);
+  const providers = elsewhere?.providers ?? own;
+  const [reading, setReading] = useState<{ s: AiSession; note: string | null } | null>(null);
   // Rename…: the name turns into a field (Enter / click away saves, Esc cancels, empty = Claude's own title)
   const [editing, setEditing] = useState<string | null>(null);
   const cancelled = useRef(false);
-  const rename = async (s: SessionMeta, value: string) => {
+  const rename = async (s: AiSession, value: string) => {
     setEditing(null);
     const name = value.trim().split(/\s+/).join(" ");
     if (cancelled.current || name === s.title) return;
     try {
+      if (s.kind === "agent") {
+        if (!name) return;
+        await renameChat(s.id, name);
+        onRenamed?.(s, name);
+        return;
+      }
       const title = await api.claudeRename(cwd, s.id, name);
-      onRenamed(s.id, title);
+      onRenamed?.(s, title);
       // its open tab takes the new name too (a new chat learns its session once it has one)
       const tabs = useTabs.getState();
       const running = useClaude.getState().tabs;
@@ -58,30 +93,45 @@ export function SessionsList({ cwd, sessions, error, loading, query, setQuery, n
     }
   };
 
-  const filtered = useMemo(() => {
-    const list = [...(sessions ?? [])].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
-    const q = query.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((s) =>
-      s.title.toLowerCase().includes(q) || (s.firstPrompt ?? "").toLowerCase().includes(q) || (s.lastPrompt ?? "").toLowerCase().includes(q)
-      || (s.gitBranch ?? "").toLowerCase().includes(q) || s.id.startsWith(q));
-  }, [sessions, query]);
+  const kinds = useMemo(() => kindsOf(sessions ?? []), [sessions]);
+  // the filter stays when a folder has none of that agent: the list says so and "All" is there
+  const filters = kind && !kinds.includes(kind) ? [...kinds, kind] : kinds;
+  const filtered = useMemo(() => filterSessions(sessions ?? [], kind, query), [sessions, kind, query]);
+  const said = useMemo(() => shownNotes(notes, providers, kind), [notes, providers, kind]);
 
-  const open = (s: SessionMeta) => openClaudeWorkspace(cwd, { sessionId: s.id, title: s.title });
+  /** Why a session can only be read; null: it opens. */
+  const blocked = (s: AiSession): string | null => {
+    if (elsewhere) return elsewhere.blocked(s);
+    if (s.kind !== "agent" && !s.resume.length) return `${KINDS[s.kind].label} can't go on with one past session. You can read and copy it here.`;
+    return connectionFor(s, providers, selectedId) ? null : `DevCat has no ${KINDS[s.kind].label} connection to go on with this session. Add one under AI connections. You can read and copy it here.`;
+  };
+  const load = (s: AiSession) => (elsewhere ? elsewhere.load(s) : loadConversation({ cwd }, s));
+  const open = (s: AiSession) => {
+    const why = blocked(s);
+    if (why) { setReading({ s, note: why }); return; }
+    if (elsewhere) { elsewhere.onOpen(s); return; }
+    const p = connectionFor(s, providers, selectedId)!;
+    openClaudeWorkspace(cwd, { sessionId: s.id, title: s.title, providerId: p.id, resume: s.kind === "claude" || s.kind === "agent" ? null : s.resume });
+  };
 
-  const showMenu = (e: MouseEvent, s: SessionMeta) => {
-    // A session on an SSH host lives in that host's ~/.claude: nothing to rename or reveal here.
-    const remote = isRemote(cwd);
+  const showMenu = (e: MouseEvent, s: AiSession) => {
+    // A session on an SSH host or another computer lives in that one's files: nothing to rename or reveal here.
+    const remote = isRemote(cwd) || !!elsewhere;
+    const why = blocked(s);
+    const command = resumeCommand(s, KINDS[s.kind].program);
     const items: MenuItem[] = [
-      { label: "Open", icon: <SquareArrowOutUpRight className="size-3.5" />, onClick: () => open(s) },
-      ...(remote ? [] : [{ label: "Rename…", icon: <Pencil className="size-3.5" />, onClick: () => { cancelled.current = false; setEditing(s.id); } }]),
+      { label: why ? "Show conversation" : "Open", icon: <SquareArrowOutUpRight className="size-3.5" />, onClick: () => open(s) },
+      ...(why ? [] : [{ label: "Show conversation", icon: <MessageSquareText className="size-3.5" />, onClick: () => setReading({ s, note: null }) }]),
+      ...((s.kind === "claude" && !remote) || (s.kind === "agent" && !elsewhere) ? [{ label: "Rename…", icon: <Pencil className="size-3.5" />, onClick: () => { cancelled.current = false; setEditing(s.id); } }] : []),
       "separator",
+      { label: "Copy conversation", icon: <ClipboardCopy className="size-3.5" />, onClick: () => void copyConversation(() => load(s)) },
+      ...(command ? [{ label: "Copy resume command", icon: <Copy className="size-3.5" />, onClick: () => void copyText(command) }] : []),
       { label: "Copy session id", icon: <Copy className="size-3.5" />, onClick: () => void copyText(s.id) },
-      { label: "Copy resume command", icon: <Copy className="size-3.5" />, onClick: () => void copyText(`claude --resume ${s.id}`) },
-      ...(remote ? [] : [{
+      ...(remote || s.kind !== "claude" ? [] : [{
         label: "Reveal transcript file", icon: <FileText className="size-3.5" />,
         onClick: () => void transcriptPath(cwd, s.id).then(revealPath).catch((err) => toast.error(String(err))),
       }]),
+      ...(!elsewhere && why && !connectionFor(s, providers, selectedId) && s.resume.length ? ["separator" as const, { label: `Add a ${KINDS[s.kind].label} connection…`, icon: <Plus className="size-3.5" />, onClick: () => openManageProviders("", s.kind) }] : []),
     ];
     menu.show(e, items);
   };
@@ -96,20 +146,28 @@ export function SessionsList({ cwd, sessions, error, loading, query, setQuery, n
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {(sessions?.length ?? 0) > 6 && (
-        <div className="relative shrink-0 px-2 pb-1">
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-            placeholder="Search sessions"
-            spellCheck={false}
-            className="h-5.5 w-full rounded border border-line bg-app px-2 pr-5 text-[12px] placeholder:text-faint focus:border-accent focus:outline-none"
-          />
-          {query && (
-            <button className="absolute top-1/2 right-3 -translate-y-1/2 text-faint hover:text-fg" onClick={() => setQuery("")} aria-label="Clear search">
-              <X className="size-3" />
-            </button>
+      {((sessions?.length ?? 0) > 6 || filters.length > 1 || kind) && (
+        <div className="flex shrink-0 gap-1 px-2 pb-1">
+          <div className="relative min-w-0 flex-1">
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+              placeholder="Search sessions"
+              spellCheck={false}
+              className="h-5.5 w-full rounded border border-line bg-app px-2 pr-5 text-[12px] placeholder:text-faint focus:border-accent focus:outline-none"
+            />
+            {query && (
+              <button className="absolute top-1/2 right-1 -translate-y-1/2 text-faint hover:text-fg" onClick={() => setQuery("")} aria-label="Clear search">
+                <X className="size-3" />
+              </button>
+            )}
+          </div>
+          {(filters.length > 1 || kind) && (
+            <Select className="!h-5.5 w-28 shrink-0 !py-0 !pl-1.5 !text-[12px]" value={kind ?? ""} aria-label="Filter by agent" title="Show the sessions of one agent" onChange={(e) => setKind((e.target.value || null) as AiKind | null)}>
+              <option value="">All agents</option>
+              {filters.map((k) => <option key={k} value={k}>{KINDS[k].label}</option>)}
+            </Select>
           )}
         </div>
       )}
@@ -122,15 +180,15 @@ export function SessionsList({ cwd, sessions, error, loading, query, setQuery, n
         ) : sessions === null ? (
           loading && <div className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-faint"><Spinner className="size-3" /> Loading sessions…</div>
         ) : filtered.length === 0 ? (
-          <div className="px-3 py-1.5 text-[12px] text-faint italic">{query ? "No matching session" : "No sessions yet in this folder"}</div>
+          <div className="px-3 py-1.5 text-[12px] text-faint italic">{query ? "No matching session" : kind ? `No ${KINDS[kind].label} sessions in this folder` : "No sessions yet in this folder"}</div>
         ) : (
           filtered.map((s) => editing === s.id ? (
-            <div key={s.id} className="mx-1 px-1 py-1">
+            <div key={`${s.kind}/${s.id}`} className="mx-1 px-1 py-1">
               <input
                 autoFocus
                 defaultValue={s.title}
                 aria-label="Session name"
-                placeholder="Claude's own title"
+                placeholder={s.kind === "claude" ? "Claude's own title" : undefined}
                 spellCheck={false}
                 onFocus={(e) => e.currentTarget.select()}
                 onKeyDown={(e) => {
@@ -143,21 +201,32 @@ export function SessionsList({ cwd, sessions, error, loading, query, setQuery, n
               />
             </div>
           ) : (
-            <SessionRow key={s.id} s={s} now={now} active={activeId === claudeTabKey(cwd, s.id)} onOpen={open} onMenu={showMenu} />
+            <SessionRow key={`${s.kind}/${s.id}`} s={s} now={now} label={kinds.length > 1 || s.kind !== "claude"} readOnly={!!blocked(s)} active={!elsewhere && activeId === claudeTabKey(cwd, s.id)} running={elsewhere?.running(s.id) ?? null} onOpen={open} onMenu={showMenu} />
           ))
         )}
+        {said.map((n) => (
+          <div key={n.kind + n.why} className={clsx("px-3 py-1 text-[11px]", n.failed ? "text-warn" : "text-faint")}>{n.why}</div>
+        ))}
       </div>
       {menu.element}
+      {reading && (
+        <ConversationDialog session={reading.s} cwd={elsewhere || isRemote(cwd) ? null : cwd} note={reading.note} load={() => load(reading.s)}
+          onResume={reading.note ? undefined : () => open(reading.s)} onClose={() => setReading(null)} />
+      )}
     </div>
   );
 }
 
-const SessionRow = memo(function SessionRow({ s, now, active, onOpen, onMenu }: {
-  s: SessionMeta;
+const SessionRow = memo(function SessionRow({ s, now, label, readOnly, active, running, onOpen, onMenu }: {
+  s: AiSession;
   now: number;
+  /** Say which agent's it is. */
+  label: boolean;
+  readOnly: boolean;
   active: boolean;
-  onOpen: (s: SessionMeta) => void;
-  onMenu: (e: MouseEvent, s: SessionMeta) => void;
+  running: string | null;
+  onOpen: (s: AiSession) => void;
+  onMenu: (e: MouseEvent, s: AiSession) => void;
 }) {
   const cost = fmtCost(s.costUsd);
   // only where it matters: resuming a session with a large context costs that much on every step
@@ -171,13 +240,16 @@ const SessionRow = memo(function SessionRow({ s, now, active, onOpen, onMenu }: 
         "mx-1 cursor-default rounded px-2 py-1 outline-none focus-visible:bg-hover",
         active ? "bg-accent/15" : "hover:bg-hover/70",
       )}
-      title={`${title}\n${s.id}${s.lastPrompt ? `\nLast: ${s.lastPrompt.slice(0, 200)}` : ""}`}
+      title={`${title}\n${KINDS[s.kind].label} ${s.id}${s.lastPrompt ? `\nLast: ${s.lastPrompt.slice(0, 200)}` : ""}`}
       onClick={() => onOpen(s)}
       onKeyDown={(e) => e.key === "Enter" && onOpen(s)}
       onContextMenu={(e) => onMenu(e, s)}
     >
       <div className="truncate text-[13px] text-fg/90">{title}</div>
       <div className="mt-0.5 flex items-center gap-2 text-[11px] text-faint">
+        {running && <span className="inline-flex shrink-0 items-center gap-1 text-ok"><span className="size-1.5 rounded-full bg-current" />{running}</span>}
+        {label && <span className="shrink-0 text-muted">{KINDS[s.kind].label}</span>}
+        {readOnly && <span className="shrink-0" title="It can't be resumed here: click to read it">read only</span>}
         <span className="shrink-0">{relTime(s.updatedAt ?? s.createdAt, now)}</span>
         <span className="inline-flex shrink-0 items-center gap-0.5"><MessageSquare className="size-2.5" />{s.messageCount}</span>
         {s.gitBranch && (

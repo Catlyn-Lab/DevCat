@@ -12,6 +12,19 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Remote computers: work there as in the AI Workspace**: Sidebar → **Computers** → a computer now shows its folder,
+  its AI connections and accounts, **New chat**, **Terminal**, what runs there, and the past sessions of the folder.
+  One click resumes a session. If the session already runs there, the click shows that terminal.
+- **Remote computers: a closed tab ends its program there**: DevCat asks first if the program works, if someone else
+  started it, or if another device shows it: **End on (computer)**, **Keep running** or **Cancel**. **Detach** in the
+  tab menu leaves it running. A quit, a closed window, "Move to new window" or a lost connection no longer ends
+  anything on the other computer.
+- **Sessions of every coding agent, and copy**: the Sessions list in the AI Workspace and in Computers shows Claude
+  Code, DevCat Agent, Codex, Antigravity, Gemini, Copilot, opencode, Command Code, Hermes and Aider, with a filter.
+  Right-click a session or its tab → **Copy conversation** (Markdown, secrets hidden) or **Copy resume command**.
+  Cursor has no history that DevCat can read, and Aider can't resume one past chat. DevCat Mobile has the same
+  sessions under Session history → **Other agents**. Another computer or a phone needs Full access for this, and the
+  other computer needs this version of DevCat.
 - **Sync MCP: OpenCode, per-agent switches and "Remove from all agents"** (#18): Sync MCP now also sets up OpenCode
   (`~/.config/opencode/opencode.json`; a config with comments is left alone and the dialog says what to add). Untick an
   agent in the dialog to take DevCat's server out of it and keep it out. **Remove from all agents** takes it out

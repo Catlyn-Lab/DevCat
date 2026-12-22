@@ -4,17 +4,19 @@ import { loadUnicode } from "../../../src/lib/xtermUnicode";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import clsx from "clsx";
-import { Bot, ChevronDown, ChevronUp, ChevronsDown, FolderOpen, History, ImagePlus, Keyboard, MoreVertical, Send, Square } from "lucide-react";
+import { Bot, ChevronDown, ChevronUp, ChevronsDown, Copy, FolderOpen, History, ImagePlus, Keyboard, MoreVertical, Send, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { onEvent } from "../lib/rpc";
 import { host, nav, toast, toastErr, useApp } from "../lib/store";
-import { uploadPasteImage } from "../lib/transfer";
-import type { AgentStatus, AiProvider, ClaudeProject, PtyInfo, SessionMeta } from "../lib/types";
+import { copyText, uploadPasteImage } from "../lib/transfer";
+import { connectionFor, KIND_LABEL } from "../../../src/features/claude/history";
+import type { AgentStatus, AiConversation, AiProvider, AiSession, AiSessions, ClaudeProject, PtyInfo, SessionMeta } from "../lib/types";
 import { Btn, Confirm, Empty, ErrorBox, Field, Input, Item, Loading, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad } from "../ui";
 import { useFocus, useInFocus } from "../lib/focus";
 import { claudeAsTerminal, type AgentChoice } from "./chats";
 import { termTheme, useTheme } from "../lib/theme";
 import { ResumeSheet } from "./claudechat";
+import { Markdown } from "./files";
 
 
 function b64ToBytes(s: string): Uint8Array {
@@ -505,10 +507,19 @@ export function Sessions({ cwd: initial }: { cwd?: string }) {
   const agentProvider = (providers.data ?? []).find((p) => p.kind === "agent");
   // DevCat Agent chats (a computer without agent_sessions has none)
   const chats = useLoad(() => (cwd && agentProvider ? host<AgentSession[]>("agent_sessions", { cwd }).catch(() => []) : Promise.resolve([] as AgentSession[])), [cwd, agentProvider?.id]);
-  const [kind, setKind] = useState<"claude" | "agent">("claude");
+  // the other coding agents' (Codex, Antigravity…): only for a device with full access
+  const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
+  const [kind, setKind] = useState<"claude" | "agent" | "other">("claude");
+  const others = useLoad(() => (cwd && kind === "other" ? host<AiSessions>("ai_sessions", { cwd }).catch((e) => { throw tooOld(e); }) : Promise.resolve(null)), [cwd, kind === "other"]);
   const [q, setQ] = useState("");
   const list = (sessions.data ?? []).filter((s) => !q || s.title.toLowerCase().includes(q.toLowerCase()));
   const chatList = (chats.data ?? []).filter((s) => !q || s.title.toLowerCase().includes(q.toLowerCase()));
+  const otherList = (others.data?.sessions ?? []).filter((s) => s.kind !== "claude" && s.kind !== "agent" && (!q || s.title.toLowerCase().includes(q.toLowerCase())));
+  const kinds: { value: typeof kind; label: string }[] = [
+    { value: "claude", label: "Claude Code" },
+    ...(agentProvider ? [{ value: "agent" as const, label: "DevCat Agent" }] : []),
+    ...(readonly ? [] : [{ value: "other" as const, label: "Other agents" }]),
+  ];
   return (
     <Screen title="Session history" sub={cwd || undefined}>
       {projects.error && <ErrorBox error={projects.error} />}
@@ -517,9 +528,15 @@ export function Sessions({ cwd: initial }: { cwd?: string }) {
           <button key={p.cwd} onClick={() => setCwd(p.cwd)} className={clsx("shrink-0 rounded-full px-3 py-1.5 text-[12.5px]", p.cwd === cwd ? "bg-accent/20 font-semibold text-accent" : "bg-hover text-muted")}>{folderName(p.cwd)}</button>
         ))}
       </div>
-      {agentProvider && <Seg value={kind} onChange={setKind} options={[{ value: "claude", label: "Claude Code" }, { value: "agent", label: "DevCat Agent" }]} />}
+      {kinds.length > 1 && <Seg value={kind} onChange={setKind} options={kinds} />}
       <Input placeholder="Search sessions" value={q} onChange={(e) => setQ(e.target.value)} />
-      {kind === "agent" && agentProvider ? (
+      {kind === "other" && others.data?.notes.filter((n) => n.failed).map((n) => <p key={n.kind} className="text-[12px] text-muted">{n.why}</p>)}
+      {kind === "other" ? (
+        others.loading ? <Loading /> : others.error ? <ErrorBox error={others.error} /> : otherList.length === 0 ? <Empty title="No sessions of other agents here yet" /> : otherList.map((s) => (
+          <Item key={`${s.kind}/${s.id}`} onClick={() => nav.push({ s: "conversation", cwd, session: s })} title={s.title}
+            meta={`${KIND_LABEL[s.kind]} · ${s.messageCount} messages${s.gitBranch ? ` · ${s.gitBranch}` : ""}`} right={<span className="text-[11px] text-muted">{ago(s.updatedAt)}</span>} />
+        ))
+      ) : kind === "agent" && agentProvider ? (
         chats.loading ? <Loading /> : chatList.length === 0 ? <Empty title="No DevCat Agent chats here yet" /> : chatList.map((s) => (
           <Item key={s.id} onClick={() => nav.push({ s: "agentchat", cwd, providerId: agentProvider.id, sessionId: s.id })} icon={<Bot className="size-4" />} title={s.title}
             meta={`${s.messages} message${s.messages === 1 ? "" : "s"}`} right={<span className="text-[11px] text-muted">{ago(s.updatedMs)}</span>} />
@@ -529,6 +546,45 @@ export function Sessions({ cwd: initial }: { cwd?: string }) {
           meta={`${s.messageCount} messages${s.gitBranch ? ` · ${s.gitBranch}` : ""}${s.costUsd ? ` · $${s.costUsd.toFixed(2)}` : ""}`}
           right={<span className="text-[11px] text-muted">{ago(s.updatedAt)}</span>} />
       ))}
+    </Screen>
+  );
+}
+
+/** What a computer without `ai_sessions` / `ai_conversation` says, in words that help. */
+const tooOld = (e: unknown) => (String(e).includes("available from a paired device") ? "DevCat on the computer is too old for this. Update it there." : e);
+
+/** A past session of any coding agent as text: to read, copy, and go on with in a terminal. */
+export function Conversation({ cwd, session: s }: { cwd: string; session: AiSession }) {
+  const label = KIND_LABEL[s.kind];
+  const c = useLoad(() => host<AiConversation>("ai_conversation", { cwd, kind: s.kind, sessionId: s.id, providerId: s.providerId ?? null }).catch((e) => { throw tooOld(e); }), [cwd, s.kind, s.id]);
+  const providers = useLoad(() => host<AiProvider[]>("ai_providers_list"), []);
+  const provider = s.resume.length ? connectionFor(s, providers.data ?? []) : null;
+  const [busy, setBusy] = useState(false);
+  const resume = async (p: AiProvider) => {
+    setBusy(true);
+    try {
+      const { cols, rows } = termSize();
+      const info = await host<PtyInfo>("pty_open", { cwd, program: null, args: s.resume, cols, rows, providerId: p.id });
+      useApp.setState({ terms: [...useApp.getState().terms, info] });
+      nav.push({ s: "terminal", id: info.id });
+    } catch (e) {
+      toastErr(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Screen title={s.title} sub={`${label} · ${folderName(cwd)}`} right={provider ? <Btn size="sm" variant="primary" loading={busy} onClick={() => void resume(provider)}>Resume</Btn> : undefined}>
+      {!s.resume.length ? <p className="text-[12px] text-muted">{label} can't go on with one past session. You can read and copy it here.</p>
+        : providers.data && !provider && <p className="text-[12px] text-muted">The computer has no {label} connection to go on with this session.</p>}
+      {c.loading ? <Loading /> : c.error ? <ErrorBox error={c.error} /> : c.data && (
+        <>
+          <Btn block onClick={() => void copyText(c.data!.markdown).then(() => toast("Conversation copied", "ok"), toastErr)}><Copy className="size-4" />Copy conversation</Btn>
+          {c.data.hidden && <p className="text-[11px] text-muted">Values that look like secrets are replaced by [hidden].</p>}
+          <Markdown text={c.data.markdown} className="selectable text-[13px]" />
+        </>
+      )}
+      <div className="h-2" />
     </Screen>
   );
 }
@@ -579,6 +635,10 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
     ];
   }, [prov.data]);
   const [pickAccount, setPickAccount] = useState(false);
+  const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
+  /** The whole conversation as Markdown (secrets hidden there); a read-only device may not. */
+  const copy = () => host<AiConversation>("ai_conversation", { cwd, kind: "claude", sessionId, providerId: null })
+    .then((c) => copyText(c.markdown)).then(() => toast("Conversation copied", "ok"), (e) => toastErr(tooOld(e)));
   /** Resume as a chat with the account picked. */
   const go = (a: AgentChoice) => nav.replace({ s: "claudechat", cwd, providerId: a.id, sessionId });
   /** Resume in a terminal with the account picked. */
@@ -600,6 +660,7 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
     <Screen title={title} sub={folderName(cwd)} right={<Btn size="sm" variant="primary" loading={busy || prov.loading} onClick={() => (prov.error ? toastErr(prov.error) : accounts.length > 1 ? setPickAccount(true) : claudeAsTerminal() ? void resume() : go(accounts[0]))}>Resume</Btn>}>
       <ResumeSheet open={pickAccount} onClose={() => setPickAccount(false)} accounts={accounts} cwd={cwd} sessionId={sessionId} onTerminal={(id) => void resume(id)} />
       <Seg value={mode} onChange={setMode} options={[{ value: "all", label: "Everything" }, { value: "chat", label: "Messages only" }]} />
+      {!readonly && list.length > 0 && <Btn block onClick={() => void copy()}><Copy className="size-4" />Copy conversation</Btn>}
       {t.loading ? <Loading /> : t.error ? <ErrorBox error={t.error} /> : list.length === 0 ? <Empty title="Nothing to show" /> : (
         <div className="flex flex-col gap-2">
           {list.filter((b) => mode === "all" || b.kind !== "tool").map((b, i) => b.kind === "tool" ? (

@@ -15,6 +15,12 @@ interface ConfirmOpts {
   danger?: boolean;
   width?: number;
 }
+interface ChoiceOpts extends ConfirmOpts {
+  /** The second way to go on ("Keep running"). */
+  otherLabel: string;
+}
+/** What was picked: `confirmLabel`, `otherLabel`, or null (cancelled). */
+export type Choice = "confirm" | "other" | null;
 interface PromptOpts {
   title: string;
   label?: string;
@@ -25,12 +31,18 @@ interface PromptOpts {
 
 type Pending =
   | { type: "confirm"; opts: ConfirmOpts; resolve: (v: boolean) => void }
+  | { type: "choice"; opts: ChoiceOpts; resolve: (v: Choice) => void }
   | { type: "prompt"; opts: PromptOpts; resolve: (v: string | null) => void };
 
 const useDialogs = create<{ pending: Pending | null }>(() => ({ pending: null }));
 
 export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
   return new Promise((resolve) => useDialogs.setState({ pending: { type: "confirm", opts, resolve } }));
+}
+
+/** A question with two ways to go on, and Cancel. */
+export function choiceDialog(opts: ChoiceOpts): Promise<Choice> {
+  return new Promise((resolve) => useDialogs.setState({ pending: { type: "choice", opts, resolve } }));
 }
 
 /** Ask with `opts` before tab `tabId` closes, while `when` is true. */
@@ -50,6 +62,13 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
 export function DialogHost() {
   const pending = useDialogs((s) => s.pending);
   if (!pending) return null;
+  if (pending.type === "choice") {
+    const pick = (v: Choice) => {
+      useDialogs.setState({ pending: null });
+      pending.resolve(v);
+    };
+    return <ConfirmView opts={pending.opts} other={pending.opts.otherLabel} onOther={() => pick("other")} onDone={(ok) => pick(ok ? "confirm" : null)} />;
+  }
   const done = (v: boolean | string | null) => {
     useDialogs.setState({ pending: null });
     (pending.resolve as (x: unknown) => void)(v);
@@ -59,7 +78,7 @@ export function DialogHost() {
     : <PromptView opts={pending.opts} onDone={done} />;
 }
 
-function ConfirmView({ opts, onDone }: { opts: ConfirmOpts; onDone: (v: boolean) => void }) {
+function ConfirmView({ opts, onDone, other, onOther }: { opts: ConfirmOpts; onDone: (v: boolean) => void; other?: string; onOther?: () => void }) {
   // the key that asked for this, held down or pressed again at once, doesn't answer it
   const since = useMemo(() => performance.now(), [opts]);
   return (
@@ -71,6 +90,7 @@ function ConfirmView({ opts, onDone }: { opts: ConfirmOpts; onDone: (v: boolean)
       footer={
         <>
           <Button onClick={() => onDone(false)}>Cancel</Button>
+          {other && <Button onClick={onOther}>{other}</Button>}
           <Button autoFocus variant={opts.danger ? "danger" : "primary"} onClick={() => onDone(true)}
             onKeyDown={(e) => { if (leftOver(e.nativeEvent, since, performance.now())) e.preventDefault(); }}>
             {opts.confirmLabel ?? "OK"}

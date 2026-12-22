@@ -5,6 +5,7 @@
 import { create } from "zustand";
 import { api, errMsg } from "../../lib/api";
 import { windowStorage } from "../../lib/windows";
+import { KIND_LABEL } from "./history";
 import type { AgentSettings, AiDetect, AiKind, AiProvider } from "../../lib/types";
 
 /** Id of the implicit Claude Code profile. */
@@ -25,18 +26,18 @@ export interface KindInfo {
 }
 
 export const KINDS: Record<AiKind, KindInfo> = {
-  claude: { label: "Claude Code", program: "claude", keyEnv: "ANTHROPIC_API_KEY", keyEnvEditable: false, install: "curl -fsSL https://claude.ai/install.sh | bash", login: "Run claude once in a terminal to log in." },
-  cursor: { label: "Cursor", program: "cursor-agent", keyEnv: "CURSOR_API_KEY", keyEnvEditable: false, install: "curl https://cursor.com/install -fsS | bash", login: "Run cursor-agent login once, or set an API key." },
-  codex: { label: "OpenAI Codex", program: "codex", keyEnv: "OPENAI_API_KEY", keyEnvEditable: false, install: "npm i -g @openai/codex", login: "Run codex login once, or set an API key." },
-  gemini: { label: "Gemini CLI", program: "gemini", keyEnv: "GEMINI_API_KEY", keyEnvEditable: false, install: "npm i -g @google/gemini-cli", login: "Sign in with Google on first start, or set an API key." },
-  antigravity: { label: "Antigravity", program: "agy", keyEnv: "GEMINI_API_KEY", keyEnvEditable: false, install: "curl -fsSL https://antigravity.google/cli/install.sh | bash", login: "Run agy once and sign in with your Google account (the Antigravity login), or set a Gemini API key." },
-  copilot: { label: "GitHub Copilot", program: "copilot", keyEnv: "GH_TOKEN", keyEnvEditable: true, install: "npm i -g @github/copilot", login: "Use /login on first start, or set a GitHub token." },
-  aider: { label: "Aider", program: "aider", keyEnv: "OPENAI_API_KEY", keyEnvEditable: true, install: "pip install aider-chat", login: "Aider reads the API key of the model's vendor." },
-  opencode: { label: "opencode", program: "opencode", keyEnv: "OPENAI_API_KEY", keyEnvEditable: true, install: "npm i -g opencode-ai", login: "Run opencode auth login once, or set an API key." },
-  commandcode: { label: "Command Code", program: "commandcode", keyEnv: "COMMAND_CODE_API_KEY", keyEnvEditable: false, install: "npm i -g command-code", login: "Run commandcode once and type /login, or set an API key." },
-  hermes: { label: "Hermes Agent", program: "hermes", keyEnv: "OPENROUTER_API_KEY", keyEnvEditable: true, install: "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", login: "Run hermes setup --portal once to sign in to Nous Portal (its free plan runs the :free models), or set a provider's API key." },
-  custom: { label: "Custom", program: "", keyEnv: null, keyEnvEditable: true, install: null, login: "Any CLI that runs in a terminal." },
-  agent: { label: "DevCat Agent", program: "", keyEnv: null, keyEnvEditable: false, install: null, login: "Built in: talks to a model API directly. Nothing to install." },
+  claude: { label: KIND_LABEL.claude, program: "claude", keyEnv: "ANTHROPIC_API_KEY", keyEnvEditable: false, install: "curl -fsSL https://claude.ai/install.sh | bash", login: "Run claude once in a terminal to log in." },
+  cursor: { label: KIND_LABEL.cursor, program: "cursor-agent", keyEnv: "CURSOR_API_KEY", keyEnvEditable: false, install: "curl https://cursor.com/install -fsS | bash", login: "Run cursor-agent login once, or set an API key." },
+  codex: { label: KIND_LABEL.codex, program: "codex", keyEnv: "OPENAI_API_KEY", keyEnvEditable: false, install: "npm i -g @openai/codex", login: "Run codex login once, or set an API key." },
+  gemini: { label: KIND_LABEL.gemini, program: "gemini", keyEnv: "GEMINI_API_KEY", keyEnvEditable: false, install: "npm i -g @google/gemini-cli", login: "Sign in with Google on first start, or set an API key." },
+  antigravity: { label: KIND_LABEL.antigravity, program: "agy", keyEnv: "GEMINI_API_KEY", keyEnvEditable: false, install: "curl -fsSL https://antigravity.google/cli/install.sh | bash", login: "Run agy once and sign in with your Google account (the Antigravity login), or set a Gemini API key." },
+  copilot: { label: KIND_LABEL.copilot, program: "copilot", keyEnv: "GH_TOKEN", keyEnvEditable: true, install: "npm i -g @github/copilot", login: "Use /login on first start, or set a GitHub token." },
+  aider: { label: KIND_LABEL.aider, program: "aider", keyEnv: "OPENAI_API_KEY", keyEnvEditable: true, install: "pip install aider-chat", login: "Aider reads the API key of the model's vendor." },
+  opencode: { label: KIND_LABEL.opencode, program: "opencode", keyEnv: "OPENAI_API_KEY", keyEnvEditable: true, install: "npm i -g opencode-ai", login: "Run opencode auth login once, or set an API key." },
+  commandcode: { label: KIND_LABEL.commandcode, program: "commandcode", keyEnv: "COMMAND_CODE_API_KEY", keyEnvEditable: false, install: "npm i -g command-code", login: "Run commandcode once and type /login, or set an API key." },
+  hermes: { label: KIND_LABEL.hermes, program: "hermes", keyEnv: "OPENROUTER_API_KEY", keyEnvEditable: true, install: "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash", login: "Run hermes setup --portal once to sign in to Nous Portal (its free plan runs the :free models), or set a provider's API key." },
+  custom: { label: KIND_LABEL.custom, program: "", keyEnv: null, keyEnvEditable: true, install: null, login: "Any CLI that runs in a terminal." },
+  agent: { label: KIND_LABEL.agent, program: "", keyEnv: null, keyEnvEditable: false, install: null, login: "Built in: talks to a model API directly. Nothing to install." },
 };
 
 export const KIND_ORDER: AiKind[] = ["claude", "agent", "cursor", "codex", "gemini", "antigravity", "copilot", "aider", "opencode", "commandcode", "hermes", "custom"];

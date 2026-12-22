@@ -1,6 +1,7 @@
 // Demo data for `vite --mode demo` (README screenshots / video, see promo/). Answers the commands
 // that need a database, VPN, cluster or agent with made-up data; everything else (git, files)
 // still goes to the Rust devbridge. Nothing here is real: names, hosts and rows are invented.
+import { demoComputers } from "./demoComputers";
 import type {
   Bookmark, ColumnInfo, ConnectionConfig, NetProfile, NetStatus, Note, Project, QueryResult, TableDataPage, TableStructure, TreeNode,
 } from "../lib/types";
@@ -327,7 +328,7 @@ const agentProvider = {
   id: "p-agent", name: "DevCat Agent", kind: "agent" as const, args: [], env: [], hasApiKey: true,
   agent: { protocol: "anthropic" as const, baseUrl: "https://api.example.com", model: "claude-sonnet-5" },
 };
-const providersList = [{ id: "claude", name: "Claude Code", kind: "claude" as const, args: [], env: [], builtin: true }, agentProvider];
+const providersList = [{ id: "claude", name: "Claude Code", kind: "claude" as const, args: [], env: [], builtin: true }, agentProvider, { id: "p-codex", name: "OpenAI Codex", kind: "codex" as const, args: [], env: [] }, { id: "p-cursor", name: "Cursor", kind: "cursor" as const, args: [], env: [] }];
 const usage = (i: number, o: number) => ({ input_tokens: i, output_tokens: o, cache_read_tokens: Math.floor(i * 0.6) });
 
 /** A chat opened from the shop-db connection: it looks at refunds, then dumps the database. */
@@ -382,6 +383,8 @@ const integrations = {
 };
 
 export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emit): unknown {
+  const c = demoComputers(cmd, args, emit);
+  if (c !== undefined) return c;
   switch (cmd) {
     case "list_projects": return projects;
     case "list_connections": return connections;

@@ -24,23 +24,26 @@ export function chatTabTitle(cwd: string, chatTitle: string): string {
 }
 
 /** Open (or focus) the AI workspace tab for a folder. Returns the tab id.
- *  providerId defaults to the AI connection selected for new chats; sessions are Claude's. */
+ *  providerId defaults to the AI connection selected for new chats. A session is Claude Code's or DevCat
+ *  Agent's, or with `resume` (its CLI's arguments) one of the agent `providerId` names. */
 export function openClaudeWorkspace(
   cwd: string,
-  opts?: { sessionId?: string | null; view?: ClaudeView; title?: string | null; providerId?: string | null },
+  opts?: { sessionId?: string | null; resume?: string[] | null; view?: ClaudeView; title?: string | null; providerId?: string | null },
 ): string {
   const st = useProviders.getState();
   // A session belongs to Claude Code (any of its accounts: they share the transcripts) unless it's a
   // DevCat Agent chat (those name their connection).
   const asked = findProvider(st.providers, opts?.providerId ?? st.selectedId);
-  const provider = opts?.sessionId && asked?.kind !== "agent" && asked?.kind !== "claude"
+  const provider = opts?.sessionId && !opts.resume?.length && asked?.kind !== "agent" && asked?.kind !== "claude"
     ? findProvider(st.providers, CLAUDE_PROVIDER_ID)!
     : asked ?? findProvider(st.providers, CLAUDE_PROVIDER_ID)!;
   const isClaude = provider.id === CLAUDE_PROVIDER_ID;
-  const sessionId = provider.kind === "claude" || provider.kind === "agent" ? (opts?.sessionId ?? null) : null;
+  const own = provider.kind === "claude" || provider.kind === "agent";
+  const resume = !own && opts?.sessionId && opts.resume?.length ? opts.resume : null;
+  const sessionId = own || resume ? (opts?.sessionId ?? null) : null;
   const key = claudeTabKey(cwd, sessionId);
   const title = opts?.title?.trim() ? chatTabTitle(cwd, opts.title) : isClaude ? basename(cwd) : `${basename(cwd)} · ${provider.name}`;
-  const id = openTab({ type: "claude", cwd, sessionId, view: opts?.view ?? "chat", providerId: isClaude ? null : provider.id }, title, key);
+  const id = openTab({ type: "claude", cwd, sessionId, ...(resume ? { resume } : {}), view: opts?.view ?? "chat", providerId: isClaude ? null : provider.id }, title, key);
   // Tab may already exist: still honor a requested view.
   if (opts?.view) useTabs.getState().update(id, { view: opts.view } as never);
   return id;

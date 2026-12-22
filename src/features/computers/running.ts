@@ -1,4 +1,4 @@
-// The small, Tauri-free parts of "Running terminals" and of the agents a computer offers (the dialogs
+// The small, Tauri-free parts of the Running list and of the agents a computer offers (the dialogs
 // and tabs use them; `node --experimental-strip-types --test scripts/remote-running.test.mjs` checks
 // them). docs/remote-computers.md.
 import type { AiProvider } from "../../lib/types";
@@ -16,7 +16,65 @@ export interface RunningTerminal {
   startedAt: number;
   cols: number;
   rows: number;
+  /** The Claude Code session it was started on, if any. */
+  session?: string;
+  /** This computer started it. Hosts before 0.40 don't say (undefined), nor `viewers` and `session`. */
+  mine?: boolean;
+  /** The other devices that show it now. */
+  viewers?: string[];
+  /** How many tabs of this DevCat show it (added here: `computers.rs`). */
+  tabsHere?: number;
 }
+
+/** What Claude Code reports about a terminal (`notify::hooks::AgentStatus`). */
+export interface RunningAgent {
+  ptyId: string;
+  sessionId?: string | null;
+  status: "working" | "idle" | "waiting";
+  since: number;
+  message?: string | null;
+}
+
+/** The answer of a computer's `agents` call (what Computers uses of it). */
+export interface AgentsAnswer { terminals?: RunningTerminal[]; agents?: RunningAgent[] }
+
+/** Past sessions that run in a terminal there right now: session id → that terminal. Opening one shows
+ *  the terminal instead of starting a second agent on the session. */
+export function runningSessions(a: AgentsAnswer): Map<string, RunningTerminal> {
+  const status = new Map((a.agents ?? []).map((s) => [s.ptyId, s]));
+  const out = new Map<string, RunningTerminal>();
+  for (const t of sortRunning(a.terminals ?? []).reverse()) {
+    // where Claude Code says it is, else the session it was started on
+    const id = status.get(t.id)?.sessionId ?? t.session;
+    if (id) out.set(id, t);
+  }
+  return out;
+}
+
+/** Changes when a session list may have changed: a terminal came or went, or an agent's turn did. */
+export function agentsMark(a: AgentsAnswer): string {
+  return [...(a.terminals ?? []).map((t) => t.id), ...(a.agents ?? []).map((s) => `${s.ptyId}:${s.sessionId}:${s.status}:${s.since}`)].sort().join(" ");
+}
+
+/** A path there, with the home folder as `~`. */
+export function shortPath(p: string, home: string | null): string {
+  if (!home) return p;
+  const h = home.replace(/[\\/]+$/, "");
+  return p === h ? "~" : p.startsWith(h) && /[\\/]/.test(p[h.length] ?? "") ? `~${p.slice(h.length)}` : p;
+}
+
+/** The folder above `p` (either kind of separator: the other computer may be Windows), null at the top. */
+export function parentOf(p: string): string | null {
+  const s = p.replace(/[\\/]+$/, "");
+  const i = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+  if (i < 0) return null;
+  if (i === 0) return s.length > 1 ? "/" : null;
+  const parent = s.slice(0, i);
+  return /^[A-Za-z]:$/.test(parent) ? parent + s[i] : parent;
+}
+
+/** An older DevCat that doesn't know a call says so (`dispatch.rs`, the last arm). */
+export const notSupported = (error: string): boolean => /isn't available from a paired device/.test(error);
 
 /** The profiles that run in a terminal: every kind except the built-in DevCat Agent, which talks to a
  *  model API and has no CLI. */

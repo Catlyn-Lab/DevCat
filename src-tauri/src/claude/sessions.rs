@@ -97,7 +97,7 @@ pub(crate) fn dir_cwd(dir: &Path) -> Option<String> {
     Some(found)
 }
 
-fn same_path(a: &str, b: &str) -> bool {
+pub(crate) fn same_path(a: &str, b: &str) -> bool {
     let norm = |s: &str| s.trim_end_matches(['/', '\\']).to_string();
     if cfg!(any(windows, target_os = "macos")) {
         norm(a).eq_ignore_ascii_case(&norm(b))
@@ -162,7 +162,7 @@ struct Line {
 }
 
 /// Text of a user line if it's a real typed prompt (not meta / tool results / command wrappers).
-fn prompt_text(v: &Value) -> Option<String> {
+pub(crate) fn prompt_text(v: &Value) -> Option<String> {
     let content = v.get("message")?.get("content")?;
     let text = match content {
         Value::String(s) => s.clone(),
@@ -207,7 +207,7 @@ fn prompt_text(v: &Value) -> Option<String> {
     Some(t.to_string())
 }
 
-fn clip(s: &str) -> String {
+pub(crate) fn clip(s: &str) -> String {
     let one_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if one_line.chars().count() <= TITLE_MAX {
         return one_line;
@@ -409,7 +409,7 @@ fn projects_in(root: &Path) -> Vec<ClaudeProject> {
     v
 }
 
-fn valid_session_id(id: &str) -> bool {
+pub(crate) fn valid_session_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 

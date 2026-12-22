@@ -67,6 +67,24 @@ pub struct Client {
 }
 
 impl Client {
+    /// A connected device for tests of the dispatcher: nothing is sent anywhere.
+    #[cfg(test)]
+    pub fn for_test(access: &str, platform: &str, kind: &str) -> Arc<Client> {
+        let device = Device { id: "test".into(), name: "Test".into(), platform: platform.into(), access: access.into(), paired_at: 0, last_seen: None, kind: kind.into(), secret: None };
+        Arc::new(Client {
+            conn_id: 0,
+            device,
+            since: 0,
+            addr: None,
+            tx: mpsc::unbounded_channel().0,
+            queued: Default::default(),
+            attached: Default::default(),
+            streams: Default::default(),
+            closer: Box::new(|_| {}),
+            quic: None,
+            last_call: AtomicI64::new(0),
+        })
+    }
     /// Direct or through a relay, for the app's connections.
     pub fn path(&self) -> Option<ConnPath> {
         self.quic.as_ref().and_then(conn_path)
@@ -657,6 +675,11 @@ pub(crate) mod tests {
                     client.attach(args["id"].as_str().unwrap());
                     Ok(Value::Null)
                 }
+                "pty_attach" | "pty_detach" | "pty_close" => {
+                    self.events.lock().push(format!("call {cmd}"));
+                    Ok(Value::Null)
+                }
+                "agents" => Ok(json!({ "terminals": [{ "id": "T1" }] })),
                 _ => Err(json!("unknown")),
             }
         }

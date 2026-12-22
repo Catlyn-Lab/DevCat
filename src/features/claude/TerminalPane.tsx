@@ -104,7 +104,7 @@ export interface TerminalPaneProps {
   beforeRestart?: () => Promise<void> | void;
   /** Map Shift+Enter to ESC CR (newline in claude's prompt). */
   shiftEnterNewline?: boolean;
-  /** Track whether the program is working (AI agent tabs): key in the activity store. */
+  /** Track whether the program is working (AI agent tabs): key in the activity store. The tab's id. */
   activityId?: string;
   /** Only track it: no "finished" dot, badge or Dock bounce (a plain terminal tab). */
   activityQuiet?: boolean;
@@ -143,7 +143,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
   const attachRef = useRef(attachId);
   attachRef.current = attachId;
   // this computer's terminals, or another computer's (docs/remote-computers.md)
-  const backend = useMemo(() => (computer ? remotePty(computer, computerName) : localPty), [computer, computerName]);
+  const backend = useMemo(() => (computer ? remotePty(computer, computerName, activityId) : localPty), [computer, computerName, activityId]);
   const backendRef = useRef(backend);
   backendRef.current = backend;
   const remoteTab = !!computer;
@@ -543,8 +543,9 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
           t.term.write(`\r\n\x1b[2m[${name} already ended: ${errMsg(e).replace(/\n/g, "\r\n")}]\x1b[0m\r\n`);
         }
       })();
-      // Leaving only stops showing it: the program belongs to the phone's session (or the other
-      // computer's own window). On another computer it is detached there too: it gets its size back.
+      // Leaving only stops showing it: the program belongs to the phone's session. On another
+      // computer it is detached there too (it gets its size back), or ended if the user closed the
+      // tab and said so (`endOnClose`).
       return () => {
         cancelled = true;
         off?.();
@@ -566,6 +567,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         if (cancelled) return;
         const id = await b.open(cb.current.cwd, program, args, t.term.cols || 80, t.term.rows || 24, providerId);
         if (cancelled) {
+          // (on another computer: ended if the user closed the tab, else it keeps running there)
           void b.close(id).catch(() => {});
           return;
         }
