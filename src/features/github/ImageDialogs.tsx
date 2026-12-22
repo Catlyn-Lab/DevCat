@@ -1,0 +1,145 @@
+// Pictures for GitHub issues and pull requests (src-tauri/src/github_images.rs): the question
+// before every upload, an agent's or the user's own (the picture, the repository, who can see it),
+// and "Copy as GitHub image link…" of the image viewer and the Review tab. Both are mounted once,
+// in AppShell.
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
+import { ImageUp } from "lucide-react";
+import { useEffect, useState } from "react";
+import { toast } from "sonner";
+import { create } from "zustand";
+import { Badge, Button, Dialog, Field, Input } from "../../components/ui";
+import { api, errMsg } from "../../lib/api";
+import type { GithubImageAsk, GithubImageSource } from "../../lib/types";
+import { IS_MAIN_WINDOW } from "../../lib/windows";
+import { fmtSize } from "../files/format";
+
+const useAsks = create<{ asks: GithubImageAsk[] }>(() => ({ asks: [] }));
+const without = (id: string) => useAsks.setState((s) => ({ asks: s.asks.filter((a) => a.id !== id) }));
+
+/** Someone wants to upload a picture: show exactly what goes where, and upload only on this user's yes. */
+export function GithubImagePrompt() {
+  const asks = useAsks((s) => s.asks);
+  const ask = asks[0];
+  useEffect(() => {
+    const add = (a: GithubImageAsk) => useAsks.setState((s) => ({ asks: [...s.asks.filter((x) => x.id !== a.id), a] }));
+    const offs = [
+      listen<GithubImageAsk>("github-image-confirm", (e) => {
+        add(e.payload);
+        if (IS_MAIN_WINDOW && !document.hasFocus()) void getCurrentWindow().requestUserAttention(UserAttentionType.Critical).catch(() => {});
+      }),
+      listen<{ id: string }>("github-image-resolved", (e) => without(e.payload.id)),
+    ];
+    // (a window that opens later)
+    void Promise.all(offs).then(() => api.githubImagePending()).then((l) => l.forEach(add)).catch(() => {});
+    return () => offs.forEach((off) => void off.then((f) => f()).catch(() => {}));
+  }, []);
+  // a new question is a new dialog: nothing of the last one (its picture) stays
+  return ask ? <Prompt key={ask.id} ask={ask} more={asks.length - 1} /> : null;
+}
+
+function Prompt({ ask, more }: { ask: GithubImageAsk; more: number }) {
+  const [busy, setBusy] = useState(false);
+  const [picture, setPicture] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [seen, setSeen] = useState(false);
+  useEffect(() => { api.githubImagePicture(ask.id).then(setPicture, (e) => setError(errMsg(e))); }, [ask.id]);
+  const answer = async (ok: boolean) => {
+    setBusy(true);
+    try {
+      await api.githubImageAnswer(ask.id, ok);
+    } catch (e) {
+      if (ok) toast.error(errMsg(e));
+    } finally {
+      without(ask.id);
+    }
+  };
+  const mine = ask.by === "You";
+  return (
+    <Dialog
+      open
+      onClose={() => void answer(false)}
+      title={<span className="inline-flex items-center gap-2"><ImageUp className="size-4" />Upload this image to GitHub?</span>}
+      width={600}
+      footer={
+        <>
+          {more > 0 && <span className="mr-auto text-[12px] text-muted">{more} more waiting</span>}
+          <Button autoFocus onClick={() => void answer(false)} disabled={busy}>Don't upload</Button>
+          {/* only what the user could see */}
+          <Button variant="primary" onClick={() => void answer(true)} disabled={busy || !seen}>Upload</Button>
+        </>
+      }
+    >
+      <div className="space-y-2.5 text-[13px]">
+        <p>
+          {mine ? "This image goes" : <><b>{ask.by}</b> wants to put this image</>} in <span className="font-mono">{ask.repo}</span> on {ask.host}
+          {ask.number != null && <>, for <b>#{ask.number}</b>{ask.title ? ` ${ask.title}` : ""}</>}.
+        </p>
+        <div className="flex max-h-[42vh] min-h-24 items-center justify-center overflow-hidden rounded-md border border-line bg-raised p-2">
+          {picture && !error
+            ? <img src={picture} alt={ask.file} className="max-h-[40vh] max-w-full object-contain" onLoad={() => setSeen(true)} onError={() => setError("This isn't an image DevCat can show, so it can't be uploaded.")} />
+            : <span className="text-[12px] text-muted">{error ?? "Loading the image…"}</span>}
+        </div>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">
+          <dt className="text-muted">File</dt><dd className="selectable break-all">{ask.file} ({fmtSize(ask.size)}, metadata removed)</dd>
+          <dt className="text-muted">Goes to</dt><dd className="selectable break-all font-mono">{ask.branch} / {ask.path}</dd>
+          <dt className="text-muted">Account</dt><dd>{ask.account}</dd>
+        </dl>
+        {ask.public
+          ? <p className="flex items-start gap-1.5 text-[12px] text-warn"><Badge tone="warn">Public</Badge><span>This repository is public: anyone on the internet can see the image. Check it for names, addresses and data that aren't theirs to see.</span></p>
+          : <p className="text-[12px] text-muted">Everyone who can see the repository can see the image, and it stays in the branch's history.</p>}
+      </div>
+    </Dialog>
+  );
+}
+
+type Form = { source: GithubImageSource; what: string; repo: string; number: string; name: string };
+const useForm = create<{ form: Form | null; busy: boolean }>(() => ({ form: null, busy: false }));
+
+/** "Copy as GitHub image link…" for `source`; `what` names it for the user. */
+export async function githubImageLink(source: GithubImageSource, what: string, name: string): Promise<void> {
+  const repo = await api.githubImageRepo(source).catch(() => null);
+  useForm.setState({ form: { source, what, repo: repo ?? "", number: "", name }, busy: false });
+}
+
+export function GithubImageDialog() {
+  const { form, busy } = useForm();
+  if (!form) return null;
+  const set = (p: Partial<Form>) => useForm.setState({ form: { ...form, ...p } });
+  const n = form.number.trim().replace(/^#/, "");
+  const bad = n !== "" && !/^[1-9]\d{0,8}$/.test(n);
+  const ready = /^[\w.-]+\/[\w.-]+$/.test(form.repo.trim()) && !bad && !busy;
+  const go = async () => {
+    if (!ready) return;
+    useForm.setState({ busy: true });
+    try {
+      const link = await api.githubImageLink(form.source, form.repo.trim(), n ? Number(n) : null, form.name.trim() || null);
+      await navigator.clipboard.writeText(link.markdown).then(
+        () => toast.success("Image link copied", { description: link.existed ? "The same image was there already." : link.url }),
+        () => toast.success("Image uploaded", { description: link.markdown, duration: 30000 }),
+      );
+      useForm.setState({ form: null });
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      useForm.setState({ busy: false });
+    }
+  };
+  const enter = (e: React.KeyboardEvent) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void go(); };
+  return (
+    <Dialog
+      open
+      onClose={() => { if (!busy) useForm.setState({ form: null }); }}
+      title="Copy as GitHub image link"
+      width={440}
+      footer={<Button variant="primary" loading={busy} disabled={!ready} onClick={() => void go()}>Continue</Button>}
+    >
+      <div className="space-y-3" onKeyDown={enter}>
+        <p className="text-[12px] text-muted">Uploads {form.what} to the repository's <span className="font-mono">devcat-assets</span> branch and copies the Markdown that shows it in an issue, pull request or comment. DevCat shows you the image before it's uploaded.</p>
+        <Field label="Repository (owner/name)"><Input autoFocus value={form.repo} onChange={(e) => set({ repo: e.target.value })} spellCheck={false} /></Field>
+        <Field label="Issue or pull request (optional)" hint={bad ? "A number, like 212." : undefined}><Input value={form.number} onChange={(e) => set({ number: e.target.value })} placeholder="#212" /></Field>
+        <Field label="Name"><Input value={form.name} onChange={(e) => set({ name: e.target.value })} spellCheck={false} /></Field>
+      </div>
+    </Dialog>
+  );
+}

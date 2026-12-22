@@ -17,6 +17,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   with selectors) and `review_act` (navigate, back, reload, click, type, scroll, highlight, run JavaScript). Actions
   ask first like a command, and the tab's toolbar says what the agent did. Only on the review's own site; passwords and
   tokens are hidden. Not for phones, chat apps, scheduled jobs, ghost chats or ticket runs.
+- **Images in GitHub issues and pull requests** (#227): agents put a screenshot (`review_screenshot`) or an image of the
+  project where GitHub shows it with `github_attach_image`, which gives them the Markdown line. **Copy as GitHub image
+  link…** in the image viewer and in a Review tab's menu does the same for you. DevCat shows you the image, the repository
+  and whether it's public, and asks before every upload. The file goes on the repository's `devcat-assets` branch,
+  without its metadata.
 - **Page review linked to an agent session** (#184): **Review a page** in a Claude Code or DevCat Agent tab opens a
   review linked to that session, and **Connect agent** in a Review tab links one that's open. The session gets each note
   as you add it, and edits and removals too; or turn that off and send them together. For a page that isn't on this

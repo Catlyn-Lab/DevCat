@@ -631,6 +631,10 @@ untrusted**: anyone's code can run in it. Keep these rules:
   Windows uses the same hooks, not DevTools Protocol events.
 - **Screenshots** (`review/capture.rs`) are taken by the webview, only while it shows the review's own site (checked
   before and after). A whole page is taken screen by screen (`tile` / `untile` in `inspector.js`).
+- **`github_attach_image`** (`github_images.rs`) publishes data. DevCat's own dialog asks about every picture
+  (`Tool::asks_itself`, event `github-image-confirm`), so no policy, rule, hook, phone or chat app answers for the user;
+  headless, unattended, scheduled, room, phone, chat-app and ghost chats don't have it. The bytes read are the bytes shown
+  and uploaded, cleaned (`clean.rs`); a token goes only to its own host. Tests use `tickets/mock_github.rs`, never GitHub.
 - **A review linked to an agent session** (`Review::link`, `useReviewLink.ts`): a page can forge notes (its scripts see the
   inspector's messages), and a linked note becomes a prompt. So they go by themselves only for a page on this computer
   (`onThisComputer`), while its tab is on screen, and ten at most; else the user clicks Send. The message says what is page

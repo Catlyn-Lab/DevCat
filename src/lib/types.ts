@@ -832,3 +832,24 @@ export interface TodoChange {
   id: string;
   group?: TodoGroup;
 }
+
+/** An upload of a picture to GitHub that waits for the user's yes (`github_images.rs`). */
+export interface GithubImageAsk {
+  id: string;
+  /** Who asks: "Claude Code", or "You". */
+  by: string;
+  file: string;
+  size: number;
+  repo: string;
+  host: string;
+  public: boolean;
+  number: number | null;
+  title: string | null;
+  branch: string;
+  path: string;
+  /** Whose token uploads it. */
+  account: string;
+}
+
+/** What "Copy as GitHub image link…" uploads: a file, or a review's last screenshot. */
+export type GithubImageSource = { path: string; root?: string } | { review: string };

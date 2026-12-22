@@ -22,6 +22,7 @@ import { confirmDialog } from "../connections/dialogs";
 import { useNotes } from "../notes/store";
 import { useOverlayCovers } from "./overlay";
 import { onThisComputer } from "./link";
+import { githubImageLink } from "../github/ImageDialogs";
 import { LinkChip } from "./LinkChip";
 import { LogDrawer } from "./LogDrawer";
 import { nextPlace, type Place } from "./place";
@@ -134,6 +135,20 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
   const moreMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     menu.show({ clientX: r.left, clientY: r.bottom + 2 }, [
+      {
+        label: "Copy as GitHub image link…",
+        disabled: !st,
+        onClick: async () => {
+          if (!st) return;
+          // (first the picture: the page is hidden while a dialog is open)
+          try {
+            await api.reviewPicture(st.id);
+            await githubImageLink({ review: st.id }, "a screenshot of the page", "screenshot");
+          } catch (err) {
+            setStatus(errMsg(err));
+          }
+        },
+      },
       {
         label: "Clear review browsing data",
         onClick: async () => {

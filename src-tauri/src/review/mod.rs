@@ -128,12 +128,21 @@ pub struct Review {
     pub last_uid: u64,
 }
 
+/// The last picture taken of a review's page.
+#[derive(Clone)]
+pub struct Shot {
+    pub data: Vec<u8>,
+    pub at: std::time::Instant,
+}
+
 /// Reviews in progress, in memory only.
 #[derive(Default)]
 pub struct ReviewStore {
     reviews: Mutex<HashMap<String, Review>>,
     /// What each review's page logged and requested.
     logs: Mutex<HashMap<String, telemetry::Log>>,
+    /// Each review's last screenshot, for `github_attach_image`.
+    shots: Mutex<HashMap<String, Shot>>,
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -304,6 +313,19 @@ impl ReviewStore {
         Ok(f(self.logs.lock().entry(id.to_string()).or_default()))
     }
 
+    /// Keeps the page's last screenshot.
+    pub fn set_shot(&self, id: &str, data: Vec<u8>) {
+        // (with the reviews locked: a review closed meanwhile keeps none)
+        let reviews = self.reviews.lock();
+        if reviews.contains_key(id) {
+            self.shots.lock().insert(id.to_string(), Shot { data, at: std::time::Instant::now() });
+        }
+    }
+
+    pub fn shot(&self, id: &str) -> Option<Shot> {
+        self.shots.lock().get(id).cloned()
+    }
+
     /// The reviews in progress, oldest first.
     pub fn list(&self) -> Vec<Review> {
         let mut all: Vec<Review> = self.reviews.lock().values().cloned().collect();
@@ -428,6 +450,7 @@ impl ReviewStore {
     pub fn close(&self, id: &str) {
         self.reviews.lock().remove(id);
         self.logs.lock().remove(id);
+        self.shots.lock().remove(id);
         remote::forget(id);
     }
 
@@ -438,6 +461,7 @@ impl ReviewStore {
         for id in &ids {
             map.remove(id);
             self.logs.lock().remove(id);
+            self.shots.lock().remove(id);
             remote::forget(id);
         }
         ids

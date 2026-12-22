@@ -2,7 +2,7 @@
 // items a chat draws, and how those items read (step rows, folded runs of steps). Shared by the
 // desktop chat (./AgentChat.tsx) and the phone / browser version (mobile/src/screens/agentchat.tsx),
 // so nothing here may import Tauri.
-import { AppWindow, Bot, Boxes, ClipboardList, Database, DatabaseBackup, DatabaseZap, FileDown, FilePen, FilePlus, FileText, FolderSearch, GitBranch, Globe, ListTodo, MessageCircleQuestion, MousePointerClick, NotebookPen, Plug, ScrollText, Search, SquareTerminal, StickyNote, Wrench, History, BookOpen } from "lucide-react";
+import { AppWindow, Bot, Boxes, ClipboardList, Database, DatabaseBackup, DatabaseZap, FileDown, FilePen, FilePlus, FileText, FolderSearch, GitBranch, Globe, ListTodo, MessageCircleQuestion, MousePointerClick, NotebookPen, Plug, ScrollText, Search, SquareTerminal, StickyNote, Wrench, History, BookOpen, ImageUp } from "lucide-react";
 import type { AgentShell, AgentApprovalRequest, AgentBlock, AgentContext, AgentDecision, AgentLiveEvent, AgentModel, AgentPolicy, AgentQuestion, AgentSessionEvent, AgentUsage } from "../../lib/types";
 
 /** `plan`: its plan waits for the user (`plan_ready`, the text is `input.plan`). */
@@ -565,6 +565,7 @@ export function describe(name: string, input: Record<string, unknown> | null, st
     case "review_console": return { icon: MousePointerClick, verb: done ? "Read the page's console" : "Reading the page's console", target: str(i.pattern) || str(i.level) };
     case "review_network": return { icon: MousePointerClick, verb: done ? "Read the page's requests" : "Reading the page's requests", target: typeof i.id === "number" ? `#${i.id}` : str(i.pattern) };
     case "review_screenshot": return { icon: MousePointerClick, verb: done ? "Took a screenshot of the page" : "Taking a screenshot of the page", target: str(i.selector) || (i.full === true ? "whole page" : "") };
+    case "github_attach_image": return { icon: ImageUp, verb: done ? "Attached an image to GitHub" : "Attaching an image to GitHub (DevCat asks you first)", target: str(i.image) };
     case "review_wait": return { icon: MousePointerClick, verb: done ? "Waited for the page" : "Waiting for the page", target: str(i.selector) || str(i.console_pattern) || "network" };
     case "review_act": return { icon: MousePointerClick, ...pageAction(i, done) };
     case "devcat_note_write": return { icon: NotebookPen, verb: done ? (i.id ? "Updated a note" : "Saved a note") : "Saving a note", target: noteTitle(str(i.body)) };

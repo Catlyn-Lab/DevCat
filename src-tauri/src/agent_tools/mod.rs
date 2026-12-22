@@ -28,6 +28,7 @@ mod k8s;
 mod network;
 mod rabbitmq;
 mod review;
+pub(crate) use review::{folder as review_folder, shot as review_shot};
 mod ssh;
 mod workspace;
 pub use ssh::{access as ssh_access, lines as ssh_lines};
@@ -219,6 +220,10 @@ pub fn for_scope(scope: &Scope) -> Vec<Arc<dyn Tool>> {
     }
     ssh::add(&mut out, &s);
     review::add(&mut out, &s);
+    // (over MCP `mcp_server::tools_for` adds it: there the agent has a name)
+    if !s.mcp {
+        out.extend(crate::github_images::tool(&s, "DevCat Agent"));
+    }
     out
 }
 

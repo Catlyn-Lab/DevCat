@@ -150,6 +150,29 @@ them** off, sends the unsent ones together, connects another session, or disconn
 - They need the DevCat app open, and aren't there for phones, chat apps, scheduled jobs, ghost chats or an agent
   working on a ticket.
 
+## Images for GitHub
+
+GitHub has no API for the images you drop in its editor. `github_attach_image` puts one where an issue, pull request or
+comment can show it, and gives the agent the Markdown line; the agent then writes the text itself, with `gh`.
+
+| Input | |
+| --- | --- |
+| `image` | A PNG, JPEG, GIF or WebP file in the project (up to 10 MB), or `review:last` / `review:<id>`: the last `review_screenshot` of a Review tab |
+| `repo` | `owner/name`; the folder's `origin` by default |
+| `number` | The issue or pull request it's for |
+| `name` | What it shows, in a few words |
+
+- **DevCat asks you before every upload**, in its window: it shows the image, the repository, whether that's public, and
+  where the file goes. No approval mode, rule or hook answers for you, and neither does a phone or a chat app.
+- The file goes on the repository's `devcat-assets` branch, which DevCat makes on first use (it shares no history with
+  your code). Everyone who can see the repository can see the image. The same image isn't uploaded twice.
+- EXIF and other metadata is removed first.
+- DevCat uses the token of the ticket board for that repository, else a room's, else the account `gh` is signed in with.
+- Tickets' agents, scheduled jobs and other runs nobody watches don't have the tool.
+
+**Copy as GitHub image link…** in the image viewer and in a Review tab's **More** menu does the same for you, and copies
+the Markdown line.
+
 ## What agents may do
 
 DevCat enforces these rules itself, whatever the agent asks for.

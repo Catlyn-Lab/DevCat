@@ -1862,7 +1862,8 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         let rule = if let Verdict::Ask(why) = verdict { Some(why) } else { None };
         let must = ready.hook_asks || confirm.is_some() || warning.is_some() || rule.is_some();
         let guarded = changes_rules(&ready, ctx);
-        let needs = |ready: &Ready| must || (!ready.granted && !self.free(ready, ctx));
+        let own = ready.tool.asks_itself();
+        let needs = |ready: &Ready| must || (!own && !ready.granted && !self.free(ready, ctx));
         let mut ask = needs(&ready);
         let mut turn = None;
         if ask {

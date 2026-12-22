@@ -28,6 +28,7 @@ mod history;
 mod infra;
 mod instance;
 mod serve_bg;
+mod github_images;
 mod integrations;
 mod keep_awake;
 mod mcp_audit;
@@ -235,6 +236,7 @@ pub fn run() {
             review::commands::review_image,
             review::commands::review_text_for,
             review::commands::review_link,
+            review::commands::review_picture,
             review::commands::review_lines,
             review::commands::review_log,
             review::commands::review_request,
@@ -505,6 +507,11 @@ pub fn run() {
             rooms::room_agent_stop,
             rooms_github::room_github_pending,
             rooms_github::room_github_answer,
+            github_images::github_image_pending,
+            github_images::github_image_picture,
+            github_images::github_image_answer,
+            github_images::github_image_repo,
+            github_images::github_image_link,
             rooms_github::room_github_from_folder,
             rooms_github::room_github_save,
             rooms_github::room_github_check,

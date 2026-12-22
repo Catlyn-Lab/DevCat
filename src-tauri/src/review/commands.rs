@@ -244,6 +244,16 @@ pub async fn review_link(window: Window, id: String, link: Option<super::Link>, 
     Ok(linked.then(|| super::intro(&r, as_added)))
 }
 
+/// Takes the screenshot "Copy as GitHub image link…" uploads: the page as it's on screen now.
+#[tauri::command]
+pub async fn review_picture(app: AppHandle, window: Window, id: String) -> AppResult<()> {
+    let r = owned(&id, &window)?;
+    let (_, pictures) = super::capture::screenshot(&app, &r, None, false).await.map_err(AppError::msg)?;
+    let first = pictures.into_iter().next().ok_or_else(|| AppError::msg("The page gave no picture"))?;
+    review_store().set_shot(&id, first.data);
+    Ok(())
+}
+
 /// One note as a linked session gets it.
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
