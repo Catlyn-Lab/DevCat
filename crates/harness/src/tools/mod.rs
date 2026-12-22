@@ -198,6 +198,19 @@ pub trait Tool: Send + Sync {
     fn confirm(&self, _input: &Value) -> Option<String> {
         None
     }
+    /// The tool asks the user about every call by itself, where nothing else can answer (what it
+    /// publishes, say, which its question shows). The agent then doesn't ask about it too: no
+    /// approval mode, hook or "always allow" takes the place of that question. Everything that
+    /// refuses a call still does (plan mode, a helper, the user's rules), and a rule or hook that
+    /// says to ask still asks.
+    fn asks_itself(&self) -> bool {
+        false
+    }
+    /// The user answers for these calls at the computer itself: a mode set from a phone or a chat
+    /// app ([`crate::approval::Mode::away`]) never lets one run without that yes.
+    fn at_computer(&self) -> bool {
+        false
+    }
     /// Whether this call may run at the same time as the calls next to it in a step that may too:
     /// it only reads, asks nobody and depends on nothing they do (read, glob, grep, read-only
     /// git). Off by default; a tool turns it on only when that holds for every input it says yes

@@ -395,7 +395,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 }
             }
             // the sandbox is chosen on the computer: the chat keeps it
-            let sent = crate::agent::agent_send(session_id.clone(), a!("text"), a!("policy"), arg(args, "model").unwrap_or(None), Some(attachments), arg(args, "contextWindow").unwrap_or(None), None, arg(args, "effort").unwrap_or(None), None).await;
+            let sent = crate::agent::send_from_away(session_id.clone(), a!("text"), a!("policy"), arg(args, "model").unwrap_or(None), attachments, arg(args, "contextWindow").unwrap_or(None), arg(args, "effort").unwrap_or(None)).await;
             // the phone's first message in a chat it started (not a desktop's, not a ghost chat) is
             // the phone really using it: the computer shows it as a tab (`remote-chat-opened`), once.
             // Opening or reading a chat never does.
@@ -409,7 +409,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             out(sent)
         }
         "agent_attach" => out(crate::agent::agent_attach(a!("sessionId"), a!("name"), a!("data")).await),
-        "agent_policy" => out(crate::agent::agent_policy(a!("sessionId"), a!("policy")).await),
+        "agent_policy" => out(crate::agent::policy_from_away(&arg::<String>(args, "sessionId")?, a!("policy"))),
         "agent_stop" => out(crate::agent::agent_stop(a!("sessionId"), None).await),
         "agent_approve" => {
             // What can't be undone (dropping a database) is confirmed on the computer, not a phone.
@@ -420,6 +420,10 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             // Permission rules for a project are added at the computer: a phone allows for the chat.
             if decision == devcat_harness::Decision::AllowRule {
                 return Err(json!("Rules for a project are added in DevCat on the computer. Here you can allow it for this chat."));
+            }
+            // An action on a reviewed page is allowed where the page is; a phone may still say no.
+            if !matches!(decision, devcat_harness::Decision::Deny { .. }) && crate::agent::waits_at_computer(&arg::<String>(args, "sessionId")?, &arg::<String>(args, "toolUseId")?) {
+                return Err(json!(crate::agent::ANSWER_AT_COMPUTER));
             }
             out(crate::agent::agent_approve(a!("sessionId"), a!("toolUseId"), decision).await)
         }

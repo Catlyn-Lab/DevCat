@@ -1,12 +1,13 @@
 // File preview tab: toolbar (path, size, kind, actions) + a viewer per FilePreview kind,
 // or git blame for text files inside a repository. Plain text files (code, config, …) open in an
 // editor (.html also gets a rendered Preview); markdown, pdf, images, sheets, csv and docx stay preview-only.
-import { Copy, Download, ExternalLink, Loader2, Files, FolderSearch, History, MousePointerClick, Pin, RefreshCw, UserSearch } from "lucide-react";
+import { Copy, Download, ExternalLink, Loader2, Files, FolderSearch, History, ImageUp, MousePointerClick, Pin, RefreshCw, UserSearch } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Badge, ErrorBox, IconButton, Spinner, Toolbar, Spin } from "../../components/ui";
 import { api } from "../../lib/api";
 import type { FilePreview } from "../../lib/types";
 import { isTabVisible, useTabVisible, useTabs } from "../../store/tabs";
+import { githubImageLink } from "../github/ImageDialogs";
 import { openReview } from "../review/store";
 import type { Tab } from "../../tabs/types";
 import { BlameView } from "../git/BlameView";
@@ -131,6 +132,11 @@ export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "fil
         {/\.html?$/i.test(tab.path) && !copy && (
           <IconButton title="Review" onClick={() => openReview({ path: tab.path })}>
             <MousePointerClick className="size-3.5" />
+          </IconButton>
+        )}
+        {kind === "image" && !copy && (
+          <IconButton title="Copy as GitHub image link…" onClick={() => void githubImageLink({ path: tab.path, root: tab.root ?? undefined }, basename(tab.path), basename(tab.path).replace(/\.\w+$/, ""))}>
+            <ImageUp className="size-3.5" />
           </IconButton>
         )}
         {!copy && <PinButton path={tab.path} root={tab.root ?? null} />}

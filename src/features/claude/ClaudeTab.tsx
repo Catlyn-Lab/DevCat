@@ -8,7 +8,7 @@ import clsx from "clsx";
 import {
   AlertOctagon, AlertTriangle, ArrowDown, ArrowUp, Bot, CheckCircle2, ChevronDown, Ghost, GitBranch, MessageSquarePlus, RotateCcw, ScanSearch, SquareTerminal,
   Terminal,
-  Sparkle,
+  Sparkle, MousePointerClick,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -42,6 +42,7 @@ import { closeChat, mayEndShells, send as sendToChat, useAgent } from "../agent/
 import { useRunningShells } from "../agent/Shells";
 import { openTerminal } from "../terminal/open";
 import { QuickBar } from "../terminal/QuickBar";
+import { openReviewDialogFor } from "../review/ReviewUrlDialog";
 
 type ClaudeTabT = Extract<Tab, { type: "claude" }>;
 
@@ -350,6 +351,8 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
   const infoError = useClaude((s) => s.infoError);
   const missing = useProviders((s) => (provider ? installState(provider, s.detect) === "missing" : false));
   const running = useClaude((s) => !!s.tabs[tabId]?.ptyId);
+  const chatOpen = useAgent((s) => !!s.chats[tabId]?.sessionId);
+  const canLink = isAgent ? chatOpen : running;
   const [confirmBypass, setConfirmBypass] = useState(false);
   const [confirmForce, setConfirmForce] = useState(false);
 
@@ -463,6 +466,13 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
         {(isClaude || isCursor) && <SessionChip tabId={tabId} />}
         {isClaude && <LaunchOptions tabId={tabId} onBypass={() => setConfirmBypass(true)} />}
         {isCursor && <CursorLaunchOptions tabId={tabId} onForce={() => setConfirmForce(true)} />}
+        {provider && (isClaude || isAgent) && !tab.ghost && (
+          <Button size="sm" variant="ghost" className="shrink-0" disabled={!canLink}
+            title={canLink ? "Review a web page with this session: it gets your notes and can look at the page" : `Start ${agent} here first`}
+            onClick={() => openReviewDialogFor(tabId)}>
+            <MousePointerClick className="size-3.5" /><span className="@max-7xl:hidden">Review a page</span>
+          </Button>
+        )}
         {provider && !isClaude && (
           <Button size="sm" variant="ghost" className="shrink-0" title={isAgent ? `Ask ${agent} to review the uncommitted changes` : `Ask ${agent} to review the uncommitted changes (typed into its terminal)`} onClick={reviewNow}>
             <ScanSearch className="size-3.5" /><span className="@max-7xl:hidden">Review</span>

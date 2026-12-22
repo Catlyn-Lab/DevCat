@@ -285,6 +285,18 @@ export async function sendToAgent(tabId: string, text: string): Promise<boolean>
   }
 }
 
+/** Paste a message into the agent and submit it, if the tab still runs the terminal `ptyId`. */
+export async function submitPaste(tabId: string, ptyId: string, text: string): Promise<boolean> {
+  if (get(tabId)?.ptyId !== ptyId || !(await pasteToClaude(tabId, text))) return false;
+  await new Promise((r) => setTimeout(r, 120));
+  try {
+    await api.ptyWrite(ptyId, "\r");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // ---------- git ----------
 
 export async function refreshGit(tabId: string) {

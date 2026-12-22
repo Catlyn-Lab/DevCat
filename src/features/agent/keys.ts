@@ -41,6 +41,10 @@ export function tooSoon(e: Key, since: number, now: number): boolean {
  *  opened it: held down, or a second press right after. `since`: when it showed up. */
 export const leftOver = (e: Key, since: number, now: number): boolean => (!!e.repeat && (e.key === "Enter" || e.key === " ")) || tooSoon(e, since, now);
 
+/** Whether a question has been there long enough for a yes (a click too) to be meant for it. `since`:
+ *  when all of it could be seen; null: not yet. */
+export const settled = (since: number | null, now: number): boolean => since != null && now - since >= FRESH_MS;
+
 /** What Esc does in a chat, when nothing in it took the key: refuse the call that waits for a yes
  *  (`waiting`), else stop the agent; twice in a row with nothing going on, go back to an earlier
  *  message. `last`: when the Esc before it was (0 = none). */

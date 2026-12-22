@@ -188,9 +188,9 @@ impl Reply {
 
 async fn run(call: Call) -> Reply {
     // a room run is unattended too, whatever the call says
-    // `devcat mcp` for an agent on this computer: its SSH tools too, unless it's unattended
+    // `devcat mcp` for an agent on this computer: its SSH and page review tools too, unless it's unattended
     let unattended = call.unattended || call.room.is_some();
-    let scope = Scope { project: call.project, folder: call.folder, mcp: true, unattended, room: call.room, ssh: !unattended };
+    let scope = Scope { project: call.project, folder: call.folder, mcp: true, unattended, room: call.room, ssh: !unattended, review: !unattended };
     let tool = crate::mcp_server::tools_for(&scope, &call.client, true).into_iter().find(|t| t.spec().name == call.tool);
     let Some(tool) = tool else { return Reply::unknown() };
     let ctx = ToolCtx::at(call.cwd);

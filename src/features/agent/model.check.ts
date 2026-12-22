@@ -2,7 +2,7 @@
 // (features/agent/model.ts), for the parts a long turn leans on: a step that's tried again, a
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
-import { escape, leftOver, nextPolicy, numberKey, tooSoon } from "./keys.ts";
+import { escape, leftOver, nextPolicy, numberKey, settled, tooSoon } from "./keys.ts";
 import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, alwaysThinks, diffRows, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, resultLine, retryLabel, shellsLabel, toBlocks, turnStart, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import { asText, mention, mentionAt, mentionsIn, namedIn, shellCommand, without } from "./mentions.ts";
 import { fuzzy } from "../files/fuzzy.ts";
@@ -133,6 +133,7 @@ eq([tooSoon(key("a"), 1_000, 1_200), tooSoon(key("Tab"), 1_000, 1_200), tooSoon(
 // nor does the press that opened a confirm or a list answer it, held down or pressed again at once
 eq([leftOver(key("Enter"), 1_000, 1_120), leftOver(key("Enter", { repeat: true }), 1_000, 5_000), leftOver(key(" ", { repeat: true }), 1_000, 5_000), leftOver(key("Enter"), 1_000, 1_500), leftOver(key("Tab", { repeat: true }), 1_000, 5_000)],
   [true, true, true, false, false], "a second Enter doesn't confirm /clear, /resume or /model");
+eq([settled(null, 9_000), settled(1_000, 1_000), settled(1_000, 1_499), settled(1_000, 1_500)], [false, false, false, true], "a yes counts only once its question could be seen");
 const esc = (chat: { busy: boolean; empty: boolean; waiting?: boolean }, last: number, now: number, more: object = {}) => escape(key("Escape", more), chat, last, now);
 eq(esc({ busy: true, empty: false }, 0, 1_000), { act: "stop", last: 0 }, "Esc stops the agent, whatever is written");
 eq([esc({ busy: true, empty: true, waiting: true }, 0, 1).act, esc({ busy: true, empty: false, waiting: true }, 0, 1).act], ["deny", "deny"], "with a card waiting, Esc refuses that call and the turn goes on");
