@@ -12,6 +12,9 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Color your chat tabs** (#283): right-click an AI chat tab → **Tab color** to tint it (red to pink, or **No color**).
+  The color belongs to the chat's session, so it's there again when you reopen the chat or restart DevCat. After
+  `/clear` in the same tab it stays with the tab; a new chat starts plain, and ghost chats' colors aren't saved.
 - **Images from MCP tools reach the model** (#225): a screenshot or chart an MCP tool returns now goes to the DevCat
   Agent's model, and shows as a thumbnail under the tool call in the chat (desktop and phone; click for full size).
   `devcat mcp` passes images on to the agent that asked, also through the running app. PNG, JPEG, GIF and WebP, up to

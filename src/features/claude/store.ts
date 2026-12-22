@@ -8,6 +8,7 @@ import { api, errMsg } from "../../lib/api";
 import type { ClaudeInfo, ClaudeMsg, ClaudePermissionMode, GitStatus } from "../../lib/types";
 import { useTabs } from "../../store/tabs";
 import { isRemote } from "../../lib/remotePath";
+import { carryTabColor } from "./tabColorsStore";
 
 export interface Finding {
   severity: string;
@@ -204,6 +205,8 @@ export async function detectSession(tabId: string): Promise<string | null> {
       .filter((x) => x.updatedAt && Date.parse(x.updatedAt) >= since && !others.has(x.id))
       .sort((a, b) => Date.parse(b.updatedAt!) - Date.parse(a.updatedAt!))[0];
     if (newest) {
+      // (e.g. after /clear: the tab keeps its color)
+      carryTabColor(s.sessionId, newest.id);
       patch(tabId, { sessionId: newest.id, sessionFresh: false });
       return newest.id;
     }
