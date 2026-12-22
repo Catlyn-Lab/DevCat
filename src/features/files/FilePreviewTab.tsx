@@ -3,6 +3,7 @@
 // editor (.html also gets a rendered Preview); markdown, pdf, images, sheets, csv and docx stay preview-only.
 import { Copy, Download, ExternalLink, Loader2, Files, FolderSearch, History, ImageUp, MousePointerClick, Pin, RefreshCw, UserSearch } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { create } from "zustand";
 import { Badge, ErrorBox, IconButton, Spinner, Toolbar, Spin } from "../../components/ui";
 import { api } from "../../lib/api";
 import type { FilePreview } from "../../lib/types";
@@ -16,6 +17,7 @@ import { useRepoRoot } from "../git/repoOf";
 import { FileIcon } from "./FileIcon";
 import { isPinned, togglePin, usePins } from "./pins";
 import { downloadRemoteFile, saveLocalCopy, useDownloads } from "./download";
+import { toUnload } from "./keepLoaded";
 import { basename, copyFile, copyText, fmtSize, openExternally, relPath, revealPath, REVEAL_LABEL } from "./format";
 import { CsvViewer, SheetViewer } from "./viewers/SheetViewer";
 import { BinaryCard, DocxViewer, ImageViewer, MarkdownViewer } from "./viewers/simple";
@@ -30,7 +32,26 @@ const KIND_LABEL: Record<FilePreview["kind"], string> = {
   text: "Text", markdown: "Markdown", image: "Image", pdf: "PDF", sheet: "Spreadsheet", csv: "CSV", docx: "Word", binary: "Binary", too_large: "Too large",
 };
 
-export default function FilePreviewTab({ tab }: { tab: Extract<Tab, { type: "file" }> }) {
+type FileTabT = Extract<Tab, { type: "file" }>;
+
+/** File tabs as they were last shown, the latest first (`toUnload`). */
+const useShown = create<{ order: string[] }>(() => ({ order: [] }));
+
+export default function FilePreviewTab({ tab }: { tab: FileTabT }) {
+  const visible = useTabVisible(tab.id);
+  useEffect(() => {
+    if (visible) useShown.setState((s) => ({ order: [tab.id, ...s.order.filter((id) => id !== tab.id)] }));
+  }, [visible, tab.id]);
+  useEffect(() => () => useShown.setState((s) => ({ order: s.order.filter((id) => id !== tab.id) })), [tab.id]);
+  const order = useShown((s) => s.order);
+  const unloaded = useTabs((s) => toUnload(
+    s.tabs.filter((t): t is Tab & FileTabT => t.type === "file").map((t) => ({ id: t.id, html: /\.html?$/i.test(t.path), dirty: !!t.dirty, visible: s.paneActive[s.paneOf[t.id]] === t.id && !s.hidden[t.id] })),
+    order,
+  ).includes(tab.id));
+  return unloaded ? null : <LoadedFile tab={tab} />;
+}
+
+function LoadedFile({ tab }: { tab: FileTabT }) {
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);

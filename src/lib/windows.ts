@@ -20,6 +20,11 @@ export const WINDOW_LABEL = currentLabel();
 export const IS_MAIN_WINDOW = WINDOW_LABEL === "main";
 /** Per-window storage: localStorage in the main window (survives restarts), sessionStorage elsewhere. */
 export const windowStorage: Storage = IS_MAIN_WINDOW ? localStorage : sessionStorage;
+/** Does this window take what belongs to none in particular (a phone's terminal or chat)? The main
+ *  one, or once that is gone one of the others (windows.rs `fallback_window`). */
+export async function isFallbackWindow(): Promise<boolean> {
+  return IS_MAIN_WINDOW || (await api.fallbackWindow().catch(() => null)) === WINDOW_LABEL;
+}
 
 export const IS_MAC = navigator.platform.toLowerCase().includes("mac");
 export const NEW_WINDOW_SHORTCUT = IS_MAC ? "⇧⌘N" : "Ctrl+Shift+N";

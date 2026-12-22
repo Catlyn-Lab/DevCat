@@ -44,13 +44,32 @@ pub fn add_tap(f: impl Fn(&str, &Value) + Send + Sync + 'static) {
 
 pub fn emit(event: &str, payload: impl Serialize) {
     let Ok(v) = serde_json::to_value(payload) else { return };
+    to_taps(event, &v);
+    to_windows(event, v);
+}
+
+fn to_taps(event: &str, v: &Value) {
     for tap in TAPS.read().iter() {
-        tap(event, &v);
+        tap(event, v);
     }
+}
+
+#[cfg_attr(not(feature = "gui"), allow(unused_variables))]
+fn to_windows(event: &str, v: Value) {
     #[cfg(feature = "gui")]
     if let Some(app) = APP.get() {
         let _ = app.emit(event, v);
     }
+}
+
+/// Only to the taps (phones and other computers), not to the windows.
+pub(crate) fn tap_sink() -> Sink {
+    Arc::new(|event, payload| to_taps(event, &payload))
+}
+
+/// Only to the windows.
+pub(crate) fn window_sink() -> Sink {
+    Arc::new(|event, payload| to_windows(event, payload))
 }
 
 pub(crate) fn sink() -> Sink {
