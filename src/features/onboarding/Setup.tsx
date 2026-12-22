@@ -247,7 +247,7 @@ function AnywhereStep() {
   const cards: { icon: ReactNode; title: string; desc: string; open: () => void }[] = [
     { icon: <Smartphone className="size-5 text-accent" />, title: "Your phone", desc: "Follow and answer your agents with DevCat Mobile or the phone's browser.", open: () => useMobile.getState().show() },
     { icon: <Bot className="size-5 text-info" />, title: "Agent bots", desc: "Allow, ask and get results in Telegram or Discord.", open: openIntegrations },
-    { icon: <Cable className="size-5 text-ok" />, title: "Sync MCP", desc: "Let Claude Code, Codex, Cursor and Gemini use your connections.", open: openMcpSync },
+    { icon: <Cable className="size-5 text-ok" />, title: "Sync MCP", desc: "Let Claude Code, Codex, Cursor, Gemini and OpenCode use your connections.", open: openMcpSync },
     { icon: <Brain className="size-5 text-warn" />, title: "AI memory", desc: "One memory every agent shares, across your computers.", open: () => openMemory() },
   ];
   return (

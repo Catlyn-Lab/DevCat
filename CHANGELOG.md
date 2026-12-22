@@ -12,6 +12,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Sync MCP: OpenCode, per-agent switches and "Remove from all agents"** (#18): Sync MCP now also sets up OpenCode
+  (`~/.config/opencode/opencode.json`; a config with comments is left alone and the dialog says what to add). Untick an
+  agent in the dialog to take DevCat's server out of it and keep it out. **Remove from all agents** takes it out
+  everywhere and stops the automatic sync. Only DevCat's own entry is touched.
 - **Color your chat tabs** (#283): right-click an AI chat tab → **Tab color** to tint it (red to pink, or **No color**).
   The color belongs to the chat's session, so it's there again when you reopen the chat or restart DevCat. After
   `/clear` in the same tab it stays with the tab; a new chat starts plain, and ghost chats' colors aren't saved.

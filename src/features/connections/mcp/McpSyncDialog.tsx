@@ -1,7 +1,9 @@
-// Sync MCP: puts DevCat's MCP server (`devcat mcp`) into Claude Code, Codex, Cursor, Gemini and Command Code,
-// so they use the user's connections without any setup. The dialog previews what changes in each
-// agent's config (DevCat's own entry is added or replaced, never duplicated) and offers to replace
-// other MCP servers that reach the same databases. Mounted once by ConnectionDialog.
+// Sync MCP: puts DevCat's MCP server (`devcat mcp`) into Claude Code, Codex, Cursor, Gemini, Command Code
+// and OpenCode, so they use the user's connections without any setup. The dialog previews what changes
+// in each agent's config (DevCat's own entry is added or replaced, never duplicated) and offers to
+// replace other MCP servers that reach the same databases. Each agent can be switched off (DevCat's
+// entry is removed and stays out), and "Remove from all agents" takes it back out everywhere.
+// Mounted once by ConnectionDialog.
 import { Cable } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -10,6 +12,7 @@ import { Badge, Button, Checkbox, Dialog, ErrorBox, Spinner } from "../../../com
 import { api, errMsg } from "../../../lib/api";
 import type { McpSyncPlan } from "../../../lib/types";
 import { useConnections } from "../../../store/connections";
+import { confirmDialog } from "../dialogs";
 import { openMcpActivity } from "./McpActivityDialog";
 
 const useMcpSync = create<{ open: boolean }>(() => ({ open: false }));
@@ -47,15 +50,51 @@ function SyncView({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const projects = useConnections((s) => s.projects);
   const noFolders = projects.length > 0 && projects.every((p) => !p.folders?.length);
+  // DevCat has an entry somewhere: something to take out again
+  const synced = !!plan?.changes.some((c) => c.action !== "add");
 
   useEffect(() => {
     api.mcpSyncPreview().then(setPlan, (e) => setError(errMsg(e)));
   }, []);
 
+  /** Switch an agent on or off: preview what that changes (saved by Sync). */
+  const toggle = async (agent: string, on: boolean) => {
+    if (!plan) return;
+    const off = on ? plan.off.filter((a) => a !== agent) : [...plan.off, agent];
+    setPlan({ ...plan, off });
+    setReplace(new Set());
+    try {
+      setPlan(await api.mcpSyncPreview(off));
+      setError(null);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  };
+
+  const removeAll = async () => {
+    const ok = await confirmDialog({
+      title: "Remove DevCat from all agents?",
+      message: "DevCat's MCP server is removed from every agent's config, and DevCat stops keeping them up to date. Your other MCP servers stay. Sync adds it again.",
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await api.mcpSyncRemove();
+      toast.success("DevCat's MCP server was removed from your agents");
+      onClose();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const apply = async () => {
     setBusy(true);
     try {
-      const done = await api.mcpSyncApply([...replace]);
+      const done = await api.mcpSyncApply([...replace], plan?.off ?? []);
       toast.success(`MCP synced: ${summary(done, replace.size)}`, {
         description: "Start a new agent session to pick it up. DevCat keeps it up to date as your projects change.",
       });
@@ -81,7 +120,8 @@ function SyncView({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       footer={
         <>
-          <Button className="mr-auto" onClick={() => { onClose(); openMcpActivity(); }}>Activity…</Button>
+          <Button onClick={() => { onClose(); openMcpActivity(); }}>Activity…</Button>
+          <Button className="mr-auto" disabled={!synced || busy} onClick={() => void removeAll()}>Remove from all agents</Button>
           <Button onClick={onClose}>Cancel</Button>
           <Button variant="primary" loading={busy} disabled={!plan || !plan.agents.length} onClick={() => void apply()}>Sync</Button>
         </>
@@ -99,9 +139,9 @@ function SyncView({ onClose }: { onClose: () => void }) {
         {plan && (
           <>
             {plan.agents.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-xs text-muted">Found:</span>
-                {plan.agents.map((a) => <Badge key={a} tone="accent">{a}</Badge>)}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                <span className="text-xs text-muted" title="Untick an agent to take DevCat's server out of it and keep it out">Found:</span>
+                {plan.agents.map((a) => <Checkbox key={a} label={a} checked={!plan.off.includes(a)} onChange={(on) => void toggle(a, on)} />)}
               </div>
             )}
             {plan.changes.length > 0 && (

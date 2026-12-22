@@ -138,6 +138,8 @@ export interface McpSyncPlan {
   /** Other MCP servers that reach one of the user's connections; ticked ones get replaced. */
   lookalikes: { id: string; agent: string; file: string; scope: string; server: string; connection: string }[];
   agents: string[];
+  /** Agents the user switched off: DevCat removes its server from them and leaves them alone. */
+  off: string[];
   notes: string[];
   enabled: boolean;
   dismissed: boolean;
