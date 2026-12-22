@@ -13,7 +13,7 @@ export type Item =
   | { kind: "answer"; key: string; text: string; thinking: string; streaming: boolean; thinkingMs: number | null; thinkingStart: number | null }
   /** `helper`: for a `subagent` call, the tool calls its helper made (live only; they're in the
    *  helper's own session). */
-  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[] }
+  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null }
   | { kind: "end"; key: string; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; elapsedMs: number | null; tokens: number }
   /** The conversation before it was summarized (automatically, or `/compact`). `error`: why it
    *  failed. */
@@ -25,6 +25,8 @@ export type Item =
   | { kind: "retry"; key: string; attempt: number; of: number; reason: string };
 
 export type ToolItem = Extract<Item, { kind: "tool" }>;
+/** A call the model is still writing (`input` is null until it's whole). */
+export type ToolProgress = { input: Record<string, unknown>; bytes: number; preview: string };
 export type HelperStep = { name: string; input: Record<string, unknown> | null };
 
 /** The tool that hands a question to a helper (the harness runs it: crates/harness/src/agent.rs). */
@@ -231,6 +233,9 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       if (last?.kind === "answer" && last.streaming && last.thinkingStart && last.thinkingMs === null) items[items.length - 1] = { ...last, thinkingMs: now - last.thinkingStart };
       if (toolIdx(e.id) < 0 && e.id) items.push({ kind: "tool", key: key(), id: e.id, name: e.name, input: null, status: "pending", output: "", request: null });
       return { items };
+    case "toolInput":
+      setTool(e.id, (t) => (t.input === null ? { progress: { input: e.input, bytes: e.bytes, preview: e.preview } } : {}));
+      return { items };
     case "retry": {
       // What this step streamed so far is void: it comes again. Take it out (the half-written
       // answer, calls that only started), and say that it's trying again. Messages the user sent
@@ -259,7 +264,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       }
       for (const b of e.content) {
         if (b.type !== "tool_use") continue;
-        if (toolIdx(b.id) >= 0) setTool(b.id, () => ({ input: b.input, name: b.name }));
+        if (toolIdx(b.id) >= 0) setTool(b.id, () => ({ input: b.input, name: b.name, progress: null }));
         else items.push({ kind: "tool", key: key(), id: b.id, name: b.name, input: b.input, status: "pending", output: "", request: null });
       }
       return { items, usage: plus(c.usage, e.usage), contextTokens: e.usage.input_tokens + e.usage.output_tokens || c.contextTokens };
@@ -353,6 +358,14 @@ export function rel(path: string, cwd?: string) {
   if (fold(path) === fold(base)) return ".";
   return fold(path).startsWith(fold(base) + "/") ? path.slice(base.length + 1) : path;
 }
+
+/** A size as a row shows it: "840 B", "12 KB", "1.4 MB". */
+export function fmtBytes(n: number) {
+  return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** The size of a call that's still being written, once there's enough of it to say so. */
+export const writing = (t: ToolItem) => (t.input === null && t.status === "pending" && t.progress && t.progress.bytes >= 1024 ? fmtBytes(t.progress.bytes) : null);
 
 /** The agent's checklist in a `todo_write` call. */
 export type Todo = { content: string; status: "pending" | "in_progress" | "completed" };

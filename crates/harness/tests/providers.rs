@@ -346,3 +346,43 @@ async fn an_overloaded_provider_in_the_middle_of_a_stream_is_tried_again_and_a_r
     assert_eq!(err.to_string(), "model provider: no such tool");
     assert_eq!(seen.lock().unwrap().len(), 3);
 }
+
+/// A call's arguments as they stream: the path as soon as it's whole, then the size and the end of
+/// the content, from every protocol.
+#[tokio::test]
+async fn a_call_being_written_says_its_path_and_grows_with_every_protocol() {
+    let pieces = [r#"{"path":"src/"#, r#"foo.ts","#, r#""content":"one\ntw"#, r#"o\nthree"}"#];
+    let anthropic = [json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "c1", "name": "write", "input": {} } })]
+        .into_iter()
+        .chain(pieces.iter().map(|p| json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": p } })))
+        .chain([json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 5 } }), json!({ "type": "message_stop" })])
+        .collect::<Vec<_>>();
+    let chat = [json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "write", "arguments": "" } }] } }] })]
+        .into_iter()
+        .chain(pieces.iter().map(|p| json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": p } }] } }] })))
+        .chain([json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] })])
+        .collect::<Vec<_>>();
+    let responses = [json!({ "type": "response.output_item.added", "item": { "type": "function_call", "id": "fc_1", "call_id": "c1", "name": "write", "arguments": "" } })]
+        .into_iter()
+        .chain(pieces.iter().map(|p| json!({ "type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": p })))
+        .chain([json!({ "type": "response.completed", "response": { "status": "completed" } })])
+        .collect::<Vec<_>>();
+    for (protocol, events) in [(Protocol::Anthropic, anthropic), (Protocol::OpenaiChat, chat), (Protocol::OpenaiResponses, responses)] {
+        let (base, _) = server(vec![(200, sse(&events))]).await;
+        let mut deltas = Vec::new();
+        let reply = step(&quick(protocol, base), &mut deltas).await.unwrap();
+        assert_eq!(reply.content, vec![Block::ToolUse { id: "c1".into(), name: "write".into(), input: json!({ "path": "src/foo.ts", "content": "one\ntwo\nthree" }) }]);
+        let got: Vec<(Option<&str>, usize, &str)> = deltas
+            .iter()
+            .filter_map(|d| match d {
+                Delta::ToolInput { id, input, bytes, preview } if id == "c1" => Some((input.get("path").and_then(|p| p.as_str()), *bytes, preview.as_str())),
+                _ => None,
+            })
+            .collect();
+        let whole: usize = pieces.iter().map(|p| p.len()).sum();
+        assert!(got.contains(&(Some("src/foo.ts"), pieces[0].len() + pieces[1].len(), "")), "{protocol:?}: {got:?}");
+        assert_eq!(got.last(), Some(&(Some("src/foo.ts"), whole, "one\ntwo\nthree")), "{protocol:?}: {got:?}");
+        assert!(got.iter().all(|g| g.0.is_none_or(|p| p == "src/foo.ts")), "{protocol:?}: half a path in {got:?}");
+        assert!(matches!(deltas[0], Delta::ToolStart { .. }));
+    }
+}

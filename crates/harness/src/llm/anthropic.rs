@@ -1,6 +1,7 @@
 //! Anthropic Messages API (`POST {base}/v1/messages`, streamed).
+use super::progress::Progress;
 use super::sse::Sse;
-use super::{Effort, Broken, Delta, LlmConfig, Reply, Request, Retry, UNPARSED, http_error, transient, transport, url};
+use super::{Effort, Broken, Delta, LlmConfig, Reply, Request, Retry, UNPARSED, http_error, is_host, transient, transport, url};
 use crate::message::{Block, Message, Role, Usage};
 use crate::{Error, Result};
 use serde_json::{Value, json};
@@ -34,6 +35,13 @@ pub(super) fn body(cfg: &LlmConfig, req: &Request<'_>) -> Value {
     }
     if !req.tools.is_empty() {
         b["tools"] = req.tools.iter().map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.input_schema })).collect();
+        // a call's input as the model writes it, not held back until all of it is there: the chat
+        // shows what's being written (we check the JSON ourselves, see [`UNPARSED`])
+        if is_host(&cfg.base_url, "api.anthropic.com") {
+            for t in b["tools"].as_array_mut().into_iter().flatten() {
+                t["eager_input_streaming"] = json!(true);
+            }
+        }
     }
     if let Some(e) = cfg.effort {
         match claude_version(&cfg.model) {
@@ -98,7 +106,7 @@ fn wire_message(m: &Message) -> Value {
 enum Part {
     Text(String),
     Thinking(String, Option<String>),
-    Tool { id: String, name: String, json: String },
+    Tool { id: String, name: String, json: String, progress: Progress },
 }
 
 pub(super) async fn read(resp: reqwest::Response, on: &mut (dyn FnMut(Delta) + Send)) -> std::result::Result<Reply, Broken> {
@@ -170,7 +178,7 @@ impl Parser {
                     "tool_use" => {
                         let (id, name) = (s("/content_block/id"), s("/content_block/name"));
                         on(Delta::ToolStart { id: id.clone(), name: name.clone() });
-                        Part::Tool { id, name, json: String::new() }
+                        Part::Tool { id, name, json: String::new(), progress: Progress::default() }
                     }
                     _ => return Ok(false), // redacted thinking, server tools: not used
                 };
@@ -191,7 +199,10 @@ impl Parser {
                         on(Delta::Thinking(d));
                     }
                     ("signature_delta", Part::Thinking(_, sig)) => sig.get_or_insert_with(String::new).push_str(&s("/delta/signature")),
-                    ("input_json_delta", Part::Tool { json, .. }) => json.push_str(&s("/delta/partial_json")),
+                    ("input_json_delta", Part::Tool { id, json, progress, .. }) => {
+                        json.push_str(&s("/delta/partial_json"));
+                        progress.feed(id, json, on);
+                    }
                     _ => {}
                 }
             }
@@ -232,7 +243,7 @@ impl Parser {
                 Part::Text(t) if !t.trim().is_empty() => Some(Block::Text { text: t }),
                 Part::Text(_) => None,
                 Part::Thinking(t, sig) => Some(Block::Thinking { text: t, signature: sig }),
-                Part::Tool { id, name, json } => {
+                Part::Tool { id, name, json, .. } => {
                     let input = if json.trim().is_empty() { json!({}) } else { serde_json::from_str(&json).unwrap_or_else(|_| json!({ UNPARSED: json })) };
                     Some(Block::ToolUse { id, name, input })
                 }
@@ -327,6 +338,21 @@ mod tests {
         // the newest block carries the rolling cache breakpoint
         assert_eq!(c[1]["cache_control"]["type"], "ephemeral");
         assert!(c[0].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn inputs_stream_eagerly_only_from_anthropic_itself() {
+        let eager = |base: &str| {
+            let cfg = LlmConfig { protocol: super::super::Protocol::Anthropic, base_url: base.into(), api_key: None, model: "m".into(), max_tokens: 10, effort: None };
+            let tools = [crate::message::ToolSpec { name: "write".into(), description: "d".into(), input_schema: json!({ "type": "object" }) }];
+            body(&cfg, &Request { system: "s", messages: &[Message::user_text("hi")], tools: &tools, cache_key: None })["tools"][0].get("eager_input_streaming").cloned()
+        };
+        assert_eq!(eager("https://api.anthropic.com"), Some(json!(true)));
+        assert_eq!(eager("https://api.anthropic.com/v1"), Some(json!(true)));
+        // a server that speaks the protocol may refuse a field it doesn't know
+        for base in ["https://api.z.ai/api/anthropic", "https://api.anthropic.com.example.org", "http://127.0.0.1:4000", "x"] {
+            assert_eq!(eager(base), None, "{base}");
+        }
     }
 
     #[test]

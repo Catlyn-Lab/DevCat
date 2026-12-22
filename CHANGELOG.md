@@ -28,6 +28,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **DevCat Agent: a mode change answers what waits** (#245): switching from Ask first to Auto-edit lets the edit that
   waits for you through, and switching to Plan refuses it. The composer says when a new model or thinking level counts
   only after the running turn.
+- **DevCat Agent: see what it's writing** (#246): while the agent writes a file or a long command, its row shows the
+  path as soon as it's known, how much has come and the last lines, instead of an empty "Writing".
 - **DevCat Agent: a command that times out keeps its output** (#238): the agent gets what the command printed until
   then, and a command that prints a lot no longer takes all of it in memory (the first and last 1 MB of each stream
   are kept).

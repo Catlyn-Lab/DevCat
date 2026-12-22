@@ -414,6 +414,9 @@ pub enum AgentEvent {
     Thinking { text: String },
     /// The model started a tool call; its input follows in `ToolCall`.
     ToolStart { id: String, name: String },
+    /// What a call the model is still writing says so far (see [`Delta::ToolInput`]). Void once the
+    /// step comes ([`AgentEvent::Step`]) or is tried again.
+    ToolInput { id: String, input: serde_json::Map<String, Value>, bytes: usize, preview: String },
     /// A step finished: the full assistant message and its token use.
     Step { content: Vec<Block>, usage: Usage },
     /// The conversation is being summarized (automatically, or `/compact`).
@@ -972,6 +975,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                     Delta::Text(text) => AgentEvent::Text { text },
                     Delta::Thinking(text) => AgentEvent::Thinking { text },
                     Delta::ToolStart { id, name } => AgentEvent::ToolStart { id, name },
+                    Delta::ToolInput { id, input, bytes, preview } => AgentEvent::ToolInput { id, input, bytes, preview },
                     Delta::Retry { attempt, of, reason } => AgentEvent::Retry { attempt, of, reason },
                 })
             };

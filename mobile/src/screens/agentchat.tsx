@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  POLICIES, SUBAGENT, SUGGESTIONS, ZERO, allowAllLabel, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, retryLabel, str, summarize, toBlocks,
+  POLICIES, SUBAGENT, SUGGESTIONS, ZERO, allowAllLabel, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, retryLabel, str, summarize, toBlocks, writing,
   type ChatView, type Item, type ToolItem, type ToolStatus,
 } from "../../../src/features/agent/model";
 import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPolicy } from "../../../src/lib/types";
@@ -490,7 +490,8 @@ function StatusIcon({ status }: { status: ToolStatus }) {
 
 function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working: boolean }) {
   const [open, setOpen] = useState(false);
-  const d = describe(item.name, item.input, item.status, cwd);
+  const d = describe(item.name, item.input ?? item.progress?.input ?? null, item.status, cwd);
+  const size = writing(item);
   const Icon = d.icon;
   const stale = !working && (item.status === "pending" || item.status === "running");
   return (
@@ -499,7 +500,8 @@ function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working:
         <Icon className="size-3.5 shrink-0 text-muted" />
         <span className={clsx("shrink-0", item.status === "denied" && "text-faint line-through")}>{d.verb}</span>
         <span className="min-w-0 truncate font-mono text-[12px] text-muted">{d.target}</span>
-        {d.plus !== undefined && item.status !== "denied" && <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{d.plus}</span> <span className="text-danger">−{d.minus}</span></span>}
+        {size && <span className="shrink-0 text-[11.5px] text-faint tabular-nums">{size}</span>}
+        {d.plus !== undefined && item.input && item.status !== "denied" && <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{d.plus}</span> <span className="text-danger">−{d.minus}</span></span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {item.status === "denied" && <span className="text-[11px] text-faint">declined</span>}
           {stale ? <X className="size-3.5 text-faint" /> : <StatusIcon status={item.status} />}

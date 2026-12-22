@@ -15,7 +15,7 @@ import { Markdown } from "../claude/Markdown";
 import { openManageProviders } from "../claude/providers";
 import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
-import { GHOST_SUGGESTIONS, HARNESS, POLICIES, SUBAGENT, SUGGESTIONS, allowAllLabel, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, retryLabel, stillChanged, str, summarize, toBlocks, todoList, type Item, type ToolItem, type ToolStatus } from "./model";
+import { GHOST_SUGGESTIONS, HARNESS, POLICIES, SUBAGENT, SUGGESTIONS, allowAllLabel, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, retryLabel, stillChanged, str, summarize, toBlocks, todoList, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
 import { EFFORTS, answer, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox } from "./store";
 import { useClaude } from "../claude/store";
@@ -369,8 +369,9 @@ function StatusIcon({ status }: { status: ToolStatus }) {
 
 function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string; cwd: string; working: boolean }) {
   const [open, setOpen] = useState(false);
-  const d = describe(item.name, item.input, item.status, cwd);
+  const d = describe(item.name, item.input ?? item.progress?.input ?? null, item.status, cwd);
   const Icon = d.icon;
+  const size = writing(item);
   const stale = !working && (item.status === "pending" || item.status === "running");
   if (item.status === "approval" && item.request) return <ApprovalCard item={item} tabId={tabId} />;
   if (item.status === "question" && item.question) return <QuestionCard item={item} tabId={tabId} />;
@@ -380,7 +381,8 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
         <Icon className="size-3.5 shrink-0 text-muted" />
         <span className={clsx("shrink-0", item.status === "denied" ? "text-faint line-through" : "text-fg")}>{d.verb}</span>
         <span className="min-w-0 truncate font-mono text-[12px] text-muted" title={str(item.input?.path) || undefined}>{d.target}</span>
-        {d.plus !== undefined && item.status !== "denied" && (
+        {size && <span className="shrink-0 text-[11.5px] text-faint tabular-nums">{size}</span>}
+        {d.plus !== undefined && item.input && item.status !== "denied" && (
           <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{d.plus}</span> <span className="text-danger">−{d.minus}</span></span>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -391,6 +393,9 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
       </button>
       {item.name === SUBAGENT && item.status === "running" && !stale && !open && !!item.helper?.length && (
         <div className="ml-[22px] truncate text-[11.5px] text-faint">{helperProgress(item.helper, cwd)}</div>
+      )}
+      {!stale && !open && size && item.progress?.preview && (
+        <pre aria-hidden className="mt-0.5 ml-[22px] flex h-[4.6em] flex-col justify-end overflow-hidden border-l border-line pl-2.5 font-mono text-[11px] leading-snug whitespace-pre text-faint">{item.progress.preview.split("\n").slice(-4).join("\n")}</pre>
       )}
       {open && <ToolDetails item={item} cwd={cwd} />}
     </div>

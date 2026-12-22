@@ -2,6 +2,7 @@
 //! each wire protocol has its own small adapter.
 mod anthropic;
 mod openai;
+mod progress;
 mod responses;
 pub(crate) mod sse;
 
@@ -98,6 +99,9 @@ pub enum Delta {
     Thinking(String),
     /// The model started a tool call (its input is still streaming).
     ToolStart { id: String, name: String },
+    /// Its input so far, a few times a second: the texts that are complete (`path`, `command`),
+    /// the bytes that came, and the last lines of a long text it's writing.
+    ToolInput { id: String, input: serde_json::Map<String, serde_json::Value>, bytes: usize, preview: String },
     /// The step is tried again (`attempt` of `of`): the provider was busy, or the connection broke
     /// (`reason`). Whatever was streamed for this step so far is void and comes again.
     Retry { attempt: u32, of: u32, reason: String },
@@ -396,6 +400,12 @@ pub(crate) fn transient(kind: &str) -> bool {
         return matches!(code, 408 | 409 | 425 | 429) || code >= 500;
     }
     ["overloaded", "rate_limit", "ratelimit", "server_error", "api_error", "timeout", "unavailable", "internal"].iter().any(|p| k.contains(p))
+}
+
+/// Whether `base` is the provider's own API at `host` (over https), not a server that speaks its
+/// protocol: for what only the provider has (a compatible server may refuse the whole request).
+pub(crate) fn is_host(base: &str, host: &str) -> bool {
+    reqwest::Url::parse(base).is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(host))
 }
 
 /// `base_url` + `path`, without doubling the slash.

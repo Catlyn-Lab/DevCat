@@ -394,6 +394,12 @@ impl UiApprover {
         if event["type"] == "turnStart" {
             live.events.clear();
         }
+        // what a call being written says so far: only the latest, and nothing once the step is there
+        match event["type"].as_str() {
+            Some("toolInput") => live.events.retain(|e| e["type"] != "toolInput" || e["id"] != event["id"]),
+            Some("step" | "retry") => live.events.retain(|e| e["type"] != "toolInput"),
+            _ => {}
+        }
         live.events.push(event.clone());
         // chat apps linked to its folder (integrations: approvals, questions, results)
         crate::integrations::agent_event(&self.session_id, &event);
@@ -1834,9 +1840,18 @@ mod tests {
         assert_eq!(ap.waiting().as_deref(), Some("Which one?"));
         ap.deny_all();
         assert_eq!(ap.waiting(), None);
+        // what a call being written says so far doesn't pile up (it comes several times a second)
+        for bytes in [10, 20] {
+            ap.send(json!({ "type": "toolInput", "id": "t2", "bytes": bytes }));
+        }
+        ap.send(json!({ "type": "toolInput", "id": "t3", "bytes": 5 }));
+        let inputs = |ap: &UiApprover| ap.live.lock().events.iter().filter(|e| e["type"] == "toolInput").map(|e| e["bytes"].clone()).collect::<Vec<_>>();
+        assert_eq!(inputs(&ap), [json!(20), json!(5)]);
+        ap.send(json!({ "type": "step" }));
+        assert!(inputs(&ap).is_empty());
         // a new turn starts a new list; the numbers keep counting
         ap.send(json!({ "type": "turnStart", "text": "again" }));
         let live = ap.live.lock();
-        assert_eq!((live.seq, live.events.len()), (4, 1));
+        assert_eq!((live.seq, live.events.len()), (9, 1));
     }
 }

@@ -690,6 +690,9 @@ export type AgentLiveEvent =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "toolStart"; id: string; name: string }
+  /** What a call the model is still writing says so far: the short texts that are complete (`path`,
+   *  `command`), the bytes that came, and the last lines of a long text. */
+  | { type: "toolInput"; id: string; input: Record<string, unknown>; bytes: number; preview: string }
   | { type: "step"; content: AgentBlock[]; usage: AgentUsage }
   | { type: "compacting"; tokens_before: number }
   | { type: "compacted"; summary: string; tokens_before: number; usage: AgentUsage }

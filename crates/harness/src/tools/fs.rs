@@ -156,7 +156,7 @@ impl Tool for Write {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string" },
+                    "path": { "type": "string", "description": "The file. Give it first, before `content`: the user sees what you're writing" },
                     "content": { "type": "string" }
                 },
                 "required": ["path", "content"]
@@ -220,7 +220,7 @@ impl Tool for Edit {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string" },
+                    "path": { "type": "string", "description": "The file. Give it first" },
                     "old_string": { "type": "string", "description": "The text to replace (one change)" },
                     "new_string": { "type": "string", "description": "What to put in its place" },
                     "replace_all": { "type": "boolean", "description": "Replace every occurrence of `old_string`" },

@@ -2,7 +2,7 @@
 // (features/agent/model.ts), for the parts a long turn leans on: a step that's tried again, a
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
-import { ZERO, applyAll, hookLabel, itemsFromLog, retryLabel, toBlocks, type ChatView, type Item } from "./model.ts";
+import { ZERO, applyAll, describe, fmtBytes, writing, hookLabel, itemsFromLog, retryLabel, toBlocks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -16,6 +16,20 @@ const usage = { input_tokens: 10, output_tokens: 2, cache_read_tokens: 0 };
 /** What the chat shows, in a few words per item. */
 const shape = (items: Item[]) => items.map((i) => (i.kind === "answer" ? `answer:${i.text}${i.streaming ? "…" : ""}` : i.kind === "tool" ? `tool:${i.name}:${i.status}` : i.kind === "retry" ? `retry:${i.attempt}/${i.of}` : i.kind === "compacted" ? `compacted:${i.state}${i.error ? `:${i.error}` : ""}` : i.kind === "end" ? `end:${i.end}` : i.kind));
 const play = (events: AgentLiveEvent[]) => applyAll(chat(), events);
+
+// --- a call the model is still writing: its path and size, until the whole call is there
+{
+  const write = (bytes: number, input = {}): AgentLiveEvent => ({ type: "toolInput", id: "w1", input, bytes, preview: "x" });
+  const tool = (v: ChatView) => v.items.find((i) => i.kind === "tool") as ToolItem;
+  let w = play([{ type: "turnStart", text: "write it" }, { type: "toolStart", id: "w1", name: "write" }, write(12)]);
+  eq([describe("write", tool(w).progress!.input, "pending").target, writing(tool(w))], ["", null], "nothing to say yet");
+  w = applyAll(w, [write(12_300, { path: "src/foo.ts" })]);
+  eq([describe("write", tool(w).progress!.input, "pending").target, writing(tool(w))], ["src/foo.ts", "12 KB"], "the path and the size so far");
+  eq(shape(applyAll(w, [{ type: "retry", attempt: 1, of: 4, reason: "429" }]).items), ["user", "retry:1/4"], "a step tried again takes the half-written call away");
+  w = applyAll(w, [{ type: "step", content: [{ type: "tool_use", id: "w1", name: "write", input: { path: "src/foo.ts", content: "x" } }], usage }, write(20_000)]);
+  eq([tool(w).progress, writing(tool(w))], [null, null], "whole: the row shows the lines, not the size");
+  eq([fmtBytes(840), fmtBytes(1_500_000)], ["840 B", "1.4 MB"], "sizes");
+}
 
 // --- a step that's tried again: what it streamed is void, and comes again
 const start: AgentLiveEvent[] = [
