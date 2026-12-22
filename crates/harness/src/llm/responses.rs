@@ -19,7 +19,7 @@ pub(super) async fn send(http: &reqwest::Client, cfg: &LlmConfig, req: &Request<
 
 /// Reasoning models take a `reasoning` setting (we ask for summaries, shown as thinking); the
 /// others reject it, and the API doesn't say which is which.
-fn reasons(model: &str) -> bool {
+pub(super) fn reasons(model: &str) -> bool {
     let m = model.to_lowercase();
     let m = m.rsplit('/').next().unwrap_or(&m);
     m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") || m.contains("codex") || (m.starts_with("gpt-5") && !m.contains("chat"))

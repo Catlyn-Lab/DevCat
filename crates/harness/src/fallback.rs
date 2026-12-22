@@ -58,6 +58,12 @@ impl Model for Fallback {
     fn max_output(&self) -> u64 {
         if self.benched() { self.backup.max_output() } else { self.primary.max_output() }
     }
+    fn searches(&self) -> bool {
+        if self.benched() { self.backup.searches() } else { self.primary.searches() }
+    }
+    async fn web_search(&self, query: &str) -> Result<(String, crate::message::Usage)> {
+        if self.benched() { self.backup.web_search(query).await } else { self.primary.web_search(query).await }
+    }
     async fn step(&self, req: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> Result<Reply> {
         if !self.benched() {
             match self.primary.step(req, on).await {

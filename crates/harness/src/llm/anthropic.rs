@@ -9,14 +9,24 @@ use serde_json::{Value, json};
 const VERSION: &str = "2023-06-01";
 
 pub(super) async fn send(http: &reqwest::Client, cfg: &LlmConfig, req: &Request<'_>) -> std::result::Result<reqwest::Response, Retry> {
+    let resp = request(http, cfg).json(&body(cfg, req)).send().await.map_err(transport)?;
+    if resp.status().is_success() { Ok(resp) } else { Err(http_error(resp).await) }
+}
+
+/// A request to the Messages API, without its body.
+pub(super) fn request(http: &reqwest::Client, cfg: &LlmConfig) -> reqwest::RequestBuilder {
     // accept both "https://api.anthropic.com" and ".../v1"
     let path = if cfg.base_url.trim_end_matches('/').ends_with("/v1") { "messages" } else { "v1/messages" };
-    let mut b = http.post(url(&cfg.base_url, path)).header("anthropic-version", VERSION).json(&body(cfg, req));
-    if let Some(k) = cfg.api_key.as_deref().filter(|k| !k.is_empty()) {
-        b = b.header("x-api-key", k);
+    let b = http.post(url(&cfg.base_url, path)).header("anthropic-version", VERSION);
+    match cfg.api_key.as_deref().filter(|k| !k.is_empty()) {
+        Some(k) => b.header("x-api-key", k),
+        None => b,
     }
-    let resp = b.send().await.map_err(transport)?;
-    if resp.status().is_success() { Ok(resp) } else { Err(http_error(resp).await) }
+}
+
+/// Whether `model` takes an effort (Claude 4.6 and later).
+pub(super) fn adaptive(model: &str) -> bool {
+    claude_version(model).is_some_and(|v| v >= (4, 6))
 }
 
 pub(super) fn body(cfg: &LlmConfig, req: &Request<'_>) -> Value {

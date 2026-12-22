@@ -373,10 +373,16 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 
 ## DevCat Agent: tools, commands and settings
 
-- **Calls run side by side only when that can't change the outcome** (`Tool::concurrent`): read, glob, grep and
-  read-only git; approvals and PreToolUse hooks still go one at a time (`Agent::prepare`), results stay in call order,
-  and with PostToolUse hooks nothing runs side by side (a hook that stops the agent must find the later calls not run).
-  A new tool opts in only if that holds for every input it says yes to.
+- **Calls run side by side only when that can't change the outcome** (`Tool::concurrent`): read, glob, grep,
+  read-only git, web pages, and MCP tools whose server says `readOnlyHint` (which changes nothing about asking).
+  Questions to the user go one at a time, and so do hooks (`Agent::asking`, `Agent::hooking`; take them in that
+  order); the model gets results in call order, the chat hears of each as it finishes. A call that isn't `concurrent`
+  runs alone, after all calls before it: only its hooks and its question may come while they run
+  (`Agent::side_by_side`), and it's held to the mode again when its turn comes (`Agent::still_allowed`). When a hook
+  stops the agent, calls that haven't started don't run; looks that run already finish. A new tool opts in only if
+  that holds for every input it says yes to.
+- **`web_search` is the provider's own** (`llm/search.rs`): a request of its own to the chat's provider, offered only
+  on Anthropic's and OpenAI's own APIs and only to agents that have `web_fetch`. It asks like a page to fetch.
 - **What the model is sent about tools comes from the log** (`agent::active_tools`, `Registry::declared`): with many
   MCP tools only the ones found with `tool_search` or used go along, in the registry's order. Don't keep that state in
   the agent: a chat opened again must declare the same tools.

@@ -30,6 +30,12 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   only after the running turn.
 - **DevCat Agent: see what it's writing** (#246): while the agent writes a file or a long command, its row shows the
   path as soon as it's known, how much has come and the last lines, instead of an empty "Writing".
+- **DevCat Agent: less waiting on tools** (#247): reads and searches also run at the same time when you have
+  PostToolUse hooks, and so do web pages and MCP tools that say they only read. Calls that need no approval start right
+  away while you're asked about the others.
+- **DevCat Agent: web search and a better search in files** (#247): with an Anthropic or OpenAI (Responses) connection
+  the agent can search the web through the provider, which bills it. Its `grep` can show the lines around a match, list only
+  files or counts, match across lines and take a file type.
 - **DevCat Agent: a command that times out keeps its output** (#238): the agent gets what the command printed until
   then, and a command that prints a lot no longer takes all of it in memory (the first and last 1 MB of each stream
   are kept).

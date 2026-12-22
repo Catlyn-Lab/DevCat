@@ -6,7 +6,7 @@ use crate::hooks::{self, Hooks, Outcome};
 use crate::llm::{Delta, Llm, Reply, Request, UNPARSED, is_overflow};
 use crate::message::{Block, Message, Role, ToolSpec, Usage};
 use crate::session::{Session, SessionEvent};
-use crate::tools::{ASK_USER, FOUND, MAX_OUTPUT, PLAN_READY, PlanReady, Registry, SUBAGENT, TODO_WRITE, TOOL_SEARCH, Tool, ToolCtx, ToolOutput, truncate};
+use crate::tools::{ASK_USER, FOUND, MAX_OUTPUT, PLAN_READY, PlanReady, Registry, SUBAGENT, TODO_WRITE, TOOL_SEARCH, Tool, ToolCtx, ToolOutput, WEB_SEARCH, WebSearch, truncate};
 use crate::{Error, Result};
 use async_trait::async_trait;
 use futures::future::BoxFuture;
@@ -391,6 +391,16 @@ pub trait Model: Send + Sync {
         0
     }
     async fn step(&self, req: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> Result<Reply>;
+    /// Whether its provider searches the web ([`Model::web_search`]): the model gets the
+    /// `web_search` tool then.
+    fn searches(&self) -> bool {
+        false
+    }
+    /// Search the web with the provider's own search: what it found with the pages it's from, and
+    /// the tokens that took.
+    async fn web_search(&self, _query: &str) -> Result<(String, Usage)> {
+        Err(Error::Provider("this model's provider has no web search".into()))
+    }
 }
 
 #[async_trait]
@@ -403,6 +413,12 @@ impl Model for Llm {
     }
     async fn step(&self, req: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> Result<Reply> {
         Llm::step(self, req, on).await
+    }
+    fn searches(&self) -> bool {
+        self.has_search()
+    }
+    async fn web_search(&self, query: &str) -> Result<(String, Usage)> {
+        self.search_web(query).await
     }
 }
 
@@ -561,20 +577,27 @@ pub struct Agent {
     /// by default.
     pub max_steps: u32,
     /// Tools the user allowed for the rest of the session.
-    allowed: HashSet<String>,
+    allowed: std::sync::Mutex<HashSet<String>>,
     /// A helper started by `subagent` (that call's id): it only looks, never asks, and starts no
     /// helpers itself.
     helper: Option<String>,
     /// SessionStart hooks ran (on the first turn).
     started: bool,
     /// A tool hook said `continue: false`: the step's other calls don't run, and the turn ends
-    /// with this once their results are in.
-    halt: Option<String>,
+    /// with this once their results are in. (Watched: an approval that waits then is dropped.)
+    halt: watch::Sender<Option<String>>,
+    /// One hook at a time, whichever call it's for: a hook may not expect to run twice at once.
+    hooking: tokio::sync::Mutex<()>,
+    /// One question to the user at a time.
+    asking: tokio::sync::Mutex<()>,
+    /// What the user (or a hook) said to the step's calls, not in the log yet: calls that run side
+    /// by side only read the session ([`Agent::log_approvals`]).
+    decided: std::sync::Mutex<Vec<SessionEvent>>,
 }
 
 impl Agent {
     pub fn new(model: Arc<dyn Model>, tools: Registry, policy: Policy, approver: Arc<dyn Approver>, system: String) -> Agent {
-        Agent { model, tools, policy: LivePolicy::new(policy), approver, system, context_window: None, hooks: Arc::default(), sandbox: false, inbox: Inbox::default(), checkpoints: None, checkpointed: false, told_no_checkpoint: false, only: None, seen: Default::default(), rules_given: Default::default(), max_steps: MAX_STEPS, allowed: HashSet::new(), helper: None, started: false, halt: None }
+        Agent { model, tools, policy: LivePolicy::new(policy), approver, system, context_window: None, hooks: Arc::default(), sandbox: false, inbox: Inbox::default(), checkpoints: None, checkpointed: false, told_no_checkpoint: false, only: None, seen: Default::default(), rules_given: Default::default(), max_steps: MAX_STEPS, allowed: Default::default(), helper: None, started: false, halt: watch::channel(None).0, hooking: Default::default(), asking: Default::default(), decided: Default::default() }
     }
 
     /// Run the hooks of `event` (see [`Hooks::run`]); what they say to the user is sent on. Stop
@@ -1117,18 +1140,19 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             let mut usage = Usage::default();
             let mut took_ms = Vec::new();
             let mut images = Vec::new();
-            // Calls that only look (read, glob, grep, read-only git) and stand next to each other
-            // run at the same time: one after the other, a step that reads ten files waits for
-            // each. They go through approval and the hooks one by one as ever, and their results
-            // are in call order.
-            // (Not with PostToolUse hooks: one that stops the agent must find the calls after it
-            // not run yet, and a hook may not expect to run twice at once.)
-            let hooked = self.hooks.has("PostToolUse") || self.hooks.has("PostToolUseFailure");
+            // Calls that only look (read, glob, grep, read-only git, web pages) and stand next to
+            // each other run at the same time: one after the other, a step that reads ten files
+            // waits for each. Each starts as soon as it may: hooks and questions to the user go one
+            // at a time, and a call that needs none doesn't wait for the ones that do. The call
+            // after them, which waits for their results, is asked about meanwhile. Results are in
+            // call order.
             let together: Vec<bool> = calls
                 .iter()
-                .map(|(id, name, input)| !hooked && !repeated.contains_key(id) && input.get(UNPARSED).is_none() && self.tools.get(name).is_some_and(|t| t.concurrent(input, &ctx)))
+                .map(|(id, name, input)| !repeated.contains_key(id) && input.get(UNPARSED).is_none() && self.tool(name).is_some_and(|t| t.concurrent(input, &ctx)))
                 .collect();
             let mut calls = calls.into_iter().enumerate().peekable();
+            // the answer to the call after a group, got while the group ran
+            let mut ahead: Option<(String, Prepared)> = None;
             while let Some((n, (id, name, input))) = calls.next() {
                 if let Some((mut out, used, took)) = helped.remove(&id) {
                     usage += used;
@@ -1137,61 +1161,39 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                     results.push(Block::ToolResult { tool_use_id: id, content: out.content, is_error: out.is_error });
                     continue;
                 }
-                if together[n] && calls.peek().is_some_and(|(m, _)| together[*m]) {
+                if together[n] {
                     let mut batch = vec![(id, name, input)];
                     while let Some((_, call)) = calls.next_if(|(m, _)| together[*m]) {
                         batch.push(call);
                     }
-                    let mut prepared = Vec::new();
-                    for (id, name, input) in batch {
-                        let p = if cancel.is_cancelled() {
-                            Prepared::Done(ToolOutput::err("Not run: stopped by the user."))
-                        } else if self.halt.is_some() {
-                            Prepared::Done(ToolOutput::err("Not run: a hook stopped the agent."))
-                        } else {
-                            self.prepare(session, &ctx, &id, &name, input, cancel, on).await?
-                        };
-                        prepared.push((id, p));
-                    }
-                    let (this, shared, ctx) = (&*self, &*session, &ctx);
-                    let runs = prepared.into_iter().map(|(id, p)| async move {
-                        let started = std::time::Instant::now();
-                        // (`on` is the loop's: what the hooks say is passed on once all are done)
-                        let mut said = Vec::new();
-                        let (out, halt) = match p {
-                            Prepared::Done(out) => (out, None),
-                            Prepared::Run(_) if cancel.is_cancelled() => (ToolOutput::err("Not run: stopped by the user."), None),
-                            Prepared::Run(ready) => this.execute(shared, ctx, ready, cancel, &mut |e| said.push(e)).await,
-                        };
-                        (id, out, halt, said, started.elapsed().as_millis() as u64)
-                    });
-                    for (id, mut out, halt, said, took) in futures::future::join_all(runs).await {
-                        said.into_iter().for_each(&mut *on);
+                    let next = calls.peek().map(|(_, c)| c.clone()).filter(|(id, name, input)| name != PLAN_READY && !helped.contains_key(id) && !repeated.contains_key(id) && input.get(UNPARSED).is_none());
+                    let (done, prepared) = self.side_by_side(session, &ctx, batch, next, cancel, on).await;
+                    ahead = prepared;
+                    self.log_approvals(session).await?;
+                    for (id, mut out, took) in done {
+                        // (the chat has the result already; a note is for the model, and in the log)
                         noted(&id, &mut out);
-                        if halt.is_some() && self.halt.is_none() {
-                            self.halt = halt;
-                        }
+                        usage += out.usage;
                         took_ms.push(took);
-                        on(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error });
                         results.push(Block::ToolResult { tool_use_id: id, content: out.content, is_error: out.is_error });
                         images.extend(out.images);
                     }
                     continue;
                 }
                 let started = std::time::Instant::now();
-                let out = if cancel.is_cancelled() {
-                    ToolOutput::err("Not run: stopped by the user.")
-                } else if self.halt.is_some() {
-                    ToolOutput::err("Not run: a hook stopped the agent.")
+                let out = if let Some(why) = self.stopped(cancel) {
+                    ToolOutput::err(why)
                 } else if let Some(why) = repeated.remove(&id) {
                     ToolOutput::err(why)
                 } else if reply.truncated && input.get(UNPARSED).is_some() {
                     ToolOutput::err(CUT_OFF_CALL)
                 } else {
-                    let mut out = self.call(session, &ctx, &id, &name, input, cancel, on).await?;
+                    let asked = ahead.take().filter(|(of, _)| *of == id).map(|(_, p)| p);
+                    let mut out = self.call(session, &ctx, &id, &name, input, asked, cancel, on).await?;
                     noted(&id, &mut out);
                     out
                 };
+                usage += out.usage;
                 took_ms.push(started.elapsed().as_millis() as u64);
                 on(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error });
                 results.push(Block::ToolResult { tool_use_id: id, content: out.content, is_error: out.is_error });
@@ -1203,7 +1205,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            if let Some(why) = self.halt.take() {
+            if let Some(why) = self.halt.send_replace(None) {
                 return Err(Error::Hook(why));
             }
         }
@@ -1253,10 +1255,13 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         self.policy_now() == Policy::Plan && self.helper.is_none() && self.only.is_none() && self.approver.takes_plans()
     }
 
-    /// The tools the next request declares: the registry's (see [`Registry::declared`]), and
-    /// `plan_ready` while there's a plan to make.
+    /// The tools the next request declares: the registry's (see [`Registry::declared`]),
+    /// `web_search` where the provider has one, and `plan_ready` while there's a plan to make.
     fn specs_now(&self, session: &Session) -> Vec<ToolSpec> {
         let mut specs = self.tools.declared(&active_tools(session));
+        if self.can_search() {
+            specs.push(WebSearch(self.model.clone()).spec());
+        }
         if self.plans() {
             specs.push(PlanReady.spec());
         }
@@ -1406,15 +1411,18 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 seen: Default::default(),
                 rules_given: Default::default(),
                 max_steps: HELPER_MAX_STEPS,
-                allowed: self.allowed.clone(),
+                allowed: std::sync::Mutex::new(self.allowed.lock().unwrap_or_else(|e| e.into_inner()).clone()),
                 helper: Some(id.to_string()),
                 started: true,
-                halt: None,
+                halt: watch::channel(None).0,
+                hooking: Default::default(),
+                asking: Default::default(),
+                decided: Default::default(),
             };
             let mut forward = |e: AgentEvent| {
                 let e = match e {
                     AgentEvent::ToolCall { name, input, .. } => AgentEvent::HelperTool { id: id.to_string(), name, input },
-                    AgentEvent::Step { usage, .. } | AgentEvent::Compacted { usage, .. } => AgentEvent::HelperStep { id: id.to_string(), usage },
+                    AgentEvent::Step { usage, .. } | AgentEvent::Compacted { usage, .. } | AgentEvent::HelperStep { usage, .. } => AgentEvent::HelperStep { id: id.to_string(), usage },
                     // (what the harness told the helper isn't for the chat: it reads as said to the agent)
                     AgentEvent::Hook { event, .. } if event == NOTE => return,
                     e @ AgentEvent::Hook { .. } => e,
@@ -1478,61 +1486,154 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         })
     }
 
-    /// The tool pipeline for one call: [`Agent::prepare`], then [`Agent::execute`].
+    /// The tool pipeline for one call: [`Agent::prepare`] (or what it gave while the calls before
+    /// this one ran: `asked`), then [`Agent::execute`].
     #[allow(clippy::too_many_arguments)]
-    async fn call(&mut self, session: &mut Session, ctx: &ToolCtx, id: &str, name: &str, input: Value, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<ToolOutput> {
-        Ok(match self.prepare(session, ctx, id, name, input, cancel, on).await? {
+    async fn call(&mut self, session: &mut Session, ctx: &ToolCtx, id: &str, name: &str, input: Value, asked: Option<Prepared>, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<ToolOutput> {
+        let prepared = match asked {
+            // (the mode may have changed since)
+            Some(Prepared::Run(ready)) => self.still_allowed(session, ctx, ready, cancel, on).await,
+            Some(done) => done,
+            None => self.prepare(session, ctx, id, name, input, cancel, on).await,
+        };
+        self.log_approvals(session).await?;
+        Ok(match prepared {
             Prepared::Done(out) => out,
             Prepared::Run(ready) => {
                 self.checkpoint(session, &ready, on).await;
-                let (out, halt) = self.execute(session, ctx, ready, cancel, on).await;
-                if halt.is_some() {
-                    self.halt = halt;
-                }
-                out
+                self.execute(session, ctx, ready, cancel, on).await
             }
         })
     }
 
-    /// The first half of the pipeline, which runs one call at a time: PreToolUse hooks, the
-    /// policy and the user's approval. Ends with the call ready to run (and the chat told it
-    /// runs), or with its result when it won't.
+    /// Run `batch` (calls that only look) at the same time. Meanwhile `next`, the call after them,
+    /// goes through its first half, so the user is asked about it right away; it runs only once
+    /// they're all done. Returns their results in call order, each with the time it took (ms), and
+    /// what became of `next`. The chat hears of each result as soon as it's in.
+    async fn side_by_side(&self, session: &Session, ctx: &ToolCtx, batch: Vec<(String, String, Value)>, next: Option<(String, String, Value)>, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> (Vec<(String, ToolOutput, u64)>, Option<(String, Prepared)>) {
+        // their events come through a channel: `on` can only be called from here
+        let (tx, mut rx) = mpsc::unbounded_channel::<AgentEvent>();
+        let looks = futures::future::join_all(batch.into_iter().map(|(id, name, input)| {
+            let tx = tx.clone();
+            async move {
+                let started = std::time::Instant::now();
+                let mut say = |e| drop(tx.send(e));
+                let prepared = match self.stopped(cancel) {
+                    Some(why) => Prepared::Done(ToolOutput::err(why)),
+                    None => self.prepare(session, ctx, &id, &name, input, cancel, &mut say).await,
+                };
+                let out = match prepared {
+                    Prepared::Done(out) => out,
+                    Prepared::Run(ready) => match self.stopped(cancel) {
+                        Some(why) => ToolOutput::err(why),
+                        None => self.execute(session, ctx, ready, cancel, &mut say).await,
+                    },
+                };
+                say(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error });
+                (id, out, started.elapsed().as_millis() as u64)
+            }
+        }));
+        let after = async {
+            let (id, name, input) = next?;
+            let tx = tx.clone();
+            let prepared = self.prepare(session, ctx, &id, &name, input, cancel, &mut |e| drop(tx.send(e))).await;
+            Some((id, prepared))
+        };
+        let mut all = std::pin::pin!(futures::future::join(looks, after));
+        let done = loop {
+            tokio::select! {
+                Some(e) = rx.recv() => on(e),
+                done = &mut all => break done,
+            }
+        };
+        while let Ok(e) = rx.try_recv() {
+            on(e);
+        }
+        done
+    }
+
+    /// Why no other call of this step runs, if none does.
+    fn stopped(&self, cancel: &Cancel) -> Option<&'static str> {
+        if cancel.is_cancelled() {
+            return Some(STOPPED);
+        }
+        self.halt.borrow().is_some().then_some(HALTED)
+    }
+
+    /// A tool hook said `continue: false` (the first one's reason counts).
+    fn halt(&self, why: String) {
+        self.halt.send_if_modified(|h| {
+            let first = h.is_none();
+            if first {
+                *h = Some(why);
+            }
+            first
+        });
+    }
+
+    /// Put what was said to the calls so far in the log.
+    async fn log_approvals(&self, session: &mut Session) -> Result<()> {
+        let decided = std::mem::take(&mut *self.decided.lock().unwrap_or_else(|e| e.into_inner()));
+        for e in decided {
+            session.append(e).await?;
+        }
+        Ok(())
+    }
+
+    fn decided(&self, id: &str, tool: &str, allowed: bool, by: String) {
+        self.decided.lock().unwrap_or_else(|e| e.into_inner()).push(SessionEvent::Approval { tool_use_id: id.to_string(), tool: tool.to_string(), allowed, by });
+    }
+
+    /// Whether the model is offered `web_search`: its provider has it, and this agent may go to the
+    /// web at all (some have no `web_fetch`).
+    fn can_search(&self) -> bool {
+        self.model.searches() && self.tools.get("web_fetch").is_some() && self.tools.get(WEB_SEARCH).is_none()
+    }
+
+    /// The tool called `name`: the registry's, or `web_search` where the model's provider has one.
+    fn tool(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.get(name).or_else(|| (name == WEB_SEARCH && self.can_search()).then(|| Arc::new(WebSearch(self.model.clone())) as Arc<dyn Tool>))
+    }
+
+    /// The first half of the pipeline: PreToolUse hooks (one at a time), the policy and the user's
+    /// approval ([`Agent::approve`]). Ends with the call ready to run (and the chat told it runs),
+    /// or with its result when it won't.
     #[allow(clippy::too_many_arguments)]
-    async fn prepare(&mut self, session: &mut Session, ctx: &ToolCtx, id: &str, name: &str, input: Value, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<Prepared> {
+    async fn prepare(&self, session: &Session, ctx: &ToolCtx, id: &str, name: &str, input: Value, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Prepared {
         if let Some(only) = &self.only
             && !only.contains(name)
         {
             let mut names: Vec<&str> = only.iter().map(String::as_str).collect();
             names.sort();
-            return Ok(Prepared::Done(ToolOutput::err(format!("Not run: only {} run here.", names.join(", ")))));
+            return Prepared::Done(ToolOutput::err(format!("Not run: only {} run here.", names.join(", "))));
         }
         // the MCP tools left out of the requests: found here, declared from the next step on
         if name == TOOL_SEARCH {
             let query = input.get("query").and_then(Value::as_str).unwrap_or("").trim().to_string();
             on(AgentEvent::ToolCall { id: id.to_string(), name: name.to_string(), summary: query.clone(), input: input.clone() });
             let found = self.tools.search(&query, 8);
-            return Ok(Prepared::Done(if found.is_empty() {
+            return Prepared::Done(if found.is_empty() {
                 ToolOutput::ok(format!("No tools match \"{query}\". Try other words, or do without."))
             } else {
                 let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
                 let list: Vec<String> = found.iter().map(|s| format!("- {}: {}", s.name, clip(s.description.lines().next().unwrap_or(""), 200))).collect();
                 ToolOutput::ok(format!("{FOUND}{}\n\nThey're in your tools from your next message on:\n{}", names.join(", "), list.join("\n")))
-            }));
+            });
         }
         if name == PLAN_READY && input.get(UNPARSED).is_none() {
-            return Ok(Prepared::Done(self.put_plan(id, &input, cancel, on).await));
+            return Prepared::Done(self.put_plan(id, &input, cancel, on).await);
         }
-        let Some(tool) = self.tools.get(name) else {
-            return Ok(Prepared::Done(ToolOutput::err(format!("There is no tool named `{name}`."))));
+        let Some(tool) = self.tool(name) else {
+            return Prepared::Done(ToolOutput::err(format!("There is no tool named `{name}`.")));
         };
         if let Some(raw) = input.get(UNPARSED) {
             // its start is enough to recognise the call; all of it would fill the context again
             let raw = raw.as_str().map(String::from).unwrap_or_else(|| raw.to_string());
-            return Ok(Prepared::Done(ToolOutput::err(format!("The arguments weren't valid JSON: {}", clip(&raw, 600)))));
+            return Prepared::Done(ToolOutput::err(format!("The arguments weren't valid JSON: {}", clip(&raw, 600))));
         }
         let mut input = input;
         let mut kind = tool.kind(&input, ctx);
-        let mut summary = tool.summary(&input);
+        let summary = tool.summary(&input);
         // Human in the loop: the question goes to the user, the answer back to the model.
         if name == ASK_USER {
             let options = input.get("options").and_then(Value::as_array).map(|a| a.iter().filter_map(|o| o.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -1540,114 +1641,163 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             on(AgentEvent::ToolCall { id: id.to_string(), name: name.to_string(), summary, input: input.clone() });
             let answer = tokio::select! {
                 a = self.approver.ask(&q) => a,
-                _ = cancel.cancelled() => return Ok(Prepared::Done(ToolOutput::err("Not answered: stopped by the user."))),
+                _ = cancel.cancelled() => return Prepared::Done(ToolOutput::err("Not answered: stopped by the user.")),
             };
-            return Ok(Prepared::Done(match answer {
+            return Prepared::Done(match answer {
                 Some(a) if !a.trim().is_empty() => ToolOutput::ok(format!("The user answered: {}", a.trim())),
                 _ => ToolOutput::err("Nobody can answer questions right now. Decide yourself, and say what you assumed."),
-            }));
+            });
         }
         // 0. PreToolUse hooks: they may block the call, rewrite it, allow it or make it ask
         let names = hooks::tool_names(name);
-        let foreign = |input: &Value| {
-            let (tool_name, tool_input) = hooks::foreign_tool(name, input, &ctx.cwd);
-            json!({ "tool_name": tool_name, "tool_input": tool_input, "tool_use_id": id })
+        let pre = {
+            let _one = self.hooking.lock().await;
+            // (stopped while the hooks of the calls before this one ran)
+            if let Some(why) = self.stopped(cancel) {
+                return Prepared::Done(ToolOutput::err(why));
+            }
+            self.hook(session, "PreToolUse", Some(&names), foreign_fields(id, name, &input, ctx), cancel, on).await
         };
-        let pre = self.hook(session, "PreToolUse", Some(&names), foreign(&input), cancel, on).await;
         if cancel.is_cancelled() {
-            return Ok(Prepared::Done(ToolOutput::err("Not run: stopped by the user.")));
+            return Prepared::Done(ToolOutput::err(STOPPED));
         }
         if let Some(why) = pre.stop {
-            self.halt = Some(format!("A PreToolUse hook stopped the agent: {why}"));
-            return Ok(Prepared::Done(ToolOutput::err(format!("Not run: a PreToolUse hook stopped the agent. {why}"))));
+            self.halt(format!("A PreToolUse hook stopped the agent: {why}"));
+            return Prepared::Done(ToolOutput::err(format!("Not run: a PreToolUse hook stopped the agent. {why}")));
         }
         if let Some(why) = pre.block {
-            return Ok(Prepared::Done(ToolOutput::err(format!("Not run: a PreToolUse hook blocked it. {why}"))));
+            return Prepared::Done(ToolOutput::err(format!("Not run: a PreToolUse hook blocked it. {why}")));
         }
         if let Some(updated) = &pre.updated_input {
             match hooks::native_input(name, &input, updated) {
                 Some(v) => {
                     input = v;
                     kind = tool.kind(&input, ctx);
-                    summary = tool.summary(&input);
                 }
                 None => on(AgentEvent::Hook { event: "PreToolUse".into(), message: format!("A hook's updatedInput for `{name}` was ignored: it can't be rewritten that way.") }),
             }
         }
+        // a hook can allow the call or make it ask
+        let ready = Ready { id: id.to_string(), name: name.to_string(), tool, input, kind, context: pre.context, hook_asks: pre.ask, granted: pre.allow };
+        self.approve(session, ctx, ready, cancel, on).await
+    }
+
+    /// A call got ready while the ones before it ran: it still needs the user's yes when the mode
+    /// asks for it now and nobody gave one, and it doesn't run when the mode refuses it now.
+    async fn still_allowed(&self, session: &Session, ctx: &ToolCtx, ready: Ready, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Prepared {
+        let policy = self.policy_now();
+        if policy.refuses(ready.kind) {
+            return Prepared::Done(ToolOutput::err(PLANNING));
+        }
+        if ready.granted || !policy.needs_approval(ready.kind) {
+            return Prepared::Run(ready);
+        }
+        self.approve(session, ctx, ready, cancel, on).await
+    }
+
+    /// The policy and the user's approval for a call. Questions to the user go one at a time.
+    async fn approve(&self, session: &Session, ctx: &ToolCtx, mut ready: Ready, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Prepared {
+        let (id, name, kind) = (ready.id.clone(), ready.name.clone(), ready.kind);
+        let (id, name, input) = (id.as_str(), name.as_str(), ready.input.clone());
+        let summary = ready.tool.summary(&input);
         // what the user types to allow a call that can't be undone (after a hook's rewrite: the
         // text names what this call does)
-        let confirm = tool.confirm(&input);
+        let confirm = ready.tool.confirm(&input);
         // a command that must always be a person's call (deleting a system folder, `curl | sh`):
         // it asks whatever the policy, hooks or an earlier "always allow" say (see `danger.rs`)
         let warning = if name == "shell" && kind == Kind::Exec { input.get("command").and_then(Value::as_str).and_then(crate::danger::floor) } else { None };
         // 1. helpers and plan mode: nothing that changes something runs, not even with a yes
         if self.helper.is_some() && (confirm.is_some() || matches!(kind, Kind::Edit | Kind::EditOutside | Kind::Exec)) {
-            return Ok(Prepared::Done(ToolOutput::err("Not run: a helper only looks; it doesn't change files or run commands. If this needs doing, say so in your answer.")));
+            return Prepared::Done(ToolOutput::err("Not run: a helper only looks; it doesn't change files or run commands. If this needs doing, say so in your answer."));
         }
         if self.policy_now().refuses(kind) {
-            return Ok(Prepared::Done(ToolOutput::err(PLANNING)));
+            return Prepared::Done(ToolOutput::err(PLANNING));
         }
         // 2. approval (fail closed); a hook can allow it or make it ask, PermissionRequest hooks
         // can answer for the user, and a helper can't ask. A call with `confirm` always asks the
         // user: no policy, hook or earlier "always allow" answers for them.
-        let mut ask = (self.policy_now().needs_approval(kind) && !self.allowed.contains(name) && !pre.allow) || pre.ask || confirm.is_some() || warning.is_some();
+        // it must be a person's yes to this very call
+        let must = ready.hook_asks || confirm.is_some() || warning.is_some();
+        let needs = |ready: &Ready| must || (self.policy_now().needs_approval(kind) && !ready.granted && !self.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(name));
+        let mut ask = needs(&ready);
+        let mut turn = None;
         if ask {
-            let o = self.hook(session, "PermissionRequest", Some(&names), foreign(&input), cancel, on).await;
+            turn = Some(self.asking.lock().await);
+            if let Some(why) = self.stopped(cancel) {
+                return Prepared::Done(ToolOutput::err(why));
+            }
+            // (the question before this one may have settled it: "always allow", another mode)
+            ask = needs(&ready);
+        }
+        if ask {
+            let names = hooks::tool_names(name);
+            let o = {
+                let _one = self.hooking.lock().await;
+                self.hook(session, "PermissionRequest", Some(&names), foreign_fields(id, name, &input, ctx), cancel, on).await
+            };
             let allow = o.allow && confirm.is_none() && warning.is_none();
             if o.block.is_some() || allow {
-                session.append(SessionEvent::Approval { tool_use_id: id.to_string(), tool: name.to_string(), allowed: o.block.is_none(), by: "hook".into() }).await?;
+                self.decided(id, name, o.block.is_none(), "hook".into());
             }
             if let Some(why) = o.block {
-                return Ok(Prepared::Done(ToolOutput::err(format!("Not run: a PermissionRequest hook declined it. {why}"))));
+                return Prepared::Done(ToolOutput::err(format!("Not run: a PermissionRequest hook declined it. {why}")));
             }
+            ready.granted |= allow;
             ask = !allow;
         }
         if ask {
             if self.helper.is_some() {
-                return Ok(Prepared::Done(ToolOutput::err("Not run: this needs the user's OK, and a helper can't ask. If you need it, say so in your answer.")));
+                return Prepared::Done(ToolOutput::err("Not run: this needs the user's OK, and a helper can't ask. If you need it, say so in your answer."));
             }
             let req = ApprovalRequest { tool_use_id: id.to_string(), tool: name.to_string(), kind, summary: summary.clone(), input: input.clone(), confirm: confirm.clone(), warning: warning.map(|w| format!("This command {w}.")) };
             // The user may answer with the mode instead: one that lets this call run (or, plan mode,
             // refuses it) settles it, unless it must be a person's yes to this very call.
-            let must = pre.ask || confirm.is_some() || warning.is_some();
             let (decision, by) = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Ok(Prepared::Done(ToolOutput::err("Not run: stopped by the user."))),
+                _ = cancel.cancelled() => return Prepared::Done(ToolOutput::err(STOPPED)),
+                _ = self.halted() => return Prepared::Done(ToolOutput::err(HALTED)),
                 d = self.approver.decide(&req) => d,
                 p = self.policy.until(|p| p.refuses(kind) || (!must && !p.needs_approval(kind))) => {
                     if p.refuses(kind) {
-                        return Ok(Prepared::Done(ToolOutput::err(PLANNING)));
+                        return Prepared::Done(ToolOutput::err(PLANNING));
                     }
                     (Decision::Allow, "mode".into())
                 }
             };
             let allowed = decision.allows(confirm.as_deref());
             let nobody = by == "policy";
-            session.append(SessionEvent::Approval { tool_use_id: id.to_string(), tool: name.to_string(), allowed, by }).await?;
+            self.decided(id, name, allowed, by);
             match decision {
                 Decision::Deny { reason } => {
                     let why = reason.filter(|r| !r.trim().is_empty()).map(|r| format!(" Reason: {r}")).unwrap_or_default();
                     // (nobody to ask, for a command a person must allow: the model should know why)
                     let floor = warning.filter(|_| nobody).map(|w| format!(" It {w}, so it runs only when a person allows it, and nobody can be asked here.")).unwrap_or_default();
-                    return Ok(Prepared::Done(ToolOutput::err(format!("The user declined this call.{why}{floor}"))));
+                    return Prepared::Done(ToolOutput::err(format!("The user declined this call.{why}{floor}")));
                 }
                 _ if !allowed => {
                     let want = confirm.unwrap_or_default();
-                    return Ok(Prepared::Done(ToolOutput::err(format!("Not run: this can't be undone, so it runs only when the user types \"{want}\" to confirm it in DevCat, and they didn't."))));
+                    return Prepared::Done(ToolOutput::err(format!("Not run: this can't be undone, so it runs only when the user types \"{want}\" to confirm it in DevCat, and they didn't.")));
                 }
                 // (one with a warning is allowed this once: the next one asks again)
                 Decision::AllowForSession if confirm.is_none() && warning.is_none() => {
-                    self.allowed.insert(name.to_string());
+                    self.allowed.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string());
                 }
                 _ => {}
             }
+            ready.granted = true;
         }
+        drop(turn);
         // the user switched to plan mode while a hook or the approval was pending
         if self.policy_now().refuses(kind) {
-            return Ok(Prepared::Done(ToolOutput::err(PLANNING)));
+            return Prepared::Done(ToolOutput::err(PLANNING));
         }
-        on(AgentEvent::ToolCall { id: id.to_string(), name: name.to_string(), summary, input: input.clone() });
-        Ok(Prepared::Run(Ready { id: id.to_string(), name: name.to_string(), tool, input, kind, context: pre.context }))
+        on(AgentEvent::ToolCall { id: id.to_string(), name: name.to_string(), summary, input });
+        Prepared::Run(ready)
+    }
+
+    /// Until a tool hook stops the agent.
+    async fn halted(&self) {
+        let _ = self.halt.subscribe().wait_for(Option::is_some).await;
     }
 
     /// Before a call that may change the project's files: save them, once a turn (before its first
@@ -1693,26 +1843,22 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
 
     /// The second half: run the call (with its time limit), PostToolUse hooks, truncation. It
     /// only reads the agent, so calls that only look can run side by side (see
-    /// [`Tool::concurrent`](crate::tools::Tool::concurrent)). Returns the result, and why the turn
-    /// ends after this step when a hook stopped it.
-    async fn execute(&self, session: &Session, ctx: &ToolCtx, ready: Ready, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> (ToolOutput, Option<String>) {
+    /// [`Tool::concurrent`](crate::tools::Tool::concurrent)). A hook that
+    /// stops the agent ends the turn after this step ([`Agent::halt`]).
+    async fn execute(&self, session: &Session, ctx: &ToolCtx, ready: Ready, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> ToolOutput {
         let Ready { id, name, tool, input, context, .. } = ready;
         let (id, name) = (id.as_str(), name.as_str());
         let names = hooks::tool_names(name);
-        let foreign = |input: &Value| {
-            let (tool_name, tool_input) = hooks::foreign_tool(name, input, &ctx.cwd);
-            json!({ "tool_name": tool_name, "tool_input": tool_input, "tool_use_id": id })
-        };
         // a whole file written over one the model hasn't seen as it is now would lose what's in it
         if name == "write"
             && let Some(why) = self.stale(session, ctx, &input)
         {
-            return (fit(session, id, name, ToolOutput::err(why)).await, None);
+            return fit(session, id, name, ToolOutput::err(why)).await;
         }
         let path = input.get("path").and_then(Value::as_str).map(|p| crate::tools::resolve(ctx, p));
         // 3. timeout
         let limit = tool.timeout(&input);
-        let after = foreign(&input);
+        let after = foreign_fields(id, name, &input, ctx);
         // a tool that panics fails its call, not the turn (and with it the chat)
         let run = std::panic::AssertUnwindSafe(tool.run(input, ctx)).catch_unwind();
         let mut out = tokio::select! {
@@ -1734,9 +1880,14 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         if out.is_error {
             fields["error"] = json!(out.content);
         }
-        let post = self.hook(session, event, Some(&names), fields, cancel, on).await;
+        let post = {
+            let _one = self.hooking.lock().await;
+            self.hook(session, event, Some(&names), fields, cancel, on).await
+        };
         // it ran: its result stands, and the turn ends after this step
-        let halt = post.stop.map(|why| format!("A {event} hook stopped the agent: {why}"));
+        if let Some(why) = post.stop {
+            self.halt(format!("A {event} hook stopped the agent: {why}"));
+        }
         if let Some(replaced) = post.updated_output {
             out.content = replaced;
         }
@@ -1758,7 +1909,10 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 }
             }
         }
-        (out, halt)
+        if out.usage != Usage::default() {
+            on(AgentEvent::HelperStep { id: id.to_string(), usage: out.usage });
+        }
+        out
     }
 }
 
@@ -1848,6 +2002,16 @@ fn touched(session: &Session, ctx: &ToolCtx, path: &Path) -> bool {
     false
 }
 
+/// What hooks get about a call: the tool and its input under the names they know.
+fn foreign_fields(id: &str, name: &str, input: &Value, ctx: &ToolCtx) -> Value {
+    let (tool_name, tool_input) = hooks::foreign_tool(name, input, &ctx.cwd);
+    json!({ "tool_name": tool_name, "tool_input": tool_input, "tool_use_id": id })
+}
+
+/// The results of calls that don't run because the turn is ending.
+const STOPPED: &str = "Not run: stopped by the user.";
+const HALTED: &str = "Not run: a hook stopped the agent.";
+
 /// A call through the first half of the pipeline ([`Agent::prepare`]).
 enum Prepared {
     /// It won't run (a hook or the user said no, plan mode, a helper): its result.
@@ -1859,11 +2023,15 @@ enum Prepared {
 struct Ready {
     id: String,
     name: String,
-    tool: Arc<dyn crate::tools::Tool>,
+    tool: Arc<dyn Tool>,
     input: Value,
     kind: Kind,
     /// What PreToolUse hooks added for the model; it goes after the result.
     context: Vec<String>,
+    /// A PreToolUse hook wants the user asked, whatever the policy.
+    hook_asks: bool,
+    /// Someone said yes to this very call (the user, or a hook for them).
+    granted: bool,
 }
 
 /// Output over [`MAX_OUTPUT`]: the model gets its start and end, and the whole of it is saved next

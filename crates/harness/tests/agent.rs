@@ -446,7 +446,9 @@ async fn the_same_call_over_and_over_is_refused_after_three() {
     // returned the same three times)
     assert_eq!(results.iter().map(|r| r.1).collect::<Vec<_>>(), [false, false, false, true, false, true]);
     assert!(results[3].0.contains("3 times in a row"), "{}", results[3].0);
-    assert!(results[2].0.contains("[Note: this is what this exact call returned"), "{}", results[2].0);
+    // the model reads the note after the third (the chat doesn't show it)
+    assert!(!results[2].0.contains("[Note:"), "{}", results[2].0);
+    assert!(session.messages().iter().flat_map(|m| m.content.clone()).any(|b| matches!(b, Block::ToolResult { tool_use_id, content, .. } if tool_use_id == "r3" && content.contains("[Note: this is what this exact call returned"))));
     assert!(results[5].0.contains("same result the last 3 times"), "{}", results[5].0);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -838,18 +840,21 @@ async fn a_hook_that_stops_the_agent_keeps_what_already_ran() {
     }});
     std::fs::create_dir_all(proj.join(".claude")).unwrap();
     std::fs::write(proj.join(".claude/settings.json"), settings.to_string()).unwrap();
-    let model = Scripted::new(vec![vec![tool("t1", "read", json!({ "path": "notes.txt" })), tool("t2", "glob", json!({ "pattern": "*" }))]]);
-    let mut agent = Agent::new(model, Registry::standard(), Policy::Ask, Arc::new(DenyAll), "s".into());
+    let model = Scripted::new(vec![vec![tool("t1", "read", json!({ "path": "notes.txt" })), tool("t2", "write", json!({ "path": "new.txt", "content": "x" }))]]);
+    // (the write is asked about while the read runs, and nobody answers before the hook stops it all)
+    let user = Arc::new(Waits(Mutex::default()));
+    let mut agent = Agent::new(model, Registry::standard(), Policy::Ask, user.clone(), "s".into());
     agent.hooks = Arc::new(devcat_harness::hooks::load(&proj, None).hooks);
     let end = agent.turn(&mut session, "look", &Cancel::default(), &mut |_| {}).await;
     assert!(matches!(&end, Err(Error::Hook(m)) if m == "A PostToolUse hook stopped the agent: enough reading"), "{end:?}");
-    // the read ran: the model gets its result; the glob after it didn't
+    // the read ran: the model gets its result; the write after it didn't
     let results: Vec<(String, String)> = session.messages().iter().flat_map(|m| m.content.clone()).filter_map(|b| match b {
         Block::ToolResult { tool_use_id, content, .. } => Some((tool_use_id, content)),
         _ => None,
     }).collect();
     assert!(results[0].0 == "t1" && results[0].1.contains("version = 1"), "{results:?}");
     assert_eq!(results[1], ("t2".to_string(), "Not run: a hook stopped the agent.".to_string()));
+    assert!(!proj.join("new.txt").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1880,12 +1885,239 @@ async fn calls_that_only_look_run_side_by_side_and_answer_in_order() {
     let o = order.lock().unwrap().clone();
     assert_eq!(&o[..3], ["start 1", "start 2", "start 3"], "{o:?}");
     assert!(started.elapsed() < Duration::from_millis(600), "{:?}", started.elapsed());
-    assert_eq!(results, ["a", "b", "c", "d", "e"]);
+    // the chat hears of each as it finishes; the model gets them in call order (below)
+    assert_eq!(results, ["c", "b", "a", "d", "e"]);
     // the read after the write saw what it wrote
     let SessionEvent::ToolResults { results, took_ms, .. } = session.events().iter().rev().find(|e| matches!(e, SessionEvent::ToolResults { .. })).unwrap() else { unreachable!() };
     let texts: Vec<&str> = results.iter().map(|b| match b { Block::ToolResult { content, .. } => content.as_str(), _ => "" }).collect();
     assert!(texts[0] == "looked 1" && texts[2] == "looked 3" && texts[4].contains("\tx"), "{texts:?}");
     assert_eq!(took_ms.len(), 5);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A person who is asked and never answers.
+struct Waits(Mutex<Vec<String>>);
+
+#[async_trait]
+impl Approver for Waits {
+    async fn decide(&self, r: &ApprovalRequest) -> (Decision, String) {
+        self.0.lock().unwrap().push(r.tool.clone());
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn hooks_dont_turn_off_calls_side_by_side_and_run_one_at_a_time() {
+    let (dir, mut session) = project().await;
+    let proj = dir.join("proj");
+    // each hook run says when it starts and ends: two at once would interleave
+    let log = hook("echo start >> hooks.log; sleep 0.1; echo end >> hooks.log", "Add-Content hooks.log start; Start-Sleep -Milliseconds 100; Add-Content hooks.log end");
+    let settings = json!({ "hooks": { "PreToolUse": [{ "hooks": [log.clone()] }], "PostToolUse": [{ "hooks": [log] }] } });
+    std::fs::create_dir_all(proj.join(".claude")).unwrap();
+    std::fs::write(proj.join(".claude/settings.json"), settings.to_string()).unwrap();
+    // each waits until all three run: one after the other, this would never end
+    let together = Arc::new(tokio::sync::Barrier::new(3));
+    let model = Scripted::new(vec![(1..4).map(|n| tool(&format!("t{n}"), "meet", json!({ "n": n }))).collect(), vec![text("Done.")]]);
+    let mut tools = Registry::standard();
+    tools.add(Meet(together));
+    let mut agent = Agent::new(model, tools, Policy::Ask, Arc::new(DenyAll), "s".into());
+    agent.hooks = Arc::new(devcat_harness::hooks::load(&proj, None).hooks);
+    tokio::time::timeout(Duration::from_secs(20), agent.turn(&mut session, "look", &Cancel::default(), &mut |_| {})).await.expect("the calls ran one by one").unwrap();
+    let ran: Vec<String> = std::fs::read_to_string(proj.join("hooks.log")).unwrap().split_whitespace().map(String::from).collect();
+    assert_eq!(ran, ["start", "end"].repeat(6), "a PreToolUse and a PostToolUse hook per call, one at a time");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Ends only once three of them run at the same time.
+struct Meet(Arc<tokio::sync::Barrier>);
+
+#[async_trait]
+impl Tool for Meet {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec { name: "meet".into(), description: "looks".into(), input_schema: json!({ "type": "object" }) }
+    }
+    fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
+        Kind::Read
+    }
+    fn summary(&self, input: &Value) -> String {
+        input["n"].to_string()
+    }
+    fn concurrent(&self, _: &Value, _: &ToolCtx) -> bool {
+        true
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOutput {
+        self.0.wait().await;
+        ToolOutput::ok("met")
+    }
+}
+
+/// Like `slow_look`, but it needs the user's yes (a page to fetch).
+struct SlowFetch(Arc<Mutex<Vec<String>>>);
+
+#[async_trait]
+impl Tool for SlowFetch {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec { name: "slow_fetch".into(), description: "fetches".into(), input_schema: json!({ "type": "object" }) }
+    }
+    fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
+        Kind::Fetch
+    }
+    fn summary(&self, input: &Value) -> String {
+        input["n"].to_string()
+    }
+    fn concurrent(&self, _: &Value, _: &ToolCtx) -> bool {
+        true
+    }
+    async fn run(&self, input: Value, _: &ToolCtx) -> ToolOutput {
+        self.0.lock().unwrap().push(format!("fetch {}", input["n"]));
+        ToolOutput::ok("fetched")
+    }
+}
+
+/// Answers each question only once `wait` is in `order`, and says there what it was asked.
+struct AfterThat(Arc<Mutex<Vec<String>>>, &'static str, Mutex<bool>);
+
+#[async_trait]
+impl Approver for AfterThat {
+    async fn decide(&self, r: &ApprovalRequest) -> (Decision, String) {
+        assert!(!std::mem::replace(&mut *self.2.lock().unwrap(), true), "two questions at once");
+        self.0.lock().unwrap().push(format!("asked {}", r.tool));
+        while !self.0.lock().unwrap().iter().any(|o| o == self.1) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        *self.2.lock().unwrap() = false;
+        (Decision::Allow, "test".into())
+    }
+}
+
+#[tokio::test]
+async fn calls_that_need_no_yes_start_while_the_user_is_asked_about_the_others() {
+    let (dir, mut session) = project().await;
+    let order = Arc::new(Mutex::new(Vec::new()));
+    // the first call of the step asks, and the user answers only when a look after it is done
+    let model = Scripted::new(vec![
+        vec![
+            tool("f1", "slow_fetch", json!({ "n": 1 })),
+            tool("a", "slow_look", json!({ "n": 2 })),
+            tool("f2", "slow_fetch", json!({ "n": 3 })),
+            // asked about while the others run too, and run after them
+            tool("w", "write", json!({ "path": "out.txt", "content": "x" })),
+        ],
+        vec![text("Done.")],
+    ]);
+    let mut tools = Registry::standard();
+    tools.add(Slow(order.clone()));
+    tools.add(SlowFetch(order.clone()));
+    let user = Arc::new(AfterThat(order.clone(), "end 2", Mutex::new(false)));
+    let mut agent = Agent::new(model, tools, Policy::Ask, user, "system".into());
+    tokio::time::timeout(Duration::from_secs(20), agent.turn(&mut session, "look", &Cancel::default(), &mut |_| {})).await.expect("the look waited for the answer").unwrap();
+    let o = order.lock().unwrap().clone();
+    let at = |what: &str| o.iter().position(|x| x == what).unwrap_or_else(|| panic!("no {what}: {o:?}"));
+    assert!(at("asked slow_fetch") < at("end 2") && at("start 2") < at("fetch 1"), "{o:?}");
+    assert_eq!(o.iter().filter(|x| x.starts_with("asked")).count(), 3, "{o:?}");
+    assert!(dir.join("proj/out.txt").exists());
+    // the log has every answer, and the results in call order
+    let approved: Vec<&str> = session.events().iter().filter_map(|e| if let SessionEvent::Approval { tool_use_id, allowed: true, .. } = e { Some(tool_use_id.as_str()) } else { None }).collect();
+    assert_eq!(approved, ["f1", "f2", "w"]);
+    let SessionEvent::ToolResults { results, .. } = session.events().iter().rev().find(|e| matches!(e, SessionEvent::ToolResults { .. })).unwrap() else { unreachable!() };
+    let ids: Vec<&str> = results.iter().map(|b| match b { Block::ToolResult { tool_use_id, .. } => tool_use_id.as_str(), _ => "" }).collect();
+    assert_eq!(ids, ["f1", "a", "f2", "w"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Allows, and the user goes to another mode a moment later.
+struct ThenSwitches(devcat_harness::LivePolicy, Policy, Mutex<usize>);
+
+#[async_trait]
+impl Approver for ThenSwitches {
+    async fn decide(&self, _: &ApprovalRequest) -> (Decision, String) {
+        *self.2.lock().unwrap() += 1;
+        let (live, to) = (self.0.clone(), self.1);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            live.set(to);
+        });
+        (Decision::Allow, "test".into())
+    }
+}
+
+#[tokio::test]
+async fn a_call_allowed_while_others_ran_is_held_to_the_mode_when_its_turn_comes() {
+    let write = || tool("w", "write", json!({ "path": "out.txt", "content": "x" }));
+    // (from, to, times asked, written): plan mode refuses it whatever was said; a call the old
+    // mode let through without a question asks in the new one; a yes isn't asked for twice
+    for (from, to, asked, written) in [(Policy::Ask, Policy::Plan, 1, false), (Policy::AutoEdit, Policy::Ask, 1, true), (Policy::Ask, Policy::Ask, 1, true)] {
+        let (dir, mut session) = project().await;
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let model = Scripted::new(vec![vec![tool("a", "slow_look", json!({ "n": 1 })), write()], vec![text("Done.")]]);
+        let mut tools = Registry::standard();
+        tools.add(Slow(order));
+        let mut agent = Agent::new(model, tools, from, Arc::new(DenyAll), "system".into());
+        let user = Arc::new(ThenSwitches(agent.policy.clone(), to, Mutex::new(0)));
+        agent.approver = user.clone();
+        if from == Policy::AutoEdit {
+            let live = agent.policy.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                live.set(to);
+            });
+        }
+        agent.turn(&mut session, "go", &Cancel::default(), &mut |_| {}).await.unwrap();
+        assert_eq!((*user.2.lock().unwrap(), dir.join("proj/out.txt").exists()), (asked, written), "{from:?} -> {to:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A model whose provider searches the web.
+struct Searches(Arc<Scripted>);
+
+#[async_trait]
+impl Model for Searches {
+    fn name(&self) -> String {
+        "searches".into()
+    }
+    async fn step(&self, req: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> devcat_harness::Result<Reply> {
+        self.0.step(req, on).await
+    }
+    fn searches(&self) -> bool {
+        true
+    }
+    async fn web_search(&self, query: &str) -> devcat_harness::Result<(String, Usage)> {
+        Ok((format!("about {query}"), Usage { input_tokens: 1_000, output_tokens: 50, cache_read_tokens: 0 }))
+    }
+}
+
+#[tokio::test]
+async fn web_search_is_there_only_where_the_provider_has_it_and_its_tokens_count() {
+    let steps = || Scripted::new(vec![vec![tool("s", "web_search", json!({ "query": "tokio 2" }))], vec![text("Done.")]]);
+    let result = |s: &Session| s.messages().iter().flat_map(|m| m.content.clone()).find_map(|b| if let Block::ToolResult { content, is_error, .. } = b { Some((content, is_error)) } else { None }).unwrap();
+    // a provider without one: not offered, and a call says so
+    let (dir, mut session) = project().await;
+    let model = steps();
+    let mut agent = Agent::new(model.clone(), Registry::standard(), Policy::Bypass, Arc::new(DenyAll), "s".into());
+    agent.turn(&mut session, "search", &Cancel::default(), &mut |_| {}).await.unwrap();
+    assert!(!model.tools.lock().unwrap()[0].iter().any(|t| t == "web_search"));
+    assert_eq!(result(&session), ("There is no tool named `web_search`.".to_string(), true));
+    let _ = std::fs::remove_dir_all(dir);
+    // one that has it: offered, and asks like a page to fetch
+    for (policy, answer, asked) in [(Policy::Bypass, "about tokio 2", 0), (Policy::Ask, "about tokio 2", 1)] {
+        let (dir, mut session) = project().await;
+        let model = steps();
+        let user = Arc::new(Answer(Decision::Allow, Mutex::default()));
+        let mut agent = Agent::new(Arc::new(Searches(model.clone())), Registry::standard(), policy, user.clone(), "s".into());
+        agent.turn(&mut session, "search", &Cancel::default(), &mut |_| {}).await.unwrap();
+        assert!(model.tools.lock().unwrap()[0].iter().any(|t| t == "web_search"));
+        assert_eq!(result(&session), (answer.to_string(), false));
+        assert_eq!(user.1.lock().unwrap().len(), asked);
+        assert_eq!(session.usage().input_tokens, 1_200);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // an agent that has no web tool doesn't get this one either
+    let (dir, mut session) = project().await;
+    let model = steps();
+    let mut agent = Agent::new(Arc::new(Searches(model.clone())), Registry::standard().without(&["web_fetch"]), Policy::Bypass, Arc::new(DenyAll), "s".into());
+    agent.turn(&mut session, "search", &Cancel::default(), &mut |_| {}).await.unwrap();
+    assert!(!model.tools.lock().unwrap()[0].iter().any(|t| t == "web_search"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

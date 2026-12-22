@@ -1,11 +1,12 @@
 //! `web_fetch`: read a web page (or any http(s) URL) as plain text.
 use super::{Tool, ToolCtx, ToolOutput, str_arg};
+use crate::agent::Model;
 use crate::approval::Kind;
 use crate::message::ToolSpec;
 use async_trait::async_trait;
 use regex::Regex;
 use serde_json::{Value, json};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 /// Bytes read from a response at most.
@@ -31,6 +32,9 @@ impl Tool for WebFetch {
     }
     fn summary(&self, input: &Value) -> String {
         input.get("url").and_then(Value::as_str).unwrap_or("?").to_string()
+    }
+    fn concurrent(&self, _: &Value, _: &ToolCtx) -> bool {
+        true
     }
     fn timeout(&self, _: &Value) -> Duration {
         Duration::from_secs(45)
@@ -72,6 +76,50 @@ impl Tool for WebFetch {
         let head = if final_url != url { format!("{final_url} (redirected from {url})") } else { final_url };
         let out = format!("{head}\nHTTP {status}\n\n{}", text.trim());
         if status.is_success() { ToolOutput::ok(out) } else { ToolOutput::err(out) }
+    }
+}
+
+pub const WEB_SEARCH: &str = "web_search";
+
+/// `web_search`: the model provider's own web search ([`Model::web_search`]). Not in a
+/// [`super::Registry`]: the agent offers it next to `web_fetch` while its model's provider has one.
+pub struct WebSearch(pub Arc<dyn Model>);
+
+#[async_trait]
+impl Tool for WebSearch {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: WEB_SEARCH.into(),
+            description: "Search the web. Returns a short answer from the pages found, and the pages (read one with `web_fetch`). Use it for what may have changed since your training (versions, releases, errors other people had) when you don't know the page. Don't put secrets or project contents in the query.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "query": { "type": "string", "description": "What to find, in a few words or a question" } },
+                "required": ["query"]
+            }),
+        }
+    }
+    fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
+        Kind::Fetch
+    }
+    fn concurrent(&self, _: &Value, _: &ToolCtx) -> bool {
+        true
+    }
+    fn summary(&self, input: &Value) -> String {
+        input.get("query").and_then(Value::as_str).unwrap_or("?").to_string()
+    }
+    fn timeout(&self, _: &Value) -> Duration {
+        Duration::from_secs(180)
+    }
+    async fn run(&self, input: Value, _: &ToolCtx) -> ToolOutput {
+        let query = match str_arg(&input, "query") {
+            Ok(q) if !q.trim().is_empty() => q.trim(),
+            Ok(_) => return ToolOutput::err("The query is empty."),
+            Err(e) => return e,
+        };
+        match self.0.web_search(query).await {
+            Ok((text, usage)) => ToolOutput { usage, ..ToolOutput::ok(text) },
+            Err(e) => ToolOutput::err(format!("Couldn't search the web: {e}")),
+        }
     }
 }
 

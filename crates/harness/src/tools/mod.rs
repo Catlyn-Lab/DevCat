@@ -10,7 +10,7 @@ mod todo;
 mod web;
 
 use crate::approval::Kind;
-use crate::message::{Block, ToolSpec};
+use crate::message::{Block, ToolSpec, Usage};
 use async_trait::async_trait;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
@@ -25,7 +25,7 @@ pub use skill::SkillSave;
 #[cfg(unix)]
 pub(crate) use shell::libc_setsid;
 pub use todo::{TODO_WRITE, TodoWrite};
-pub use web::WebFetch;
+pub use web::{WEB_SEARCH, WebFetch, WebSearch};
 
 /// Name of the tool the agent handles itself: it asks the user through the [`crate::Approver`].
 pub const ASK_USER: &str = "ask_user";
@@ -158,18 +158,20 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// Images for the model to see (`Block::Image`), sent after the turn's tool results.
     pub images: Vec<Block>,
+    /// Tokens a model used for it (`web_search`); they count for the turn.
+    pub usage: Usage,
 }
 
 impl ToolOutput {
     pub fn ok(s: impl Into<String>) -> Self {
-        ToolOutput { content: s.into(), is_error: false, images: vec![] }
+        ToolOutput { content: s.into(), is_error: false, images: vec![], usage: Usage::default() }
     }
     pub fn err(s: impl Into<String>) -> Self {
-        ToolOutput { content: s.into(), is_error: true, images: vec![] }
+        ToolOutput { content: s.into(), is_error: true, images: vec![], usage: Usage::default() }
     }
     /// `content`, with an image (base64 `data`) the model sees.
     pub fn image(content: impl Into<String>, media_type: impl Into<String>, data: String) -> Self {
-        ToolOutput { content: content.into(), is_error: false, images: vec![Block::Image { media_type: media_type.into(), data }] }
+        ToolOutput { content: content.into(), is_error: false, images: vec![Block::Image { media_type: media_type.into(), data }], usage: Usage::default() }
     }
 }
 

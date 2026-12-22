@@ -4,6 +4,7 @@ mod anthropic;
 mod openai;
 mod progress;
 mod responses;
+mod search;
 pub(crate) mod sse;
 
 use crate::message::{Block, Message, ToolSpec, Usage};

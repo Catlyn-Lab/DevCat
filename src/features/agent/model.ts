@@ -499,6 +499,7 @@ export function allowAllLabel(name: string) {
   if (name === "devcat_notes") return "reading notes";
   if (name === "devcat_note_write") return "saving notes";
   if (name === "web_fetch") return "fetching pages";
+  if (name === "web_search") return "web searches";
   if (name === "db_query") return "queries";
   if (name === "db_dump") return "dumps";
   if (name === "db_export") return "exports";
@@ -533,7 +534,7 @@ function noteTitle(body: string) {
 /** "read 6 files · 14 searches · ran 3 commands · 2 failed" for a group of steps. */
 export function summarize(items: Item[]) {
   const reads = new Set<string>(), edits = new Set<string>();
-  let searches = 0, commands = 0, gitReads = 0, noteReads = 0, noteWrites = 0, tools = 0, fetches = 0, queries = 0, failed = 0, thinkingMs = 0, hookNotes = 0;
+  let searches = 0, commands = 0, gitReads = 0, noteReads = 0, noteWrites = 0, tools = 0, fetches = 0, webSearches = 0, queries = 0, failed = 0, thinkingMs = 0, hookNotes = 0;
   for (const it of items) {
     if (it.kind === "answer") thinkingMs += it.thinkingMs ?? 0;
     if (it.kind === "hook") hookNotes++;
@@ -549,6 +550,7 @@ export function summarize(items: Item[]) {
       else commands++;
     }
     else if (it.name === "web_fetch") fetches++;
+    else if (it.name === "web_search") webSearches++;
     else if (it.name === "db_query" || it.name === "db_schema" || it.name === "k8s_get" || it.name === "k8s_logs") queries++;
     else if (it.name === "devcat_notes") noteReads++;
     else if (it.name === "devcat_note_write") noteWrites++;
@@ -564,6 +566,7 @@ export function summarize(items: Item[]) {
     noteReads && n(noteReads, "note lookup"),
     noteWrites && `saved ${n(noteWrites, "note")}`,
     commands && `ran ${n(commands, "command")}`,
+    webSearches && n(webSearches, "web search", "web searches"),
     fetches && `fetched ${n(fetches, "page")}`,
     queries && n(queries, "query", "queries"),
     tools && `used ${n(tools, "tool")}`,

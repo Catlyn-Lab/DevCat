@@ -163,6 +163,8 @@ pub struct Server {
     transport: Transport,
     next: AtomicU64,
     pub tools: Vec<ToolSpec>,
+    /// The tools it says only read (`readOnlyHint`).
+    read_only: std::collections::HashSet<String>,
 }
 
 impl Server {
@@ -177,7 +179,7 @@ impl Server {
             },
             None => Self::spawn(cfg)?,
         };
-        let mut server = Server { name: cfg.name.clone(), transport, next: AtomicU64::new(1), tools: vec![] };
+        let mut server = Server { name: cfg.name.clone(), transport, next: AtomicU64::new(1), tools: vec![], read_only: Default::default() };
         let fail = |e: String| format!("MCP server \"{}\" ({}): {e}", cfg.name, cfg.source);
         server
             .request("initialize", json!({ "protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": { "name": "devcat", "version": env!("CARGO_PKG_VERSION") } }), START_TIMEOUT)
@@ -193,6 +195,9 @@ impl Server {
                 let mut schema = t.get("inputSchema").cloned().unwrap_or_else(|| json!({ "type": "object" }));
                 if schema.get("type").is_none() {
                     schema["type"] = json!("object");
+                }
+                if t.pointer("/annotations/readOnlyHint").and_then(Value::as_bool) == Some(true) {
+                    server.read_only.insert(name.to_string());
                 }
                 let description = t.get("description").and_then(Value::as_str).unwrap_or_default();
                 server.tools.push(ToolSpec { name: name.to_string(), description: description.to_string(), input_schema: schema });
@@ -366,7 +371,7 @@ impl Server {
                     .collect::<Vec<_>>()
                     .join("\n");
                 let text = if text.is_empty() { r.get("structuredContent").map(Value::to_string).unwrap_or_else(|| "(no output)".into()) } else { text };
-                ToolOutput { content: text, images: vec![], is_error: r.get("isError").and_then(Value::as_bool).unwrap_or(false) }
+                ToolOutput { content: text, images: vec![], usage: Default::default(), is_error: r.get("isError").and_then(Value::as_bool).unwrap_or(false) }
             }
         }
     }
@@ -426,6 +431,11 @@ impl Tool for McpTool {
     }
     fn deferrable(&self) -> bool {
         true
+    }
+    /// The server says it only reads: it may run next to other such calls. (Only a hint from the
+    /// server, so the call still asks like any other.)
+    fn concurrent(&self, _: &Value, _: &ToolCtx) -> bool {
+        self.server.read_only.contains(&self.tool)
     }
     async fn run(&self, input: Value, _: &ToolCtx) -> ToolOutput {
         self.server.call(&self.tool, input).await
