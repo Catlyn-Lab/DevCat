@@ -512,11 +512,11 @@ fn git_args(input: &Value) -> Vec<&str> {
 /// Options with which `git diff` prints names and numbers instead of lines.
 const DIFF_NAMES: &[&str] = &["--stat?", "--numstat", "--shortstat", "--dirstat?", "--name-only", "--name-status", "--summary", "--compact-summary", "--raw", "--no-patch", "-s", "--quiet"];
 const DIFF_MORE: &[&str] = &[
-    "--cached", "--staged", "--exit-code", "--diff-filter?", "--find-renames?", "--no-renames", "--abbrev?", "--no-color", "--color?", "--no-ext-diff", "--no-textconv", "--ignore-all-space",
+    "--cached", "--staged", "--exit-code", "--diff-filter=", "--find-renames?", "--no-renames", "--abbrev?", "--no-color", "--color?", "--no-ext-diff", "--no-textconv", "--ignore-all-space",
     "--ignore-space-change", "--ignore-blank-lines", "-M?", "-R", "-w", "-b", "-z",
 ];
 /// `git diff` with lines (nothing here takes the next argument, which could be a revision).
-const DIFF_LINES: &[&str] = &["--patch", "--unified?", "--function-context", "--minimal", "--patience", "--histogram", "--diff-algorithm?", "--word-diff?", "--color-words?", "--text", "--full-index", "--no-prefix", "-p", "-u", "-U?", "-W", "-a"];
+const DIFF_LINES: &[&str] = &["--patch", "--unified?", "--function-context", "--minimal", "--patience", "--histogram", "--diff-algorithm=", "--word-diff?", "--color-words?", "--text", "--full-index", "--no-prefix", "-p", "-u", "-U?", "-W", "-a"];
 const LOG: &[&str] = &[
     "-#", "-n=", "-i", "-E", "-F", "-g", "-M?", "-z", "--oneline", "--max-count=", "--skip=", "--since=", "--until=", "--after=", "--before=", "--author=", "--committer=", "--grep=", "--all-match", "--invert-grep",
     "--format=", "--pretty?", "--date=", "--merges", "--no-merges", "--first-parent", "--reverse", "--graph", "--all", "--branches?", "--tags?", "--remotes?", "--decorate?", "--no-decorate", "--abbrev-commit",
@@ -557,13 +557,13 @@ const TAG_MORE: &[&str] = &["-a", "-d", "-f", "-F=", "-m=", "--annotate", "--del
 const LS_TREE: &[&str] = &["-d", "-l", "-r", "-t", "-z", "--abbrev?", "--format=", "--full-name", "--full-tree", "--long", "--name-only", "--name-status", "--object-only"];
 const CONFIG_MORE: &[&str] = &["-l", "--add", "--append", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "--remove-section", "--rename-section", "--replace-all", "--unset", "--unset-all"];
 const BLAME: &[&str] = &[
-    "-b", "-c", "-e", "-f", "-l", "-n", "-p", "-s", "-t", "-w", "-L=", "-M?", "-C?", "--abbrev?", "--date?", "--first-parent", "--incremental", "--line-porcelain", "--no-textconv", "--porcelain", "--reverse", "--root",
-    "--show-email", "--show-name", "--show-number", "--since?",
+    "-b", "-c", "-e", "-f", "-l", "-n", "-p", "-s", "-t", "-w", "-L=", "-M?", "-C?", "--abbrev?", "--date=", "--first-parent", "--incremental", "--line-porcelain", "--no-textconv", "--porcelain", "--reverse", "--root",
+    "--show-email", "--show-name", "--show-number", "--since=",
 ];
 const GREP: &[&str] = &[
-    "-#", "-a", "-c", "-e=", "-h", "-i", "-l", "-n", "-o", "-p", "-q", "-v", "-w", "-z", "-A=", "-B=", "-C=", "-E", "-F", "-G", "-H", "-I", "-L", "-P", "-W", "--after-context?", "--basic-regexp", "--before-context?", "--break",
-    "--cached", "--color?", "--column", "--context?", "--count", "--extended-regexp", "--files-with-matches", "--files-without-match", "--fixed-strings", "--full-name", "--function-context", "--heading", "--ignore-case",
-    "--invert-match", "--line-number", "--max-count?", "--name-only", "--no-color", "--no-textconv", "--null", "--only-matching", "--perl-regexp", "--quiet", "--show-function", "--text", "--untracked", "--word-regexp",
+    "-#", "-a", "-c", "-e=", "-h", "-i", "-l", "-n", "-o", "-p", "-q", "-v", "-w", "-z", "-A=", "-B=", "-C=", "-E", "-F", "-G", "-H", "-I", "-L", "-P", "-W", "--after-context=", "--basic-regexp", "--before-context=", "--break",
+    "--cached", "--color?", "--column", "--context=", "--count", "--extended-regexp", "--files-with-matches", "--files-without-match", "--fixed-strings", "--full-name", "--function-context", "--heading", "--ignore-case",
+    "--invert-match", "--line-number", "--max-count=", "--name-only", "--no-color", "--no-textconv", "--null", "--only-matching", "--perl-regexp", "--quiet", "--show-function", "--text", "--untracked", "--word-regexp",
 ];
 
 /// Whether `git <args>` can print what's in files: every call but those known to print only names,
@@ -1384,7 +1384,10 @@ mod tests {
         let (of_blob, of_tree, absolute) = (format!("{blob}:x"), format!("{tree}:k"), dir.join("src/a.rs"));
         for a in [
             // what looks like a safe option is a path, or another option's value
-            &["diff", "--", "--stat", "."][..], &["diff", "--author", "--stat"], &["diff", "--grep", "--stat"], &["diff", "--since", "--stat"], &["diff", "--committer", "--stat"], &["diff", "--author=x", "--stat"], &["diff", "--author", "--", "--stat"],
+            &["diff", "--", "--stat", "."][..],
+            // an option that takes the next argument: what follows its value is the pattern, not a file
+            &["grep", "-v", "--context", "1", "src/a.rs"], &["grep", "-v", "--after-context", "1", "src/a.rs"], &["grep", "-v", "--before-context", "1", "src/a.rs"], &["grep", "-v", "--max-count", "1", "src/a.rs"],
+            &["grep", "--untracked", "-v", "--context", "1", "src/a.rs"], &["diff", "--diff-filter", "src/a.rs"], &["diff", "--diff-algorithm", "src/a.rs"], &["diff", "--author", "--stat"], &["diff", "--grep", "--stat"], &["diff", "--since", "--stat"], &["diff", "--committer", "--stat"], &["diff", "--author=x", "--stat"], &["diff", "--author", "--", "--stat"],
             &["diff", "--stat", "--author", "--", "-p"], &["diff", "--stat", "-U3"], &["diff", "--stat", "--patch-with-stat"], &["diff", "--stat", "--pat"], &["diff", "--exit-code"], &["log", "--cc"], &["log", "--author", "-p", "-p"], &["log", "-Gx"],
             &["status", "--verb"], &["commit", "--dry-run"], &["stash", "list", "-p"], &["rebase", "--show-current-patch"], &["fetch", "--upload-pack=cat .env"], &["tag", "-l", "--format=%(raw)"], &["for-each-ref", "--format", "%(*raw)"], &["config", "--blob", "HEAD:x", "-l"], &["diffx"],
             // a folder, a pattern, or nothing at all
