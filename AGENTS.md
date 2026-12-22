@@ -412,6 +412,13 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 - **What the model is sent about tools comes from the log** (`agent::active_tools`, `Registry::declared`): with many
   MCP tools only the ones found with `tool_search` or used go along, in the registry's order. Don't keep that state in
   the agent: a chat opened again must declare the same tools.
+- **`@path` and `!command` are for the computer's chat box** (`features/agent/mentions.ts`, `mentions.rs` and
+  `Agent::user_command` in the harness): the window finds the mentions and passes them to `agent_send`; the phone
+  and chat apps pass none, so there `@` is text, and `agent_run_command` isn't in the phone dispatcher. A mentioned
+  file is read by the chat's own `read`; one that a deny or ask rule names isn't, and the user is told. `!` runs
+  through the chat's own `shell` without asking, except for ask rules and the danger floor; deny rules refuse it. In
+  the log it's a `User` event with the hook `Shell`, so it's never a title or a message to go back to, and it ends
+  with `userCommandEnd`, not `turnEnd`.
 - **Slash commands are text, never programs** (`commands.rs`): a template from a repository doesn't run its
   `` !`command` `` lines; what it asks for goes to the model as the message's context, and the log keeps what the user
   typed. Ghost chats have none. DevCat's own are in `features/agent/slash.ts`: `window` ones run in the chat's window and

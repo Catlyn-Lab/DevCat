@@ -525,7 +525,7 @@ function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working:
     <div className="text-[13px]">
       <button onClick={() => setOpen(!open)} className="flex w-full min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left active:bg-hover">
         <Icon className="size-3.5 shrink-0 text-muted" />
-        <span className={clsx("shrink-0", item.status === "denied" && "text-faint line-through")}>{d.verb}</span>
+        <span className={clsx("shrink-0", item.status === "denied" && "text-faint line-through")}>{item.mine && d.verb === "Ran" ? "You ran" : d.verb}</span>
         <span className="min-w-0 truncate font-mono text-[12px] text-muted">{d.target}</span>
         {size && <span className="shrink-0 text-[11.5px] text-faint tabular-nums">{size}</span>}
         {d.plus !== undefined && item.input && item.status !== "denied" && <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{d.plus}</span> <span className="text-danger">−{d.minus}</span></span>}

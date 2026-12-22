@@ -235,8 +235,12 @@ export const api = {
     invoke<AgentOpened>("agent_open", { cwd, providerId, sessionId, connectionId, ghostWindow }),
   /** `sandbox`: run its commands in the OS sandbox from this message on (null = as the chat was). */
   /** `effort`: how hard the model thinks from this message on (`auto`: the provider's default; null = as the chat was). */
-  agentSend: (sessionId: string, text: string, policy: AgentPolicy, model: string | null, attachments: string[], contextWindow: number | null, sandbox: boolean | null = null, effort: string | null = null) =>
-    invoke<void>("agent_send", { sessionId, text, policy, model, attachments, contextWindow, sandbox, effort }),
+  agentSend: (sessionId: string, text: string, policy: AgentPolicy, model: string | null, attachments: string[], contextWindow: number | null, sandbox: boolean | null = null, effort: string | null = null, mentions: string[] = []) =>
+    invoke<void>("agent_send", { sessionId, text, policy, model, attachments, contextWindow, sandbox, effort, mentions }),
+  /** The files and folders (`src/`) `@` can name in a chat, relative to its folder. */
+  agentFiles: (sessionId: string) => invoke<{ files: string[]; truncated: boolean }>("agent_files", { sessionId }),
+  /** Run a command the user typed (`!command`) in the chat's folder; it reports like a call. */
+  agentRunCommand: (sessionId: string, command: string, sandbox: boolean | null) => invoke<void>("agent_run_command", { sessionId, command, sandbox }),
   /** Whether this computer can run the agent's commands in the OS sandbox (macOS, Linux). */
   /** The slash commands of a chat in `cwd`: the user's command templates and skills. */
   agentCommands: (cwd: string) => invoke<{ name: string; description: string; argumentHint: string; path: string; skill: boolean }[]>("agent_commands", { cwd }),

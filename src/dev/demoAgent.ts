@@ -10,6 +10,7 @@ const usage = { input_tokens: 12_400, output_tokens: 310, cache_read_tokens: 9_8
 const running = new Map<string, { stopped: boolean; queued: string[] }>();
 const seqs = new Map<string, number>();
 let calls = 0;
+const asked = new Map<string, (ok: boolean) => void>();
 
 const send = (emit: Emit, sessionId: string, event: AgentLiveEvent) => {
   const seq = (seqs.get(sessionId) ?? 0) + 1;
@@ -86,7 +87,7 @@ function fixTotal(): Step[] {
   ];
 }
 
-export function demoSend(sessionId: string, text: string, emit: Emit) {
+export function demoSend(sessionId: string, text: string, mentions: string[], emit: Emit) {
   // while it works: the message waits for the end of the step
   const now = running.get(sessionId);
   if (now) {
@@ -100,7 +101,9 @@ export function demoSend(sessionId: string, text: string, emit: Emit) {
   let open: { id: string; said: string } | null = null;
   void (async () => {
     send(emit, sessionId, { type: "turnStart", text });
-    for (const s of script(text)) {
+    for (const m of mentions.filter((m) => m.startsWith(".env"))) send(emit, sessionId, { type: "hook", event: "Permissions", message: `@${m} wasn't given to the agent: your rule \`Read(.env*)\` keeps it from the agent.` });
+    const got = mentions.filter((m) => !m.startsWith(".env"));
+    for (const s of mentions.length ? step(!got.length ? "I can't see that file." : `I got ${got.map((m) => `\`${m}\``).join(", ")} with your message.`) : script(text)) {
       if ("wait" in s) await new Promise((r) => setTimeout(r, s.wait));
       if (run.stopped) break;
       if ("wait" in s) continue;
@@ -121,5 +124,43 @@ export function demoSend(sessionId: string, text: string, emit: Emit) {
 export function demoStop(sessionId: string) {
   const r = running.get(sessionId);
   if (r) r.stopped = true;
+  for (const no of asked.values()) no(false);
+  asked.clear();
+  return null;
+}
+
+/** `!command`, as the backend runs one: "push" is asked about (an ask rule), "secret" refused. */
+export function demoRunCommand(sessionId: string, command: string, emit: Emit) {
+  if (running.has(sessionId)) throw "The agent is working: run the command when it's done, or stop it first.";
+  const run = { stopped: false, queued: [] as string[] };
+  running.set(sessionId, run);
+  const c = { ...call("shell", { command }), id: `user-${++calls}` };
+  const lines = /git status/.test(command) ? ["On branch main", "Changes not staged for commit:", "\tmodified:   src/cart/total.ts"]
+    : /sleep/.test(command) ? Array.from({ length: 20 }, (_, i) => `tick ${i + 1}`) : ["ok"];
+  void (async () => {
+    send(emit, sessionId, { type: "userCommand", id: c.id, command });
+    let refused = /secret/.test(command) ? "Not run: the user's permission rule `Bash(cat secret*)` refuses it." : "";
+    if (/push/.test(command)) {
+      send(emit, sessionId, { type: "approval", request: { toolUseId: c.id, tool: "shell", kind: "exec", summary: command, input: { command }, rule: "the rule `Bash(git push:*)` says so" } });
+      if (!(await new Promise<boolean>((r) => asked.set(c.id, r)))) refused = "The user declined this call.";
+    }
+    if (refused) send(emit, sessionId, result(c, refused, true) as AgentLiveEvent);
+    else {
+      let said = "";
+      for (const s of shell(c, lines, 200, /fail/.test(command) ? 1 : 0)) {
+        if ("wait" in s) { await new Promise((r) => setTimeout(r, s.wait)); continue; }
+        if (run.stopped) { send(emit, sessionId, result(c, `${said}Stopped by the user.`, true) as AgentLiveEvent); break; }
+        if (s.type === "toolProgress") said += s.chunk;
+        send(emit, sessionId, s);
+      }
+    }
+    running.delete(sessionId);
+    send(emit, sessionId, { type: "userCommandEnd", error: null });
+  })();
+  return null;
+}
+export function demoApprove(toolUseId: string, decision: { decision: string }) {
+  asked.get(toolUseId)?.(decision.decision !== "deny");
+  asked.delete(toolUseId);
   return null;
 }

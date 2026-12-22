@@ -4,7 +4,7 @@
 import type {
   Bookmark, ColumnInfo, ConnectionConfig, NetProfile, NetStatus, Note, Project, QueryResult, TableDataPage, TableStructure, TreeNode,
 } from "../lib/types";
-import { demoSend, demoStop } from "./demoAgent";
+import { demoApprove, demoRunCommand, demoSend, demoStop } from "./demoAgent";
 
 type Emit = (event: string, payload: unknown) => void;
 
@@ -522,9 +522,12 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
         busy: false, events: ghost ? [] : agentEvents, usage: ghost ? usage(0, 0) : usage(51700, 1020), context: agentContext(ghost, focus), live: [], seq: 0,
       };
     }
-    case "agent_send": return demoSend(String(args.sessionId), String(args.text), emit);
+    case "agent_send": return demoSend(String(args.sessionId), String(args.text), (args.mentions as string[]) ?? [], emit);
+    case "agent_files": return { files: args.sessionId === "demo-ghost" ? [] : ["docs/", "src/", "src/cart/", "src/checkout/", "README.md", "package.json", "docs/release notes.md", "src/cart/total.ts", "src/cart/tax.ts", "src/checkout/pay.ts", ...Array.from({ length: 80 }, (_, i) => `src/checkout/step${i + 1}.tsx`)], truncated: false };
+    case "agent_run_command": return demoRunCommand(String(args.sessionId), String(args.command), emit);
+    case "agent_approve": return demoApprove(String(args.toolUseId), args.decision as { decision: string });
     case "agent_stop": return demoStop(String(args.sessionId));
-    case "agent_close": case "agent_policy": case "agent_approve": return null;
+    case "agent_close": case "agent_policy": return null;
     case "integrations_status": return integrations;
     // Sync MCP already set up (no "let your agents use your connections?" suggestion in the shots)
     case "mcp_sync_preview": return { changes: [], lookalikes: [], agents: ["Claude Code", "Codex", "Cursor", "Gemini CLI"], notes: [], enabled: true, dismissed: false };

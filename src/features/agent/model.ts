@@ -13,8 +13,8 @@ export type Item =
   | { kind: "user"; key: string; text: string; attachments: string[]; queued?: boolean; during?: boolean }
   | { kind: "answer"; key: string; text: string; thinking: string; streaming: boolean; thinkingMs: number | null; thinkingStart: number | null }
   /** `helper`: for a `subagent` call, the tool calls its helper made (live only; they're in the
-   *  helper's own session). `live`: the last lines a running command printed so far. */
-  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null; live?: string }
+   *  helper's own session). `live`: the last lines a running command printed so far. `mine`: a command the user ran from the chat box. */
+  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null; live?: string; mine?: boolean }
   | { kind: "end"; key: string; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; elapsedMs: number | null; tokens: number }
   /** The conversation before it was summarized (automatically, or `/compact`). `error`: why it
    *  failed. */
@@ -67,7 +67,7 @@ export const HARNESS = "DevCat";
 
 /** Who a hook note is from: "Stop hook", or "DevCat told the agent". */
 const PERMISSIONS = "Permissions";
-export const hookLabel = (event: string) => (event === PERMISSIONS ? event : event === HARNESS ? "DevCat told the agent" : event === CHECKPOINT ? "Undo" : event === LEARNED ? "Learned" : `${event} hook`);
+export const hookLabel = (event: string) => (event === PERMISSIONS ? event : event === USER_SHELL ? "You ran" : event === HARNESS ? "DevCat told the agent" : event === CHECKPOINT ? "Undo" : event === LEARNED ? "Learned" : `${event} hook`);
 
 /** The `hook` event of what the agent saved to memory looking back over the chat. */
 export const LEARNED = "Learned";
@@ -137,7 +137,8 @@ export function itemsFromLog(events: AgentSessionEvent[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, ToolItem>();
   for (const e of events) {
-    if (e.event === "user" && e.hook) items.push({ kind: "hook", key: key(), event: e.hook, text: e.text });
+    if (e.event === "user" && e.hook === USER_SHELL) items.push(ranByUser(e.text, e.context ?? []));
+    else if (e.event === "user" && e.hook) items.push({ kind: "hook", key: key(), event: e.hook, text: e.text });
     else if (e.event === "user") items.push({ kind: "user", key: key(), ...splitAttachments(e.text) });
     else if (e.event === "assistant") addBlocks(items, tools, e.content);
     else if (e.event === "tool_results") {
@@ -153,6 +154,19 @@ export function itemsFromLog(events: AgentSessionEvent[]): Item[] {
     }
   }
   return items;
+}
+
+/** The "hook" of a command the user ran (`!command`), and what the model is told before its output: the
+ *  harness's `USER_SHELL` and `USER_RAN` (crates/harness/src/agent.rs). */
+export const USER_SHELL = "Shell";
+const USER_RAN = "The user ran this command themselves in the chat's folder (you didn't). What it printed:\n";
+
+function ranByUser(text: string, context: string[]): ToolItem {
+  const said = context[0] ?? "";
+  const output = said.startsWith(USER_RAN) ? said.slice(USER_RAN.length) : said;
+  // (the log has no flag for it: the last line says how it ended)
+  const failed = /^(\(exit code -?\d+\)|\(killed by a signal\)|Stopped by the user\.|Timed out after .*|Not run: .*|Couldn't .*)$/.test(output.trimEnd().split("\n").pop() ?? "");
+  return { kind: "tool", key: key(), id: `ran-${seq}`, name: "shell", input: { command: text.replace(/^!/, "") }, status: declined(output) ? "denied" : failed ? "error" : "done", output, request: null, mine: true };
 }
 
 /** Context used by the last model call in a session log. */
@@ -230,6 +244,11 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
     case "turnStart":
       items.push({ kind: "user", key: key(), text: e.text, attachments: e.attachments ?? [] });
       return { items, busy: true, error: null };
+    case "userCommand":
+      items.push({ kind: "tool", key: key(), id: e.id, name: "shell", input: { command: e.command }, status: "pending", output: "", request: null, mine: true });
+      return { items, busy: true, error: null };
+    case "userCommandEnd":
+      return { items: items.map((i): Item => (i.kind === "tool" && i.mine && (i.status === "pending" || i.status === "running" || i.status === "approval") ? { ...i, status: "error", request: null, output: i.output || (i.live ?? ""), live: undefined } : i)), busy: false, error: e.error };
     case "queued":
       items.push({ kind: "user", key: key(), text: e.text, attachments: e.attachments ?? [], queued: true });
       return e.policy ? { items, policy: e.policy } : { items };
@@ -522,8 +541,8 @@ export function fmtDuration(ms: number) {
  *  in view: they run side by side, and their answers matter), or reasoning that came without an
  *  answer. */
 function isStep(it: Item) {
-  // (a plan stays in view, waiting or settled)
-  if (it.kind === "tool") return it.name !== SUBAGENT && it.name !== PLAN_READY && !(it.status === "approval" && it.request) && !(it.status === "question" && it.question);
+  // (a plan stays in view, waiting or settled; so does what the user ran)
+  if (it.kind === "tool") return !it.mine && it.name !== SUBAGENT && it.name !== PLAN_READY && !(it.status === "approval" && it.request) && !(it.status === "question" && it.question);
   // a hook's note folds in with the steps around it, except a Stop hook sending the agent on
   if (it.kind === "hook") return !isStopHook(it.event);
   // shown while it's the last thing that happened (the step in progress), folded away after
@@ -535,11 +554,13 @@ export const isStopHook = (event: string) => event === "Stop" || event === "Suba
 
 export type Block = { kind: "item"; item: Item; n: number } | { kind: "steps"; items: Item[]; last: number };
 
-/** Where the last turn starts: the message that began it (not one sent while it ran). */
+/** Where the last turn starts: the message that began it (not one sent while it ran). After a turn that
+ *  ended, its end: a command the user runs since isn't part of it. */
 export function turnStart(items: Item[]): number {
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
-    if (it.kind === "user" && !it.queued && !it.during) return i;
+    if (it.kind === "end" || (it.kind === "user" && !it.queued && !it.during)) return i;
+    if (it.kind === "tool" && it.mine) return i - 1;
   }
   return -1;
 }

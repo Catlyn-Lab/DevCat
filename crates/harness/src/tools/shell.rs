@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_TIMEOUT: Duration = Duration::from_secs(600);
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Bytes kept of the start and of the end of each of a command's streams. The model gets far less
 /// ([`super::MAX_OUTPUT`]); the rest is for the saved copy of a long output.

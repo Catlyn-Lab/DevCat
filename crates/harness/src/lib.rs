@@ -22,6 +22,7 @@ pub mod guard;
 pub mod hooks;
 pub mod llm;
 pub mod mcp;
+pub mod mentions;
 pub mod message;
 pub mod prompt;
 pub mod review;

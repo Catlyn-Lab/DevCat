@@ -538,6 +538,8 @@ pub fn run() {
             // AI connections (providers for the AI workspace terminal)
             agent::agent_open,
             agent::agent_send,
+            agent::agent_files,
+            agent::agent_run_command,
             agent::agent_stop,
             agent::agent_policy,
             agent::agent_approve,

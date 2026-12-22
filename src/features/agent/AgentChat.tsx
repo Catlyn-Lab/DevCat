@@ -4,7 +4,7 @@
 // carries the permission mode, model and token use.
 import clsx from "clsx";
 import {
-  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, CircleHelp, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
+  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, CircleHelp, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, SquareTerminal, Folder, Webhook, X,
 } from "lucide-react";
 import { Fragment, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button, Dialog, Empty, Spinner, dialogOpen } from "../../components/ui";
@@ -17,7 +17,7 @@ import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { GHOST_SUGGESTIONS, HARNESS, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, resultLine, stillChanged, str, summarize, toBlocks, todoList, turnStart, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
-import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearChat, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
+import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearChat, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, runCommand, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
 import { composing, escape, nextPolicy, numberKey, tooSoon } from "./keys";
 import { useClaude } from "../claude/store";
 import { isRemote } from "../../lib/remotePath";
@@ -27,6 +27,10 @@ import { useStepsView } from "./prefs";
 import { allCommands, findModel, whatToDo, type SlashCommand } from "./slash";
 import { CostDialog, HelpDialog, ModelDialog, ResumeDialog } from "./SlashDialogs";
 import { openMemory } from "../memory/MemoryDialog";
+import { FileIcon as TypeIcon } from "../files/FileIcon";
+import { fuzzy } from "../files/fuzzy";
+import { Highlight } from "../files/QuickOpen";
+import { mention, mentionAt, mentionsIn, shellCommand } from "./mentions";
 
 export default function AgentChat({ tabId, cwd, connId = null, ghost = false, provider, visible, onReview }: { tabId: string; cwd: string; connId?: string | null; ghost?: boolean; provider: AiProvider; visible: boolean; onReview: () => void }) {
   const chat = useAgent((s) => s.chats[tabId]);
@@ -468,7 +472,8 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
   // a running command shows what it prints and folds back when it's done; a click always wins
   const [choice, setChoice] = useState<boolean | null>(null);
   const live = working && item.status === "running" && item.live ? item.live : null;
-  const open = choice ?? false;
+  // what the user ran themselves shows its output
+  const open = choice ?? (!!item.mine && !!item.output);
   const d = describe(item.name, item.input ?? item.progress?.input ?? null, item.status, cwd);
   const Icon = d.icon;
   const size = writing(item);
@@ -481,9 +486,9 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
   if (item.name === PLAN_READY && str(item.input?.plan)) return item.status === "plan" ? <PlanCard item={item} tabId={tabId} cwd={cwd} /> : <PlanRow item={item} cwd={cwd} stale={stale} />;
   return (
     <div className="text-[12.5px]">
-      <button onClick={() => setChoice(!(choice ?? (!!live || diff)))} aria-expanded={choice ?? (!!live || diff)} className="group flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60">
+      <button onClick={() => setChoice(!(choice ?? (!!live || diff || open)))} aria-expanded={choice ?? (!!live || diff || open)} className="group flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60">
         <Icon className="size-3.5 shrink-0 text-muted" />
-        <span className={clsx("shrink-0", item.status === "denied" ? "text-faint line-through" : "text-fg")}>{d.verb}</span>
+        <span className={clsx("shrink-0", item.status === "denied" ? "text-faint line-through" : "text-fg")}>{item.mine && d.verb === "Ran" ? "You ran" : d.verb}</span>
         <span className="min-w-0 truncate font-mono text-[12px] text-muted" title={str(item.input?.path) || undefined}>{d.target}</span>
         {size && <span className="shrink-0 text-[11.5px] text-faint tabular-nums">{size}</span>}
         {d.plus !== undefined && item.input && item.status !== "denied" && (
@@ -1103,9 +1108,43 @@ const SHORTCUTS = [
   "Esc Esc (nothing written): go back to an earlier message",
   "Shift+Tab: Plan, Ask first, Auto-edit",
   "↑ / ↓: messages you sent",
+  "@: name a file or folder, and the agent gets what's in it",
+  "! first: run a command in this folder yourself; the agent sees its output with your next message",
   "1 – 9: pick an answer; 1 / 2 / 3: Allow, Always allow, Deny",
 ];
 const SHORTCUT_TEXT = SHORTCUTS.join("\n");
+
+/** Rows of the `@` list. */
+const FILES_SHOWN = 50;
+type Listed = { path: string; hits: number[] };
+
+/** What `@` can name in the chat's folder: asked for again each time a mention starts (the agent may
+ *  have made files), with the last list shown meanwhile. */
+function useFiles(sessionId: string | null, wanted: boolean) {
+  const [list, setList] = useState<{ files: string[]; truncated: boolean } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { setList(null); setError(null); }, [sessionId]);
+  useEffect(() => {
+    if (!wanted || !sessionId) return;
+    let live = true;
+    api.agentFiles(sessionId).then((l) => { if (live) { setList(l); setError(null); } }, (e) => live && setError(String(e)));
+    return () => { live = false; };
+  }, [sessionId, wanted]);
+  return { list, error };
+}
+
+function findFiles(files: string[], query: string): Listed[] {
+  const q = query.toLowerCase().replace(/^\.\//, "");
+  // nothing typed: what's at the top of the folder
+  if (!q) return files.filter((f) => !f.slice(0, -1).includes("/")).slice(0, FILES_SHOWN).map((path) => ({ path, hits: [] }));
+  const found: (Listed & { score: number })[] = [];
+  for (const path of files) {
+    // (a folder by its name, without the / it ends with)
+    const m = fuzzy(q, q.endsWith("/") ? path : path.replace(/\/$/, ""));
+    if (m) found.push({ path, hits: m.hits, score: m.score });
+  }
+  return found.sort((a, b) => b.score - a.score || a.path.length - b.path.length).slice(0, FILES_SHOWN);
+}
 
 function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { tabId: string; cwd: string; visible: boolean; provider: AiProvider; onPermissions: () => void; onRewind: () => void }) {
   const chat = useAgent((s) => s.chats[tabId])!;
@@ -1123,6 +1162,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
     return () => clearTimeout(t);
   }, [switched]);
   const now = POLICIES.find((p) => p.id === switched);
+  const sandboxed = useSandbox((s) => s.available) === true;
   // the model and thinking level the running turn started with: a change counts after it
   const [running, setRunning] = useState<{ model: string; effort: Effort } | null>(null);
   if (chat.busy !== !!running) setRunning(chat.busy ? { model: chat.model, effort: chat.effort } : null);
@@ -1173,6 +1213,29 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
   const [dismissed, setDismissed] = useState<string | null>(null);
   const slash = /^\/(\S*)$/.exec(text);
   // (not while stepping through what was sent: ↑ / ↓ keep doing that)
+  // `!command`: the chat box is a shell for this one message. No message can wait for one that runs
+  const ownCommand = chat.busy && chat.items.some((i) => i.kind === "tool" && i.mine && (i.status === "pending" || i.status === "running" || i.status === "approval"));
+  const shell = shellCommand(text);
+  // `@path`: where the cursor is decides which one is being written
+  const [caret, setCaret] = useState(0);
+  const at = useMemo(() => (ghost || shell !== null || recall || dismissed === text ? null : mentionAt(text, caret)), [ghost, shell, recall, dismissed, text, caret]);
+  const { list: files, error: filesError } = useFiles(chat.sessionId, !!at);
+  const found = useMemo(() => (at && files ? findFiles(files.files, at.query) : []), [files, at]);
+  const fileRow = Math.min(pick, found.length - 1);
+  const filebox = useRef<HTMLDivElement>(null);
+  useEffect(() => { filebox.current?.children[fileRow]?.scrollIntoView({ block: "nearest" }); }, [fileRow]);
+  const pickFile = (path: string) => {
+    if (!at) return;
+    // a folder leaves the cursor at its end, to type on into it
+    const put = mention(path) + (path.endsWith("/") ? "" : " ");
+    const next = text.slice(0, at.start) + put + text.slice(caret);
+    setText(next);
+    setPick(0);
+    setDismissed(next);
+    const end = at.start + put.length;
+    setCaret(end);
+    requestAnimationFrame(() => { box.current?.focus(); box.current?.setSelectionRange(end, end); });
+  };
   const matches = slash && dismissed !== text && !recall ? commands.filter((c) => c.name.startsWith(slash[1])) : [];
   const picked = Math.min(pick, matches.length - 1);
   const listbox = useRef<HTMLDivElement>(null);
@@ -1205,6 +1268,18 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
   // while it works too: the message goes in before its next step, as in Claude Code
   const submit = async (t = text) => {
     if (!t.trim() && !chat.attachments.length) return;
+    if (ownCommand) return setNotice("Your command is still running: send this when it's done, or stop it (Esc).");
+    const command = shellCommand(t);
+    if (command !== null) {
+      if (!command) return setNotice("Type a command after the !");
+      if (chat.busy) return setNotice("Your command can't run while the agent works. Stop it (Esc) or wait until it's done.");
+      setNotice(null);
+      setText("");
+      setRecall(null);
+      if (!(await runCommand(tabId, command))) setText(t);
+      else if (!ghost) remember(cwd, t);
+      return;
+    }
     // DevCat's own commands are never sent to the model
     const what = whatToDo(t, commands, { busy: chat.busy, ghost });
     if ("refuse" in what) return setNotice(what.refuse);
@@ -1213,7 +1288,10 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
     setRecall(null);
     if ("run" in what) return run(what.run, what.args);
     // a ghost chat's messages aren't kept for ↑ either
-    if (await send(tabId, t)) { if (!chat.context?.ghost) remember(cwd, t); }
+    const known = new Set(files?.files);
+    // (a name the list doesn't have may be a new file: the backend leaves out what isn't there)
+    const mentions = ghost ? [] : mentionsIn(t, (p) => known.has(p) || !/[.,;:!?)\]}'’”]$/.test(p));
+    if (await send(tabId, t, mentions)) { if (!chat.context?.ghost) remember(cwd, t); }
     else setText(t);
   };
   /** Step through what was sent in this folder; false when there's nowhere to go. */
@@ -1244,6 +1322,22 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
       setPolicy(tabId, next);
       setSwitched(next);
       return;
+    }
+    // the list of files, the same way
+    if (at && found.length) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        return setPick((fileRow + (e.key === "ArrowDown" ? 1 : found.length - 1)) % found.length);
+      }
+      // Enter on a path typed out in full sends the message
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !found.some((f) => f.path.replace(/\/$/, "") === at.query.replace(/\/$/, "")))) {
+        e.preventDefault();
+        return pickFile(found[fileRow].path);
+      }
+    }
+    if (at && e.key === "Escape") {
+      e.preventDefault();
+      return setDismissed(text);
     }
     // the command list: ↑ / ↓ choose, Tab or Enter take it, Esc closes it
     if (matches.length) {
@@ -1316,12 +1410,39 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
         {now && <span className="rounded-full border border-line bg-raised px-3 py-0.5"><span className="font-medium text-fg">{now.label}</span> · {now.hint}</span>}
         {later && <span className="rounded-full border border-line bg-raised px-3 py-0.5">The new {later} counts after this turn</span>}
       </div>
-      <div className="rounded-2xl border border-line bg-panel shadow-[0_6px_24px_rgba(0,0,0,0.25)] transition-[border-color,box-shadow] focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_14%,transparent)]">
+      <div className={clsx("rounded-2xl border bg-panel transition-[border-color,box-shadow]", shell !== null
+        ? "border-ok/70 shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-ok)_16%,transparent)]"
+        : "border-line shadow-[0_6px_24px_rgba(0,0,0,0.25)] focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_14%,transparent)]")}>
+        {shell !== null && (
+          <div role="status" className="flex items-center gap-1.5 border-b border-ok/30 px-4 py-1.5 text-[12px] text-ok">
+            <SquareTerminal className="size-3.5 shrink-0" /><span className="font-medium">Shell mode</span>
+            <span className="min-w-0 truncate text-muted">Enter runs this {ghost ? "in this chat's scratch folder" : `in ${basename(cwd)}`}{chat.context?.host ? ` on ${chat.context.host}` : ""}{chat.sandbox && !isRemote(cwd) && sandboxed ? ", in the sandbox" : ""}. The agent sees the output with your next message.</span>
+          </div>
+        )}
         {chat.attachments.length > 0 && (
           <div className="flex flex-wrap gap-1.5 px-3 pt-3">
             {chat.attachments.map((p) => <AttachmentChip key={p} path={p} onRemove={() => unattach(tabId, p)} />)}
           </div>
         )}
+        {at && (found.length > 0 ? (
+          <div ref={filebox} role="listbox" aria-label="Files" className="flex max-h-[min(40vh,300px)] flex-col gap-0.5 overflow-y-auto border-b border-line px-1.5 py-1.5">
+            {found.map((f, n) => {
+              const folder = f.path.endsWith("/"), whole = folder ? f.path.slice(0, -1) : f.path;
+              const cut = whole.lastIndexOf("/") + 1, hits = new Set(f.hits);
+              return (
+                <button key={f.path} role="option" aria-selected={n === fileRow} onMouseDown={(e) => { e.preventDefault(); pickFile(f.path); }}
+                  className={clsx("flex min-w-0 shrink-0 items-center gap-2 rounded-md px-2 py-1 text-left text-[12.5px]", n === fileRow ? "bg-hover" : "hover:bg-hover/60")}>
+                  {folder ? <Folder className="size-4 shrink-0 text-muted" /> : <TypeIcon name={whole.slice(cut)} className="size-4 shrink-0" />}
+                  <span className="shrink-0 text-fg"><Highlight text={whole.slice(cut) + (folder ? "/" : "")} from={cut} hits={hits} /></span>
+                  <span className="min-w-0 truncate text-[11.5px] text-faint"><Highlight text={whole.slice(0, Math.max(cut - 1, 0))} from={0} hits={hits} /></span>
+                </button>
+              );
+            })}
+            {files?.truncated && <div className="px-2 py-1 text-[11.5px] text-warn">Only the first {files.files.length.toLocaleString()} files are searched.</div>}
+          </div>
+        ) : (!files || filesError) && (
+          <div className="flex items-center gap-2 border-b border-line px-3.5 py-2 text-[12px] text-muted">{filesError ? `The files couldn't be listed: ${filesError}` : <><Spinner className="size-3.5" />Listing the files…</>}</div>
+        ))}
         {matches.length > 0 && (
           <div ref={listbox} role="listbox" aria-label="Commands" className="flex max-h-[min(40vh,380px)] flex-col gap-0.5 overflow-y-auto border-b border-line px-1.5 py-1.5">
             {matches.map((c, n) => (
@@ -1341,14 +1462,16 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
           data-composer
           rows={2}
           value={text}
-          onChange={(e) => { setText(e.target.value); setRecall(null); setPick(0); setNotice(null); }}
+          onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); setRecall(null); setPick(0); setNotice(null); }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKey}
           onPaste={(e) => {
             const files = [...e.clipboardData.files];
             if (files.length) { e.preventDefault(); void attach(tabId, files); }
           }}
-          placeholder={chat.busy ? "Working… send a message and it reads it after its current step  ·  Esc to stop" : "Ask DevCat Agent to build, fix or explain something  ·  Ctrl+Enter for a new line  ·  / for commands"}
-          className="block max-h-[240px] min-h-[52px] w-full resize-none border-0 bg-transparent px-4 pt-3.5 pb-1 text-[13.5px] leading-relaxed text-fg outline-none placeholder:text-faint focus-visible:outline-none"
+          placeholder={ownCommand ? "Your command is running  ·  Esc to stop it" : chat.busy ? "Working… send a message and it reads it after its current step  ·  Esc to stop" : "Ask DevCat Agent to build, fix or explain something  ·  / commands  ·  @ files  ·  ! shell"}
+          spellCheck={shell === null}
+          className={clsx("block max-h-[240px] min-h-[52px] w-full resize-none border-0 bg-transparent px-4 pt-3.5 pb-1 leading-relaxed text-fg outline-none placeholder:text-faint focus-visible:outline-none", shell !== null ? "font-mono text-[13px]" : "text-[13.5px]")}
           // the composer's border shows focus; no second outline around the text box
           style={{ outline: "none", boxShadow: "none" }}
         />
@@ -1397,8 +1520,8 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
             <button onClick={() => stop(tabId)} title="Stop (Esc)" className="solid flex size-8 items-center justify-center rounded-full bg-fg text-app transition hover:opacity-85"><Square className="size-3 fill-current" /></button>
           )}
           {(!chat.busy || text.trim() || chat.attachments.length > 0) && (
-            <button onClick={() => void submit()} disabled={!text.trim() && !chat.attachments.length} title={chat.busy ? "Send now: it reads it after its current step (Enter)" : "Send (Enter) · new line: Shift+Enter or Ctrl+Enter"}
-              className="flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:brightness-110 disabled:bg-hover disabled:text-faint"><ArrowUp className="size-4" /></button>
+            <button onClick={() => void submit()} disabled={!text.trim() && !chat.attachments.length} aria-label={shell !== null ? "Run the command" : "Send"} title={shell !== null ? "Run this command (Enter)" : chat.busy ? "Send now: it reads it after its current step (Enter)" : "Send (Enter) · new line: Shift+Enter or Ctrl+Enter"}
+              className="flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:brightness-110 disabled:bg-hover disabled:text-faint">{shell !== null ? <SquareTerminal className="size-4" /> : <ArrowUp className="size-4" />}</button>
           )}
           </div>
         </div>

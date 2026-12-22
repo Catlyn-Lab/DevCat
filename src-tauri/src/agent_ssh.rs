@@ -528,7 +528,7 @@ fi
 exit 0"#;
 
 /// Files under `root` on the host (see [`FILES`]), relative, hidden ones left out.
-async fn files(host: &Host, root: &str) -> Result<Vec<String>, ToolOutput> {
+pub async fn files(host: &Host, root: &str) -> Result<Vec<String>, ToolOutput> {
     let out = host.run(FILES, &[p(root), q(if host.rg { "rg" } else { "" })], None, SEARCH_TIMEOUT).await?;
     if out.code != 0 {
         return Err(out.error(&format!("Can't search {root}")));

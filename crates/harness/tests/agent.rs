@@ -2739,6 +2739,58 @@ async fn the_agent_cant_change_its_own_rules_unasked_and_doesnt_see_what_is_kept
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `!command`: runs without asking whatever the mode, and the next message brings its output to the
+/// model. A deny rule refuses it, and an ask rule and the danger floor still ask.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_command_the_user_types_runs_and_the_model_hears_of_it() {
+    use devcat_harness::rules::Effect;
+    let (dir, mut session) = project().await;
+    let model = Scripted::new(vec![vec![text("It says hi.")]]);
+    // (DenyAll answers every question with no, so what runs didn't ask)
+    let mut agent = Agent::new(model.clone(), Registry::standard(), Policy::Plan, Arc::new(DenyAll), "system".into());
+    with_rules(&agent, &dir.join("proj"), &[(Effect::Deny, "Bash(touch denied.txt)"), (Effect::Ask, "Bash(touch asks.txt)")]);
+    let mut events = Vec::new();
+    for c in ["echo hi; exit 3", "touch denied.txt", "touch asks.txt"] {
+        agent.user_command(&mut session, c, &Cancel::default(), &mut |e| events.push(e)).await.unwrap();
+    }
+    let kinds: Vec<&str> = events.iter().map(|e| match e {
+        AgentEvent::UserCommand { .. } => "command",
+        AgentEvent::ToolCall { .. } => "runs",
+        AgentEvent::ToolProgress { .. } => "prints",
+        AgentEvent::ToolResult { .. } => "result",
+        _ => "other",
+    }).collect();
+    assert_eq!(kinds, ["command", "runs", "prints", "result", "command", "result", "command", "result"]);
+    let results: Vec<&str> = events.iter().filter_map(|e| if let AgentEvent::ToolResult { content, .. } = e { Some(content.as_str()) } else { None }).collect();
+    assert_eq!(results[0], "hi\n(exit code 3)");
+    assert!(results[1].starts_with("Not run: the user's permission rule"), "{}", results[1]);
+    assert_eq!(results[2], "The user declined this call.");
+    assert!(!dir.join("proj/denied.txt").exists() && !dir.join("proj/asks.txt").exists());
+
+    // it isn't a message of the user's: the chat has no title yet, and nothing was sent
+    assert!(model.seen.lock().unwrap().is_empty());
+    agent.turn(&mut session, "what did it say?", &Cancel::default(), &mut |_| {}).await.unwrap();
+    let sent = serde_json::to_string(&session.messages()).unwrap();
+    assert!(sent.contains("!echo hi; exit 3") && sent.contains("hi\\n(exit code 3)") && sent.contains("what did it say?"), "{sent}");
+    assert_eq!(session.title(), "what did it say?");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What the danger floor names asks, also when the user typed it (never run for real: a fake shell).
+#[tokio::test]
+async fn a_typed_command_that_could_wreck_the_computer_asks() {
+    let (dir, mut session) = project().await;
+    let mut agent = Agent::new(Scripted::new(vec![]), Registry::standard().without(&["shell"]), Policy::Bypass, Arc::new(DenyAll), "system".into());
+    let ran: Arc<Mutex<Vec<String>>> = Arc::default();
+    agent.tools.add_arc(Arc::new(FakeShell(ran.clone())));
+    let mut result = String::new();
+    agent.user_command(&mut session, "rm -rf /", &Cancel::default(), &mut |e| if let AgentEvent::ToolResult { content, .. } = e { result = content }).await.unwrap();
+    assert_eq!(result, "The user declined this call.");
+    assert!(ran.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A command's output reaches the chat while it runs, in pieces that aren't too close together,
 /// and the model still gets all of it as the result.
 #[cfg(unix)]

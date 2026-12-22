@@ -91,6 +91,13 @@ const UPDATE_SUMMARY: &str = "\n\nThe conversation starts with the summary made 
 /// session log (`User::hook`) and in the chat ([`AgentEvent::Hook`]).
 pub const NOTE: &str = "DevCat";
 
+/// What marks a command the user ran themselves from the chat box (`!command`) in the session log
+/// (`User::hook`): the message is the command, its context the output.
+pub const USER_SHELL: &str = "Shell";
+
+/// What the model is told with the output of a command the user ran.
+pub const USER_RAN: &str = "The user ran this command themselves in the chat's folder (you didn't). What it printed:";
+
 /// The event of what the user should know about their permission rules ([`AgentEvent::Hook`]).
 const PERMISSIONS: &str = "Permissions";
 
@@ -475,6 +482,9 @@ pub enum AgentEvent {
     /// A message the user sent while the agent worked is now part of the conversation, or
     /// (`blocked`) a UserPromptSubmit hook refused it: it's dropped, and a `Hook` event says why.
     UserMessage { text: String, blocked: bool },
+    /// The user runs a command from the chat box ([`Agent::user_command`]): the events of a call
+    /// with this id follow.
+    UserCommand { id: String, command: String },
 }
 
 /// Messages the user sends while a turn runs. The agent reads them before its next step (also
@@ -930,6 +940,54 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             Ok(TurnEnd::Answered) => {}
         }
         res
+    }
+
+    /// Run a command the user typed in the chat box (`!command`), as the agent's `shell` would: in the
+    /// same folder or host and sandbox. It doesn't ask, as the user typed it, except for what a rule
+    /// or the danger floor makes ask in every mode; a deny rule refuses it. The user's hooks are
+    /// about what the agent does, so they don't run. The next message brings the output to the model.
+    pub async fn user_command(&mut self, session: &mut Session, command: &str, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<()> {
+        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone(), live: Default::default() };
+        let id = format!("user-{}", uuid::Uuid::new_v4().simple());
+        on(AgentEvent::UserCommand { id: id.clone(), command: command.to_string() });
+        // (as long as a command may take: the user has a Stop button)
+        let input = json!({ "command": command, "timeout_secs": crate::tools::shell::MAX_TIMEOUT.as_secs() });
+        let out = match (self.tools.get("shell"), self.user_may(&id, command, &input, &ctx, cancel).await) {
+            (None, _) => ToolOutput::err("Not run: this chat has no commands."),
+            (_, Err(why)) => ToolOutput::err(why),
+            (Some(tool), Ok(())) => {
+                let ready = Ready { id: id.clone(), name: "shell".into(), tool: tool.clone(), input: input.clone(), kind: Kind::Exec, context: vec![], hook_asks: false, granted: true };
+                self.checkpointed = false;
+                self.checkpoint(session, &ready, on).await;
+                on(AgentEvent::ToolCall { id: id.clone(), name: "shell".into(), summary: command.to_string(), input: json!({ "command": command }) });
+                let out = run_live(&ctx, &id, "shell", &*tool, input, cancel, on).await;
+                fit(session, &id, "shell", out).await
+            }
+        };
+        session.append(SessionEvent::User { text: format!("!{command}"), images: vec![], context: vec![format!("{USER_RAN}\n{}", out.content)], hook: Some(USER_SHELL.into()) }).await?;
+        on(AgentEvent::ToolResult { id, content: out.content, is_error: out.is_error });
+        Ok(())
+    }
+
+    /// Whether a command the user typed may run (else why not): see [`Agent::user_command`].
+    async fn user_may(&self, id: &str, command: &str, input: &Value, ctx: &ToolCtx, cancel: &Cancel) -> std::result::Result<(), String> {
+        let rule = match self.rules.check("shell", input, ctx) {
+            Verdict::Deny(rule) => return Err(format!("Not run: the user's permission rule `{rule}` refuses it.")),
+            Verdict::Ask(why) => Some(why),
+            _ => None,
+        };
+        let warning = crate::danger::floor(command);
+        if rule.is_none() && warning.is_none() {
+            return Ok(());
+        }
+        let _turn = self.asking.lock().await;
+        let req = ApprovalRequest { always: None, rule, tool_use_id: id.to_string(), tool: "shell".into(), kind: Kind::Exec, summary: command.to_string(), input: json!({ "command": command }), confirm: None, warning: warning.map(|w| format!("This command {w}.")) };
+        let (decision, _) = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(STOPPED.into()),
+            d = self.approver.decide(&req) => d,
+        };
+        if decision.allows(None) { Ok(()) } else { Err("The user declined this call.".into()) }
     }
 
     async fn run(&mut self, session: &mut Session, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<TurnEnd> {
@@ -2039,8 +2097,11 @@ const FOLDER_RULES_CHARS: usize = 20_000;
 /// Whether the log has a `read`, `write` or `edit` of `path` that worked.
 fn touched(session: &Session, ctx: &ToolCtx, path: &Path) -> bool {
     let mut ids = HashSet::new();
+    // (or it came with a message: `@path`)
+    let mentioned = |c: &String| c.split_once("<mentioned path=\"").and_then(|(_, rest)| rest.split_once("\">")).is_some_and(|(p, _)| crate::tools::resolve(ctx, p) == path);
     for e in session.events() {
         match e {
+            SessionEvent::User { context, hook: None, .. } if context.iter().any(mentioned) => return true,
             SessionEvent::Assistant { content, .. } => {
                 for b in content {
                     if let Block::ToolUse { id, name, input } = b

@@ -4,6 +4,8 @@
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
 import { escape, nextPolicy, numberKey, tooSoon } from "./keys.ts";
 import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, diffRows, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, resultLine, retryLabel, toBlocks, turnStart, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
+import { mention, mentionAt, mentionsIn, shellCommand } from "./mentions.ts";
+import { fuzzy } from "../files/fuzzy.ts";
 import { allCommands, findModel, whatToDo } from "./slash.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
@@ -239,6 +241,49 @@ eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ bus
   eq(whatToDo("/clear", allCommands([{ name: "clear", description: "", argumentHint: "", skill: false }], false), busy), { send: true }, "the user's own /clear is a message");
   const ids = ["claude-sonnet-5", "claude-opus-5", "claude-opus-5-fast"];
   eq([findModel("sonnet", ids), findModel("claude-opus-5", ids), findModel("opus", ids), findModel("gpt", ids)], ["claude-sonnet-5", "claude-opus-5", null, null], "a model by a part of its name, when only one has it");
+}
+
+// --- @path: when the list of files shows, and what a message names
+{
+  const at = (t: string) => mentionAt(t, t.length)?.query ?? null;
+  eq([at("@"), at("look at @REA"), at("(@src/ca"), at("a\n@b"), at('@"release no')], ["", "REA", "src/ca", "b", "release no"], "a mention being written");
+  eq([at("me@example.com"), at("@a.ts then"), at("run `npx @scope"), at("```ts\n@Inject"), at('@"a b"')], [null, null, null, null, null], "not in a word, after it, in code, or when it's done");
+  eq(at("```\n@x\n```\n@REA"), "REA", "after a code block");
+  eq(at("it costs `5` @REA"), "REA", "after inline code");
+  eq(mentionAt("see @src/a.ts now", 8), { start: 4, query: "src" }, "the cursor decides");
+  const known = new Set(["README.md", "src/", "src/a.ts", "docs/release notes.md"]);
+  const named = (t: string) => mentionsIn(t, (p) => known.has(p));
+  eq(named("summarize @README.md, @src and (@src/a.ts). @README.md again"), ["README.md", "src", "src/a.ts"], "files and folders, once each, without what ends the sentence");
+  eq(named("read @\"docs/release notes.md\" and @./src/a.ts"), ["docs/release notes.md", "src/a.ts"], "with a space; with ./");
+  eq(named("write to me@README.md, `@README.md`, @someone\n```\n@README.md\n```"), [], "not in a word or code, nor what isn't there");
+  eq([mention("a/b.ts"), mention("a b.ts")], ["@a/b.ts", '@"a b.ts"'], "how a path is written");
+  eq([fuzzy("rea", "README.md") !== null, fuzzy("rea", "src/a.ts")], [true, null], "@REA finds README.md");
+}
+
+// --- !command: only first, and not a Markdown picture
+{
+  eq(["!git status", "! ls ", "!", "say !ls", " !ls", "![a](b.png)", "![ -f x ] && echo y"].map(shellCommand), ["git status", "ls", "", null, null, null, "[ -f x ] && echo y"], "what's a command");
+  // live and from the log it's the same step, never folded, and shown as the user's
+  const before: Item[] = itemsFromLog([{ event: "user", text: "hi" }, { event: "assistant", content: [{ type: "text", text: "Hello." }], usage: ZERO }] as unknown as AgentSessionEvent[]);
+  const view = { items: before, busy: false, error: null } as unknown as ChatView;
+  const events = [
+    { type: "userCommand", id: "user-1", command: "git status" }, { type: "toolCall", id: "user-1", name: "shell", summary: "git status", input: { command: "git status" } },
+    { type: "toolProgress", id: "user-1", chunk: "clean" },
+  ] as AgentLiveEvent[];
+  const during = { ...view, ...applyAll(view, events) } as ChatView;
+  const run = during.items[during.items.length - 1] as ToolItem;
+  eq([during.busy, run.mine, run.status, run.live], [true, true, "running", "clean"], "it runs");
+  eq(turnStart(during.items) < during.items.length - 1, true, "the step is in progress");
+  const after = applyAll(during, [{ type: "toolResult", id: "user-1", content: "clean", is_error: false }, { type: "userCommandEnd", error: null }] as AgentLiveEvent[]);
+  const done = after.items![after.items!.length - 1] as ToolItem;
+  eq([after.busy, done.status, done.output], [false, "done", "clean"], "it's done");
+  const cut = applyAll(during, [{ type: "userCommandEnd", error: "disk full" }] as AgentLiveEvent[]);
+  eq([(cut.items![cut.items!.length - 1] as ToolItem).status, cut.error], ["error", "disk full"], "an end without a result leaves no spinner");
+  const told = "The user ran this command themselves in the chat's folder (you didn't). What it printed:\n";
+  const log = (out: string) => itemsFromLog([{ event: "user", text: "!git status", hook: "Shell", context: [told + out] }] as AgentSessionEvent[])[0] as ToolItem;
+  eq(["clean", "x\n(exit code 1)", "Not run: the user's permission rule `x` refuses it.", "The user declined this call."].map((o) => [log(o).status, log(o).output === o, log(o).mine]),
+    [["done", true, true], ["error", true, true], ["denied", true, true], ["denied", true, true]], "read back from the log");
+  eq(toBlocks(after.items!).map((b) => b.kind), ["item", "item", "item"], "not folded");
 }
 
 console.log("agent model: ok");

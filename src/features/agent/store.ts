@@ -176,7 +176,21 @@ export async function closeChat(tabId: string) {
   }
 }
 
-export async function send(tabId: string, text: string): Promise<boolean> {
+/** Run a command the user typed (`!command`) in the chat's folder. False when it didn't start. */
+export async function runCommand(tabId: string, command: string): Promise<boolean> {
+  const c = useAgent.getState().chats[tabId];
+  if (!c?.sessionId) return false;
+  try {
+    await api.agentRunCommand(c.sessionId, command, c.sandbox && useSandbox.getState().available === true);
+    return true;
+  } catch (e) {
+    patch(tabId, () => ({ error: errMsg(e) }));
+    return false;
+  }
+}
+
+/** `mentions`: the paths the text names with `@`: they go to the model with it. */
+export async function send(tabId: string, text: string, mentions: string[] = []): Promise<boolean> {
   const c = useAgent.getState().chats[tabId];
   // while it works too: the message goes in before its next step
   if (!c?.sessionId || (!text.trim() && !c.attachments.length)) return false;
@@ -187,7 +201,7 @@ export async function send(tabId: string, text: string): Promise<boolean> {
     // where there's no sandbox, a saved "on" doesn't stop the chat
     const sandbox = c.sandbox && useSandbox.getState().available === true;
     // the mode as it is now: it may have been switched while the models were listed
-    const sendIt = () => api.agentSend(c.sessionId!, text.trim(), useAgent.getState().chats[tabId]?.policy ?? c.policy, c.model || null, c.attachments, contextWindow(c.model, models).tokens, sandbox, c.effort);
+    const sendIt = () => api.agentSend(c.sessionId!, text.trim(), useAgent.getState().chats[tabId]?.policy ?? c.policy, c.model || null, c.attachments, contextWindow(c.model, models).tokens, sandbox, c.effort, mentions);
     try {
       await sendIt();
     } catch (e) {

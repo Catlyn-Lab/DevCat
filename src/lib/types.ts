@@ -737,6 +737,9 @@ export type AgentLiveEvent =
   | { type: "queued"; text: string; attachments?: string[]; /** It made the running turn's mode stricter. */ policy?: AgentPolicy }
   /** A queued message is now in the conversation, or (`blocked`) a hook refused it. */
   | { type: "userMessage"; text: string; blocked?: boolean }
+  /** The user runs a command from the chat box (`!command`): the events of a call with this id follow. */
+  | { type: "userCommand"; id: string; command: string }
+  | { type: "userCommandEnd"; error: string | null }
   | { type: "turnEnd"; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; usage: AgentUsage; title: string; elapsedMs: number; /** Sent while it worked, not read (it stopped or failed). */ unsent?: string[] };
 
 /** To do (agents keep it with `todo_write`; src-tauri/src/todos). */

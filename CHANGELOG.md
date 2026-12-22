@@ -65,6 +65,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   **/permissions**, **/memory** and **/help** open what they say. None of these is sent to the model. **/init** has the agent write or
   update `AGENTS.md`, and **/review** has it review your uncommitted changes. A command or skill of your own with the same
   name runs instead, also for `/compact`, and the list says so.
+- **DevCat Agent: name files with @, run commands with !** (#243): `@` in the chat box lists the files and folders of
+  the chat's folder (also on an SSH host), and the agent gets what's in the ones you pick with your message. `!git
+  status` runs the command yourself in that folder and shows its output, and the agent sees it with your next
+  message. Your permission rules hold for both.
 - **DevCat Agent: a reply cut off at the output limit says so** (#179): one that was all thinking is told to go on, and
   a turn that is still cut off after three more tries ends with "stopped at the output limit" instead of looking
   answered. `agent_delegate` reports it.
