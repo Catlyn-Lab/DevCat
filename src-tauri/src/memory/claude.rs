@@ -425,7 +425,7 @@ pub async fn memory_sync_all(choices: Vec<Choice>, auto: bool, rules: bool) -> A
         let chosen: Vec<(String, bool)> = choices.into_iter().map(|c| (c.id, c.global)).collect();
         let copied = sync(&chosen, auto, rules)?;
         let mut report = SyncReport { copied, ..SyncReport::default() };
-        match crate::mcp_sync::apply(&[], None, None) {
+        match crate::mcp_sync::apply_for_memory() {
             Ok(plan) => {
                 report.agents = plan.agents.into_iter().filter(|a| !plan.off.contains(a) && !plan.offered.contains(a)).collect();
                 report.notes.extend(plan.notes);

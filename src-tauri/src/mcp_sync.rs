@@ -134,7 +134,7 @@ struct SyncState {
     #[serde(default)]
     off: Vec<String>,
     /// Agents the user accepted at a sync. `None`: never synced, or synced by a DevCat that didn't
-    /// keep it ([`FIRST_AGENTS`], see [`SyncState::accepted`]).
+    /// keep it (see [`adopted`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accepted: Option<Vec<String>>,
     /// Offered agents the user passed over: not suggested again (Sync MCP still lists them).
@@ -143,11 +143,6 @@ struct SyncState {
 }
 
 impl SyncState {
-    /// The agents DevCat may write to; `None` before the first sync, where the user chooses.
-    fn accepted(&self) -> Option<Vec<String>> {
-        self.accepted.clone().or_else(|| self.enabled.then(|| FIRST_AGENTS.map(String::from).to_vec()))
-    }
-
     /// What `plan` says about the state.
     fn tell(&self, plan: &mut Plan) {
         plan.enabled = self.enabled;
@@ -202,6 +197,15 @@ fn save_state(s: &SyncState) -> AppResult<()> {
     Ok(())
 }
 
+/// The accepted agents of a user who synced with a DevCat that didn't keep them: those of
+/// [`FIRST_AGENTS`] that hold DevCat's entry. One without it was installed since (or takes none),
+/// so it's offered. `env`: what a sync reads, with no choice made yet.
+fn adopted(env: &Env) -> AppResult<Vec<String>> {
+    let seen = run(env, false, &[])?;
+    let has = |agent: &str| seen.changes.iter().any(|c| c.agent == agent && matches!(c.action, Action::Update | Action::Unchanged));
+    Ok(FIRST_AGENTS.into_iter().filter(|a| has(a)).map(String::from).collect())
+}
+
 /// Everything a sync reads.
 struct Env {
     home: PathBuf,
@@ -227,18 +231,26 @@ impl Env {
         let st = St::try_get().ok_or_else(|| AppError::msg("DevCat isn't ready yet"))?;
         let home = HOME.get().cloned().or_else(dirs::home_dir).ok_or_else(|| AppError::msg("Can't find your home folder"))?;
         let (exe, data_dir) = program()?;
-        let state = load_state();
-        Ok(Env {
+        let mut state = load_state();
+        let mut env = Env {
             home,
             exe,
             data_dir,
             projects: st.projects.list()?,
             connections: st.store.load_all()?,
             claude_accounts: crate::ai::claude_account_dirs(),
-            accepted: state.accepted(),
-            off: state.off,
+            accepted: state.accepted.clone(),
+            off: Vec::new(),
             auto: false,
-        })
+        };
+        // worked out once and kept: an entry removed later comes back instead of being offered
+        if state.enabled && state.accepted.is_none() {
+            env.accepted = Some(adopted(&env)?);
+            state.accepted = env.accepted.clone();
+            save_state(&state)?;
+        }
+        env.off = state.off;
+        Ok(env)
     }
 
     /// With the user's choice in the dialog: the agents switched `off`, and those they ticked
@@ -421,6 +433,40 @@ pub fn apply(replace: &[String], off: Option<Vec<String>>, accept: Option<Vec<St
     save_state(&s)?;
     s.tell(&mut plan);
     Ok(plan)
+}
+
+/// The sync "Sync Claude memory to all agents" runs: into the agents the user accepted. Someone
+/// who never synced (or said "Not now") wasn't asked about any, so it writes only into
+/// [`FIRST_AGENTS`], the ones its dialog names; the others stay offered.
+pub fn apply_for_memory() -> AppResult<Plan> {
+    let _g = LOCK.lock();
+    let env = Env::current()?;
+    let (mut plan, state) = memory_sync(env, load_state())?;
+    if let Some(s) = state {
+        save_state(&s)?;
+        s.tell(&mut plan);
+    }
+    Ok(plan)
+}
+
+/// The sync of [`apply_for_memory`], and the state to keep after it (`None`: nothing was accepted,
+/// so the next one is a first sync again).
+fn memory_sync(mut env: Env, was: SyncState) -> AppResult<(Plan, Option<SyncState>)> {
+    if !was.enabled {
+        env.accepted = Some(FIRST_AGENTS.map(String::from).to_vec());
+    }
+    let plan = run(&env, true, &[])?;
+    if !was.enabled {
+        // only the ones found: one installed later is offered
+        let found: Vec<String> = plan.agents.iter().filter(|a| FIRST_AGENTS.contains(&a.as_str())).cloned().collect();
+        if found.is_empty() {
+            return Ok((plan, None));
+        }
+        env.accepted = Some(found);
+    }
+    let declined = if was.enabled { was.declined } else { Vec::new() };
+    let state = SyncState::synced(&env, &plan, declined);
+    Ok((plan, Some(state)))
 }
 
 /// `devcat mcp sync`: the user asked for every agent found that isn't switched off.
@@ -1031,6 +1077,8 @@ pub struct Snippet {
 const BY_HAND: [&str; 2] = ["vscode", "other"];
 
 pub fn snippet(agent: &str) -> AppResult<Snippet> {
+    // (`Env::current` may write the state)
+    let _g = LOCK.lock();
     snippet_of(&Env::current()?, agent)
 }
 
@@ -1310,7 +1358,10 @@ fn dismiss() -> AppResult<()> {
     let _g = LOCK.lock();
     let mut s = load_state();
     if s.enabled {
-        s.declined = run(&Env::current()?, false, &[])?.offered;
+        let env = Env::current()?;
+        // (read again: `Env::current` may have filled in `accepted`)
+        s = load_state();
+        s.declined = run(&env, false, &[])?.offered;
     } else {
         s.dismissed = true;
     }
@@ -1740,18 +1791,25 @@ mod tests {
         for t in targets(&home) {
             std::fs::create_dir_all(&t.dir).unwrap();
         }
+        // the six DevCat wrote to then, one of them installed since (no entry yet)
+        std::fs::create_dir_all(home.join(".gemini")).unwrap();
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        std::fs::write(home.join(".codex/config.toml"), "[mcp_servers.devcat]\ncommand = \"/old/devcat\"\nargs = [\"mcp\"]\n").unwrap();
         // pasted by hand from "Copy config"
         let zed = target(&home, "Zed").path;
         let mine = r#"{"context_servers":{"devcat":{"command":"/mine/devcat","args":["mcp"]}}}"#;
         std::fs::write(&zed, mine).unwrap();
         // the state a DevCat without `accepted` left
         let old: SyncState = serde_json::from_str(r#"{"enabled":true,"dismissed":false,"off":["Cursor"]}"#).unwrap();
-        assert_eq!(old.accepted().unwrap(), FIRST_AGENTS);
-        let env_of = |s: &SyncState| Env { accepted: s.accepted(), off: s.off.clone(), auto: true, ..env(&home, &folder) };
+        let adopted = adopted(&env(&home, &folder)).unwrap();
+        assert_eq!(adopted, ["Codex"]);
+        let old = SyncState { accepted: Some(adopted), ..old };
+        let env_of = |s: &SyncState| Env { accepted: s.accepted.clone(), off: s.off.clone(), auto: true, ..env(&home, &folder) };
         let mut plan = run(&env_of(&old), true, &[]).unwrap();
         old.tell(&mut plan);
         assert_eq!(plan.changes.iter().map(|c| c.agent.as_str()).collect::<Vec<_>>(), ["Codex"]);
-        assert_eq!((plan.offered.clone(), plan.dismissed), (["Claude Desktop", "GitHub Copilot", "Windsurf", "Cline", "Zed"].map(String::from).to_vec(), false));
+        assert_eq!((plan.offered.clone(), plan.dismissed), (["Gemini CLI", "Claude Desktop", "GitHub Copilot", "Windsurf", "Cline", "Zed"].map(String::from).to_vec(), false));
+        assert!(!home.join(".gemini/settings.json").exists() && !home.join(".cursor/mcp.json").exists(), "installed since: offered; switched off");
         assert!(targets(&home).iter().filter(|t| t.agent != "Zed").all(|t| !t.path.exists()));
         assert_eq!(std::fs::read_to_string(&zed).unwrap(), mine);
 
@@ -1762,9 +1820,9 @@ mod tests {
         let s = SyncState::synced(&chosen, &plan, plan.offered.clone());
         s.tell(&mut plan);
         assert!(target(&home, "Cline").path.exists() && !target(&home, "Windsurf").path.exists());
-        assert!(plan.dismissed && plan.offered.len() == 4);
+        assert!(plan.dismissed && plan.offered.len() == 5);
         let s: SyncState = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        assert!(env_of(&s).wants("Cline") && env_of(&s).wants("Gemini CLI") && env_of(&s).offers("Zed") && !env_of(&s).wants("Cursor"));
+        assert!(env_of(&s).wants("Cline") && env_of(&s).offers("Gemini CLI") && env_of(&s).offers("Zed") && !env_of(&s).wants("Cursor"));
 
         // a first sync takes what was found and ticked; an agent installed later is offered
         let mut chosen = env_of(&SyncState::default());
@@ -1811,6 +1869,33 @@ mod tests {
         write_over(&path, Some(""), "ours").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "ours");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_memory_sync_before_any_sync_writes_only_the_first_agents() {
+        let (home, folder) = (tmp(), tmp());
+        let desktop = target(&home, "Claude Desktop");
+        std::fs::create_dir_all(&desktop.dir).unwrap();
+        std::fs::create_dir_all(home.join(".copilot")).unwrap();
+        // nothing it writes to is there: still never synced
+        let not_now = || SyncState { dismissed: true, ..Default::default() };
+        let (_, state) = memory_sync(env(&home, &folder), not_now()).unwrap();
+        assert!(state.is_none() && !desktop.path.exists());
+
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        let (plan, state) = memory_sync(env(&home, &folder), not_now()).unwrap();
+        let s = state.unwrap();
+        assert!(home.join(".codex/config.toml").exists());
+        assert!(!desktop.path.exists() && !home.join(".copilot/mcp-config.json").exists());
+        assert_eq!(plan.offered, ["Claude Desktop", "GitHub Copilot"]);
+        assert_eq!((s.enabled, s.accepted.clone().unwrap(), s.declined.len()), (true, vec!["Codex".to_string()], 0));
+
+        // again: the accepted ones only, so one installed later is offered
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        let again = Env { accepted: s.accepted.clone(), ..env(&home, &folder) };
+        let (plan, _) = memory_sync(again, s).unwrap();
+        assert!(plan.offered.contains(&"Cursor".to_string()) && !home.join(".cursor/mcp.json").exists() && !desktop.path.exists());
+        let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
     }
 
     #[test]

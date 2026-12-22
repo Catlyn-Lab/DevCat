@@ -561,8 +561,10 @@ fn snippet(text: &str, terms: &[&Vec<String>]) -> String {
 
 static SECRETS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     [
-        // a key's name stays, so the model still knows there was one
-        (r#"(?i)((?:api|access|secret)[_-]?key|token|secret|password|passwd)(\s*[:=]\s*)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)"#, "${1}${2}[hidden]"),
+        // a key's name stays, so the model still knows there was one. The quoted value may hold
+        // `\"`; one that ends in a bare `\` (no closing quote that way) ends at its quote. A cut-off
+        // one hides what sticks to that quote too
+        (r#"(?i)((?:api|access|secret)[_-]?key|token|secret|password|passwd)(\s*[:=]\s*)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|"[^"\n]*"\S*|'[^'\n]*'\S*|\S+)"#, "${1}${2}[hidden]"),
         // the same in JSON, up to the quote that ends it (not `\"`), or cut off
         (r#"(?i)((?:api|access|secret)[_-]?key|token|secret|password|passwd)(["']\s*:\s*")(?:[^"\\]|\\(?s:.)|\\\z)+"#, "${1}${2}[hidden]"),
         // JSON in a string (`\"password\":\"…\"`): there `\"` ends it, and `\\\"` is a quote in it
@@ -998,6 +1000,11 @@ mod tests {
             (r#""{\"password\":\"ab\\\"SECRET\",\"n\":1}""#, r#""{\"password\":\"[hidden]\",\"n\":1}""#),
             (r#""{\"password\":\"ab\\\\\",\"n\":\"kept\"}""#, r#""{\"password\":\"[hidden]\",\"n\":\"kept\"}""#),
             (r#"password = "ab\"SECRET" # why"#, "password = [hidden] # why"),
+            (r#"password="ab SECRET\" # why"#, "password=[hidden] # why"),
+            (r#"password='ab SECRET\' # why"#, "password=[hidden] # why"),
+            // cut off, with no closing quote
+            (r#"password="ab\"cdSECRET"#, "password=[hidden]"),
+            (r#"password='ab\'cdSECRET"#, "password=[hidden]"),
             ("postgres://ann:pa/SECRET@db:5432/shop", "postgres://ann:[hidden]@db:5432/shop"),
             ("postgres://ann:12/SECRET@db/shop", "postgres://ann:[hidden]@db/shop"),
             ("mongodb+srv://ann:p@a/SECRET@db/shop", "mongodb+srv://ann:[hidden]@db/shop"),

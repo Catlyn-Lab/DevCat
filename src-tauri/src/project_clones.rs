@@ -130,7 +130,8 @@ pub fn find<'a>(projects: &'a [Project], dir: &Path) -> Option<(&'a Project, Pro
 /// this folder. (The folder's `.git` file could point anywhere.)
 fn main_worktree(repo: &Path) -> Option<PathBuf> {
     let dot = repo.join(".git");
-    if !dot.is_file() {
+    // a file of its own: a link to a worktree's `.git` file would pass the check below as that worktree
+    if !std::fs::symlink_metadata(&dot).is_ok_and(|m| m.is_file()) {
         return None;
     }
     let text = std::fs::read_to_string(&dot).ok()?;
@@ -244,6 +245,13 @@ mod tests {
         let root = |d: &Path| find(&shop(), d).unwrap().1.path;
         assert_eq!(root(&tree), main.to_str().unwrap());
         assert_eq!(root(&evil), evil.to_str().unwrap(), "it only points at the clone");
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(evil.join(".git")).unwrap();
+            std::os::unix::fs::symlink(tree.join(".git"), evil.join(".git")).unwrap();
+            assert_eq!(root(&evil), evil.to_str().unwrap(), "a link to the worktree's .git file isn't that worktree");
+            std::fs::remove_file(evil.join(".git")).unwrap();
+        }
         // its own made-up worktree folder that names the clone as the common one
         let fake = evil.join("x/.git/worktrees/e");
         std::fs::create_dir_all(&fake).unwrap();
