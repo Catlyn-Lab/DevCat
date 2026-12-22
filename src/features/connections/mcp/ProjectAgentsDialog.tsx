@@ -1,10 +1,10 @@
 // A project's code folders, git remotes, allowed agents and MCP writes. Agents working in the
-// folders or a clone of the remotes (DevCat Agent, and Claude Code / Codex / Cursor / Gemini… through
+// folders or an allowed clone of the remotes (DevCat Agent, and Claude Code / Codex / Cursor / Gemini… through
 // Sync MCP) get the project's connections; a project with neither shares them with every folder.
 // Mounted once by ConnectionDialog.
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { FolderOpen, GitBranch, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { Button, Checkbox, Dialog, ErrorBox, IconButton, Input } from "../../../components/ui";
@@ -13,6 +13,7 @@ import type { Project } from "../../../lib/types";
 import { localStart } from "../../../lib/remotePath";
 import { useConnections } from "../../../store/connections";
 import { AGENTS } from "./agents";
+import { answerClone, loadClones, useClones } from "./CloneApproval";
 import { openMcpSync } from "./McpSyncDialog";
 
 const useProjectAgents = create<{ project: Project | null }>(() => ({ project: null }));
@@ -89,7 +90,7 @@ function AgentsView({ project, onClose }: { project: Project; onClose: () => voi
           plus the connections in no project. Without folders or git remotes, this project's connections are shared with every folder.
         </p>
         <div className="flex flex-col gap-1">
-          {folders.length === 0 && <div className="text-xs text-muted">{remotes.length ? "No folders: only clones of the remotes below." : "No folders: shared with every folder."}</div>}
+          {folders.length === 0 && <div className="text-xs text-muted">{remotes.length ? "No folders: only allowed clones of the remotes below." : "No folders: shared with every folder."}</div>}
           {folders.map((f) => (
             <div key={f} className="flex items-center gap-2 rounded-md border border-line bg-app px-2 py-1">
               <FolderOpen className="size-3.5 shrink-0 text-muted" />
@@ -101,7 +102,7 @@ function AgentsView({ project, onClose }: { project: Project; onClose: () => voi
         </div>
         <div className="flex flex-col gap-1">
           <span className="font-medium">Git remotes</span>
-          <span className="text-xs text-muted">Any clone of one of these repositories counts as a code folder, wherever it is.</span>
+          <span className="text-xs text-muted">A clone of one of these repositories (by its remote “origin”) counts as a code folder once you allow it. DevCat asks when an agent first works in one.</span>
           {remotes.map((r) => (
             <div key={r} className="flex items-center gap-2 rounded-md border border-line bg-app px-2 py-1">
               <GitBranch className="size-3.5 shrink-0 text-muted" />
@@ -114,6 +115,7 @@ function AgentsView({ project, onClose }: { project: Project; onClose: () => voi
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); addRemote(); } }} />
             <Button size="sm" disabled={!remote.trim()} onClick={addRemote}>Add</Button>
           </div>
+          <ClonesOf project={project.id} />
         </div>
         <div className="flex flex-col gap-1">
           <Checkbox label="Only some agents may reach this project" checked={some} onChange={setSome} />
@@ -140,5 +142,27 @@ function AgentsView({ project, onClose }: { project: Project; onClose: () => voi
         {error && <ErrorBox error={error} />}
       </div>
     </Dialog>
+  );
+}
+
+/** The clones agents worked in, with the user's answer; changed at once (no Save needed). */
+function ClonesOf({ project }: { project: string }) {
+  const clones = useClones();
+  useEffect(() => void loadClones(), []);
+  const rows = ([["waiting", "Waiting"], ["allowed", "Allowed"], ["refused", "Not allowed"]] as const)
+    .flatMap(([key, label]) => clones[key].filter((c) => c.project === project).map((c) => ({ c, key, label })));
+  if (!rows.length) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-xs text-muted">Clones on this computer</span>
+      {rows.map(({ c, key, label }) => (
+        <div key={`${c.remote} ${c.path}`} className="flex items-center gap-2 rounded-md border border-line bg-app px-2 py-1">
+          <span className="selectable min-w-0 flex-1 truncate font-mono text-xs" title={`${c.path} (${c.remote})`}>{c.path}</span>
+          <span className="shrink-0 text-xs text-muted">{label}</span>
+          {key !== "allowed" && <Button size="sm" onClick={() => void answerClone(c, true)}>Allow</Button>}
+          {key !== "refused" && <Button size="sm" onClick={() => void answerClone(c, false)}>Don't allow</Button>}
+        </div>
+      ))}
+    </div>
   );
 }

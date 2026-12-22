@@ -46,6 +46,7 @@ mod notify;
 mod focus_folders;
 #[cfg(feature = "gui")]
 mod opened;
+mod project_clones;
 mod projects;
 mod remote;
 mod review;
@@ -120,6 +121,7 @@ fn init_backend(dir: std::path::PathBuf) {
     mcp_sync::init(dir.clone());
     mcp_audit::init(dir.clone());
     mcp_gate::init(dir.clone());
+    project_clones::init(dir.clone());
     memory::init(dir.clone());
     network::start();
     notify::init(dir.clone());
@@ -304,6 +306,8 @@ pub fn run() {
             mcp_gate::mcp_approval_pending,
             mcp_gate::mcp_approval_answer,
             mcp_sync::mcp_sync_dismiss,
+            project_clones::project_clones,
+            project_clones::project_clone_answer,
             mcp_audit::mcp_audit,
             mcp_audit::mcp_audit_clear,
             // Memory shared by the coding agents

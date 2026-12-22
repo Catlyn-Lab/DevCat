@@ -202,15 +202,6 @@ fn clean_remotes(list: &[String]) -> AppResult<Vec<String>> {
     Ok(out)
 }
 
-/// The project whose git remotes hold the origin of the repository `dir` is in.
-pub fn for_remote<'a>(projects: &'a [Project], dir: &Path) -> Option<&'a Project> {
-    if projects.iter().all(|p| p.remotes.as_ref().is_none_or(Vec::is_empty)) {
-        return None;
-    }
-    let remote = crate::memory::sync::plan::git_remote(dir)?;
-    projects.iter().find(|p| p.remotes.as_ref().is_some_and(|r| r.contains(&remote)))
-}
-
 /// A path for comparing: symlinks resolved when it exists (macOS /tmp = /private/tmp), and on
 /// Windows in one case with `/` separators.
 fn comparable(p: &Path) -> PathBuf {

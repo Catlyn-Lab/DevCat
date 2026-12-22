@@ -136,8 +136,8 @@ pub struct Project {
     /// their own (saved before that setting existed); else they only read.
     #[serde(default)]
     pub mcp_writes: bool,
-    /// Git remotes (`github.com/acme/shop`, `memory::sync::plan::norm_remote`): any clone of one
-    /// counts as a code folder of the project. `None` from a client that doesn't know it: kept.
+    /// Git remotes (`github.com/acme/shop`, `memory::sync::plan::norm_remote`): a clone of one
+    /// counts as a code folder of the project once the user allowed it (`project_clones`). `None` from a client that doesn't know it: kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remotes: Option<Vec<String>>,
     /// The only agents over MCP that reach what belongs to the project (`codex`, …); none or

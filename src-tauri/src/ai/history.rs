@@ -219,16 +219,23 @@ fn too_long(path: &Path) -> bool {
 
 /// The lines of a file; of one larger than [`MAX_READ`] those of its start and of its end.
 fn lines(path: &Path) -> impl Iterator<Item = String> {
+    lines_and_gap(path).map(|(_, l)| l)
+}
+
+/// [`lines`], each with whether what comes before it in the file was left out.
+fn lines_and_gap(path: &Path) -> impl Iterator<Item = (bool, String)> {
     let path = path.to_path_buf();
     let size = path.metadata().map_or(0, |m| m.len());
     // (from, how much), the last one first
     let mut parts = if size > MAX_READ { vec![(size - (MAX_READ - HEAD), MAX_READ - HEAD), (0, HEAD)] } else { vec![(0, MAX_READ)] };
     let mut r: Option<BufReader<std::io::Take<std::fs::File>>> = None;
     let mut buf = Vec::new();
+    let mut gap = false;
     std::iter::from_fn(move || {
         loop {
             if r.is_none() {
                 let (from, len) = parts.pop()?;
+                gap = from > 0;
                 let mut f = std::fs::File::open(&path).ok()?;
                 f.seek(SeekFrom::Start(from)).ok()?;
                 let mut part = BufReader::with_capacity(256 * 1024, f.take(len));
@@ -241,7 +248,7 @@ fn lines(path: &Path) -> impl Iterator<Item = String> {
             buf.clear();
             match r.as_mut()?.read_until(b'\n', &mut buf) {
                 Ok(0) | Err(_) => r = None,
-                Ok(_) => return Some(String::from_utf8_lossy(&buf).into_owned()),
+                Ok(_) => return Some((std::mem::take(&mut gap), String::from_utf8_lossy(&buf).into_owned())),
             }
         }
     })
@@ -793,6 +800,7 @@ async fn hermes_read(root: &Path, folder: &[String], id: Option<&str>) -> AppRes
 /// Aider appends every chat of a repository to one file. Its chats have no id: the time one started
 /// stands for it.
 fn aider_chats(cwd: &str) -> Vec<Chat> {
+    const LEFT_OUT: &str = "[DevCat left out the middle of this file here. What follows may be from a later chat.]";
     const START: &str = "# aider chat started at ";
     // next to the repository's root, or in the folder outside of one
     let here = Path::new(cwd);
@@ -811,8 +819,15 @@ fn aider_chats(cwd: &str) -> Vec<Chat> {
             }
             text.clear();
         };
-        for l in lines(f) {
+        for (gap, l) in lines_and_gap(f) {
             let l = l.trim_end();
+            if gap {
+                // the end of the file may be of a later chat: never one message with its start
+                flush(&mut out, user, &mut text);
+                user = false;
+                text.push_str(LEFT_OUT);
+                flush(&mut out, user, &mut text);
+            }
             if let Some(at) = l.strip_prefix(START) {
                 flush(&mut out, user, &mut text);
                 user = false;
@@ -1376,6 +1391,25 @@ mod tests {
         let md = markdown("Command Code", None, "/w/app", &c.turns, c.cut).unwrap().markdown;
         assert!(md.contains("over 50 MB. DevCat didn't read all of it"), "{md}");
         assert!(!markdown("Command Code", None, "/w/app", &c.turns, false).unwrap().markdown.contains("over 50 MB"));
+    }
+
+    #[test]
+    fn a_huge_aider_file_never_joins_its_start_and_its_end() {
+        let d = Dir::new();
+        let f = d.0.join(".aider.chat.history.md");
+        use std::io::Write;
+        // both parts end and start in the middle of an answer
+        let mut w = std::fs::File::create(&f).unwrap();
+        w.write_all(b"# aider chat started at 2026-12-20 10:11:12\n\n#### first\n\nthe start\n").unwrap();
+        w.seek(SeekFrom::Start(MAX_READ + HEAD)).unwrap();
+        w.write_all(b"\nthe end\n\n#### last\n\ndone\n# aider chat started at 2026-12-21 08:00:00\n\n#### next\n").unwrap();
+        let l = aider_chats(&d.0.to_string_lossy());
+        assert_eq!(l.len(), 2);
+        let said = turns(&l[0]);
+        let at = |what: &str| said.iter().position(|t| t.1.contains(what)).unwrap();
+        assert!(at("the start") < at("DevCat left out the middle") && at("DevCat left out the middle") < at("the end"), "{} turns", said.len());
+        assert_eq!(said.last(), Some(&(false, "done")));
+        assert_eq!(turns(&l[1]), [(true, "next")]);
     }
 
     #[test]

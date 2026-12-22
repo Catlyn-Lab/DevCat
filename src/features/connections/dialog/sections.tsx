@@ -771,7 +771,7 @@ function AiAccessRow({ cfg, set }: Pick<SectionProps, "cfg" | "set">) {
         <div><Segmented value={value} options={options} onChange={(v) => set({ mcpAccess: v })} /></div>
       </Row>
       {value === "full" && (
-        <Row label="" hint="Each change an agent over MCP asks for waits for your yes in DevCat's window, which shows exactly what would run. With DevCat's window closed, changes are refused. DevCat Agent asks in its own chat.">
+        <Row label="" hint="Each change an agent over MCP asks for waits for your yes in DevCat's window, which shows exactly what would run. With DevCat's window closed, changes are refused. DevCat Agent asks in its own chat. Restart agents that already ran when DevCat was updated: the old version they use doesn't ask.">
           <Checkbox label="Ask me before an agent changes data" checked={!!cfg.mcpConfirm} onChange={(v) => set({ mcpConfirm: v })} />
         </Row>
       )}

@@ -471,6 +471,8 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
     case "mcp_paused": return false;
     case "mcp_set_paused": return null;
     case "mcp_approval_pending": return [];
+    case "project_clones": return { waiting: [], allowed: [], refused: [] };
+    case "project_clone_answer": return null;
     case "mcp_sync_config": return { file: "~/.cursor/mcp.json", text: "{}\n" };
     case "remote_qr": return bridgeQr(String(args.text));
     case "remote_pair_start": {
@@ -543,7 +545,7 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
     case "agent_policy": return null;
     case "integrations_status": return integrations;
     // Sync MCP already set up (no "let your agents use your connections?" suggestion in the shots)
-    case "mcp_sync_preview": return { changes: [], lookalikes: [], agents: ["Claude Code", "Codex", "Cursor", "Gemini CLI", "OpenCode"], off: [], notes: [], enabled: true, dismissed: false };
+    case "mcp_sync_preview": return { changes: [], lookalikes: [], agents: ["Claude Code", "Codex", "Cursor", "Gemini CLI", "OpenCode"], off: [], offered: [], notes: [], enabled: true, dismissed: false };
     default: return undefined;
   }
 }

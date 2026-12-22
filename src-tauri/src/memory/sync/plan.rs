@@ -237,6 +237,17 @@ pub fn norm_remote(url: &str) -> Option<String> {
 
 /// The `origin` remote (else the first one) of the repository holding `dir`, normalized.
 pub fn git_remote(dir: &Path) -> Option<String> {
+    let (origin, first) = remotes(dir)?;
+    norm_remote(&origin.or(first)?)
+}
+
+/// The `origin` remote only, normalized.
+pub fn git_origin(dir: &Path) -> Option<String> {
+    norm_remote(&remotes(dir)?.0?)
+}
+
+/// The addresses of `origin` and of the first remote of the repository holding `dir`.
+fn remotes(dir: &Path) -> Option<(Option<String>, Option<String>)> {
     let repo = dir.ancestors().find(|a| a.join(".git").exists())?;
     let dot = repo.join(".git");
     let mut git_dir = dot.clone();
@@ -263,7 +274,7 @@ pub fn git_remote(dir: &Path) -> Option<String> {
             first.get_or_insert(url);
         }
     }
-    norm_remote(&origin.or(first)?)
+    Some((origin, first))
 }
 
 /// A project's key: the remote of its first code folder that has one, else its name.

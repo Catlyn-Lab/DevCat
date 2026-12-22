@@ -77,8 +77,9 @@ connections, schema, query, dump, export, drop, k8s get / logs, `brief`; `db.rs`
 connections, history, scheduled jobs, tickets):
 built into the DevCat Agent, and served to other agents by `devcat mcp` (`mcp_server.rs`, `tools_for`), which Sync
 MCP (`mcp_sync.rs`) writes into the agents' configs (`AGENTS`; the same code serves `devcat mcp sync|status|remove`,
-`mcp_cli.rs`). Sync changes only DevCat's entry, keeps what the user added to it and, in a config that may hold
-comments, edits in place (`jsonc_servers`). Once synced, the DevCat that serves `devcat mcp` watches the configs
+`mcp_cli.rs`). Sync writes only into agents the user accepted (`SyncState::accepted`; a
+new one is offered, never written by itself), changes only the entry named `devcat`, keeps what the user added to it
+and, in a config that may hold comments, edits in place (`jsonc_servers`). Once synced, the DevCat that serves `devcat mcp` watches the configs
 (`mcp_sync::watch`). Add an agent only with a config format its own docs give. Keep one implementation: a new tool
 goes in `agent_tools/` and both get it. `for_scope` only offers tools for what the folder has (no Docker tools
 without a Docker connection), and `devcat mcp` tells the agent when that changes (`notifications/tools/list_changed`).
@@ -125,8 +126,9 @@ Over MCP the user holds three more things (`mcp_gate.rs`, `models.rs`). **Pause 
 **Ask me before an agent changes data** (`ConnectionConfig::mcp_confirm`): every tool that changes data calls
 `mcp_gate::ask_first` after its other checks, so a new one must too; it refuses with no window or in an unattended run,
 and the answer is a window command only, never an agent's, a phone's or a chat app's. A project can be mapped to git
-remotes (they scope it like code folders) and limited to some agents (`Project::agents`, applied by `projects_for`):
-that goes by the name an agent gives itself, so it isn't a security boundary.
+remotes: a clone counts as a code folder once the user allowed that folder (`project_clones.rs`, by path, `origin` and
+project; the answer is a window command only), because a folder's `.git/config` can claim any remote. It
+can be limited to some agents (`Project::agents`, applied by `projects_for`): that goes by the name an agent gives itself, so it isn't a security boundary.
 
 A connection behind a tunnel profile (SSH or Kubernetes port-forward) connects to the matching forward's live local
 port (`network::route`, used by `db::ssh::open_endpoint` and RabbitMQ's client). A driver that uses it keeps

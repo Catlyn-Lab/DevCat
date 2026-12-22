@@ -19,8 +19,9 @@ connection string.
 
 After the first sync, DevCat keeps the agents' configs up to date as your projects change, and repairs the entry
 when DevCat moves (after an update, say). While DevCat (or `devcat serve`) is open it watches the configs: an entry
-that was removed or changed comes back, and an agent you install later gets one. What you add to DevCat's entry
-(environment variables, timeouts) stays. Connections are read on every call, so a new connection reaches the agents
+that was removed or changed comes back. DevCat writes only into the agents you ticked: one you install later, or one
+that a new version of DevCat supports, is offered first. What you add to DevCat's entry (environment variables,
+timeouts) stays, and so does a `devcat mcp` server you added yourself under another name. Connections are read on every call, so a new connection reaches the agents
 right away, without syncing again.
 
 To leave an agent out, untick it in the dialog and click **Sync**: DevCat takes its own entry out of that agent and
@@ -35,7 +36,7 @@ click **Sync** again. Your other servers and settings stay.
 | Gemini CLI | `~/.gemini/settings.json` |
 | Command Code | `~/.commandcode/mcp.json` |
 | OpenCode | `~/.config/opencode/opencode.json` (or `opencode.jsonc`; one with comments is left alone, and the dialog shows what to add) |
-| Claude Desktop | `claude_desktop_config.json` in Claude's app folder (restart Claude Desktop after a sync) |
+| Claude Desktop | `claude_desktop_config.json` in Claude's app folder, on Windows also in the folder of a Microsoft Store (MSIX) install (restart Claude Desktop after a sync) |
 | GitHub Copilot (VS Code, Copilot CLI) | `~/.copilot/mcp-config.json` |
 | Windsurf (Devin Desktop) | `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\` on Windows), and `~/.codeium/windsurf/mcp_config.json` |
 | Cline (CLI) | `~/.cline/data/settings/cline_mcp_settings.json` |
@@ -50,6 +51,9 @@ For any other agent, or the Cline extension and VS Code's own `mcp.json`, pick i
 
 Tick **Pause AI access** in the Sync MCP dialog, or run `devcat mcp off`: every DevCat tool an agent calls is
 refused at once, until you untick it or run `devcat mcp on`.
+
+An agent that already ran when DevCat was updated from a version without the pause still uses the old server. That
+one obeys neither the pause nor **Ask me before an agent changes data**: restart such agents once.
 
 ## Ask before a change
 
@@ -70,7 +74,10 @@ and proposing team memory, as your agent. They need the DevCat app open; with it
 ## Which connections an agent sees
 
 Give a project its **code folders** or **git remotes** (project menu → **Code folders & MCP…**). Its connections
-then go only to agents working in those folders, or in any clone of those repositories, the DevCat Agent included.
+then go only to agents working in those folders, or in a clone of those repositories that you allowed, the DevCat
+Agent included. A clone is a folder whose git remote `origin` is one of the project's. DevCat asks you once for each
+such folder, because a downloaded folder can claim any remote; the same dialog lists your answers. The worktrees of an
+allowed clone are allowed too.
 Connections in no project, or in a project with neither, go to every folder.
 
 **Only some agents may reach this project** (same dialog) hides the project's connections, network profiles and

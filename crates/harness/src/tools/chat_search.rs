@@ -562,14 +562,20 @@ fn snippet(text: &str, terms: &[&Vec<String>]) -> String {
 static SECRETS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     [
         // a key's name stays, so the model still knows there was one
-        (r#"(?i)((?:api|access|secret)[_-]?key|token|secret|password|passwd)(\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|\S+)"#, "${1}${2}[hidden]"),
-        // the same in JSON, also JSON in a string (`\"password\":\"…\"`), and with its end cut off
-        (r#"(?i)((?:api|access|secret)[_-]?key|token|secret|password|passwd)(\\?["']\s*:\s*)(\\?")(?:[^"\\]|\\[^"])+"#, "${1}${2}${3}[hidden]"),
+        (r#"(?i)((?:api|access|secret)[_-]?key|token|secret|password|passwd)(\s*[:=]\s*)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)"#, "${1}${2}[hidden]"),
+        // the same in JSON, up to the quote that ends it (not `\"`), or cut off
+        (r#"(?i)((?:api|access|secret)[_-]?key|token|secret|password|passwd)(["']\s*:\s*")(?:[^"\\]|\\(?s:.)|\\\z)+"#, "${1}${2}[hidden]"),
+        // JSON in a string (`\"password\":\"…\"`): there `\"` ends it, and `\\\"` is a quote in it
+        (r#"(?i)((?:api|access|secret)[_-]?key|token|secret|password|passwd)(\\["']\s*:\s*\\")(?:[^"\\]|\\\\(?:\\(?s:.)|[^"\\])|\\[^"\\])+"#, "${1}${2}[hidden]"),
         // `Authorization: Bearer …`, and a bearer token elsewhere: one with a digit in it, so not the words
         (r#"(?i)(authorization\\?["']?\s*[:=]\s*\\?["']?(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]{8,}"#, "${1}[hidden]"),
         (r"(?i)\b(bearer\s+)[a-z._~+/-]*[0-9][a-z0-9._~+/-]{7,}=*", "${1}[hidden]"),
         // a JSON web token
         (r"\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)*", "[hidden]"),
+        // an address whose password has a `/` that isn't encoded (first: the one below would stop at
+        // an `@` before it). Of a web address not `host:port/@scope`
+        (r#"(?i)\b((?:postgres(?:ql)?|mysql|mariadb|mssql|sqlserver|mongodb|rediss?|valkeys?|amqps?|clickhouse|nats|s?ftps?|ssh|smtps?)(?:\+[a-z0-9]+)?://[^\s/:@"'<>`]*:)[^\s"'<>`]*/[^\s"'<>`]*@"#, "${1}[hidden]@"),
+        (r#"(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@\["'<>`]*:)(?:[0-9]*[^\s0-9/"'<>`][^\s/"'<>`]*|[0-9]{6,})?/[^\s"'<>`]*@"#, "${1}[hidden]@"),
         // `postgres://user:password@host`
         (r#"(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@"'<>`]*:)[^\s/"'<>`]+@"#, "${1}[hidden]@"),
         (r"\bsk-[A-Za-z0-9_-]{16,}", "[hidden]"),
@@ -978,6 +984,29 @@ mod tests {
             "The access keys page and the secret keys tab, 14:30, a:b@c",
             "eyJ starts a JSON web token",
         ] {
+            assert_eq!(redact(normal), normal);
+        }
+    }
+
+    #[test]
+    fn a_quote_or_a_slash_in_a_password_doesnt_show_the_rest() {
+        for (said, want) in [
+            (r#"{"password":"ab\"SECRET","n":1}"#, r#"{"password":"[hidden]","n":1}"#),
+            (r#"{"password":"ab\\","n":"kept"}"#, r#"{"password":"[hidden]","n":"kept"}"#),
+            (r#"{"password":"ab\"SECRET"#, r#"{"password":"[hidden]"#),
+            (r#"{"password":"ab\"#, r#"{"password":"[hidden]"#),
+            (r#""{\"password\":\"ab\\\"SECRET\",\"n\":1}""#, r#""{\"password\":\"[hidden]\",\"n\":1}""#),
+            (r#""{\"password\":\"ab\\\\\",\"n\":\"kept\"}""#, r#""{\"password\":\"[hidden]\",\"n\":\"kept\"}""#),
+            (r#"password = "ab\"SECRET" # why"#, "password = [hidden] # why"),
+            ("postgres://ann:pa/SECRET@db:5432/shop", "postgres://ann:[hidden]@db:5432/shop"),
+            ("postgres://ann:12/SECRET@db/shop", "postgres://ann:[hidden]@db/shop"),
+            ("mongodb+srv://ann:p@a/SECRET@db/shop", "mongodb+srv://ann:[hidden]@db/shop"),
+            ("redis://:/SECRET@cache/0", "redis://:[hidden]@cache/0"),
+            ("https://ann:1a/SECRET@git.local/x.git", "https://ann:[hidden]@git.local/x.git"),
+        ] {
+            assert_eq!(redact(said), want, "{said}");
+        }
+        for normal in ["http://localhost:5173/@vite/client", "http://[::1]:5173/@vite/client", "redis://cache:6379/0", "https://x.example/a:b/@c", "postgres://db:5432/shop, mail ann@example.com"] {
             assert_eq!(redact(normal), normal);
         }
     }

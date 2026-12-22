@@ -115,6 +115,7 @@ pub fn main(args: &[String]) -> i32 {
     crate::ai::init(dir.clone());
     crate::mcp_audit::init(dir.clone());
     crate::mcp_gate::init(dir.clone());
+    crate::project_clones::init(dir.clone());
     // boards are listed here; they're worked in the open DevCat
     crate::tickets::init_reading(dir.clone());
     crate::rooms_tools::set_dir(dir.join("rooms"));
@@ -586,6 +587,8 @@ fn connections(scope: &Scope) -> String {
     );
     if let Some(p) = &v.project {
         s.push_str(&format!("\n\nThis folder belongs to the DevCat project \"{}\".", p.name));
+    } else if scope.clone_not_allowed() {
+        s.push_str(&format!("\n\n{}", agent_tools::CLONE_NOT_ALLOWED));
     }
     if v.connections.is_empty() {
         s.push_str("\n\nThere are no DevCat connections for this folder yet.");

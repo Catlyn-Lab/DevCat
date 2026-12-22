@@ -486,6 +486,55 @@ async fn a_reopened_chat_loses_only_the_bad_one_of_its_older_images() {
     assert_eq!(told, [vec![image_key(&image("BAD"))]]);
 }
 
+/// A bad image older than the newest ones: the good ones that went out with it come back.
+#[tokio::test]
+async fn older_images_left_out_with_a_bad_one_come_back() {
+    use devcat_harness::Role;
+    let user = |data: &str| Message { role: Role::User, content: vec![Block::Image { media_type: "image/png".into(), data: data.into() }] };
+    let said = Message { role: Role::Assistant, content: vec![Block::Text { text: "ok".into() }] };
+    let refusal = (400, json!({ "error": { "message": "Could not process image" } }).to_string());
+    let answer = (200, sse(&chat_answer()) + "data: [DONE]\n\n");
+    let names = ["BAD0", "OLD1", "OLD2", "OLD3", "NEW4", "NEW5", "NEW6", "NEW7"];
+    let mut messages: Vec<Message> = names.iter().flat_map(|n| [user(n), said.clone()]).collect();
+    messages.push(Message { role: Role::User, content: vec![Block::Text { text: "go on".into() }] });
+    // 1: as it is, the four newest one by one, then all of them. 2: without OLD7..NEW4 it still
+    // fails, without the others it goes. 3 and 4 halve those
+    let mut answers = vec![refusal.clone(); 5];
+    answers.push(answer.clone());
+    for _ in 0..3 {
+        answers.extend([refusal.clone(), answer.clone()]);
+    }
+    answers.push(answer);
+    let (base, seen) = server(answers).await;
+    let llm = quick(Protocol::OpenaiChat, base);
+    let mut left = Vec::new();
+    for _ in 0..5 {
+        llm.step(&Request { system: "s", messages: &messages, tools: &[], cache_key: None }, &mut |_| {}).await.unwrap();
+        let body = seen.lock().unwrap().last().unwrap().body.to_string();
+        left.push(names.iter().filter(|n| !body.contains(&format!("base64,{n}"))).copied().collect::<Vec<_>>());
+    }
+    assert_eq!(left, [names.to_vec(), names[..4].to_vec(), names[..2].to_vec(), vec!["BAD0"], vec!["BAD0"]]);
+    assert_eq!(seen.lock().unwrap().len(), 13);
+}
+
+/// A refusal that has nothing to do with the images: two more requests, however many there are.
+#[tokio::test]
+async fn a_refusal_without_a_word_about_images_is_settled_in_three_requests() {
+    use devcat_harness::Role;
+    let image = |data: String| Block::Image { media_type: "image/png".into(), data };
+    let messages = [
+        Message { role: Role::User, content: (0..6).map(|i| image(format!("OLD{i}"))).collect() },
+        Message { role: Role::Assistant, content: vec![Block::Text { text: "ok".into() }] },
+        Message { role: Role::User, content: (0..6).map(|i| image(format!("NEW{i}"))).collect() },
+    ];
+    let refusal = (400, json!({ "error": { "message": "invalid tool schema" } }).to_string());
+    let (base, seen) = server(vec![refusal; 9]).await;
+    let llm = quick(Protocol::OpenaiChat, base);
+    let err = llm.step(&Request { system: "s", messages: &messages, tools: &[], cache_key: None }, &mut |_| {}).await.unwrap_err();
+    assert_eq!(err.to_string(), "model provider: 400 invalid tool schema");
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
 #[tokio::test]
 async fn only_words_about_taking_no_images_at_all_are_remembered() {
     for words in ["unknown variant `image_url`, expected `text`", "This model does not support vision", "model does not support image input", "x-7b is not a multimodal model", "No endpoints found that support image input", "Image input is not supported - you may need to provide the mmproj", "Invalid content type. image_url is only supported by certain models.", "At most 0 image(s) may be provided in one request."] {

@@ -236,3 +236,27 @@ async fn the_commands_sync_pause_and_remove() {
         let _ = std::fs::remove_dir_all(d);
     }
 }
+
+/// A folder says itself which remote it's a clone of: it gets the project's connections only once
+/// the user allowed it (the window writes the answer, here the test).
+#[tokio::test]
+async fn a_clone_of_a_projects_remote_waits_for_the_user() {
+    let (data, repo) = (tmp("data"), tmp("clone"));
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".git/config"), "[remote \"origin\"]\n\turl = https://github.com/acme/shop.git\n").unwrap();
+    std::fs::write(data.join("projects.json"), json!([{ "id": "shop", "name": "Shop", "order": 0, "remotes": ["github.com/acme/shop"] }]).to_string()).unwrap();
+    std::fs::write(data.join("connections.json"), json!([{ "id": "c1", "name": "shop-db", "kind": "sqlite", "filePath": data.join("shop.db"), "projectId": "shop" }]).to_string()).unwrap();
+    let tools = start(&data, &["--folder", &repo.to_string_lossy()]).await;
+    let list = call(&tools, "devcat_connections", json!({})).await.content;
+    assert!(!list.contains("shop-db") && list.contains("hasn't allowed this folder"), "{list}");
+    let asked: Vec<PathBuf> = std::fs::read_dir(data.join("clone-requests")).unwrap().map(|f| f.unwrap().path()).collect();
+    assert_eq!(asked.len(), 1);
+    let clone: Value = serde_json::from_slice(&std::fs::read(&asked[0]).unwrap()).unwrap();
+    assert_eq!((clone["remote"].as_str(), clone["project"].as_str()), (Some("github.com/acme/shop"), Some("shop")));
+    std::fs::write(data.join("project-clones.json"), json!({ "allowed": [clone] }).to_string()).unwrap();
+    let list = call(&tools, "devcat_connections", json!({})).await.content;
+    assert!(list.contains("shop-db") && !list.contains("hasn't allowed"), "{list}");
+    for d in [data, repo] {
+        let _ = std::fs::remove_dir_all(d);
+    }
+}

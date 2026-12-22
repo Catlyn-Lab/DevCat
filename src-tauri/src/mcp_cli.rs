@@ -7,10 +7,12 @@ use std::path::PathBuf;
 
 const HELP: &str = "\
 devcat mcp sync     Put DevCat's MCP server in every agent found, and keep it there (the open
-                    DevCat or `devcat serve` repairs it). Agents switched off stay off
+                    DevCat or `devcat serve` repairs it). Agents switched off stay off; for an
+                    agent installed later, run it again
 devcat mcp status   What each agent's config has, and whether AI access is paused
 devcat mcp remove   Take DevCat's server out of every agent and stop syncing
-devcat mcp off      Pause AI access: every DevCat tool an agent calls is refused
+devcat mcp off      Pause AI access: every DevCat tool an agent calls is refused. An agent that
+                    runs since before DevCat was updated must be restarted first
 devcat mcp on       Resume it
 devcat mcp config --agent <id>
                     Print the entry to paste into an agent: claude-code, codex, cursor, gemini,
@@ -75,10 +77,10 @@ pub fn main(args: &[String]) -> i32 {
         }
         crate::state::init(dir.clone());
         match command {
-            "sync" => Ok(report(&mcp_sync::apply(&[], None)?)),
+            "sync" => Ok(report(&mcp_sync::apply_all()?)),
             "remove" => Ok(report(&mcp_sync::remove()?)),
             "status" => {
-                status(&mcp_sync::preview(None)?);
+                status(&mcp_sync::preview(None, None)?);
                 Ok(0)
             }
             "config" => {
@@ -125,6 +127,9 @@ fn state(plan: &Plan, agent: &str) -> &'static str {
     let has = |a: Action| plan.changes.iter().any(|c| c.agent == agent && c.action == a);
     if plan.off.iter().any(|a| a == agent) {
         return if has(Action::Remove) { "off, but DevCat's server is still there" } else { "off" };
+    }
+    if plan.offered.iter().any(|a| a == agent) {
+        return "not set up (`devcat mcp sync` adds it)";
     }
     if has(Action::Update) || has(Action::Remove) {
         "out of date"

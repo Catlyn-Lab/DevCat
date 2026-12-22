@@ -36,6 +36,7 @@ pub use workspace::OpenedQuery;
 
 use crate::db::{ExecOptions, QueryResult, TableRef};
 use crate::models::{ConnectionConfig, ConnectionKind, McpAccess, Project};
+use crate::project_clones::ProjectClone;
 use crate::state::St;
 use async_trait::async_trait;
 use devcat_harness::approval::Kind;
@@ -94,13 +95,30 @@ impl Scope {
         Scope { folder: Some(dir.to_path_buf()), ..Scope::default() }
     }
 
+    /// Whether the folder is a clone of a project's remote that the user hasn't allowed (yet).
+    pub(crate) fn clone_not_allowed(&self) -> bool {
+        let projects = projects_for(self);
+        self.project.is_none()
+            && self.current(&projects).is_none()
+            && self.folder.as_deref().is_some_and(|f| crate::projects::for_folder(&projects, f).is_none() && crate::project_clones::find(&projects, f).is_some_and(|(p, _)| !p.closed))
+    }
+
     /// The project the agent works in, if any.
     pub fn current(&self, projects: &[Project]) -> Option<Project> {
+        self.current_with(projects, crate::project_clones::allowed)
+    }
+
+    /// `allowed`: whether the user allowed a clone of a project's remote (its folder says itself
+    /// what it's a clone of).
+    fn current_with(&self, projects: &[Project], allowed: impl Fn(&ProjectClone) -> bool) -> Option<Project> {
         let found = match &self.project {
             Some(id) => projects.iter().find(|p| &p.id == id),
             None => {
                 let folder = self.folder.as_deref()?;
-                crate::projects::for_folder(projects, folder).or_else(|| crate::projects::for_remote(projects, folder))
+                crate::projects::for_folder(projects, folder).or_else(|| {
+                    let (p, clone) = crate::project_clones::find(projects, folder)?;
+                    (!p.closed && allowed(&clone)).then_some(p)
+                })
             }
         };
         found.filter(|p| !p.closed).cloned()
@@ -424,6 +442,9 @@ fn conn_summary(input: &Value) -> String {
 
 struct Connections(Arc<Scope>);
 
+/// Told to an agent in a clone the user hasn't allowed (`project_clones.rs`).
+pub(crate) const CLONE_NOT_ALLOWED: &str = "This folder says it's a clone of a git remote that belongs to one of the user's DevCat projects, but the user hasn't allowed this folder, so that project's connections aren't here. If the task needs them, ask the user to allow the folder in DevCat's window (it asks there; or project → Code folders & MCP).";
+
 #[async_trait]
 impl Tool for Connections {
     fn spec(&self) -> ToolSpec {
@@ -442,8 +463,9 @@ impl Tool for Connections {
     async fn run(&self, _: Value, _: &ToolCtx) -> ToolOutput {
         let v = view(&self.0);
         let ssh = ssh::lines(&self.0);
+        let clone = if self.0.clone_not_allowed() { format!("\n{CLONE_NOT_ALLOWED}") } else { String::new() };
         if v.connections.is_empty() && ssh.is_empty() {
-            return ToolOutput::ok("The user has no DevCat connections for this folder (`devcat_connection_add` adds one).");
+            return ToolOutput::ok(format!("The user has no DevCat connections for this folder (`devcat_connection_add` adds one).{clone}"));
         }
         let mut lines: Vec<String> = v.connections.iter().map(|c| v.line(c, self.0.mcp)).collect();
         if let Some(p) = &v.project {
@@ -453,7 +475,7 @@ impl Tool for Connections {
             lines.push("SSH sessions (servers; use the `ssh_*` tools with `session`):".into());
             lines.extend(ssh);
         }
-        ToolOutput::ok(lines.join("\n"))
+        ToolOutput::ok(lines.join("\n") + &clone)
     }
 }
 
@@ -1445,13 +1467,16 @@ mod tests {
             Project { id: "misc".into(), name: "Misc".into(), agents: Some(vec![]), ..Default::default() },
         ];
         let conns: Vec<ConnectionConfig> = ["shop", "misc"].iter().map(|p| serde_json::from_value(json!({ "id": p, "name": p, "kind": "postgres", "projectId": p })).unwrap()).collect();
-        let sees = |folder: &Path, agent: Option<&str>, projects: &mut Vec<Project>| {
+        let real = std::fs::canonicalize(&clone).unwrap().to_string_lossy().to_string();
+        let sees_if = |allow: bool, folder: &Path, agent: Option<&str>, projects: &mut Vec<Project>| {
             let scope = Scope { mcp: true, folder: Some(folder.into()), agent: agent.map(Into::into), ..Scope::default() };
             projects.iter_mut().for_each(|p| p.closed = false);
             close(projects, &scope);
-            let current = scope.current(projects);
+            let current = scope.current_with(projects, |c| allow && c.path == real);
             conns.iter().filter(|c| visible(c, projects, current.as_ref())).map(|c| c.id.clone()).collect::<Vec<_>>()
         };
+        let sees = |folder: &Path, agent: Option<&str>, projects: &mut Vec<Project>| sees_if(true, folder, agent, projects);
+        assert_eq!(sees_if(false, &clone, Some("codex"), &mut projects), ["misc"], "a clone the user didn't allow says what it wants");
         assert_eq!(sees(&clone.join("api"), Some("codex"), &mut projects), ["shop", "misc"], "a clone of its remote is its folder");
         assert_eq!(sees(&base, Some("codex"), &mut projects), ["misc"], "elsewhere a project with a remote keeps its own");
         assert_eq!(sees(&clone, Some("cursor"), &mut projects), ["misc"], "an agent it doesn't allow");
