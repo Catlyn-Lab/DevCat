@@ -117,6 +117,8 @@ export function ErrorBox({ error }: { error: string }) {
 
 /** Open dialogs, innermost last — only the topmost one reacts to Escape. */
 const dialogStack: { saved: (value?: unknown) => void }[] = [];
+/** Whether a dialog is open: it takes Esc, whatever has the focus behind it. */
+export const dialogOpen = () => dialogStack.length > 0;
 
 /** Call after a save (or a discard) that keeps the dialog open: what was typed isn't at risk any more.
  *  With `value` (what was saved), only the fields that hold it are forgotten. */

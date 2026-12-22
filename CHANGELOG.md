@@ -22,6 +22,33 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   "Latest" button jumps back to the end of the chat.
 - **DevCat Agent: a mode change counts at once** (#245): switching the permission mode while the agent works applies
   from its next tool call on, also inside the step it's on, instead of from the next message.
+- **DevCat Agent: a plan card in plan mode** (#245): the agent shows its finished plan as a card with **Start (ask
+  first)**, **Start (auto-edit)** and **Keep planning**, also on the phone. Starting goes on in the same turn, and a
+  comment brings a revised plan. A chat where the model hasn't used the card keeps the "Start with this plan?" bar.
+- **DevCat Agent: a mode change answers what waits** (#245): switching from Ask first to Auto-edit lets the edit that
+  waits for you through, and switching to Plan refuses it. The composer says when a new model or thinking level counts
+  only after the running turn.
+- **DevCat Agent: see what it's writing** (#246): while the agent writes a file or a long command, its row shows the
+  path as soon as it's known, how much has come and the last lines, instead of an empty "Writing".
+- **DevCat Agent: less waiting on tools** (#247): reads and searches also run at the same time when you have
+  PostToolUse hooks, and so do web pages and MCP tools that say they only read. Calls that need no approval start right
+  away while you're asked about the others.
+- **DevCat Agent: web search and a better search in files** (#247): with an Anthropic or OpenAI (Responses) connection
+  the agent can search the web through the provider, which bills it. Its `grep` can show the lines around a match, list only
+  files or counts, match across lines and take a file type.
+- **DevCat Agent: permission rules** (#239): the approval card of a command offers **Always allow `npm test …` in this
+  project** instead of all commands. The rule goes in the project's `.claude/settings.local.json` and works in new chats
+  too. The agent also follows the allow, ask and deny rules you have for Claude Code, and `/permissions` lists them and
+  removes them. Allow rules that come with a project count only after you accept them there. "Always allow" on the
+  phone covers the same command, for that chat.
+  While a rule keeps files from the agent (`Read(.env)`), its git tool asks before it shows contents that could be
+  theirs; a diff, blame, search or file it names by its own path runs as before. A settings
+  file with a mistake in it keeps the rules it had, and the chat says what's wrong.
+- **DevCat Agent: keyboard** (#240): **Esc** denies the call that waits for your OK, else it stops the agent, and twice with an empty chat box it lists your earlier
+  messages to edit or to restore the files from. **Shift+Tab** goes through Plan, Ask first and Auto-edit. **1 to 9**
+  answer a question, and 1, 2 and 3 are Allow, Always allow and Deny on an approval card. The **?** in the chat box
+  lists them. When a card takes the focus from the empty chat box by itself, the digits that would allow or answer
+  stay text for the box (Enter and 3 still work).
 - **DevCat Agent: a command that times out keeps its output** (#238): the agent gets what the command printed until
   then, and a command that prints a lot no longer takes all of it in memory (the first and last 1 MB of each stream
   are kept).

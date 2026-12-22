@@ -10,7 +10,7 @@ mod todo;
 mod web;
 
 use crate::approval::Kind;
-use crate::message::{Block, ToolSpec};
+use crate::message::{Block, ToolSpec, Usage};
 use async_trait::async_trait;
 use serde_json::Value;
 use std::path::{Component, Path, PathBuf};
@@ -25,7 +25,7 @@ pub use skill::SkillSave;
 #[cfg(unix)]
 pub(crate) use shell::libc_setsid;
 pub use todo::{TODO_WRITE, TodoWrite};
-pub use web::WebFetch;
+pub use web::{WEB_SEARCH, WebFetch, WebSearch};
 
 /// Name of the tool the agent handles itself: it asks the user through the [`crate::Approver`].
 pub const ASK_USER: &str = "ask_user";
@@ -61,6 +61,41 @@ impl Tool for AskUser {
     }
     async fn run(&self, _: Value, _: &ToolCtx) -> ToolOutput {
         ToolOutput::err("ask_user is answered by the agent, not run.")
+    }
+}
+
+/// Name of the tool that puts a plan to the user; the agent handles it itself (see
+/// [`crate::approval::PlanAnswer`]).
+pub const PLAN_READY: &str = "plan_ready";
+
+/// `plan_ready`: in plan mode, the model shows its plan and the user starts it or asks for changes.
+/// Not in a [`Registry`]: the agent declares it only while plan mode is on.
+pub struct PlanReady;
+
+#[async_trait]
+impl Tool for PlanReady {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: PLAN_READY.into(),
+            description: "Show the user your finished plan and wait for their go-ahead. Call it once you know enough, as the only call in that message, with the whole plan: the user sees `plan` as a card, so don't repeat it in your text. The result says whether they start it (plan mode is off then: carry the plan out in this same turn) or what they want changed (revise it and call this again). Don't use it for a question about the code that needs no change: answer that.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "plan": { "type": "string", "description": "The plan in Markdown: the steps, the files you'd change and how, how you'd check it, and anything the user should decide." }
+                },
+                "required": ["plan"]
+            }),
+        }
+    }
+    fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
+        Kind::Read
+    }
+    fn summary(&self, input: &Value) -> String {
+        let plan = input.get("plan").and_then(Value::as_str).unwrap_or("");
+        plan.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("A plan").to_string()
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOutput {
+        ToolOutput::err("plan_ready is answered by the agent, not run.")
     }
 }
 
@@ -103,17 +138,20 @@ impl Tool for Subagent {
 /// Output kept from one tool call; longer output keeps its start and end.
 pub const MAX_OUTPUT: usize = 30_000;
 
+#[derive(Clone)]
 pub struct ToolCtx {
     /// The project folder: relative paths start here, and edits outside it need approval.
     pub cwd: PathBuf,
     /// Commands run in the OS sandbox: they can write only in the project (see [`crate::sandbox`]).
     pub sandbox: bool,
+    /// The chat's permission rules: searches leave out the files a rule keeps from the agent.
+    pub rules: crate::rules::LiveRules,
 }
 
 impl ToolCtx {
     /// In `cwd`, without the sandbox.
     pub fn at(cwd: impl Into<PathBuf>) -> ToolCtx {
-        ToolCtx { cwd: cwd.into(), sandbox: false }
+        ToolCtx { cwd: cwd.into(), sandbox: false, rules: Default::default() }
     }
 }
 
@@ -123,18 +161,20 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// Images for the model to see (`Block::Image`), sent after the turn's tool results.
     pub images: Vec<Block>,
+    /// Tokens a model used for it (`web_search`); they count for the turn.
+    pub usage: Usage,
 }
 
 impl ToolOutput {
     pub fn ok(s: impl Into<String>) -> Self {
-        ToolOutput { content: s.into(), is_error: false, images: vec![] }
+        ToolOutput { content: s.into(), is_error: false, images: vec![], usage: Usage::default() }
     }
     pub fn err(s: impl Into<String>) -> Self {
-        ToolOutput { content: s.into(), is_error: true, images: vec![] }
+        ToolOutput { content: s.into(), is_error: true, images: vec![], usage: Usage::default() }
     }
     /// `content`, with an image (base64 `data`) the model sees.
     pub fn image(content: impl Into<String>, media_type: impl Into<String>, data: String) -> Self {
-        ToolOutput { content: content.into(), is_error: false, images: vec![Block::Image { media_type: media_type.into(), data }] }
+        ToolOutput { content: content.into(), is_error: false, images: vec![Block::Image { media_type: media_type.into(), data }], usage: Usage::default() }
     }
 }
 

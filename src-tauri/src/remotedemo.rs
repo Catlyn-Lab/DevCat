@@ -325,7 +325,7 @@ impl Backend for Arc<Demo> {
             "host_info" => json!(self.host_info()),
             "agents" => json!({ "terminals": pretend(json!(crate::claude::pty::list())), "agents": crate::notify::hooks::all(), "chats": crate::agent::list() }),
             // DevCat Agent chats are real (see `run`): the app's own commands.
-            "agent_open" | "agent_detach" | "agent_send" | "agent_attach" | "agent_stop" | "agent_policy" | "agent_approve" | "agent_answer" | "agent_close" | "agent_sessions" | "agent_models" => {
+            "agent_open" | "agent_detach" | "agent_send" | "agent_attach" | "agent_stop" | "agent_policy" | "agent_approve" | "agent_answer" | "agent_plan" | "agent_close" | "agent_sessions" | "agent_models" => {
                 return crate::remote::dispatch::call(client, cmd, &args).await;
             }
             "pty_open" => {

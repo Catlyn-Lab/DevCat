@@ -620,7 +620,8 @@ export interface KeepAwakeState { on: boolean; until?: number | null; lid?: bool
 // ---- DevCat Agent (crates/harness) ----
 export type AgentPolicy = "plan" | "ask" | "auto-edit" | "bypass";
 /** `confirm`: allows a call that can't be undone (`AgentApprovalRequest.confirm`) with what the user typed. */
-export type AgentDecision = { decision: "allow" } | { decision: "allow-for-session" } | { decision: "deny"; reason?: string | null } | { decision: "confirm"; text: string };
+/** `allow-rule`: allows it, and what `AgentApprovalRequest.always` names in this project from now on. */
+export type AgentDecision = { decision: "allow" } | { decision: "allow-for-session" } | { decision: "allow-rule" } | { decision: "deny"; reason?: string | null } | { decision: "confirm"; text: string };
 export interface AgentUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number }
 export type AgentBlock =
   | { type: "text"; text: string }
@@ -651,6 +652,10 @@ export interface AgentContext {
   hooks?: string[];
   /** Hooks found but not allowed for this folder yet: they don't run until the user allows them. */
   hooksReview?: { files: string[]; commands: string[]; skipped: string[]; digest: string } | null;
+  /** Allow rules in the project's own files the user hasn't accepted yet: they don't count. */
+  rulesWaiting?: number;
+  /** What's wrong with permission files that can't be read now. */
+  rulesProblems?: string[];
   /** The folder is on an SSH host (its name): the agent's files and commands are there. */
   host?: string | null;
   /** That folder as the host resolved it (`ssh://…/home/me/app` for `ssh://…/~/app`). */
@@ -680,16 +685,31 @@ export interface AgentTrace { events: AgentTraceEvent[]; helpers: Record<string,
 /** A DevCat Agent chat open on the computer (the phone's list; `origin`: "desktop" / "phone:<name>"). */
 export interface AgentChatInfo { sessionId: string; cwd: string; title: string; providerId: string; providerName: string; origin: string; busy: boolean; waiting: string | null; since: number }
 export interface AgentQuestion { toolUseId: string; question: string; options: string[] }
+/** The plan the model puts to the user (the `plan_ready` tool, plan mode only). */
+export interface AgentPlan { toolUseId: string; plan: string }
+/** What the user says to a plan: start it in a mode, or keep planning (with what to change). */
+export type AgentPlanAnswer = { choice: "start"; policy: "ask" | "auto-edit" } | { choice: "keep"; comment?: string | null };
 /** `confirm`: the call can't be undone (dropping a database): the user types this to allow it. */
-export interface AgentApprovalRequest { toolUseId: string; tool: string; kind: "read" | "edit" | "edit-outside" | "exec" | "fetch" | "query"; summary: string; input: Record<string, unknown>; confirm?: string; warning?: string }
+export interface AgentApprovalRequest { toolUseId: string; tool: string; kind: "read" | "edit" | "edit-outside" | "exec" | "fetch" | "query"; summary: string; input: Record<string, unknown>; confirm?: string; warning?: string;
+  /** For a command: the permission rules "always allow" adds; `saves`: for the project, not only this chat. */
+  always?: { rules: string[]; saves: boolean };
+  /** Why a permission rule makes this call ask, whatever the mode. */
+  rule?: string }
+/** A permission rule in effect for a chat (`/permissions`). `on`: an allow rule from the project's files counts once accepted. */
+export interface AgentPermissionRule { rule: string; effect: "allow" | "ask" | "deny"; source: "user" | "project" | "local" | "chat"; file: string; on: boolean; problem: string | null }
+export interface AgentPermissions { rules: AgentPermissionRule[]; problems: string[]; note: string | null }
 /** Payload of `agent-event`. */
 export type AgentLiveEvent =
   | { type: "turnStart"; text: string; attachments?: string[] }
   | { type: "question"; question: AgentQuestion }
+  | { type: "plan"; plan: AgentPlan }
   | { type: "context"; context: AgentContext }
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "toolStart"; id: string; name: string }
+  /** What a call the model is still writing says so far: the short texts that are complete (`path`,
+   *  `command`), the bytes that came, and the last lines of a long text. */
+  | { type: "toolInput"; id: string; input: Record<string, unknown>; bytes: number; preview: string }
   | { type: "step"; content: AgentBlock[]; usage: AgentUsage }
   | { type: "compacting"; tokens_before: number }
   | { type: "compacted"; summary: string; tokens_before: number; usage: AgentUsage }

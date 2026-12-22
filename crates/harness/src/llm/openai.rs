@@ -1,4 +1,5 @@
 //! OpenAI-compatible Chat Completions (`POST {base}/chat/completions`, streamed).
+use super::progress::Progress;
 use super::sse::Sse;
 use super::{Broken, Delta, LlmConfig, Reply, Request, Retry, UNPARSED, http_error, transient, transport, url};
 use crate::message::{Block, Message, Role, Usage};
@@ -101,6 +102,7 @@ struct Call {
     id: String,
     name: String,
     args: String,
+    progress: Progress,
 }
 
 /// Splits `<think>…</think>` (models that put reasoning in the content) from the answer.
@@ -257,6 +259,7 @@ impl Parser {
             }
             if let Some(args) = tc.pointer("/function/arguments").and_then(Value::as_str) {
                 call.args.push_str(args);
+                call.progress.feed(&call.id, &call.args, on);
             }
         }
         Ok(())

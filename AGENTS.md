@@ -305,6 +305,25 @@ Ideas taken from Hermes Agent (MIT), adapted to these rules:
 - **The danger floor** (`danger::floor`): a `shell` command it names asks whatever the policy, hooks or an earlier
   "always allow" say, and is allowed one call at a time (`ApprovalRequest::warning`). Tests of it must never run
   such a command for real: use a fake `shell` tool.
+- **Permission rules** (`crates/harness/src/rules.rs`, `src-tauri/src/agent_rules.rs`) are Claude Code's, from its
+  files. Order: deny, then the floor and `Tool::confirm`, then ask rules, then allow, then the mode; a deny holds
+  in every mode, for helpers, and over hooks. Allow fails closed: `rules::split` refuses what it doesn't know
+  (substitutions, redirections, groups, odd characters) and each part of a chain needs its own rule; loosen it only
+  with tests of what still doesn't get through. Deny and ask fail closed too: a compared word the shell fills in (`$x`,
+  `$( … )`, a pattern), or a script that isn't in the command (`… | sh`), asks (`Fit::Maybe`, `Prog::hides_script`),
+  never "no match". A prefix rule doesn't cover options that write or run something (`rules::more_options`: `rg --pre`,
+  `git diff --output`); a program added to `LOOKS` or `VERBS` needs its own there. While a `Read` deny exists, the `git`
+  tool refuses a call that names such a file and asks before it prints file contents. Two readings let a call through,
+  and both fail closed: `git_prints` (every option is in the command's list, before `--`; never look for a safe option
+  anywhere in the arguments) and `git_only_named` (each path is a plain path of a file, each revision a commit; git is
+  asked, since a blob's or a folder's id doesn't say what's in it). A settings file
+  that can't be read keeps the rules it had (`LAST_GOOD`), and the chat says so. "Always allow" for a command is never the whole `shell` tool: the
+  harness suggests the rule (`rules::suggest`) and the answer only says yes (`Decision::AllowRule`). DevCat writes
+  only the project's `.claude/settings.local.json`. An allow rule in the project's files counts once the user
+  accepted it for that folder (`agent-permissions.json`), so a cloned repository can't allow itself, and the agent's
+  edits to these files ask in every mode but Bypass (`rules::guards`). Scheduled, delegated and chat-app chats take
+  only deny and ask rules; ghost and SSH chats none; adding or accepting one is for the computer's window (the phone
+  dispatcher refuses `allow-rule` and has no `agent_permission*`).
 - **`chat_search`** reads the folder's earlier chats, which hold what agents read from connections: it's given only
   where connections are (`agent::build`, `connections`), never in a ghost chat, and redacts secrets.
 - **Background review** (`review.rs`, `AgentSettings::learn`, off by default): a fork in `<session>.agents/` with
@@ -373,10 +392,19 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 
 ## DevCat Agent: tools, commands and settings
 
-- **Calls run side by side only when that can't change the outcome** (`Tool::concurrent`): read, glob, grep and
-  read-only git; approvals and PreToolUse hooks still go one at a time (`Agent::prepare`), results stay in call order,
-  and with PostToolUse hooks nothing runs side by side (a hook that stops the agent must find the later calls not run).
-  A new tool opts in only if that holds for every input it says yes to.
+- **One thing at a time waits for the user**: approvals, `ask_user` and plans all take `Agent::asking`. A card ignores
+  the keys that answer it for half a second after it shows up or takes the focus (`tooSoon` in keys.ts), so a second
+  press meant for the card before can't answer it; a new kind of card needs both.
+- **Calls run side by side only when that can't change the outcome** (`Tool::concurrent`): read, glob, grep,
+  read-only git, web pages, and MCP tools whose server says `readOnlyHint` (which changes nothing about asking).
+  Questions to the user go one at a time, and so do hooks (`Agent::asking`, `Agent::hooking`; take them in that
+  order); the model gets results in call order, the chat hears of each as it finishes. A call that isn't `concurrent`
+  runs alone, after all calls before it: only its hooks and its question may come while they run
+  (`Agent::side_by_side`), and it's held to the mode again when its turn comes (`Agent::still_allowed`). When a hook
+  stops the agent, calls that haven't started don't run; looks that run already finish. A new tool opts in only if
+  that holds for every input it says yes to.
+- **`web_search` is the provider's own** (`llm/search.rs`): a request of its own to the chat's provider, offered only
+  on Anthropic's and OpenAI's own APIs and only to agents that have `web_fetch`. It asks like a page to fetch.
 - **What the model is sent about tools comes from the log** (`agent::active_tools`, `Registry::declared`): with many
   MCP tools only the ones found with `tool_search` or used go along, in the registry's order. Don't keep that state in
   the agent: a chat opened again must declare the same tools.
@@ -388,6 +416,12 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 - **The permission mode is live** (`LivePolicy`, `agent_policy`): the harness reads it before every step and call, never
   once a turn. The user's switch sets it; a message queued for a running turn may only make it stricter
   (`tighten`), since it can come from a phone or a chat app.
+  A switch also settles what waits: an approval the new mode doesn't ask for goes through (never one with a warning,
+  a confirm or a hook's "ask"), and a waiting plan starts.
+- **A plan is a tool call, not a guess** (`plan_ready`, `Agent::put_plan`): declared only in plan mode with someone there
+  to answer (`Approver::takes_plans`: not helpers, jobs, delegates or chat apps, which answer with the plan). Starting it
+  switches the mode and goes on in the same turn; a card starts Ask first or Auto-edit only, never Full access. The chat
+  reads what became of it from the result's text (`PLAN_STARTED`…, `planOutcome` in model.ts): change both.
 - **Effort is only sent when the user chose it** (`LlmConfig::effort`): Auto sends nothing, because servers that don't
   reason may refuse the field. `None` in `agent_send` keeps the chat's choice (phone, jobs, chat apps).
 

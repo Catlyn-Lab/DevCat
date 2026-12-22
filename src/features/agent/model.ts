@@ -2,10 +2,11 @@
 // items a chat draws, and how those items read (step rows, folded runs of steps). Shared by the
 // desktop chat (./AgentChat.tsx) and the phone / browser version (mobile/src/screens/agentchat.tsx),
 // so nothing here may import Tauri.
-import { AppWindow, Bot, Boxes, Database, DatabaseBackup, DatabaseZap, FileDown, FilePen, FilePlus, FileText, FolderSearch, GitBranch, Globe, ListTodo, MessageCircleQuestion, NotebookPen, Plug, ScrollText, Search, SquareTerminal, StickyNote, Wrench, History, BookOpen } from "lucide-react";
-import type { AgentApprovalRequest, AgentBlock, AgentContext, AgentLiveEvent, AgentModel, AgentPolicy, AgentQuestion, AgentSessionEvent, AgentUsage } from "../../lib/types";
+import { AppWindow, Bot, Boxes, ClipboardList, Database, DatabaseBackup, DatabaseZap, FileDown, FilePen, FilePlus, FileText, FolderSearch, GitBranch, Globe, ListTodo, MessageCircleQuestion, NotebookPen, Plug, ScrollText, Search, SquareTerminal, StickyNote, Wrench, History, BookOpen } from "lucide-react";
+import type { AgentApprovalRequest, AgentBlock, AgentContext, AgentDecision, AgentLiveEvent, AgentModel, AgentPolicy, AgentQuestion, AgentSessionEvent, AgentUsage } from "../../lib/types";
 
-export type ToolStatus = "pending" | "approval" | "question" | "running" | "done" | "error" | "denied";
+/** `plan`: its plan waits for the user (`plan_ready`, the text is `input.plan`). */
+export type ToolStatus = "pending" | "approval" | "question" | "plan" | "running" | "done" | "error" | "denied";
 
 export type Item =
   /** `queued`: sent while the agent worked, not read yet. */
@@ -13,7 +14,7 @@ export type Item =
   | { kind: "answer"; key: string; text: string; thinking: string; streaming: boolean; thinkingMs: number | null; thinkingStart: number | null }
   /** `helper`: for a `subagent` call, the tool calls its helper made (live only; they're in the
    *  helper's own session). */
-  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[] }
+  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null }
   | { kind: "end"; key: string; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; elapsedMs: number | null; tokens: number }
   /** The conversation before it was summarized (automatically, or `/compact`). `error`: why it
    *  failed. */
@@ -25,7 +26,37 @@ export type Item =
   | { kind: "retry"; key: string; attempt: number; of: number; reason: string };
 
 export type ToolItem = Extract<Item, { kind: "tool" }>;
+/** A call the model is still writing (`input` is null until it's whole). */
+export type ToolProgress = { input: Record<string, unknown>; bytes: number; preview: string };
 export type HelperStep = { name: string; input: Record<string, unknown> | null };
+
+/** The tool that puts a plan to the user in plan mode (the harness answers it). */
+export const PLAN_READY = "plan_ready";
+
+/** What became of a plan, from `plan_ready`'s result: the mode it was started in, or what the user
+ *  wanted changed (empty: they didn't say). Null: no answer (stopped, or not offered here). The
+ *  texts are the harness's `PLAN_STARTED`, `PLAN_KEPT` and `PLAN_COMMENT` and the sentences after
+ *  them (crates/harness/src/agent.rs, `put_plan`): change both. */
+export function planOutcome(output: string): { started: AgentPolicy } | { kept: string } | null {
+  if (output.startsWith("The user started the plan.")) {
+    const how = output.slice(0, 200);
+    return { started: how.includes("Edits in the project run without asking") ? "auto-edit" : how.includes("Nothing asks.") ? "bypass" : "ask" };
+  }
+  const kept = "The user wants to keep planning.";
+  if (!output.startsWith(kept)) return null;
+  const said = `${kept} What they said: `;
+  if (!output.startsWith(said)) return { kept: "" };
+  const end = output.lastIndexOf("\n\nRevise the plan with that");
+  return { kept: output.slice(said.length, end < 0 ? undefined : end) };
+}
+
+/** The mode a live event says a plan was started in (also from a phone, or by the mode menu), so
+ *  the chip can follow. */
+export function planStart(items: Item[], e: AgentLiveEvent): AgentPolicy | null {
+  if (e.type !== "toolResult" || !items.some((i) => i.kind === "tool" && i.id === e.id && i.name === PLAN_READY)) return null;
+  const o = planOutcome(e.content);
+  return o && "started" in o ? o.started : null;
+}
 
 /** The tool that hands a question to a helper (the harness runs it: crates/harness/src/agent.rs). */
 export const SUBAGENT = "subagent";
@@ -35,7 +66,8 @@ export const SUBAGENT = "subagent";
 export const HARNESS = "DevCat";
 
 /** Who a hook note is from: "Stop hook", or "DevCat told the agent". */
-export const hookLabel = (event: string) => (event === HARNESS ? "DevCat told the agent" : event === CHECKPOINT ? "Undo" : event === LEARNED ? "Learned" : `${event} hook`);
+const PERMISSIONS = "Permissions";
+export const hookLabel = (event: string) => (event === PERMISSIONS ? event : event === HARNESS ? "DevCat told the agent" : event === CHECKPOINT ? "Undo" : event === LEARNED ? "Learned" : `${event} hook`);
 
 /** The `hook` event of what the agent saved to memory looking back over the chat. */
 export const LEARNED = "Learned";
@@ -69,7 +101,7 @@ export interface ChatView {
   context: AgentContext | null;
   /** Input tokens of the last model call: how much of the context window the conversation fills. */
   contextTokens: number;
-  /** The permission mode, when a queued message tightened it. */
+  /** The permission mode, when a queued message tightened it or a plan was started. */
   policy?: AgentPolicy;
   /** Messages it didn't read (it stopped), back for the chat box. */
   draft?: string | null;
@@ -174,8 +206,9 @@ function addBlocks(items: Item[], tools: Map<string, ToolItem>, content: AgentBl
   }
 }
 
-/** A result saying the call was declined: by the user, or by a PermissionRequest hook in their place. */
-const declined = (content: string) => content.startsWith("The user declined") || content.startsWith("Not run: a PermissionRequest hook declined");
+/** A result saying the call was declined: by the user, a rule of theirs, or a PermissionRequest hook in their place. */
+export const byRule = (content: string) => content.startsWith("Not run: the user's permission rule");
+const declined = (content: string) => byRule(content) || content.startsWith("The user declined") || content.startsWith("Not run: a PermissionRequest hook declined");
 
 function finishTool(t: ToolItem | undefined, content: string, isError: boolean) {
   if (!t) return;
@@ -213,6 +246,12 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       if (toolIdx(e.question.toolUseId) < 0) items.push({ kind: "tool", key: key(), id: e.question.toolUseId, name: "ask_user", input: { question: e.question.question }, status: "question", output: "", request: null, question: e.question });
       else setTool(e.question.toolUseId, () => ({ status: "question", question: e.question }));
       return { items };
+    case "plan": {
+      const { toolUseId: id, plan } = e.plan;
+      if (toolIdx(id) < 0) items.push({ kind: "tool", key: key(), id, name: PLAN_READY, input: { plan }, status: "plan", output: "", request: null });
+      else setTool(id, (t) => ({ status: "plan", input: { ...t.input, plan } }));
+      return { items };
+    }
     case "thinking":
     case "text": {
       if (last?.kind === "answer" && last.streaming) {
@@ -232,6 +271,9 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
     case "toolStart":
       if (last?.kind === "answer" && last.streaming && last.thinkingStart && last.thinkingMs === null) items[items.length - 1] = { ...last, thinkingMs: now - last.thinkingStart };
       if (toolIdx(e.id) < 0 && e.id) items.push({ kind: "tool", key: key(), id: e.id, name: e.name, input: null, status: "pending", output: "", request: null });
+      return { items };
+    case "toolInput":
+      setTool(e.id, (t) => (t.input === null ? { progress: { input: e.input, bytes: e.bytes, preview: e.preview } } : {}));
       return { items };
     case "retry": {
       // What this step streamed so far is void: it comes again. Take it out (the half-written
@@ -261,7 +303,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       }
       for (const b of e.content) {
         if (b.type !== "tool_use") continue;
-        if (toolIdx(b.id) >= 0) setTool(b.id, () => ({ input: b.input, name: b.name }));
+        if (toolIdx(b.id) >= 0) setTool(b.id, () => ({ input: b.input, name: b.name, progress: null }));
         else items.push({ kind: "tool", key: key(), id: b.id, name: b.name, input: b.input, status: "pending", output: "", request: null });
       }
       return { items, usage: plus(c.usage, e.usage), contextTokens: e.usage.input_tokens + e.usage.output_tokens || c.contextTokens };
@@ -279,7 +321,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       setTool(e.request.toolUseId, () => ({ status: "approval", request: e.request, input: e.request.input }));
       return { items };
     case "toolCall":
-      setTool(e.id, (t) => ({ status: t.status === "question" ? "question" : "running", request: null, input: e.input }));
+      setTool(e.id, (t) => ({ status: t.status === "question" || t.status === "plan" ? t.status : "running", request: null, input: e.input }));
       return { items };
     case "compacting":
       items.push({ kind: "compacted", key: key(), state: "running", summary: "", tokensBefore: e.tokens_before });
@@ -303,7 +345,9 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
         question: null,
         status: t.status === "approval" || declined(e.content) ? "denied" : e.is_error ? "error" : "done",
       }));
-      return { items };
+      // the plan was started elsewhere: a chip still on Plan follows
+      const started = c.policy === "plan" ? planStart(items, e) : null;
+      return started ? { items, policy: started } : { items };
     // the files were saved before a change: the user can put them back from their message
     case "checkpoint":
       return {};
@@ -314,7 +358,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       // what it didn't read goes back to the chat box
       const draft = e.unsent?.length ? e.unsent.map((t) => splitAttachments(t).text).join("\n\n") : null;
       const closed = items.filter((i) => !(i.kind === "user" && i.queued) && i.kind !== "retry").map((i): Item => (i.kind === "answer" && i.streaming ? { ...i, streaming: false }
-        : i.kind === "tool" && (i.status === "pending" || i.status === "running" || i.status === "approval" || i.status === "question") ? { ...i, status: "error" as const, request: null, question: null }
+        : i.kind === "tool" && (i.status === "pending" || i.status === "running" || i.status === "approval" || i.status === "question" || i.status === "plan") ? { ...i, status: "error" as const, request: null, question: null }
         : i.kind === "compacted" && i.state === "running" ? { ...i, state: "failed" }
         : i));
       const tokens = e.usage.input_tokens + e.usage.output_tokens;
@@ -356,6 +400,14 @@ export function rel(path: string, cwd?: string) {
   return fold(path).startsWith(fold(base) + "/") ? path.slice(base.length + 1) : path;
 }
 
+/** A size as a row shows it: "840 B", "12 KB", "1.4 MB". */
+export function fmtBytes(n: number) {
+  return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** The size of a call that's still being written, once there's enough of it to say so. */
+export const writing = (t: ToolItem) => (t.input === null && t.status === "pending" && t.progress && t.progress.bytes >= 1024 ? fmtBytes(t.progress.bytes) : null);
+
 /** The agent's checklist in a `todo_write` call. */
 export type Todo = { content: string; status: "pending" | "in_progress" | "completed" };
 export const todoList = (input: Record<string, unknown> | null): Todo[] => (Array.isArray(input?.todos) ? (input.todos as Todo[]).filter((t) => t && typeof t.content === "string") : []);
@@ -381,6 +433,7 @@ export function describe(name: string, input: Record<string, unknown> | null, st
     case "ask_user": return { icon: MessageCircleQuestion, verb: done ? "Asked" : "Asking", target: str(i.question) };
     case SUBAGENT: return { icon: Bot, verb: done ? "Asked a helper" : "Asking a helper", target: str(i.description) || str(i.prompt).split("\n")[0] };
     case "web_fetch": return { icon: Globe, verb: done ? "Fetched" : "Fetching", target: str(i.url) };
+    case PLAN_READY: return { icon: ClipboardList, verb: done ? "Proposed a plan" : "Writing the plan", target: "" };
     // Claude Code's WebSearch and ExitPlanMode, in its chat on the phone (mobile/src/lib/claudechat.ts)
     case "web_search": return { icon: Globe, verb: done ? "Searched the web" : "Searching the web", target: str(i.query) };
     case "exit_plan": return { icon: ListTodo, verb: done ? "Proposed a plan" : "Proposing a plan", target: "" };
@@ -442,7 +495,8 @@ export function fmtDuration(ms: number) {
  *  in view: they run side by side, and their answers matter), or reasoning that came without an
  *  answer. */
 function isStep(it: Item) {
-  if (it.kind === "tool") return it.name !== SUBAGENT && !(it.status === "approval" && it.request) && !(it.status === "question" && it.question);
+  // (a plan stays in view, waiting or settled)
+  if (it.kind === "tool") return it.name !== SUBAGENT && it.name !== PLAN_READY && !(it.status === "approval" && it.request) && !(it.status === "question" && it.question);
   // a hook's note folds in with the steps around it, except a Stop hook sending the agent on
   if (it.kind === "hook") return !isStopHook(it.event);
   // shown while it's the last thing that happened (the step in progress), folded away after
@@ -481,13 +535,28 @@ export function toBlocks(items: Item[]): Block[] {
  *  this only sorts them for the summary line). */
 const GIT_READS = new Set(["status", "diff", "log", "show", "blame", "grep", "ls-files", "rev-parse", "describe", "shortlog", "merge-base"]);
 
+/** The "Always allow …" button of an approval card: the words around what it covers, and the answer
+ *  it gives. For a command that's its first words (the harness's rules, never all commands); null
+ *  when it isn't offered. `parts`: each thing it covers, all of them to be shown. `here`: the app
+ *  may keep the rules for the project (a phone can't). */
+export function alwaysAllow(name: string, req: AgentApprovalRequest, here: boolean): { what: string; parts: string[]; code: boolean; where: string; decision: AgentDecision } | null {
+  if (req.warning || req.rule || req.confirm != null) return null;
+  if (name !== "shell" && name !== "git") return { what: allowAllLabel(name), parts: [allowAllLabel(name)], code: false, where: "in this chat", decision: { decision: "allow-for-session" } };
+  if (!req.always?.rules.length) return null;
+  const parts = req.always.rules.map((r) => r.replace(/^Bash\(([\s\S]*)\)$/, "$1").replace(/:\*$/, " …"));
+  const saves = here && req.always.saves;
+  return { what: parts.join(", "), parts, code: true, where: saves ? "in this project" : "in this chat", decision: { decision: saves ? "allow-rule" : "allow-for-session" } };
+}
+
+/** Why a call asks whatever the chat's mode (`AgentApprovalRequest.rule`). */
+export const whyAsks = (rule: string) => `Asks in every mode because ${rule}.`;
+
 /** What "Always allow … in this chat" covers for a tool: the whole tool, for the rest of the chat. */
 export function allowAllLabel(name: string) {
-  if (name === "shell") return "commands";
-  if (name === "git") return "git commands";
   if (name === "devcat_notes") return "reading notes";
   if (name === "devcat_note_write") return "saving notes";
   if (name === "web_fetch") return "fetching pages";
+  if (name === "web_search") return "web searches";
   if (name === "db_query") return "queries";
   if (name === "db_dump") return "dumps";
   if (name === "db_export") return "exports";
@@ -499,6 +568,7 @@ export function allowAllLabel(name: string) {
 /** The question on an approval card: what the call is about to do. */
 export function approvalTitle(name: string, kind: AgentApprovalRequest["kind"], input: Record<string, unknown> | null) {
   const i = input ?? {};
+  if (name === "web_search") return "Search the web?";
   if (name === "db_query") return kind === "query" ? `Read from ${str(i.connection)}?` : `Run this on ${str(i.connection)}? It may change data`;
   if (name === "db_dump") return `Dump ${str(i.database) || str(i.connection)} to a file?`;
   if (name === "db_export") return `Export from ${str(i.connection)} to a file?`;
@@ -522,7 +592,7 @@ function noteTitle(body: string) {
 /** "read 6 files · 14 searches · ran 3 commands · 2 failed" for a group of steps. */
 export function summarize(items: Item[]) {
   const reads = new Set<string>(), edits = new Set<string>();
-  let searches = 0, commands = 0, gitReads = 0, noteReads = 0, noteWrites = 0, tools = 0, fetches = 0, queries = 0, failed = 0, thinkingMs = 0, hookNotes = 0;
+  let searches = 0, commands = 0, gitReads = 0, noteReads = 0, noteWrites = 0, tools = 0, fetches = 0, webSearches = 0, queries = 0, failed = 0, thinkingMs = 0, hookNotes = 0;
   for (const it of items) {
     if (it.kind === "answer") thinkingMs += it.thinkingMs ?? 0;
     if (it.kind === "hook") hookNotes++;
@@ -538,6 +608,7 @@ export function summarize(items: Item[]) {
       else commands++;
     }
     else if (it.name === "web_fetch") fetches++;
+    else if (it.name === "web_search") webSearches++;
     else if (it.name === "db_query" || it.name === "db_schema" || it.name === "k8s_get" || it.name === "k8s_logs") queries++;
     else if (it.name === "devcat_notes") noteReads++;
     else if (it.name === "devcat_note_write") noteWrites++;
@@ -553,6 +624,7 @@ export function summarize(items: Item[]) {
     noteReads && n(noteReads, "note lookup"),
     noteWrites && `saved ${n(noteWrites, "note")}`,
     commands && `ran ${n(commands, "command")}`,
+    webSearches && n(webSearches, "web search", "web searches"),
     fetches && `fetched ${n(fetches, "page")}`,
     queries && n(queries, "query", "queries"),
     tools && `used ${n(tools, "tool")}`,

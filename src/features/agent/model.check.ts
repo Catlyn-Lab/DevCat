@@ -2,7 +2,8 @@
 // (features/agent/model.ts), for the parts a long turn leans on: a step that's tried again, a
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
-import { ZERO, applyAll, hookLabel, itemsFromLog, retryLabel, toBlocks, type ChatView, type Item } from "./model.ts";
+import { escape, nextPolicy, numberKey, tooSoon } from "./keys.ts";
+import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, planOutcome, planStart, retryLabel, toBlocks, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -16,6 +17,20 @@ const usage = { input_tokens: 10, output_tokens: 2, cache_read_tokens: 0 };
 /** What the chat shows, in a few words per item. */
 const shape = (items: Item[]) => items.map((i) => (i.kind === "answer" ? `answer:${i.text}${i.streaming ? "…" : ""}` : i.kind === "tool" ? `tool:${i.name}:${i.status}` : i.kind === "retry" ? `retry:${i.attempt}/${i.of}` : i.kind === "compacted" ? `compacted:${i.state}${i.error ? `:${i.error}` : ""}` : i.kind === "end" ? `end:${i.end}` : i.kind));
 const play = (events: AgentLiveEvent[]) => applyAll(chat(), events);
+
+// --- a call the model is still writing: its path and size, until the whole call is there
+{
+  const write = (bytes: number, input = {}): AgentLiveEvent => ({ type: "toolInput", id: "w1", input, bytes, preview: "x" });
+  const tool = (v: ChatView) => v.items.find((i) => i.kind === "tool") as ToolItem;
+  let w = play([{ type: "turnStart", text: "write it" }, { type: "toolStart", id: "w1", name: "write" }, write(12)]);
+  eq([describe("write", tool(w).progress!.input, "pending").target, writing(tool(w))], ["", null], "nothing to say yet");
+  w = applyAll(w, [write(12_300, { path: "src/foo.ts" })]);
+  eq([describe("write", tool(w).progress!.input, "pending").target, writing(tool(w))], ["src/foo.ts", "12 KB"], "the path and the size so far");
+  eq(shape(applyAll(w, [{ type: "retry", attempt: 1, of: 4, reason: "429" }]).items), ["user", "retry:1/4"], "a step tried again takes the half-written call away");
+  w = applyAll(w, [{ type: "step", content: [{ type: "tool_use", id: "w1", name: "write", input: { path: "src/foo.ts", content: "x" } }], usage }, write(20_000)]);
+  eq([tool(w).progress, writing(tool(w))], [null, null], "whole: the row shows the lines, not the size");
+  eq([fmtBytes(840), fmtBytes(1_500_000)], ["840 B", "1.4 MB"], "sizes");
+}
 
 // --- a step that's tried again: what it streamed is void, and comes again
 const start: AgentLiveEvent[] = [
@@ -72,5 +87,71 @@ const items = itemsFromLog(log);
 eq(shape(items), ["user", "answer:Working on it", "hook", "answer:…done so far.", "end:stepLimit", "user", "end:stopped", "user", "end:error"], "a pause at the step limit reads as a pause, not as an error");
 eq(items.filter((i) => i.kind === "end").map((i) => (i.kind === "end" ? i.error : "")), [null, null, "model provider: 500 boom"], "only a failure carries an error");
 eq([hookLabel("DevCat"), hookLabel("Stop")], ["DevCat told the agent", "Stop hook"], "what DevCat told the agent isn't a hook of the user's");
+
+// "Always allow": a command by its first words (the harness's rule), never all commands
+const always = (name: string, more: object, here = true) => {
+  const a = alwaysAllow(name, { toolUseId: "t", tool: name, kind: "exec", summary: "", input: {}, ...more }, here);
+  return a && `${a.what} ${a.where} -> ${a.decision.decision}`;
+};
+const npm = { always: { rules: ["Bash(npm test:*)"], saves: true } };
+eq(always("shell", npm), "npm test … in this project -> allow-rule", "kept for the project");
+eq(always("shell", npm, false), "npm test … in this chat -> allow-for-session", "a phone allows for the chat only");
+eq(always("shell", { always: { rules: ["Bash(rm -rf x)", "Bash(git status:*)"], saves: false } }), "rm -rf x, git status … in this chat -> allow-for-session", "a chain names each command");
+eq(alwaysAllow("shell", { toolUseId: "t", tool: "shell", kind: "exec", summary: "", input: {}, always: { rules: ["Bash(cargo check:*)", "Bash(rm -rf a, b)"], saves: true } }, true)?.parts, ["cargo check …", "rm -rf a, b"], "every rule is there to be shown, each by itself");
+eq(whyAsks("it can't be checked against your deny rules"), "Asks in every mode because it can't be checked against your deny rules.", "a sentence");
+eq([always("shell", {}), always("git", {}), always("shell", { ...npm, warning: "w" }), always("shell", { ...npm, rule: "r" })], [null, null, null, null], "not offered where no rule covers it, or it must ask each time");
+eq(always("edit", {}), "edits in this chat -> allow-for-session", "edits stay for the chat");
+
+const ruled = applyAll({ ...chat(), items: [{ kind: "tool", key: "t1", id: "t1", name: "shell", input: { command: "rm x" }, status: "pending", output: "", request: null }] }, [{ type: "toolResult", id: "t1", content: "Not run: the user's permission rule `Bash(rm:*)` refuses it.", is_error: true }]).items[0];
+eq(ruled.kind === "tool" && [ruled.status, byRule(ruled.output)], ["denied", true], "a call a rule refuses reads as refused, not as failed");
+
+// the keyboard (keys.ts)
+const key = (k: string, more: object = {}) => ({ key: k, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...more });
+eq((["plan", "ask", "auto-edit", "bypass"] as const).map(nextPolicy), ["ask", "auto-edit", "plan", "plan"], "Shift+Tab never goes to full access");
+eq([numberKey(key("2"), 3, false), numberKey(key("4"), 3, false), numberKey(key("0"), 3, false), numberKey(key("2"), 3, true), numberKey(key("2", { metaKey: true }), 3, false), numberKey(key("2", { shiftKey: true }), 3, false), numberKey(key("2", { isComposing: true }), 3, false)],
+  [1, null, null, null, null, 1, null], "a number picks an option that's there, never while typing, composing or with a modifier");
+// two quick presses: the second is for the card before, not for the one that came up meanwhile
+eq(["1", "3", "Enter", " ", "Escape"].map((k) => [tooSoon(key(k), 1_000, 1_200), tooSoon(key(k), 1_000, 1_500)]), Array(5).fill([true, false]), "a card that just came up doesn't take an answer");
+eq([tooSoon(key("a"), 1_000, 1_200), tooSoon(key("Tab"), 1_000, 1_200), tooSoon(key("1", { metaKey: true }), 1_000, 1_200), tooSoon(key("Enter", { ctrlKey: true }), 1_000, 1_200)], [false, false, false, true], "typing, moving and shortcuts go on; Enter presses the button with any modifier");
+const esc = (chat: { busy: boolean; empty: boolean; waiting?: boolean }, last: number, now: number, more: object = {}) => escape(key("Escape", more), chat, last, now);
+eq(esc({ busy: true, empty: false }, 0, 1_000), { act: "stop", last: 0 }, "Esc stops the agent, whatever is written");
+eq([esc({ busy: true, empty: true, waiting: true }, 0, 1).act, esc({ busy: true, empty: false, waiting: true }, 0, 1).act], ["deny", "deny"], "with a card waiting, Esc refuses that call and the turn goes on");
+eq(esc({ busy: false, empty: true }, 0, 1_000), { act: null, last: 1_000 }, "one Esc does nothing when idle");
+eq(esc({ busy: false, empty: true }, 1_000, 1_500), { act: "back", last: 0 }, "the second one goes back");
+eq(esc({ busy: false, empty: true }, 1_000, 1_700), { act: null, last: 1_700 }, "too late: it's a first one again");
+eq(esc({ busy: false, empty: false }, 1_000, 1_100), { act: null, last: 0 }, "not with something written");
+eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ busy: true, empty: true }, 0, 1, { keyCode: 229 }).act, esc({ busy: true, empty: true }, 0, 1, { repeat: true }).act], [null, null, null], "the input method keeps its Esc, and a held key counts once");
+
+// --- a plan (plan_ready): the card while it waits, what became of it after, also from the log
+{
+  const plan = "## Add a cache\n1. Edit orders.ts";
+  const started = "The user started the plan. Plan mode is off. Edits in the project run without asking; commands still ask. Carry the plan out now, from its first step, without repeating it.";
+  const asked = "The user started the plan. Plan mode is off. The user is asked before each edit and command. Carry the plan out now, from its first step, without repeating it.";
+  const tool = (v: ChatView) => v.items.find((i) => i.kind === "tool") as ToolItem;
+  const waiting = applyAll({ ...chat(), policy: "plan" }, [
+    { type: "turnStart", text: "plan it" },
+    { type: "toolStart", id: "p1", name: "plan_ready" },
+    { type: "step", content: [{ type: "tool_use", id: "p1", name: "plan_ready", input: { plan } }], usage },
+    { type: "toolCall", id: "p1", name: "plan_ready", summary: "Add a cache", input: { plan } },
+    { type: "plan", plan: { toolUseId: "p1", plan } },
+  ]);
+  eq([shape(waiting.items), tool(waiting).input?.plan], [["user", "tool:plan_ready:plan"], plan], "the plan waits, after its call");
+  eq(toBlocks(applyAll(waiting, [{ type: "toolStart", id: "r", name: "read" }]).items).map((b) => b.kind), ["item", "item", "item"], "a plan isn't folded into the steps");
+  const end: AgentLiveEvent = { type: "toolResult", id: "p1", content: started, is_error: false };
+  const go = applyAll(waiting, [end]);
+  eq([tool(go).status, go.policy, planStart(go.items, end)], ["done", "auto-edit", "auto-edit"], "started elsewhere: the chip on Plan follows");
+  eq(applyAll({ ...waiting, policy: "bypass" }, [end]).policy, "bypass", "a chip the user moved stays");
+  eq(planStart([], end), null, "only a plan's own result switches the mode");
+  eq(shape(applyAll(waiting, [{ type: "turnEnd", end: "stopped", error: null, usage, title: "t", elapsedMs: 1 }]).items), ["user", "tool:plan_ready:error", "end:stopped"], "stopped: nothing waits");
+  eq([planOutcome(asked), planOutcome("The user wants to keep planning. What they said: smaller\nsteps\n\nRevise the plan with that and call `plan_ready` again."), planOutcome("The user wants to keep planning. They didn't say what to change: ask them."), planOutcome("Not answered: stopped by the user.")],
+    [{ started: "ask" }, { kept: "smaller\nsteps" }, { kept: "" }, null], "what became of it");
+  const log = itemsFromLog([
+    { event: "user", text: "plan it" },
+    { event: "assistant", model: "m", usage, content: [{ type: "tool_use", id: "p1", name: "plan_ready", input: { plan } }] },
+    { event: "tool_results", results: [{ type: "tool_result", tool_use_id: "p1", content: started }] },
+  ]);
+  eq([shape(log), describe("plan_ready", null, "pending").verb], [["user", "tool:plan_ready:done"], "Writing the plan"], "a saved chat shows the settled plan");
+  eq(approvalTitle("web_search", "fetch", { query: "q" }), "Search the web?", "a web search isn't a page fetch");
+}
 
 console.log("agent model: ok");

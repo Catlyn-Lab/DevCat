@@ -142,6 +142,7 @@ pub const WRITES: &[&str] = &[
     "agent_policy",
     "agent_approve",
     "agent_answer",
+    "agent_plan",
     "agent_close",
     // Claude Code chats (claude_chat.rs)
     "claude_start",
@@ -380,7 +381,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             client.detach(&arg::<String>(args, "sessionId")?);
             Ok(Value::Null)
         }
-        "agent_send" | "agent_attach" | "agent_approve" | "agent_answer" | "agent_policy" if arg::<String>(args, "sessionId").is_ok_and(|id| crate::agent::on_ssh_host(&id)) => Err(json!(SSH_CHAT)),
+        "agent_send" | "agent_attach" | "agent_approve" | "agent_answer" | "agent_plan" | "agent_policy" if arg::<String>(args, "sessionId").is_ok_and(|id| crate::agent::on_ssh_host(&id)) => Err(json!(SSH_CHAT)),
         "agent_send" => {
             let session_id: String = a!("sessionId");
             let attachments: Vec<String> = arg(args, "attachments").unwrap_or_default();
@@ -414,9 +415,14 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             if matches!(decision, devcat_harness::Decision::Confirm { .. }) {
                 return Err(json!("This can't be undone, so it's confirmed in DevCat on the computer."));
             }
+            // Permission rules for a project are added at the computer: a phone allows for the chat.
+            if decision == devcat_harness::Decision::AllowRule {
+                return Err(json!("Rules for a project are added in DevCat on the computer. Here you can allow it for this chat."));
+            }
             out(crate::agent::agent_approve(a!("sessionId"), a!("toolUseId"), decision).await)
         }
         "agent_answer" => out(crate::agent::agent_answer(a!("sessionId"), a!("toolUseId"), a!("answer")).await),
+        "agent_plan" => out(crate::agent::agent_plan(a!("sessionId"), a!("toolUseId"), a!("answer")).await),
         "agent_close" => {
             // Only the phone that started the chat ends it: one in a desktop tab stays open there.
             let id: String = a!("sessionId");

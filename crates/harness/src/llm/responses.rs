@@ -1,6 +1,7 @@
 //! OpenAI Responses API (`POST {base}/responses`, streamed): OpenAI's newer models, including the
 //! ones only offered there (codex). Stateless (`store: false`): the whole conversation goes with
 //! every request, like the other adapters.
+use super::progress::Progress;
 use super::sse::Sse;
 use super::{Broken, Delta, LlmConfig, Reply, Request, Retry, UNPARSED, http_error, transient, transport, url};
 use crate::message::{Block, Message, Role, Usage};
@@ -18,7 +19,7 @@ pub(super) async fn send(http: &reqwest::Client, cfg: &LlmConfig, req: &Request<
 
 /// Reasoning models take a `reasoning` setting (we ask for summaries, shown as thinking); the
 /// others reject it, and the API doesn't say which is which.
-fn reasons(model: &str) -> bool {
+pub(super) fn reasons(model: &str) -> bool {
     let m = model.to_lowercase();
     let m = m.rsplit('/').next().unwrap_or(&m);
     m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") || m.contains("codex") || (m.starts_with("gpt-5") && !m.contains("chat"))
@@ -132,6 +133,7 @@ struct Call {
     call_id: String,
     name: String,
     args: String,
+    progress: Progress,
 }
 
 #[derive(Default)]
@@ -171,7 +173,7 @@ impl Parser {
                 on(Delta::Thinking("\n\n".into()));
             }
             "response.output_item.added" if s("/item/type") == "function_call" => {
-                let call = Call { item_id: s("/item/id").into(), call_id: s("/item/call_id").into(), name: s("/item/name").into(), args: s("/item/arguments").into() };
+                let call = Call { item_id: s("/item/id").into(), call_id: s("/item/call_id").into(), name: s("/item/name").into(), args: s("/item/arguments").into(), progress: Progress::default() };
                 on(Delta::ToolStart { id: call.call_id.clone(), name: call.name.clone() });
                 self.calls.push(call);
             }
@@ -179,6 +181,7 @@ impl Parser {
                 let id = s("/item_id");
                 if let Some(c) = self.calls.iter_mut().rev().find(|c| c.item_id == id || id.is_empty()) {
                     c.args.push_str(s("/delta"));
+                    c.progress.feed(&c.call_id, &c.args, on);
                 }
             }
             // the finished item is the authority on the arguments (and the ids), when it has them

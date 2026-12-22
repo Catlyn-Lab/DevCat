@@ -5,6 +5,7 @@ mod agent;
 mod agent_bridge;
 mod agent_jobs;
 mod agent_notes;
+mod agent_rules;
 mod agent_ssh;
 mod agent_tools;
 mod ai;
@@ -541,6 +542,7 @@ pub fn run() {
             agent::agent_approve,
             agent::agent_close,
             agent::agent_answer,
+            agent::agent_plan,
             agent::agent_attach,
             agent::agent_sessions,
             agent::agent_rename,
@@ -548,6 +550,8 @@ pub fn run() {
             agent::agent_restore,
             agent::agent_commands,
             agent::agent_trust_hooks,
+            agent_rules::agent_permissions,
+            agent_rules::agent_permission_change,
             agent::agent_trace,
             agent::agent_sandbox,
             agent_jobs::agent_jobs,

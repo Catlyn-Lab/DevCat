@@ -6,8 +6,9 @@
 //! chat starts working, needs the user or finishes.
 use crate::error::{AppError, AppResult};
 use async_trait::async_trait;
-use devcat_harness::approval::{ApprovalRequest, Decision, Question};
+use devcat_harness::approval::{ApprovalRequest, Decision, Question, PlanAnswer, PlanRequest};
 use devcat_harness::mcp::{McpTool, Server};
+use crate::agent_rules::Use;
 use devcat_harness::prompt::{Environment, PROJECT_RULES, USER_RULES, home_dir, skills, system_prompt};
 use devcat_harness::tools::Registry;
 use devcat_harness::{Agent, AgentEvent, Approver, Block, Cancel, Llm, Policy, Session, SessionEvent, Usage};
@@ -143,7 +144,7 @@ pub fn close_ghosts_of(window: &str) {
     }
 }
 
-fn dir() -> AppResult<&'static PathBuf> {
+pub(crate) fn dir() -> AppResult<&'static PathBuf> {
     DIR.get().ok_or_else(|| AppError::msg("DevCat Agent is not initialised"))
 }
 
@@ -181,6 +182,9 @@ struct Run {
     inbox: devcat_harness::Inbox,
     /// The agent's own permission mode: a change while it works counts from its next tool call on.
     policy: devcat_harness::LivePolicy,
+    /// The agent's own permission rules, and which of them count in this chat (`agent_rules.rs`).
+    rules: devcat_harness::rules::LiveRules,
+    rules_use: Use,
     cancel: Mutex<Cancel>,
     approver: Arc<UiApprover>,
     busy: AtomicBool,
@@ -232,6 +236,11 @@ pub struct AgentContext {
     /// Hooks the user hasn't allowed for this folder yet (or that changed since): they don't run
     /// until the user allows them on the computer.
     pub hooks_review: Option<HooksReview>,
+    /// Allow rules in the project's own files the user hasn't accepted yet: they don't count until
+    /// the user does (`agent_rules.rs`).
+    pub rules_waiting: usize,
+    /// What's wrong with permission files that can't be read now (the rules they had still count).
+    pub rules_problems: Vec<String>,
     /// The folder is on an SSH host (its name): the agent's files and commands are there.
     pub host: Option<String>,
     /// That folder as the host resolved it (`ssh://…/home/me/app` for `ssh://…/~/app`): what the
@@ -288,12 +297,21 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// Asks the window: sends the request as an event and waits for `agent_approve` (or, for a
-/// question, `agent_answer`).
+type Asked<T> = Mutex<HashMap<String, oneshot::Sender<T>>>;
+
+/// Asks the window: sends the request as an event and waits for `agent_approve` (for a question
+/// `agent_answer`, for a plan `agent_plan`).
+#[derive(Default)]
 struct UiApprover {
     session_id: String,
-    pending: Mutex<HashMap<String, oneshot::Sender<Decision>>>,
-    questions: Mutex<HashMap<String, oneshot::Sender<String>>>,
+    /// Someone looks at this chat, so a plan can wait for them (not a job's, a delegated task's or a
+    /// chat app's: those get the plan as the answer).
+    plans: bool,
+    /// The folder whose permission rules this chat may add to; None: it doesn't.
+    rules_folder: Option<String>,
+    pending: Asked<Decision>,
+    questions: Asked<String>,
+    planned: Asked<PlanAnswer>,
     live: Mutex<Live>,
 }
 
@@ -304,15 +322,14 @@ impl Approver for UiApprover {
         if crate::agent_jobs::is_delegated(&self.session_id) {
             return (Decision::Deny { reason: Some(crate::agent_jobs::DELEGATED_DENY.into()) }, "delegated".into());
         }
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().insert(req.tool_use_id.clone(), tx);
+        let rx = self.wait_for(&self.pending, &req.tool_use_id);
         self.send(json!({ "type": "approval", "request": req }));
         chat_changed(&self.session_id);
         crate::agent_jobs::waiting(&self.session_id, &req.summary);
-        match rx.await {
-            Ok(d) => (d, "user".into()),
+        match rx.answer().await {
+            Some(d) => (d, "user".into()),
             // the tab was closed or the turn stopped: fail closed
-            Err(_) => (Decision::Deny { reason: Some("Nobody answered.".into()) }, "closed".into()),
+            None => (Decision::Deny { reason: Some("Nobody answered.".into()) }, "closed".into()),
         }
     }
 
@@ -321,19 +338,68 @@ impl Approver for UiApprover {
         if crate::agent_jobs::is_delegated(&self.session_id) {
             return Some("Nobody can answer here (a delegated task): make the most sensible choice yourself and mention it in your summary.".into());
         }
-        let (tx, rx) = oneshot::channel();
-        self.questions.lock().insert(q.tool_use_id.clone(), tx);
+        let rx = self.wait_for(&self.questions, &q.tool_use_id);
         self.send(json!({ "type": "question", "question": q }));
         chat_changed(&self.session_id);
         crate::agent_jobs::waiting(&self.session_id, &q.question);
-        rx.await.ok()
+        rx.answer().await
+    }
+
+    fn saves_rules(&self) -> bool {
+        self.rules_folder.is_some()
+    }
+
+    async fn save_rules(&self, rules: &[String]) -> Result<(), String> {
+        crate::agent_rules::save(self.rules_folder.as_deref().ok_or("Rules aren't saved in this chat.")?, rules)
+    }
+
+    fn takes_plans(&self) -> bool {
+        self.plans && !crate::agent_jobs::is_delegated(&self.session_id)
+    }
+
+    async fn plan(&self, p: &PlanRequest) -> Option<PlanAnswer> {
+        let rx = self.wait_for(&self.planned, &p.tool_use_id);
+        self.send(json!({ "type": "plan", "plan": p }));
+        chat_changed(&self.session_id);
+        rx.answer().await
+    }
+}
+
+/// A request that waits for the user. Dropped unanswered (the mode the user switched to settled it,
+/// or the turn stopped), it's off the list, so nobody is told the chat still waits.
+struct Waiting<'a, T> {
+    list: &'a Asked<T>,
+    id: String,
+    session_id: &'a str,
+    rx: oneshot::Receiver<T>,
+}
+
+impl<T> Waiting<'_, T> {
+    async fn answer(mut self) -> Option<T> {
+        (&mut self.rx).await.ok()
+    }
+}
+
+impl<T> Drop for Waiting<'_, T> {
+    fn drop(&mut self) {
+        let left = self.list.lock().remove(&self.id).is_some();
+        if left {
+            chat_changed(self.session_id);
+        }
     }
 }
 
 impl UiApprover {
+    fn wait_for<'a, T>(&'a self, list: &'a Asked<T>, id: &str) -> Waiting<'a, T> {
+        let (tx, rx) = oneshot::channel();
+        list.lock().insert(id.to_string(), tx);
+        Waiting { list, id: id.to_string(), session_id: &self.session_id, rx }
+    }
+
     fn deny_all(&self) {
         self.pending.lock().clear();
         self.questions.lock().clear();
+        self.planned.lock().clear();
     }
 
     /// Send an event of the turn, and keep it for chats opened before the turn ends.
@@ -347,6 +413,12 @@ impl UiApprover {
         if event["type"] == "turnStart" {
             live.events.clear();
         }
+        // what a call being written says so far: only the latest, and nothing once the step is there
+        match event["type"].as_str() {
+            Some("toolInput") => live.events.retain(|e| e["type"] != "toolInput" || e["id"] != event["id"]),
+            Some("step" | "retry") => live.events.retain(|e| e["type"] != "toolInput"),
+            _ => {}
+        }
         live.events.push(event.clone());
         // chat apps linked to its folder (integrations: approvals, questions, results)
         crate::integrations::agent_event(&self.session_id, &event);
@@ -355,7 +427,7 @@ impl UiApprover {
 
     /// What the chat waits for: the command or edit to approve, or the question.
     fn waiting(&self) -> Option<String> {
-        let (pending, questions) = (self.pending.lock(), self.questions.lock());
+        let (pending, questions, planned) = (self.pending.lock(), self.questions.lock(), self.planned.lock());
         self.live.lock().events.iter().rev().find_map(|e| match e["type"].as_str() {
             Some("approval") if pending.contains_key(e["request"]["toolUseId"].as_str()?) => {
                 let verb = match e["request"]["kind"].as_str() {
@@ -366,6 +438,7 @@ impl UiApprover {
                 Some(format!("{verb}: {}", e["request"]["summary"].as_str()?))
             }
             Some("question") if questions.contains_key(e["question"]["toolUseId"].as_str()?) => e["question"]["question"].as_str().map(String::from),
+            Some("plan") if planned.contains_key(e["plan"]["toolUseId"].as_str()?) => Some("Start with its plan?".into()),
             _ => None,
         })
     }
@@ -536,7 +609,7 @@ fn hooks_file() -> AppResult<PathBuf> {
     Ok(dir()?.parent().unwrap_or(dir()?).join("agent-hooks.json"))
 }
 
-fn folder_key(cwd: &str) -> String {
+pub(crate) fn folder_key(cwd: &str) -> String {
     let p = cwd.trim_end_matches(['/', '\\']).replace('\\', "/");
     if cfg!(windows) { p.to_lowercase() } else { p }
 }
@@ -608,6 +681,33 @@ pub async fn agent_trust_hooks(session_id: String, digest: String) -> AppResult<
     Ok(())
 }
 
+/// The permission rules of a chat: its folder, which of them count, and the live ones.
+pub(crate) fn rules_of(session_id: &str) -> AppResult<(String, Use, devcat_harness::rules::LiveRules)> {
+    let run = run_of(session_id)?;
+    Ok((run.cwd.clone(), run.rules_use, run.rules.clone()))
+}
+
+/// The permission rules of `cwd` changed: every open chat there goes by them from its next call on.
+pub(crate) fn rules_changed(cwd: &str) {
+    let key = folder_key(cwd);
+    let runs: Vec<Arc<Run>> = RUNS.lock().values().filter(|r| folder_key(&r.cwd) == key).cloned().collect();
+    runs.iter().for_each(|r| reread_rules(r));
+}
+
+fn reread_rules(run: &Run) {
+    let (problems, waiting) = crate::agent_rules::refresh(&run.rules, run.rules_use, &run.cwd);
+    let ctx = {
+        let mut c = run.context.lock();
+        if c.rules_waiting == waiting && c.rules_problems == problems {
+            return;
+        }
+        c.rules_problems = problems;
+        c.rules_waiting = waiting;
+        c.clone()
+    };
+    emit(&run.id, json!({ "type": "context", "context": ctx }));
+}
+
 /// MCP servers get this long to start; the chat works without them meanwhile.
 const MCP_START: std::time::Duration = std::time::Duration::from_secs(25);
 
@@ -638,7 +738,9 @@ fn heavy_tools_notice(name: &str, tools: usize, chars: usize, deferred: bool) ->
 async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, owner: &str, focus: Option<&str>, ghost: Option<&str>, connections: bool) -> AppResult<Arc<Run>> {
     let (provider, cfg) = crate::ai::agent_config(provider_id)?;
     let id = session.id.clone();
-    let approver = Arc::new(UiApprover { session_id: id.clone(), pending: Mutex::default(), questions: Mutex::default(), live: Mutex::default() });
+    let rules_use = Use::of(ghost.is_some(), crate::agent_ssh::is_remote(cwd), owner);
+    let rules_folder = (rules_use == Use::Full).then(|| cwd.to_string());
+    let approver = Arc::new(UiApprover { session_id: id.clone(), rules_folder, plans: owner != SCHEDULE && !owner.starts_with("integration:"), ..Default::default() });
     let dir = std::path::Path::new(cwd);
     let home = home_dir();
     // a folder on an SSH host: the agent's files and commands are there (agent_ssh.rs)
@@ -768,6 +870,10 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
     let log = Snapshot::of(&agent, &session);
     let inbox = agent.inbox.clone();
     let policy = agent.policy.clone();
+    let rules = agent.rules.clone();
+    let (problems, waiting) = crate::agent_rules::refresh(&rules, rules_use, cwd);
+    context.rules_problems = problems;
+    context.rules_waiting = waiting;
     let run = Arc::new(Run {
         id,
         cwd: cwd.to_string(),
@@ -782,6 +888,8 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
         turn: tokio::sync::Mutex::new((agent, session)),
         inbox,
         policy,
+        rules,
+        rules_use,
         cancel: Mutex::new(Cancel::default()),
         approver,
         busy: AtomicBool::new(false),
@@ -1229,6 +1337,16 @@ pub async fn agent_answer(session_id: String, tool_use_id: String, answer: Strin
     Ok(())
 }
 
+/// Answer the model's plan (`plan_ready`): start it in a mode, or keep planning.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn agent_plan(session_id: String, tool_use_id: String, answer: PlanAnswer) -> AppResult<()> {
+    let run = run_of(&session_id)?;
+    let tx = run.approver.planned.lock().remove(&tool_use_id).ok_or_else(|| AppError::msg("That plan was already answered"))?;
+    let _ = tx.send(answer);
+    chat_changed(&session_id);
+    Ok(())
+}
+
 /// Send a message; the turn runs in the background and reports through `agent-event`.
 /// `model` switches the chat's model from this message on (None = keep it). `attachments` are
 /// file paths: images are shown to the model, every file is listed with its path.
@@ -1348,6 +1466,8 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
         ap.send(json!({ "type": "turnStart", "text": text, "attachments": attachments }));
         chat_changed(&run.id);
         let work = async {
+        // (the files may have been changed outside DevCat)
+        reread_rules(&run);
         let mut g = run.turn.lock().await;
         let (agent, session) = &mut *g;
         // a new model or effort from this message on (the same connection and key)
@@ -1515,7 +1635,7 @@ async fn crashed(run: &Arc<Run>, started: std::time::Instant, why: String) -> (V
 }
 
 /// Switch the chat's permission mode now: while the agent works it counts from its next tool call
-/// on (a call already waiting for the user's yes keeps waiting; plan mode refuses it even then).
+/// on, and settles one that waits for the user's yes when the new mode does.
 /// The next message brings its own mode.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn agent_policy(session_id: String, policy: Policy) -> AppResult<()> {
@@ -1715,7 +1835,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let session = Session::create(&dir, dir.to_str().unwrap()).await.unwrap();
         let id = session.id.clone();
-        let approver = Arc::new(UiApprover { session_id: id.clone(), pending: Mutex::default(), questions: Mutex::default(), live: Mutex::default() });
+        let approver = Arc::new(UiApprover { session_id: id.clone(), ..Default::default() });
         let agent = Agent::new(Arc::new(Busy), Default::default(), Policy::Ask, approver.clone(), String::new());
         let (inbox, policy) = (agent.inbox.clone(), agent.policy.clone());
         let run = Arc::new(Run {
@@ -1732,6 +1852,8 @@ mod tests {
             turn: tokio::sync::Mutex::new((agent, session)),
             inbox,
             policy: policy.clone(),
+            rules: Default::default(),
+            rules_use: Use::Off,
             cancel: Mutex::new(Cancel::default()),
             approver,
             busy: AtomicBool::new(true),
@@ -1768,7 +1890,7 @@ mod tests {
 
     #[test]
     fn live_events_are_numbered_kept_per_turn_and_show_what_waits() {
-        let ap = UiApprover { session_id: "S".into(), pending: Mutex::default(), questions: Mutex::default(), live: Mutex::default() };
+        let ap = UiApprover { session_id: "S".into(), ..Default::default() };
         ap.send(json!({ "type": "turnStart", "text": "hi" }));
         ap.send(json!({ "type": "approval", "request": { "toolUseId": "t1", "kind": "exec", "summary": "cargo test" } }));
         assert_eq!(ap.live.lock().seq, 2);
@@ -1782,11 +1904,27 @@ mod tests {
         let (tx, _rx2) = oneshot::channel();
         ap.questions.lock().insert("q1".into(), tx);
         assert_eq!(ap.waiting().as_deref(), Some("Which one?"));
+        ap.send(json!({ "type": "plan", "plan": { "toolUseId": "p1", "plan": "# The plan" } }));
+        let plan = ap.wait_for(&ap.planned, "p1");
+        assert_eq!(ap.waiting().as_deref(), Some("Start with its plan?"));
+        // nobody waits for the answer anymore (the mode settled it): the chat doesn't either
+        drop(plan);
+        assert!(ap.planned.lock().is_empty());
+        assert_eq!(ap.waiting().as_deref(), Some("Which one?"));
         ap.deny_all();
         assert_eq!(ap.waiting(), None);
+        // what a call being written says so far doesn't pile up (it comes several times a second)
+        for bytes in [10, 20] {
+            ap.send(json!({ "type": "toolInput", "id": "t2", "bytes": bytes }));
+        }
+        ap.send(json!({ "type": "toolInput", "id": "t3", "bytes": 5 }));
+        let inputs = |ap: &UiApprover| ap.live.lock().events.iter().filter(|e| e["type"] == "toolInput").map(|e| e["bytes"].clone()).collect::<Vec<_>>();
+        assert_eq!(inputs(&ap), [json!(20), json!(5)]);
+        ap.send(json!({ "type": "step" }));
+        assert!(inputs(&ap).is_empty());
         // a new turn starts a new list; the numbers keep counting
         ap.send(json!({ "type": "turnStart", "text": "again" }));
         let live = ap.live.lock();
-        assert_eq!((live.seq, live.events.len()), (4, 1));
+        assert_eq!((live.seq, live.events.len()), (9, 1));
     }
 }

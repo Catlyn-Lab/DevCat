@@ -4,10 +4,10 @@
 // carries the permission mode, model and token use.
 import clsx from "clsx";
 import {
-  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
+  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, CircleHelp, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
 } from "lucide-react";
-import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Button, Empty, Spinner } from "../../components/ui";
+import { Fragment, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Button, Dialog, Empty, Spinner, dialogOpen } from "../../components/ui";
 import type { AgentModel, AgentPolicy, AiProvider } from "../../lib/types";
 import { api } from "../../lib/api";
 import { useTabs } from "../../store/tabs";
@@ -15,11 +15,13 @@ import { Markdown } from "../claude/Markdown";
 import { openManageProviders } from "../claude/providers";
 import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
-import { GHOST_SUGGESTIONS, HARNESS, POLICIES, SUBAGENT, SUGGESTIONS, allowAllLabel, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, retryLabel, stillChanged, str, summarize, toBlocks, todoList, type Item, type ToolItem, type ToolStatus } from "./model";
+import { GHOST_SUGGESTIONS, HARNESS, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
-import { EFFORTS, answer, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox } from "./store";
+import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
+import { composing, escape, nextPolicy, numberKey, tooSoon } from "./keys";
 import { useClaude } from "../claude/store";
 import { isRemote } from "../../lib/remotePath";
+import { PermissionsDialog } from "./Permissions";
 import { historyFor, remember } from "./history";
 
 export default function AgentChat({ tabId, cwd, connId = null, ghost = false, provider, visible, onReview }: { tabId: string; cwd: string; connId?: string | null; ghost?: boolean; provider: AiProvider; visible: boolean; onReview: () => void }) {
@@ -59,6 +61,8 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [scrolledUp, setScrolledUp] = useState(false);
+  const [permissions, setPermissions] = useState(false);
+  const closePermissions = useCallback(() => setPermissions(false), []);
 
   // Follow new content while the view is at the bottom.
   useLayoutEffect(() => {
@@ -79,13 +83,38 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
     el.scrollTop = el.scrollHeight;
   };
 
+  // Esc refuses the call that waits for a yes, else stops the agent; twice while it's idle, with
+  // nothing written: back to an earlier message.
+  // What uses Esc itself (a list, a card, a dialog) marked the key as taken, or is on top.
+  const lastEsc = useRef(0);
+  const [earlier, setEarlier] = useState(false);
+  const closeEarlier = useCallback(() => setEarlier(false), []);
+  const onEsc = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "Escape" || e.defaultPrevented || dialogOpen() || e.target instanceof HTMLSelectElement) return;
+    const empty = !e.currentTarget.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.value;
+    const waiting = chat.items.find((i): i is ToolItem => i.kind === "tool" && i.status === "approval" && !!i.request);
+    const { act, last } = escape(e.nativeEvent, { busy: chat.busy, empty, waiting: !!waiting }, lastEsc.current, Date.now());
+    lastEsc.current = last;
+    if (act) {
+      e.preventDefault();
+      // (this key would reach the dialog it opens, and close it)
+      e.stopPropagation();
+    }
+    if (act === "deny" && waiting) {
+      const card = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-card]")].find((c) => c.dataset.card === waiting.id);
+      if (!card || !fresh(card, e)) void answer(tabId, waiting.id, { decision: "deny" });
+    }
+    if (act === "stop") stop(tabId);
+    if (act === "back" && chat.items.some((i) => i.kind === "user" && !i.queued && i.text)) setEarlier(true);
+  };
+
   const lastUser = chat.items.map((i) => i.kind).lastIndexOf("user");
   const blocks = useMemo(() => toBlocks(chat.items), [chat.items]);
   const [dragging, setDragging] = useState(false);
   // Files from the system (their bytes) or from DevCat's Files tree (their paths).
   const hasFiles = (e: React.DragEvent) => [...e.dataTransfer.types].some((t) => t === "Files" || t === DRAG_PATHS);
   return (
-    <div data-agent-chat className="relative flex h-full flex-col"
+    <div data-agent-chat tabIndex={-1} onKeyDown={onEsc} className="relative flex h-full flex-col outline-none focus-visible:outline-none"
       onDragOver={(e) => { if (hasFiles(e)) { e.preventDefault(); setDragging(true); } }}
       onDragLeave={(e) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
       onDrop={(e) => {
@@ -140,8 +169,60 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
       <TodoPanel items={chat.items} busy={chat.busy} />
       <EditedFiles items={chat.items} tabId={tabId} cwd={cwd} onReview={onReview} />
       <HooksReview tabId={tabId} />
-      <Composer tabId={tabId} cwd={cwd} visible={visible} provider={provider} />
+      {chat.context?.rulesProblems?.map((p) => (
+        <div key={p} role="alert" className="mx-auto flex w-full max-w-[780px] items-start gap-1.5 px-5 pb-1 text-[12px] text-warn"><TriangleAlert className="mt-0.5 size-3.5 shrink-0" />{p}</div>
+      ))}
+      {!!chat.context?.rulesWaiting && (
+        <div className="mx-auto w-full max-w-[780px] px-5 pb-1 text-[12px] text-muted">
+          This project's files allow {chat.context.rulesWaiting} thing{chat.context.rulesWaiting === 1 ? "" : "s"} without asking. They don't count until you accept them. <button onClick={() => setPermissions(true)} className="text-accent hover:underline">Review</button>
+        </div>
+      )}
+      <Composer tabId={tabId} cwd={cwd} visible={visible} provider={provider} onPermissions={() => setPermissions(true)} />
+      {earlier && <EarlierMessages tabId={tabId} onClose={closeEarlier} />}
+      {permissions && <PermissionsDialog tabId={tabId} onClose={closePermissions} />}
     </div>
+  );
+}
+
+/** Esc Esc: the messages you sent in this chat, newest first, to go back to one of them. */
+function EarlierMessages({ tabId, onClose }: { tabId: string; onClose: () => void }) {
+  const items = useAgent((s) => s.chats[tabId]?.items);
+  const ghost = useAgent((s) => !!s.chats[tabId]?.context?.ghost);
+  const host = useAgent((s) => !!s.chats[tabId]?.context?.host);
+  const mine = useMemo(() => (items ?? []).flatMap((i) => (i.kind === "user" && !i.queued && i.text ? [i] : [])).reverse(), [items]);
+  const [at, setAt] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => { list.current?.querySelectorAll<HTMLElement>("[data-message]")[at]?.focus(); }, [at]);
+  // the chat box has the keyboard again when this closes
+  useEffect(() => {
+    const box = list.current?.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
+    return () => box?.focus({ preventScroll: true });
+  }, []);
+  const edit = (n: number) => {
+    onClose();
+    // a ghost chat keeps no copy to go back to: its message comes back to the chat box
+    if (ghost) writeAgain(tabId, mine[n].text);
+    else void editMessage(tabId, mine[n].key);
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (composing(e.nativeEvent) || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+    e.preventDefault();
+    setAt((n) => (n + (e.key === "ArrowDown" ? 1 : mine.length - 1)) % mine.length);
+  };
+  return (
+    <Dialog open onClose={onClose} title="Go back to a message" width={560}>
+      <p className="mb-2 text-[12px] text-muted">{ghost ? "Pick a message to write it again." : "Editing a message starts a new chat from there; this one stays as it is, in Sessions."}</p>
+      <div ref={list} onKeyDown={onKey} className="flex flex-col gap-0.5">
+        {mine.map((m, n) => (
+          <div key={m.key} className={clsx("flex items-center gap-2 rounded-md pr-2", n === at ? "bg-hover" : "hover:bg-hover/60")}>
+            <button data-message tabIndex={n === at ? 0 : -1} onFocus={() => setAt(n)} onClick={() => edit(n)} title={ghost ? "Write it again" : "Edit"}
+              className="line-clamp-2 min-w-0 flex-1 rounded-md px-2.5 py-1.5 text-left text-[12.5px] whitespace-pre-wrap text-fg">{m.text}</button>
+            {n === at && <Button size="sm" onClick={() => edit(n)}>{ghost ? "Write again" : "Edit"} <kbd className="ml-1 opacity-60">↵</kbd></Button>}
+            {n === at && !ghost && !host && <Button size="sm" variant="ghost" title="Put the project's files back to how they were before this message (shows what changes first)" onClick={() => { onClose(); void restoreFiles(tabId, m.key); }}>Restore files</Button>}
+          </div>
+        ))}
+      </div>
+    </Dialog>
   );
 }
 
@@ -361,6 +442,7 @@ function StatusIcon({ status }: { status: ToolStatus }) {
     case "running": return <Spinner className="size-3.5" />;
     case "approval": return <ShieldAlert className="size-3.5 text-accent" />;
     case "question": return <MessageCircleQuestion className="size-3.5 text-accent" />;
+    case "plan": return <ClipboardList className="size-3.5 text-accent" />;
     case "done": return <Check className="size-3.5 text-ok" />;
     case "error": return <X className="size-3.5 text-danger" />;
     case "denied": return <Ban className="size-3.5 text-faint" />;
@@ -369,28 +451,34 @@ function StatusIcon({ status }: { status: ToolStatus }) {
 
 function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string; cwd: string; working: boolean }) {
   const [open, setOpen] = useState(false);
-  const d = describe(item.name, item.input, item.status, cwd);
+  const d = describe(item.name, item.input ?? item.progress?.input ?? null, item.status, cwd);
   const Icon = d.icon;
+  const size = writing(item);
   const stale = !working && (item.status === "pending" || item.status === "running");
   if (item.status === "approval" && item.request) return <ApprovalCard item={item} tabId={tabId} />;
   if (item.status === "question" && item.question) return <QuestionCard item={item} tabId={tabId} />;
+  if (item.name === PLAN_READY && str(item.input?.plan)) return item.status === "plan" ? <PlanCard item={item} tabId={tabId} cwd={cwd} /> : <PlanRow item={item} cwd={cwd} stale={stale} />;
   return (
     <div className="text-[12.5px]">
       <button onClick={() => setOpen(!open)} className="group flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60">
         <Icon className="size-3.5 shrink-0 text-muted" />
         <span className={clsx("shrink-0", item.status === "denied" ? "text-faint line-through" : "text-fg")}>{d.verb}</span>
         <span className="min-w-0 truncate font-mono text-[12px] text-muted" title={str(item.input?.path) || undefined}>{d.target}</span>
-        {d.plus !== undefined && item.status !== "denied" && (
+        {size && <span className="shrink-0 text-[11.5px] text-faint tabular-nums">{size}</span>}
+        {d.plus !== undefined && item.input && item.status !== "denied" && (
           <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{d.plus}</span> <span className="text-danger">−{d.minus}</span></span>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
-          {item.status === "denied" && <span className="text-[11px] text-faint">declined</span>}
+          {item.status === "denied" && <span className="text-[11px] text-faint">{byRule(item.output) ? "refused by a rule" : "declined"}</span>}
           {stale ? <X className="size-3.5 text-faint" /> : <StatusIcon status={item.status} />}
           <ChevronRight className={clsx("size-3 text-faint opacity-0 transition group-hover:opacity-100", open && "rotate-90 opacity-100")} />
         </span>
       </button>
       {item.name === SUBAGENT && item.status === "running" && !stale && !open && !!item.helper?.length && (
         <div className="ml-[22px] truncate text-[11.5px] text-faint">{helperProgress(item.helper, cwd)}</div>
+      )}
+      {!stale && !open && size && item.progress?.preview && (
+        <pre aria-hidden className="mt-0.5 ml-[22px] flex h-[4.6em] flex-col justify-end overflow-hidden border-l border-line pl-2.5 font-mono text-[11px] leading-snug whitespace-pre text-faint">{item.progress.preview.split("\n").slice(-4).join("\n")}</pre>
       )}
       {open && <ToolDetails item={item} cwd={cwd} />}
     </div>
@@ -403,18 +491,45 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
  *  keeps the focus after Enter, so the card takes it from there after a second without a key. */
 function focusIfIdle(el: HTMLElement | null) {
   if (!el) return;
+  const take = () => {
+    const card = el.closest<HTMLElement>("[data-card]");
+    if (card) shownAt.set(card, performance.now());
+    el.focus();
+  };
   const composer = el.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
   if (composer?.value) return;
   const active = document.activeElement;
   if (!composer || active !== composer) {
-    if (!active?.matches("input, textarea, select, [contenteditable=true], [role=textbox]")) el.focus();
+    if (!active?.matches("input, textarea, select, [contenteditable=true], [role=textbox]")) take();
     return;
   }
   const cancel = () => { clearTimeout(timer); window.removeEventListener("keydown", cancel, true); };
-  const timer = setTimeout(() => { cancel(); if (document.activeElement === composer && !composer.value) el.focus(); }, 1000);
+  const timer = setTimeout(() => {
+    cancel();
+    if (document.activeElement !== composer || composer.value) return;
+    el.dataset.unasked = "";
+    const left = () => {
+      // (the window lost the focus, not the card: it comes back here by itself)
+      if (document.activeElement === el) return;
+      el.removeEventListener("blur", left);
+      delete el.dataset.unasked;
+    };
+    el.addEventListener("blur", left);
+    take();
+  }, 1000);
   window.addEventListener("keydown", cancel, true);
   return cancel;
 }
+
+/** When a card showed up, or took the keyboard by itself. */
+const shownAt = new WeakMap<Element, number>();
+
+/** Whether a key on `card` came too soon after that to be meant for it (see `tooSoon`). */
+const fresh = (card: Element, e: KeyboardEvent) => !(card.contains(e.target as Node) && isTyping(e.target)) && tooSoon(e.nativeEvent, shownAt.get(card) ?? 0, performance.now());
+
+/** `focusIfIdle` took the focus here from the composer: the user didn't move it and may be about to
+ *  type, so a digit is text there, not Allow. Enter still answers. Until the focus moves on. */
+const unasked = (el: EventTarget) => el instanceof Element && el.hasAttribute("data-unasked");
 
 /** A card with the focus still lets the user just type: a character goes to the chat's composer. Space
  *  stays with the focused button. */
@@ -445,7 +560,7 @@ function EffortPicker({ tabId }: { tabId: string }) {
   const e = EFFORTS.find((x) => x.id === effort) ?? EFFORTS[0];
   return (
     <label title={`Thinking: ${e.label}, ${e.hint}. For the next messages; providers that don't reason may refuse anything but Auto.`}
-      className={clsx("relative flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-colors", effort === "auto" ? "border-line text-muted hover:border-faint hover:text-fg" : "border-accent/40 bg-accent/10 text-accent")}>
+      className={clsx("relative flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] whitespace-nowrap transition-colors", effort === "auto" ? "border-line text-muted hover:border-faint hover:text-fg" : "border-accent/40 bg-accent/10 text-accent")}>
       <Brain className="size-3.5" />
       {effort === "auto" ? "Thinking" : e.label}
       <ChevronDown className="size-3 opacity-60" />
@@ -520,16 +635,29 @@ function Diff({ before, after, max = 200 }: { before: string; after: string; max
 /** A tool call waiting for the user: what it will do, and Allow / Always allow / Deny. */
 function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const req = item.request!;
+  const card = useKeyboardBack();
   if (req.confirm != null) return <ConfirmCard item={item} tabId={tabId} />;
   const i = item.input ?? {};
   const title = approvalTitle(item.name, req.kind, item.input);
+  const always = alwaysAllow(item.name, req, true);
   const deny = () => void answer(tabId, item.id, { decision: "deny" });
+  const allow = () => void answer(tabId, item.id, { decision: "allow" });
+  // 1 Allow, 2 Always allow, 3 Deny: the numbers stay when there's no "always"
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") { e.preventDefault(); deny(); }
-    else typeToComposer(e);
+    if (composing(e.nativeEvent)) return;
+    // a second press for the card before, or a key held down since, must not answer this one
+    if (fresh(e.currentTarget, e) || (e.repeat && (e.key === "Enter" || e.key === "Escape"))) return e.preventDefault();
+    if (e.key === "Escape") { e.preventDefault(); return deny(); }
+    const n = numberKey(e.nativeEvent, 3, isTyping(e.target));
+    // (on a focus the user didn't move there, only Deny has a number: see `unasked`)
+    if (n === null || (n === 1 && !always) || (n !== 2 && unasked(e.target))) return typeToComposer(e);
+    e.preventDefault();
+    if (n === 0) allow();
+    else if (n === 1) void answer(tabId, item.id, always!.decision);
+    else deny();
   };
   return (
-    <div onKeyDown={onKey} className="group/card rounded-lg border border-accent/40 bg-accent/5 p-3">
+    <div ref={card} data-card={item.id} onKeyDown={onKey} tabIndex={-1} className="group/card rounded-lg border border-accent/40 bg-accent/5 p-3 outline-none focus-visible:outline-none">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><ShieldAlert className="size-4 text-accent" />{title}</div>
       {item.name === "shell" && <Code>{str(i.command)}</Code>}
       {item.name === "db_query" && <Code>{str(i.query)}</Code>}
@@ -540,16 +668,43 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
       {!["shell", "edit", "write", "db_query", "devcat_note_write", "skill_save"].includes(item.name) && <Code>{req.summary}</Code>}
       {/* a command a person must always allow: it asks every time, whatever the chat's setting */}
       {req.warning && <div className="mt-2 flex items-start gap-1.5 text-[12.5px] text-danger"><ShieldAlert className="mt-0.5 size-3.5 shrink-0" />{req.warning} It asks every time, whatever this chat's permissions.</div>}
+      {req.rule && <div className="mt-2 text-[12px] text-muted">{whyAsks(req.rule)}</div>}
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        <Button ref={focusIfIdle} size="sm" variant="primary" className="group" onClick={() => void answer(tabId, item.id, { decision: "allow" })}>Allow <kbd className="ml-1 hidden opacity-60 group-focus:inline">↵</kbd></Button>
-        {!req.warning && <Button size="sm" onClick={() => void answer(tabId, item.id, { decision: "allow-for-session" })}>
-          Always allow {allowAllLabel(item.name)} in this chat
+        <Button ref={focusIfIdle} size="sm" variant="primary" title="Allow (Enter or 1)" onClick={allow}>Allow <CardKey n={1} /></Button>
+        {always && <Button size="sm" className="h-auto! min-h-6 max-w-full py-0.5 text-left whitespace-normal!" onClick={() => void answer(tabId, item.id, always.decision)}>
+          {/* all it covers, however long: this is what the user says yes to */}
+          <span className="min-w-0">Always allow {always.code ? always.parts.map((p, n) => <Fragment key={p}>{n > 0 && ", "}<code className="font-mono text-[11.5px] break-all">{p}</code></Fragment>) : always.what} {always.where} <CardKey n={2} /></span>
         </Button>}
-        <Button size="sm" variant="ghost" onClick={deny}>Deny <kbd className="ml-1 hidden opacity-60 group-focus-within/card:inline">Esc</kbd></Button>
+        <Button size="sm" variant="ghost" title="Deny (Esc or 3)" onClick={deny}>Deny <CardKey n={3} /></Button>
       </div>
     </div>
   );
 }
+
+/** A number key of a card, shown while the card has the keyboard and the key works. */
+const CardKey = ({ n }: { n: number }) => <kbd className={clsx("ml-1 hidden opacity-60 group-focus-within/card:inline", n !== 3 && "group-has-[[data-unasked]:focus]/card:hidden!")}>{n}</kbd>;
+
+/** A card that goes away with the keyboard in it gives it to the chat, not to nothing: Esc still
+ *  stops the agent, and the next card can take it. But from a text field, or from a focus the user
+ *  didn't move there, it goes back to the composer: the next card then waits for a pause again,
+ *  instead of getting keys meant as text. */
+function useKeyboardBack() {
+  const card = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = card.current;
+    if (el) shownAt.set(el, performance.now());
+    const pane = el?.closest<HTMLElement>("[data-agent-chat]");
+    return () => {
+      const at = document.activeElement;
+      if (!at || !el?.contains(at)) return;
+      const back = isTyping(at) || unasked(at) ? pane?.querySelector<HTMLTextAreaElement>("textarea[data-composer]") : pane;
+      back?.focus({ preventScroll: true });
+    };
+  }, []);
+  return card;
+}
+
+const isTyping = (el: EventTarget) => el instanceof HTMLElement && el.matches("input, textarea, select, [contenteditable=true]");
 
 /** A call that can't be undone (dropping a database), confirmed twice: Drop…, then typing its name. */
 function ConfirmCard({ item, tabId }: { item: ToolItem; tabId: string }) {
@@ -557,13 +712,15 @@ function ConfirmCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const want = req.confirm!;
   const [typing, setTyping] = useState(false);
   const [typed, setTyped] = useState("");
+  const card = useKeyboardBack();
   const deny = () => void answer(tabId, item.id, { decision: "deny" });
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Escape") { e.preventDefault(); deny(); }
+    if (fresh(e.currentTarget, e) || (e.repeat && e.key === "Escape")) e.preventDefault();
+    else if (e.key === "Escape") { e.preventDefault(); deny(); }
     else typeToComposer(e);
   };
   return (
-    <div onKeyDown={onKey} className="group/card rounded-lg border border-danger/50 bg-danger/5 p-3">
+    <div ref={card} data-card={item.id} onKeyDown={onKey} className="group/card rounded-lg border border-danger/50 bg-danger/5 p-3">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><TriangleAlert className="size-4 text-danger" />{approvalTitle(item.name, req.kind, item.input)}</div>
       <Code>{req.summary}</Code>
       {!typing ? (
@@ -590,9 +747,18 @@ function ConfirmCard({ item, tabId }: { item: ToolItem; tabId: string }) {
 function QuestionCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   const q = item.question!;
   const [own, setOwn] = useState("");
+  const card = useKeyboardBack();
   const reply = (text: string) => void answerQuestion(tabId, item.id, text);
+  // 1–9 pick an option while the card has the keyboard (in the answer's own field they're text)
+  const onKey = (e: KeyboardEvent) => {
+    if (fresh(e.currentTarget, e) || (e.repeat && e.key === "Enter")) return e.preventDefault();
+    const n = numberKey(e.nativeEvent, q.options.length, isTyping(e.target));
+    if (n === null || unasked(e.target)) return typeToComposer(e);
+    e.preventDefault();
+    reply(q.options[n]);
+  };
   return (
-    <div onKeyDown={typeToComposer} className="rounded-lg border border-accent/40 bg-accent/5 p-3">
+    <div ref={card} data-card={item.id} onKeyDown={onKey} tabIndex={-1} className="rounded-lg border border-accent/40 bg-accent/5 p-3 outline-none focus-visible:outline-none">
       <div className="mb-2.5 flex items-start gap-2 text-[13px] text-fg">
         <MessageCircleQuestion className="mt-0.5 size-4 shrink-0 text-accent" />
         <span className="whitespace-pre-wrap">{q.question}</span>
@@ -613,6 +779,80 @@ function QuestionCard({ item, tabId }: { item: ToolItem; tabId: string }) {
           className="h-8 min-w-0 flex-1 rounded-md border border-line bg-panel px-2.5 text-[12.5px] text-fg outline-none placeholder:text-faint focus:border-accent/60 focus-visible:outline-none" />
         <Button size="sm" variant="primary" type="submit" disabled={!own.trim()}>Answer</Button>
       </form>
+    </div>
+  );
+}
+
+/** The model's plan (plan_ready): start it, or keep planning. No key answers it on its own: when
+ *  nobody is typing the keyboard goes to the plan itself (arrows scroll it, Tab reaches the
+ *  buttons), and a character typed there goes to the chat box. */
+function PlanCard({ item, tabId, cwd }: { item: ToolItem; tabId: string; cwd: string }) {
+  const [comment, setComment] = useState("");
+  const card = useKeyboardBack();
+  const body = useRef<HTMLDivElement | null>(null);
+  const idle = useCallback((el: HTMLDivElement | null) => {
+    body.current = el;
+    return focusIfIdle(el);
+  }, []);
+  const start = (policy: "ask" | "auto-edit") => void answerPlan(tabId, item.id, { choice: "start", policy });
+  const onKey = (e: KeyboardEvent) => {
+    if (composing(e.nativeEvent)) return;
+    // Enter held down since the card before must not answer this one
+    if (e.repeat && e.key === "Enter") return e.preventDefault();
+    typeToComposer(e);
+  };
+  return (
+    <div ref={card} onKeyDown={onKey} className="rounded-lg border border-accent/40 bg-accent/5 p-3">
+      <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><ClipboardList className="size-4 text-accent" />Start with this plan?</div>
+      <div ref={idle} tabIndex={-1} role="group" aria-label="The plan" className="max-h-[45vh] overflow-y-auto rounded-md border border-line bg-panel px-3 py-2 outline-none focus-visible:outline-none">
+        <Markdown text={str(item.input?.plan)} cwd={cwd} className="text-[12.5px]" />
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="primary" title="Ask before every file edit and command" onClick={() => start("ask")}>Start (ask first)</Button>
+        <Button size="sm" title="Edit files in the project without asking; ask before commands" onClick={() => start("auto-edit")}>Start (auto-edit)</Button>
+      </div>
+      <form className="mt-2 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); void answerPlan(tabId, item.id, { choice: "keep", comment: comment.trim() || null }); }}>
+        <input value={comment} onChange={(e) => setComment(e.target.value)} aria-label="What to change in the plan" placeholder="What should change? (optional)"
+          onKeyDown={(e) => {
+            // the input method's Enter doesn't send; Esc leaves the field, not the turn (the comment stays)
+            if (composing(e.nativeEvent)) { if (e.key === "Enter") e.preventDefault(); }
+            else if (e.key === "Escape") { e.preventDefault(); body.current?.focus(); }
+          }}
+          className="h-8 min-w-0 flex-1 rounded-md border border-line bg-panel px-2.5 text-[12.5px] text-fg outline-none placeholder:text-faint focus:border-accent/60 focus-visible:outline-none" />
+        <Button size="sm" variant="ghost" type="submit">Keep planning</Button>
+      </form>
+    </div>
+  );
+}
+
+/** A plan that no longer waits (or is about to): one line with what became of it, the plan on click. */
+function PlanRow({ item, cwd, stale }: { item: ToolItem; cwd: string; stale: boolean }) {
+  const [open, setOpen] = useState(false);
+  const plan = str(item.input?.plan);
+  const title = plan.split("\n").map((l) => l.replace(/^[#\s]+/, "").trim()).find(Boolean) ?? "";
+  const outcome = item.status === "done" ? planOutcome(item.output) : null;
+  const label = !outcome ? (item.status === "error" || item.status === "denied" ? "not started" : "")
+    : "started" in outcome ? `started · ${POLICIES.find((p) => p.id === outcome.started)!.label}` : "kept planning";
+  const comment = outcome && "kept" in outcome ? outcome.kept : "";
+  return (
+    <div className="text-[12.5px]">
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className="group flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60">
+        <ClipboardList className="size-3.5 shrink-0 text-muted" />
+        <span className="shrink-0 text-fg">Plan</span>
+        <span className="min-w-0 truncate text-muted">{title}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {label && <span className="text-[11px] text-faint">{label}</span>}
+          {stale ? <X className="size-3.5 text-faint" /> : <StatusIcon status={item.status} />}
+          <ChevronRight className={clsx("size-3 text-faint transition", open && "rotate-90")} />
+        </span>
+      </button>
+      {comment && <div className="ml-[22px] text-[12px] whitespace-pre-wrap text-muted">{comment}</div>}
+      {open && (
+        <div className="mt-1 ml-5 flex flex-col gap-1.5">
+          <div className="rounded-md border border-line bg-panel px-3 py-2"><Markdown text={plan} cwd={cwd} className="text-[12.5px]" /></div>
+          {item.status === "error" && item.output && <Code danger>{item.output}</Code>}
+        </div>
+      )}
     </div>
   );
 }
@@ -780,10 +1020,20 @@ function ContextMeter({ tabId, models }: { tabId: string; models: AgentModel[] }
   );
 }
 
+const SHORTCUTS = [
+  "Enter: send  ·  Shift+Enter: new line",
+  "Esc: deny what waits for your OK, else stop the agent",
+  "Esc Esc (nothing written): go back to an earlier message",
+  "Shift+Tab: Plan, Ask first, Auto-edit",
+  "↑ / ↓: messages you sent",
+  "1 – 9: pick an answer; 1 / 2 / 3: Allow, Always allow, Deny",
+].join("\n");
+
 type SlashCommand = { name: string; description: string; argumentHint: string; skill: boolean };
 const COMPACT: SlashCommand = { name: "compact", description: "Summarize the conversation now, to free the context window", argumentHint: "[what to keep]", skill: false };
+const PERMISSIONS: SlashCommand = { name: "permissions", description: "See and change what runs without asking, always asks or never runs", argumentHint: "", skill: false };
 
-function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: string; visible: boolean; provider: AiProvider }) {
+function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: string; cwd: string; visible: boolean; provider: AiProvider; onPermissions: () => void }) {
   const chat = useAgent((s) => s.chats[tabId])!;
   const [text, setText] = useState("");
   // ↑ / ↓: where in the history (null = the message being written), and that message meanwhile
@@ -791,6 +1041,18 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
   const [models, setModels] = useState<AgentModel[]>([]);
   useEffect(() => { void connectionModels(provider).then(setModels); }, [provider]);
   const box = useRef<HTMLTextAreaElement>(null);
+  // the mode Shift+Tab went to, shown for a moment
+  const [switched, setSwitched] = useState<AgentPolicy | null>(null);
+  useEffect(() => {
+    if (!switched) return;
+    const t = setTimeout(() => setSwitched(null), 2_000);
+    return () => clearTimeout(t);
+  }, [switched]);
+  const now = POLICIES.find((p) => p.id === switched);
+  // the model and thinking level the running turn started with: a change counts after it
+  const [running, setRunning] = useState<{ model: string; effort: Effort } | null>(null);
+  if (chat.busy !== !!running) setRunning(chat.busy ? { model: chat.model, effort: chat.effort } : null);
+  const later = running ? [chat.model !== running.model && "model", chat.effort !== running.effort && "thinking level"].filter(Boolean).join(" and ") : "";
   // `/…`: the folder's commands and skills to pick from (a ghost chat has none)
   const ghost = !!chat.context?.ghost;
   const [commands, setCommands] = useState<SlashCommand[]>([]);
@@ -804,8 +1066,13 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
   const [dismissed, setDismissed] = useState<string | null>(null);
   const slash = /^\/(\S*)$/.exec(text);
   // (not while stepping through what was sent: ↑ / ↓ keep doing that)
-  const matches = slash && dismissed !== text && !recall ? [COMPACT, ...commands].filter((c) => c.name.startsWith(slash[1])).slice(0, 8) : [];
+  const matches = slash && dismissed !== text && !recall ? [COMPACT, PERMISSIONS, ...commands.filter((c) => c.name !== PERMISSIONS.name)].filter((c) => c.name.startsWith(slash[1])).slice(0, 8) : [];
   const complete = (c: SlashCommand) => {
+    // nothing to add to this one: it opens right away
+    if (c === PERMISSIONS) {
+      setText("");
+      return onPermissions();
+    }
     setText(`/${c.name} `);
     setPick(0);
     box.current?.focus();
@@ -833,6 +1100,8 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
     if (!text.trim() && !chat.attachments.length) return;
     const t = text;
     setText("");
+    // DevCat's own: never sent to the model
+    if (t.trim() === `/${PERMISSIONS.name}`) return onPermissions();
     setRecall(null);
     // a ghost chat's messages aren't kept for ↑ either
     if (await send(tabId, t)) { if (!chat.context?.ghost) remember(cwd, t); }
@@ -857,7 +1126,16 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
     return true;
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (composing(e.nativeEvent)) return;
+    // the next permission mode, also with the command list open
+    if (e.key === "Tab" && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      if (e.repeat) return;
+      const next = nextPolicy(chat.policy);
+      setPolicy(tabId, next);
+      setSwitched(next);
+      return;
+    }
     // the command list: ↑ / ↓ choose, Tab or Enter take it, Esc closes it
     if (matches.length) {
       const at = Math.min(pick, matches.length - 1);
@@ -904,9 +1182,11 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
   const cost = tokens > 0 ? chatCost(chat.usage, price) : null;
   const policy = POLICIES.find((p) => p.id === chat.policy)!;
   const PolicyIcon = chat.policy === "bypass" ? ShieldOff : chat.policy === "auto-edit" ? ShieldCheck : chat.policy === "plan" ? ClipboardList : Shield;
-  // plan mode, after the agent's answer: start the plan in one click (or keep chatting to change it)
+  // plan mode, after an answer in a chat without a plan card (a model that doesn't call plan_ready,
+  // or a job's or chat app's chat, where it isn't offered): start in one click
   const last = chat.items[chat.items.length - 1];
-  const planReady = chat.policy === "plan" && !chat.busy && last?.kind === "end" && last.end === "answered";
+  const planReady = chat.policy === "plan" && !chat.busy && last?.kind === "end" && last.end === "answered"
+    && !chat.items.some((i) => i.kind === "tool" && i.name === PLAN_READY && i.status === "done");
   const startPlan = (p: "ask" | "auto-edit") => {
     setPolicy(tabId, p);
     void send(tabId, "Go ahead with the plan.");
@@ -922,6 +1202,10 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
           <span className="text-faint">or keep chatting to change it</span>
         </div>
       )}
+      <div role="status" className={clsx("flex flex-wrap justify-center gap-1.5 text-[12px] text-muted", (now || later) && "mb-1.5")}>
+        {now && <span className="rounded-full border border-line bg-raised px-3 py-0.5"><span className="font-medium text-fg">{now.label}</span> · {now.hint}</span>}
+        {later && <span className="rounded-full border border-line bg-raised px-3 py-0.5">The new {later} counts after this turn</span>}
+      </div>
       <div className="rounded-2xl border border-line bg-panel shadow-[0_6px_24px_rgba(0,0,0,0.25)] transition-[border-color,box-shadow] focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_14%,transparent)]">
         {chat.attachments.length > 0 && (
           <div className="flex flex-wrap gap-1.5 px-3 pt-3">
@@ -951,12 +1235,14 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
             const files = [...e.clipboardData.files];
             if (files.length) { e.preventDefault(); void attach(tabId, files); }
           }}
-          placeholder={chat.busy ? "Working… send a message and it reads it after its current step" : "Ask DevCat Agent to build, fix or explain something  ·  Ctrl+Enter for a new line  ·  / for commands"}
+          placeholder={chat.busy ? "Working… send a message and it reads it after its current step  ·  Esc to stop" : "Ask DevCat Agent to build, fix or explain something  ·  Ctrl+Enter for a new line  ·  / for commands"}
           className="block max-h-[240px] min-h-[52px] w-full resize-none border-0 bg-transparent px-4 pt-3.5 pb-1 text-[13.5px] leading-relaxed text-fg outline-none placeholder:text-faint focus-visible:outline-none"
           // the composer's border shows focus; no second outline around the text box
           style={{ outline: "none", boxShadow: "none" }}
         />
-        <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-2.5">
+        <div className="@container">
+        {/* wide: one row, the model's name gives way; narrow (a ghost window): the row wraps */}
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 pt-1 pb-2.5 @min-[640px]:flex-nowrap">
           <button title="Attach files (or drop them here, or paste an image)" aria-label="Attach files"
             onClick={async () => {
               const picked = await pickFiles({ multiple: true, title: "Attach files" }).catch(() => null);
@@ -964,7 +1250,7 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
               if (list.length) void attach(tabId, list.map(String));
             }}
             className="flex size-7 items-center justify-center rounded-full text-muted hover:bg-hover hover:text-fg"><Paperclip className="size-3.5" /></button>
-          <label title={policy.hint} className={clsx("relative flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-colors",
+          <label title={policy.hint} className={clsx("relative flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] whitespace-nowrap transition-colors",
             chat.policy === "bypass" ? "border-warn/40 bg-warn/10 text-warn" : chat.policy === "plan" ? "border-accent/40 bg-accent/10 text-accent" : "border-line text-muted hover:border-faint hover:text-fg")}>
             <PolicyIcon className="size-3.5" />
             {policy.label}
@@ -975,7 +1261,7 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
           </label>
           {!isRemote(cwd) && <SandboxChip tabId={tabId} />}
           <EffortPicker tabId={tabId} />
-          <label className="relative flex h-7 max-w-[240px] cursor-pointer items-center gap-1.5 rounded-full bg-hover/70 px-2.5 text-[12px] text-muted hover:text-fg"
+          <label className="relative flex h-7 max-w-[240px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full bg-hover/70 px-2.5 text-[12px] text-muted hover:text-fg"
             title={models.length ? `Model for the next messages (${chat.providerName})` : `${chat.providerName}: ${chat.model}`}>
             <Cpu className="size-3.5 shrink-0" /><span className="truncate">{chat.model}</span>
             {models.length > 0 && <ChevronDown className="size-3 shrink-0 opacity-60" />}
@@ -986,7 +1272,9 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
               </select>
             )}
           </label>
-          <span className="ml-auto flex items-center gap-2 text-[11px] text-faint">
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <span className="flex items-center gap-2 text-[11px] whitespace-nowrap text-faint">
+            <button type="button" title={SHORTCUTS} aria-label={`Keyboard shortcuts. ${SHORTCUTS}`} className="flex size-5 items-center justify-center rounded-full hover:bg-hover hover:text-fg"><CircleHelp className="size-3.5" /></button>
             <ContextMeter tabId={tabId} models={models} />
             {tokens > 0 && cacheRate !== null && cacheRate > 0 && <span title="Share of this chat's input the provider read from its cache">{cacheRate}% cached</span>}
             {cost !== null && price && (
@@ -994,12 +1282,14 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
             )}
           </span>
           {chat.busy && (
-            <button onClick={() => stop(tabId)} title="Stop" className="solid flex size-8 items-center justify-center rounded-full bg-fg text-app transition hover:opacity-85"><Square className="size-3 fill-current" /></button>
+            <button onClick={() => stop(tabId)} title="Stop (Esc)" className="solid flex size-8 items-center justify-center rounded-full bg-fg text-app transition hover:opacity-85"><Square className="size-3 fill-current" /></button>
           )}
           {(!chat.busy || text.trim() || chat.attachments.length > 0) && (
             <button onClick={() => void submit()} disabled={!text.trim() && !chat.attachments.length} title={chat.busy ? "Send now: it reads it after its current step (Enter)" : "Send (Enter) · new line: Shift+Enter or Ctrl+Enter"}
               className="flex size-8 items-center justify-center rounded-full bg-accent text-accent-fg transition hover:brightness-110 disabled:bg-hover disabled:text-faint"><ArrowUp className="size-4" /></button>
           )}
+          </div>
+        </div>
         </div>
       </div>
     </div>

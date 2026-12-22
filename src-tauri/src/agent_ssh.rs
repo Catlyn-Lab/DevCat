@@ -569,7 +569,15 @@ pub struct Grep(pub Arc<Host>);
 impl Tool for Grep {
     fn spec(&self) -> ToolSpec {
         let rg = self.0.rg;
-        spec_of(&fs::Grep, |d| if rg { d } else { d.replace("(Rust regex syntax)", "(Perl-compatible syntax where the host's grep has it, else extended regex)") })
+        let mut s = spec_of(&fs::Grep, |d| {
+            let d = d.split(" `output_mode`").next().unwrap_or_default().to_string();
+            if rg { d } else { d.replace("(Rust regex syntax)", "(Perl-compatible syntax where the host's grep has it, else extended regex)") }
+        });
+        // what the search on the host can do
+        if let Some(p) = s.input_schema["properties"].as_object_mut() {
+            p.retain(|k, _| ["pattern", "path", "glob", "case_insensitive"].contains(&k.as_str()));
+        }
+        s
     }
     fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
         Kind::Read
