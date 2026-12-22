@@ -324,7 +324,7 @@ mod gui {
                 match &r.doc.target {
                     Target::Url { origin } if channel::same_site(origin, &to) => wv.navigate(to).map_err(err)?,
                     _ => {
-                        webview::open_new_tab(app, &r.id, &to);
+                        webview::open_new_tab(app, &r.id, &to, true);
                         let host = to.host_str().unwrap_or_default().to_string();
                         tell(app, r, &format!("Agent opened {host} in a new review"));
                         return Ok(format!("{host} is another site, so it opens in a review of its own, in a new Review tab. `review_list` shows it once it's there."));

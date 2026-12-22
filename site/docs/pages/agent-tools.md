@@ -123,6 +123,17 @@ its fix shows after a reload.
 | `review_screenshot` | A picture of the visible page, one element (`selector`) or the whole page (`full`) |
 | `review_wait` | Waits until an element is there, nothing is loading, or the console says something |
 
+**Link a review to a session.** **Review a page** in a Claude Code or DevCat Agent tab opens the page in a Review tab
+linked to that session; **Connect agent** in a Review tab's toolbar links one that's already open. The session first gets
+the page's address and the review's id, then each note as you add it ("1. `header .btn` "Sign up" → too close to the
+logo"), and later edits and removals. The chip in the toolbar goes to the session; its menu turns **Send notes as I add
+them** off, sends the unsent ones together, connects another session, or disconnects. **Finish review** works as before.
+
+- For a page that isn't on this computer, notes wait for **Send**: such a page could add notes itself. More than ten
+  changes at once also wait for you.
+- A DevCat Agent chat takes a note while it works. Notes for Claude Code wait until its turn is over and it isn't asking
+  you something, so a note never answers a permission prompt.
+
 - `review_act` can do what you can do on that site with your sign-in there. The DevCat Agent asks before each action,
   like before a command, and only DevCat's window can allow it (a phone or chat app can only say no). Over MCP the
   agent's own permission prompts apply.

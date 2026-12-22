@@ -190,11 +190,12 @@ export async function runCommand(tabId: string, command: string): Promise<boolea
   }
 }
 
-/** `mentions`: the paths the text names with `@`: they go to the model with it. */
-export async function send(tabId: string, text: string, mentions: string[] = []): Promise<boolean> {
+/** `mentions`: the paths the text names with `@`: they go to the model with it. `typed`: the user sends
+ *  the chat box; else (a review's notes) the files waiting there stay for their own message. */
+export async function send(tabId: string, text: string, mentions: string[] = [], typed = true): Promise<boolean> {
   const c = useAgent.getState().chats[tabId];
   // while it works too: the message goes in before its next step
-  if (!c?.sessionId || (!text.trim() && !c.attachments.length)) return false;
+  if (!c?.sessionId || (!text.trim() && !(typed && c.attachments.length))) return false;
   try {
     // the window decides when the conversation gets summarized
     const provider = useProviders.getState().providers.find((p) => p.id === c.providerId);
@@ -202,7 +203,7 @@ export async function send(tabId: string, text: string, mentions: string[] = [])
     // where there's no sandbox, a saved "on" doesn't stop the chat
     const sandbox = c.sandbox && useSandbox.getState().available === true;
     // the mode as it is now: it may have been switched while the models were listed
-    const sendIt = () => api.agentSend(c.sessionId!, text.trim(), useAgent.getState().chats[tabId]?.policy ?? c.policy, c.model || null, c.attachments, contextWindow(c.model, models).tokens, sandbox, c.effort, mentions);
+    const sendIt = () => api.agentSend(c.sessionId!, text.trim(), useAgent.getState().chats[tabId]?.policy ?? c.policy, c.model || null, typed ? c.attachments : [], contextWindow(c.model, models).tokens, sandbox, c.effort, mentions);
     try {
       await sendIt();
     } catch (e) {
@@ -213,7 +214,7 @@ export async function send(tabId: string, text: string, mentions: string[] = [])
       if (!(await openChat(tabId, tab.cwd, c.providerId, c.sessionId, tab.connId ?? null))) throw e;
       await sendIt();
     }
-    patch(tabId, () => ({ attachments: [] }));
+    if (typed) patch(tabId, () => ({ attachments: [] }));
     return true;
   } catch (e) {
     patch(tabId, () => ({ error: errMsg(e) }));

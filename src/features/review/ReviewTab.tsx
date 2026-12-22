@@ -21,9 +21,12 @@ import { useContextMenu } from "../connections/ContextMenu";
 import { confirmDialog } from "../connections/dialogs";
 import { useNotes } from "../notes/store";
 import { useOverlayCovers } from "./overlay";
+import { onThisComputer } from "./link";
+import { LinkChip } from "./LinkChip";
 import { LogDrawer } from "./LogDrawer";
 import { nextPlace, type Place } from "./place";
 import { openReview } from "./store";
+import { useReviewLink, type ReviewLink } from "./useReviewLink";
 
 type ReviewTabSpec = Extract<Tab, { type: "review" }>;
 
@@ -81,8 +84,10 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
         setInspectOn(false); // every page load starts the inspector off: turn it on with Inspect or I
       }),
       // a link or window.open asking for a new window: a new review tab, like a browser's new tab
-      win.listen<{ id: string; url: string }>("review://new-window", ({ payload: p }) => {
-        if (p.id === idRef.current) openReview({ url: p.url });
+      win.listen<{ id: string; url: string; agent: boolean }>("review://new-window", ({ payload: p }) => {
+        if (p.id !== idRef.current) return;
+        // one the page asked for isn't linked: it could open tab after tab to the agent
+        openReview({ url: p.url }, p.agent && linkedTab.current ? { tab: linkedTab.current, knows: true } : undefined);
       }),
       // what an agent read or did (every review_* tool), in the status line
       win.listen<{ id: string; text: string }>("review://agent", ({ payload: p }) => {
@@ -91,6 +96,11 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
     ];
     return () => offs.forEach((off) => void off.then((f) => f()).catch(() => {}));
   }, []);
+
+  const link = useReviewLink({ tabId: tab.id, id: st?.id ?? null, doc: st?.doc ?? null, first: tab.agentTab, quiet: tab.agentKnows, say: setStatus });
+  // (the events above are listened to once)
+  const linkedTab = useRef<string | null>(null);
+  linkedTab.current = link.session?.tabId ?? null;
 
   // Unsaved notes: DevCat asks before the tab closes or moves (the notes don't move).
   const dirty = !!st && st.doc.notes.length > 0 && !st.saved;
@@ -110,7 +120,7 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
   // else in a new tab, so the notes stay where they are.
   const goTo = async (cur: State, url: string) => {
     if (await api.reviewNav(cur.id, { url })) return;
-    openReview({ url });
+    openReview({ url }, link.session ? { tab: link.session.tabId } : undefined);
     if (cur.doc.notes.length === 0) useTabs.getState().close(tab.id);
   };
   const toggleInspect = () => {
@@ -159,6 +169,7 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
         >
           <MousePointerClick className="size-3.5" /> Inspect
         </Button>
+        <LinkChip link={link} disabled={!st} local={!!st && onThisComputer(st.doc.target)} />
         <IconButton title="More" onClick={moreMenu}><Ellipsis className="size-3.5" /></IconButton>
         <Button size="sm" variant="primary" disabled={!st || !st.doc.notes.length} onClick={() => setFinishing(true)}>Finish review</Button>
       </Toolbar>
@@ -168,7 +179,7 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
           <PageArea tabId={tab.id} id={st?.id ?? null} error={startError} onSize={setArea} />
           {st && <LogDrawer id={st.id} />}
         </div>
-        <Sidebar st={st} onError={setStatus} />
+        <Sidebar st={st} link={link} onError={setStatus} />
       </div>
       {st && finishing && <FinishDialog id={st.id} onClose={() => setFinishing(false)} />}
     </div>
@@ -300,7 +311,7 @@ function PageArea({ tabId, id, error, onSize }:
   );
 }
 
-function Sidebar({ st, onError }: { st: State | null; onError: (e: string | null) => void }) {
+function Sidebar({ st, link, onError }: { st: State | null; link: ReviewLink; onError: (e: string | null) => void }) {
   const notes = st?.doc.notes ?? [];
   return (
     <aside className="flex w-80 shrink-0 flex-col border-l border-line bg-panel">
@@ -313,14 +324,15 @@ function Sidebar({ st, onError }: { st: State | null; onError: (e: string | null
             No notes yet. With Inspect on, click any element on the page to comment on it, like commenting on a PDF.
           </div>
         ) : (
-          notes.map((n) => <NoteRow key={n.n} id={st!.id} note={n} missing={st!.missing.includes(n.n)} onError={onError} />)
+          notes.map((n) => <NoteRow key={n.uid} id={st!.id} note={n} missing={st!.missing.includes(n.n)} sent={link.session ? link.has(n.uid) : null} onError={onError} />)
         )}
       </div>
     </aside>
   );
 }
 
-function NoteRow({ id, note, missing, onError }: { id: string; note: ReviewNote; missing: boolean; onError: (e: string | null) => void }) {
+/** `sent`: whether the linked session has the note as it is now; null without one. */
+function NoteRow({ id, note, missing, sent, onError }: { id: string; note: ReviewNote; missing: boolean; sent: boolean | null; onError: (e: string | null) => void }) {
   const [editing, setEditing] = useState<string | null>(null);
   const quiet = (p: Promise<unknown>) => void p.catch(() => {});
   const save = () => {
@@ -385,6 +397,7 @@ function NoteRow({ id, note, missing, onError }: { id: string; note: ReviewNote;
             ))}
           </div>
         )}
+        {sent !== null && <div className={clsx("mt-0.5 text-[11px]", sent ? "text-ok" : "text-faint")}>{sent ? "✓ sent" : "not sent yet"}</div>}
         {missing && <div className="mt-0.5 text-[11px] text-warn">not found on this page</div>}
       </div>
       <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden

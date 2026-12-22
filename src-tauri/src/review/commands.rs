@@ -234,6 +234,37 @@ pub async fn review_close(app: AppHandle, window: Window, state: St, id: String)
     Ok(())
 }
 
+/// Links the review to an agent session of this window (or, None, lets it go). Gives the first
+/// message for that session; the tab sends it.
+#[tauri::command]
+pub async fn review_link(window: Window, id: String, link: Option<super::Link>, as_added: bool) -> AppResult<Option<String>> {
+    let r = owned(&id, &window)?;
+    let linked = link.is_some();
+    review_store().set_link(&id, link)?;
+    Ok(linked.then(|| super::intro(&r, as_added)))
+}
+
+/// One note as a linked session gets it.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteLine {
+    uid: u64,
+    line: String,
+}
+
+/// The lines of these notes, as Finish review renders them.
+#[tauri::command]
+pub async fn review_lines(window: Window, id: String, uids: Vec<u64>) -> AppResult<Vec<NoteLine>> {
+    let r = owned(&id, &window)?;
+    let dir = webview::images_root().map(|root| root.join(&r.id));
+    Ok(r.doc
+        .notes
+        .iter()
+        .filter(|n| uids.contains(&n.uid))
+        .map(|n| NoteLine { uid: n.uid, line: super::format::line(&r.doc, n, false, dir.as_deref()).trim_end().to_string() })
+        .collect())
+}
+
 /// What the drawer shows of the page's log: the entries after `after`, without headers and bodies.
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]

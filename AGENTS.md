@@ -631,6 +631,11 @@ untrusted**: anyone's code can run in it. Keep these rules:
   Windows uses the same hooks, not DevTools Protocol events.
 - **Screenshots** (`review/capture.rs`) are taken by the webview, only while it shows the review's own site (checked
   before and after). A whole page is taken screen by screen (`tile` / `untile` in `inspector.js`).
+- **A review linked to an agent session** (`Review::link`, `useReviewLink.ts`): a page can forge notes (its scripts see the
+  inspector's messages), and a linked note becomes a prompt. So they go by themselves only for a page on this computer
+  (`onThisComputer`), while its tab is on screen, and ten at most; else the user clicks Send. The message says what is page
+  content. Text goes into Claude Code's terminal only when it's idle and shows no question (`session.ts` `deliver`,
+  `claude/screen.ts`): a typed digit or Enter would answer a permission prompt. A tab the *page* opens is never linked.
 - **Desktop only**, like the SSH workbench and rooms: keep `review_*` out of `src-tauri/src/remote/dispatch.rs`,
   `mobile/` and the browser build.
 

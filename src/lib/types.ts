@@ -70,6 +70,8 @@ export interface Note {
 /** Page review (the Review tab). One comment on one element of the reviewed page. */
 export interface ReviewNote {
   n: number;
+  /** Stays the note's own while `n` follows the list. */
+  uid: number;
   /** Path of the page (URL review) or the file's relative path (file review). */
   page: string;
   /** Width of the page area when the note was made. */

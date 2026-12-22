@@ -67,6 +67,13 @@ export const api = {
   reviewImageRemove: (id: string, n: number, name: string) => invoke<ReviewDoc>("review_image_remove", { id, n, name }),
   /** One of the review's images as a data: URL. */
   reviewImage: (id: string, name: string) => invoke<string>("review_image", { id, name }),
+  /** Links the review to an agent session (null: lets it go); gives the first message for it. */
+  reviewLink: (id: string, link: { kind: "pty" | "agent"; id: string; folder: string } | null, asAdded: boolean) =>
+    invoke<string | null>("review_link", { id, link, asAdded }),
+  /** These notes' lines, as Finish review renders them. */
+  reviewLines: (id: string, uids: number[]) => invoke<{ uid: number; line: string }[]>("review_lines", { id, uids }),
+  /** Claude Code terminals by what their hooks said last (none on Windows). */
+  agentsStatus: () => invoke<{ ptyId: string; status: "working" | "idle" | "waiting" }[]>("agents_status"),
   /** The page's console entries and requests newer than `after`. */
   reviewLog: (id: string, after: number) => invoke<ReviewLogPart>("review_log", { id, after }),
   reviewRequest: (id: string, request: number) => invoke<ReviewRequestDetail>("review_request", { id, request }),

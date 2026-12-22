@@ -17,6 +17,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   with selectors) and `review_act` (navigate, back, reload, click, type, scroll, highlight, run JavaScript). Actions
   ask first like a command, and the tab's toolbar says what the agent did. Only on the review's own site; passwords and
   tokens are hidden. Not for phones, chat apps, scheduled jobs, ghost chats or ticket runs.
+- **Page review linked to an agent session** (#184): **Review a page** in a Claude Code or DevCat Agent tab opens a
+  review linked to that session, and **Connect agent** in a Review tab links one that's open. The session gets each note
+  as you add it, and edits and removals too; or turn that off and send them together. For a page that isn't on this
+  computer it starts off, since such a page could add notes itself. Notes for Claude Code wait until its turn is over and
+  it asks nothing, so they never answer a permission prompt.
 - **Page review: console, network and screenshots** (#226): a **Console · Network** drawer under the reviewed page shows
   what it logged and requested (closed by default, with a count of errors since the page loaded). Agents read the same
   with `review_console` and `review_network`, see the page with `review_screenshot` (visible part, one element, or the

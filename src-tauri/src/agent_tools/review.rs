@@ -24,6 +24,7 @@ use devcat_harness::message::ToolSpec;
 use devcat_harness::tools::{Tool, ToolCtx, ToolOutput};
 use regex::Regex;
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,8 +65,17 @@ fn reviews(scope: &Scope) -> (Vec<Review>, usize) {
     let projects = St::try_get().and_then(|st| st.projects.list().ok()).unwrap_or_default();
     let current = scope.current(&projects);
     let (mine, others): (Vec<Review>, Vec<Review>) =
-        review_store().list().into_iter().partition(|r| visible(r, &projects, current.as_ref()));
+        review_store().list().into_iter().partition(|r| linked_here(r, scope.folder.as_deref()) || visible(r, &projects, current.as_ref()));
     (mine, others.len())
+}
+
+/// Whether the user linked `r` to a session working in `folder` (or above it): then an agent there
+/// sees it whatever project it was started in.
+fn linked_here(r: &Review, folder: Option<&Path>) -> bool {
+    match (&r.link, folder) {
+        (Some(l), Some(f)) => !l.folder.is_empty() && f.starts_with(&l.folder),
+        _ => false,
+    }
 }
 
 /// Whether an agent working in `current` sees `r`: the rule for connections and notes.
@@ -84,7 +94,11 @@ fn target(r: &Review) -> String {
 fn line(r: &Review) -> String {
     let n = r.doc.notes.len();
     let at = if r.url.is_empty() || matches!(r.doc.target, Target::File { .. }) { target(r) } else { crate::review::redact::text(&r.url) };
-    format!("- {}: {} ({} note{})", r.id, at.replace(['\n', '\r'], " "), n, if n == 1 { "" } else { "s" })
+    let link = match &r.link {
+        Some(l) => format!(", linked to the {} session in {}", if l.kind == crate::review::LinkKind::Agent { "DevCat Agent" } else { "Claude Code" }, l.folder),
+        None => String::new(),
+    };
+    format!("- {}: {} ({} note{}{link})", r.id, at.replace(['\n', '\r'], " "), n, if n == 1 { "" } else { "s" })
 }
 
 fn listed(mine: &[Review], others: usize) -> String {
@@ -102,7 +116,10 @@ fn listed(mine: &[Review], others: usize) -> String {
 /// The review a call means: the one it names, else the only one there is.
 fn pick(scope: &Scope, input: &Value) -> Result<Review, ToolOutput> {
     let (mine, others) = reviews(scope);
-    choose(mine, others, arg(input, "review"))
+    // several open: the one the user linked to this folder's session is the one meant
+    let mut linked = mine.iter().filter(|r| linked_here(r, scope.folder.as_deref())).map(|r| r.id.clone());
+    let want = arg(input, "review").or_else(|| linked.next().filter(|_| linked.next().is_none()));
+    choose(mine, others, want)
 }
 
 fn choose(mut mine: Vec<Review>, others: usize, want: Option<String>) -> Result<Review, ToolOutput> {
@@ -291,7 +308,7 @@ impl Tool for ReviewTool {
         let (name, description, input_schema) = match self.op {
             Op::List => (
                 "review_list",
-                "List the web pages the user has open in DevCat's page review (Review tabs): id, address and number of notes. The other review_* tools work on these.",
+                "List the web pages the user has open in DevCat's page review (Review tabs): id, address and number of notes, and the agent session it's linked to. The other review_* tools work on these.",
                 json!({ "type": "object", "properties": {} }),
             ),
             Op::Read => (
@@ -500,6 +517,11 @@ mod tests {
         let (p, none) = (r(Some("p")), r(None));
         assert!(sees("/work/p/src", &p) && !sees("/work/q", &p) && !sees("/elsewhere", &p));
         assert!(sees("/work/q", &none) && sees("/elsewhere", &none));
+        // linked to a session in another folder: agents there see it
+        let mut l = p.clone();
+        l.link = Some(crate::review::Link { kind: crate::review::LinkKind::Pty, id: "t1".into(), folder: "/elsewhere".into() });
+        assert!(linked_here(&l, Some(Path::new("/elsewhere/sub"))) && !linked_here(&l, Some(Path::new("/elsewhere2"))) && !linked_here(&l, None) && !linked_here(&p, Some(Path::new("/elsewhere"))));
+        assert!(line(&l).contains("linked to the Claude Code session in /elsewhere"));
         // which one a call means
         assert_eq!(choose(vec![p.clone()], 0, None).unwrap().id, p.id);
         assert!(choose(vec![p.clone(), none.clone()], 0, None).unwrap_err().content.contains("say which"));

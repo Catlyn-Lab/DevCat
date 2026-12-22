@@ -28,6 +28,27 @@ fn prefix(doc: &ReviewDoc, note: &ReviewNote) -> String {
     }
 }
 
+/// One note's line (and the lines of its style and images): what a linked agent session gets too.
+pub fn line(doc: &ReviewDoc, note: &ReviewNote, styles: bool, images: Option<&Path>) -> String {
+    let mut out = format!("{}. {}`{}` ", note.n, prefix(doc, note), esc(&note.selector));
+    if !note.text.is_empty() {
+        out.push_str(&format!("\"{}\" ", esc(&note.text)));
+    }
+    if let Some(src) = &note.source {
+        out.push_str(&format!("({}) ", esc(src)));
+    }
+    out.push_str(&format!("→ {}\n", esc(&note.comment)));
+    if let (true, Some(style)) = (styles, &note.style) {
+        out.push_str(&format!("   (style: {})\n", esc(style)));
+    }
+    if let Some(dir) = images {
+        for name in &note.images {
+            out.push_str(&format!("   (image: {})\n", esc(&dir.join(name).to_string_lossy())));
+        }
+    }
+    out
+}
+
 /// Renders the review. `date` comes from the caller; `images` is the review's image folder (a
 /// note's images are listed by their path there, for an agent to open).
 pub fn render(doc: &ReviewDoc, styles: bool, date: &str, images: Option<&Path>) -> String {
@@ -48,22 +69,7 @@ pub fn render(doc: &ReviewDoc, styles: bool, date: &str, images: Option<&Path>) 
         doc.height
     );
     for note in &doc.notes {
-        out.push_str(&format!("{}. {}`{}` ", note.n, prefix(doc, note), esc(&note.selector)));
-        if !note.text.is_empty() {
-            out.push_str(&format!("\"{}\" ", esc(&note.text)));
-        }
-        if let Some(src) = &note.source {
-            out.push_str(&format!("({}) ", esc(src)));
-        }
-        out.push_str(&format!("→ {}\n", esc(&note.comment)));
-        if let (true, Some(style)) = (styles, &note.style) {
-            out.push_str(&format!("   (style: {})\n", esc(style)));
-        }
-        if let Some(dir) = images {
-            for name in &note.images {
-                out.push_str(&format!("   (image: {})\n", esc(&dir.join(name).to_string_lossy())));
-            }
-        }
+        out.push_str(&line(doc, note, styles, images));
     }
     out
 }
@@ -75,6 +81,7 @@ mod tests {
     fn note(n: u32, page: &str, width: u32, sel: &str, text: &str, comment: &str) -> ReviewNote {
         ReviewNote {
             n,
+            uid: n.into(),
             page: page.into(),
             width,
             selector: sel.into(),

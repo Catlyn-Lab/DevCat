@@ -9,6 +9,7 @@ import "@xterm/xterm/css/xterm.css";
 import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityDetector } from "./activity";
+import { setScreen } from "./screen";
 import { api, errMsg } from "../../lib/api";
 import { b64ToBytes } from "./pty";
 import { FORGOTTEN, localPty, remotePty } from "../terminal/ptyBackend";
@@ -239,6 +240,11 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     term.open(host.current!);
     enableGpu(term);
     termRef.current = { term, fit };
+    // the visible rows, for text DevCat types by itself (a linked review's notes)
+    const screenGone = activityId ? setScreen(activityId, () => {
+      const buf = term.buffer.active;
+      return Array.from({ length: term.rows }, (_, i) => buf.getLine(buf.baseY + i)?.translateToString(true) ?? "").join("\n");
+    }) : null;
 
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
@@ -414,6 +420,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       title.dispose();
       bell.dispose();
       resize.dispose();
+      screenGone?.();
       term.dispose();
       termRef.current = null;
     };

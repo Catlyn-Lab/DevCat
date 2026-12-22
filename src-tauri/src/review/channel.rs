@@ -125,7 +125,7 @@ mod gui {
         if msg.get("kind").and_then(|k| k.as_str()) == Some("newWindow") {
             let url = review_store().new_window(&review, &secret, &msg)?;
             if let Ok(url) = reqwest::Url::parse(&url) {
-                super::super::webview::open_new_tab(webview.app_handle(), &r.id, &url);
+                super::super::webview::open_new_tab(webview.app_handle(), &r.id, &url, false);
             }
             return Ok(MsgReply { notes: r.doc.notes });
         }
