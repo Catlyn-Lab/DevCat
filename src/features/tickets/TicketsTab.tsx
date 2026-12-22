@@ -2,7 +2,7 @@
 // fix them), what the agent is doing now, and what it did.
 import { openUrl } from "@tauri-apps/plugin-opener";
 import clsx from "clsx";
-import { ArrowLeft, Bot, Brain, ChevronDown, ChevronRight, Eye, ExternalLink, GitBranch, ListTodo, MessageSquare, MessageSquareText, Pencil, Play, Plus, RefreshCw, Send, Square, Trash2, X } from "lucide-react";
+import { ArrowLeft, Bot, Brain, ChevronDown, ChevronRight, Eye, ExternalLink, GitBranch, MessageSquare, MessageSquareText, Pencil, Play, Plus, RefreshCw, Send, Square, Ticket as TicketIcon, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Dialog, Empty, ErrorBox, IconButton, Select, Spinner, Textarea, Toolbar, Spin } from "../../components/ui";
@@ -65,7 +65,7 @@ export default function TicketsTab() {
       {board ? (
         <BoardView key={board.id} board={board} job={jobs[board.id] ?? null} onEdit={() => useTickets.getState().edit(board)} />
       ) : (
-        <Empty icon={<ListTodo className="size-8" />} title="Let the agent work through your tickets">
+        <Empty icon={<TicketIcon className="size-8" />} title="Let the agent work through your tickets">
           <p className="mb-3">
             Connect a Jira project, Trello board, Linear team or GitHub repository. The agent takes tickets from a column (say, To Do), fixes each one on its own branch,
             comments on the ticket and moves it on (say, to Testing). Results can go to Slack too.

@@ -3,7 +3,7 @@ import MiniSelect from "../grid/MiniSelect";
 import { save } from "@tauri-apps/plugin-dialog";
 import {
   ArrowLeftRight, Check, ChevronDown, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight, CopyPlus, Download,
-  Filter, FilterX, Lock, PanelRight, PencilRuler, Plus, RefreshCw, Trash2, Undo2,
+  Filter, FilterX, Lock, PanelRight, PencilRuler, Plus, RefreshCw, SquareTerminal, Trash2, Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
@@ -16,14 +16,14 @@ import { useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
 import { useContextMenu } from "../connections/ContextMenu";
 import { confirmDialog, useCloseConfirm } from "../connections/dialogs";
-import { openDataTransfer, openTableDesign } from "../connections/openers";
+import { openDataTransfer, openQuery, openTableDesign } from "../connections/openers";
 import DataGrid from "../grid/DataGrid";
 import { useGridController } from "../grid/useGridController";
 import { ensureOpen } from "../query/useConnectionMeta";
 import FilterBuilder from "./data/FilterBuilder";
 import { containsSql, equalsSql } from "./data/filterSql";
 import FormView from "./data/FormView";
-import { qualifiedName } from "./sqlDialect";
+import { qualifiedName, selectTop } from "./sqlDialect";
 
 type TableDataT = Extract<Tab, { type: "table-data" }>;
 
@@ -206,6 +206,9 @@ export default function TableDataTab({ tab }: { tab: TableDataT }) {
           }}
         >
           <Download className="size-3.5" /> Export <ChevronDown className="size-3" />
+        </Button>
+        <Button size="sm" variant="ghost" title="New query on this table" onClick={() => openQuery(tab.connId, { database: table.database, schema: table.schema, initialSql: selectTop(dialect, table) })}>
+          <SquareTerminal className="size-3.5" />New query
         </Button>
         <IconButton title="Form view" active={formView} onClick={() => setFormView((v) => !v)}><PanelRight className="size-3.5" /></IconButton>
         <div className="flex-1" />

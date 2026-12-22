@@ -383,7 +383,7 @@ function FilePane({ side, title, dir, error, setDir, reload, showHidden, active,
   const shownError = error ?? loadError;
   return (
     <div
-      className="relative flex h-full min-w-0 flex-col outline-none"
+      className="kb-ring relative flex h-full min-w-0 flex-col outline-none"
       tabIndex={0}
       onKeyDown={onKey}
       onDragOver={(ev) => { if (isFileDrag(ev.dataTransfer)) { ev.preventDefault(); ev.dataTransfer.dropEffect = "copy"; setDropping(true); } }}
