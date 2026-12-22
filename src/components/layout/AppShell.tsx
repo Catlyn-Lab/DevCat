@@ -31,6 +31,7 @@ import { Tour } from "../../features/onboarding/Tour";
 import { firstRun } from "../../features/onboarding/store";
 import { RoomJoinPrompt, RoomsDialog, RoomsPanel } from "../../features/rooms/RoomsDialog";
 import { GithubImageDialog, GithubImagePrompt } from "../../features/github/ImageDialogs";
+import { McpApprovalPrompt } from "../../features/connections/mcp/McpApprovalPrompt";
 import { GithubConfirmPrompt } from "../../features/rooms/GithubDialogs";
 import { ShareToRoomDialog } from "../../features/rooms/Exchange";
 import { startRooms, useRooms } from "../../features/rooms/store";
@@ -212,6 +213,7 @@ export default function AppShell() {
       <GithubConfirmPrompt />
       <GithubImageDialog />
       <GithubImagePrompt />
+      <McpApprovalPrompt />
       <ShareToRoomDialog />
       <AppearanceDialog />
       <SetupTransferDialog />

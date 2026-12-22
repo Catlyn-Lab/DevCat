@@ -9,7 +9,7 @@ import type {
   AiDetect, AiProvider, AiUsage,
   ClaudeInfo, ClaudeProject, ClaudeStartOptions, FileEntry, FilePreview, FileVersions, GitStatus, SessionMeta,
   TodoChange, TodoList, TodoSummary,
-  Note, ConnectionConfig, ExecOptions, NetKind, NetProfile, NetProfileFull, NetHelperStatus, NetStatus, NetTools, Project, McpSyncPlan, McpAuditEntry, Memory, MemoryKind, MemoryPlace, PlaceMemories, ClaudeImportPlan, MemorySyncReport, MemoryPeer, MemoryPeersStatus, MemoryTicket, MemoryPeerReport, MemorySyncActivity, SshConfigHost, ForwardStatus, TrafficSample, HistoryEntry, NodeKind, QueryResult, RowChange,
+  Note, ConnectionConfig, ExecOptions, NetKind, NetProfile, NetProfileFull, NetHelperStatus, NetStatus, NetTools, Project, McpSyncPlan, McpApproval, McpAuditEntry, Memory, MemoryKind, MemoryPlace, PlaceMemories, ClaudeImportPlan, MemorySyncReport, MemoryPeer, MemoryPeersStatus, MemoryTicket, MemoryPeerReport, MemorySyncActivity, SshConfigHost, ForwardStatus, TrafficSample, HistoryEntry, NodeKind, QueryResult, RowChange,
   SavedQuery, SchemaSnapshot, TableDataPage, TableDataRequest, TableRef, TableStructure, TreeNode, Bookmark,
   ReviewDoc, ReviewInfo, ReviewLogPart, ReviewRendered, ReviewRequestDetail, GithubImageAsk, GithubImageSource,
 } from "./types";
@@ -100,6 +100,11 @@ export const api = {
   mcpSyncApply: (replace: string[], off: string[]) => invoke<McpSyncPlan>("mcp_sync_apply", { replace, off }),
   mcpSyncRemove: () => invoke<McpSyncPlan>("mcp_sync_remove"),
   mcpSyncDismiss: () => invoke<void>("mcp_sync_dismiss"),
+  mcpSyncConfig: (agent: string) => invoke<{ file: string; text: string }>("mcp_sync_config", { agent }),
+  mcpPaused: () => invoke<boolean>("mcp_paused"),
+  mcpSetPaused: (on: boolean) => invoke<void>("mcp_set_paused", { on }),
+  mcpApprovalPending: () => invoke<McpApproval[]>("mcp_approval_pending"),
+  mcpApprovalAnswer: (id: string, ok: boolean) => invoke<void>("mcp_approval_answer", { id, ok }),
   mcpAudit: (limit = 300) => invoke<McpAuditEntry[]>("mcp_audit", { limit }),
   mcpAuditClear: () => invoke<void>("mcp_audit_clear"),
   // Memory every coding agent shares (served by `devcat mcp`)

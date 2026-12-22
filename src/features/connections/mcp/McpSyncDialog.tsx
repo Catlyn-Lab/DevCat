@@ -3,16 +3,18 @@
 // in each agent's config (DevCat's own entry is added or replaced, never duplicated) and offers to
 // replace other MCP servers that reach the same databases. Each agent can be switched off (DevCat's
 // entry is removed and stays out), and "Remove from all agents" takes it back out everywhere.
+// Also here: "Pause AI access", and the config to paste into an agent DevCat doesn't write.
 // Mounted once by ConnectionDialog.
-import { Cable } from "lucide-react";
+import { Cable, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
-import { Badge, Button, Checkbox, Dialog, ErrorBox, Spinner } from "../../../components/ui";
+import { Badge, Button, Checkbox, Dialog, ErrorBox, Select, Spinner } from "../../../components/ui";
 import { api, errMsg } from "../../../lib/api";
 import type { McpSyncPlan } from "../../../lib/types";
 import { useConnections } from "../../../store/connections";
 import { confirmDialog } from "../dialogs";
+import { AGENTS } from "./agents";
 import { openMcpActivity } from "./McpActivityDialog";
 
 const useMcpSync = create<{ open: boolean }>(() => ({ open: false }));
@@ -49,7 +51,7 @@ function SyncView({ onClose }: { onClose: () => void }) {
   const [replace, setReplace] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const projects = useConnections((s) => s.projects);
-  const noFolders = projects.length > 0 && projects.every((p) => !p.folders?.length);
+  const noFolders = projects.length > 0 && projects.every((p) => !p.folders?.length && !p.remotes?.length);
   // DevCat has an entry somewhere: something to take out again
   const synced = !!plan?.changes.some((c) => c.action !== "add");
 
@@ -68,9 +70,21 @@ function SyncView({ onClose }: { onClose: () => void }) {
     }
   };
 
+  const [paused, setPaused] = useState(false);
   useEffect(() => {
     void preview();
+    void api.mcpPaused().then(setPaused, () => {});
   }, []);
+
+  /** Pause or resume every agent's use of DevCat, at once (no Sync needed). */
+  const pause = async (on: boolean) => {
+    try {
+      await api.mcpSetPaused(on);
+      setPaused(on);
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  };
 
   /** Switch an agent on or off: preview what that changes (saved by Sync). */
   const toggle = (agent: string, on: boolean) => {
@@ -155,7 +169,14 @@ function SyncView({ onClose }: { onClose: () => void }) {
           without any setup. In a project's code folder an agent gets that project's connections plus the shared ones;
           anywhere else, only the shared ones. Passwords stay in DevCat. Each connection's AI / MCP access (Edit connection →
           Advanced) says whether agents see it, only read, or may change data; new connections start read-only.
+          After a sync, DevCat puts its entry back if a config loses or changes it, and adds it to agents you install later.
         </p>
+        <div className="flex flex-col gap-0.5">
+          <Checkbox label="Pause AI access" checked={paused} onChange={(v) => void pause(v)} />
+          <span className={paused ? "pl-5 text-xs text-warn" : "pl-5 text-xs text-muted"}>
+            {paused ? "Paused: every DevCat tool an agent calls is refused until you untick this." : "Refuses every DevCat tool agents call, until you turn it off."}
+          </span>
+        </div>
         {error && <ErrorBox error={error} />}
         {!plan && !error && <div className="flex justify-center py-6"><Spinner /></div>}
         {plan && (
@@ -203,9 +224,10 @@ function SyncView({ onClose }: { onClose: () => void }) {
               </div>
             )}
             {plan.notes.map((n) => <div key={n} className="rounded-md border border-warn/30 bg-warn/10 p-2 text-xs">{n}</div>)}
+            <CopyConfig />
             {noFolders && (
               <div className="text-xs text-muted">
-                Tip: give a project its code folders (right-click the project → Code folders &amp; MCP…) to keep its connections to that repository.
+                Tip: give a project its code folders or git remotes (right-click the project → Code folders &amp; MCP…) to keep its connections to that repository.
                 Until then every agent gets every connection.
               </div>
             )}
@@ -213,6 +235,31 @@ function SyncView({ onClose }: { onClose: () => void }) {
         )}
       </div>
     </Dialog>
+  );
+}
+
+/** The entry to paste into an agent's settings by hand. */
+function CopyConfig() {
+  const [agent, setAgent] = useState("other");
+  const copy = async () => {
+    try {
+      const { file, text } = await api.mcpSyncConfig(agent);
+      await navigator.clipboard.writeText(text);
+      toast.success("Config copied", { description: `Add it to ${file}.` });
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <span className="text-muted">Set up by hand:</span>
+      <Select aria-label="Agent" className="w-56!" value={agent} onChange={(e) => setAgent(e.target.value)}>
+        {AGENTS.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        <option value="vscode">VS Code (user mcp.json)</option>
+        <option value="other">Another agent</option>
+      </Select>
+      <Button size="sm" onClick={() => void copy()}><Copy className="size-3.5" />Copy config</Button>
+    </div>
   );
 }
 

@@ -77,7 +77,7 @@ fn repo(remote: &str) -> String {
 }
 
 fn project(id: &str, name: &str, folder: &str) -> Project {
-    Project { id: id.into(), name: name.into(), color: None, description: None, order: 0, folders: vec![folder.into()], mcp_writes: false }
+    Project { id: id.into(), name: name.into(), color: None, description: None, order: 0, folders: vec![folder.into()], mcp_writes: false, ..Default::default() }
 }
 
 fn place_json(c: &Computer, dir: &str, id: &str) {

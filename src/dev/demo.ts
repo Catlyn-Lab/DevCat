@@ -465,6 +465,10 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
     case "remote_audit": return audit;
     case "mcp_audit": return mcpAudit;
     case "mcp_audit_clear": return null;
+    case "mcp_paused": return false;
+    case "mcp_set_paused": return null;
+    case "mcp_approval_pending": return [];
+    case "mcp_sync_config": return { file: "~/.cursor/mcp.json", text: "{}\n" };
     case "remote_qr": return bridgeQr(String(args.text));
     case "remote_pair_start": {
       const appLink = `devcat://pair?v=1&id=${remoteStatus.id}&code=K7Q2X9MPLA&name=Acme%20MacBook%20Pro&addr=192.168.1.24%3A47100`;

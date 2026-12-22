@@ -253,6 +253,9 @@ impl Tool for K8sAction {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+            return e;
+        }
         let (Some(action), Some(kind), Some(name)) = (arg(&input, "action"), arg(&input, "kind"), arg(&input, "name")) else {
             return ToolOutput::err("Missing `action`, `kind` or `name`.");
         };
@@ -317,6 +320,9 @@ impl Tool for K8sDelete {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+            return e;
+        }
         let (Some(kind), Some(name)) = (arg(&input, "kind"), arg(&input, "name")) else { return ToolOutput::err("Missing `kind` or `name`.") };
         match kube_infra::k8s_delete(St::get(), c.id.clone(), kind.clone(), ns_of(&input), name.clone(), arg_bool(&input, "force")).await {
             Ok(()) => ToolOutput::ok(format!("Deleted {kind} {name}.")),
@@ -361,6 +367,9 @@ impl Tool for K8sApply {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+            return e;
+        }
         let Some(yaml) = input.get("yaml").and_then(Value::as_str).filter(|y| !y.trim().is_empty()) else { return ToolOutput::err("Missing `yaml`.") };
         match kube_infra::k8s_apply_yaml(St::get(), c.id.clone(), yaml.to_string()).await {
             Ok(out) => ToolOutput::ok(out),

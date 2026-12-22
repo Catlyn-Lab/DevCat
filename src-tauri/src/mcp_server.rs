@@ -39,9 +39,11 @@ devcat mcp: your DevCat connections and shared memory as an MCP server (stdio)
                             no tools that reach boards, jobs, DevCat's setup, notes or rooms
   --room <id>               Be this DevCat's agent in one room (Claude Code answering a mention):
                             only that room's agent tools, nothing else
+  --agent <id>              The agent this config is for, when its own name doesn't say (projects
+                            only some agents reach)
 
-Use Sync MCP in DevCat (Connections → the plug button) to add it to Claude Code, Codex, Cursor
-and Gemini.
+Use Sync MCP in DevCat (Connections → the plug button) or `devcat mcp sync` to add it to your
+agents. `devcat mcp status | remove | off | on | config --agent <id>` (see `devcat mcp sync --help`).
 ";
 
 pub fn main(args: &[String]) -> i32 {
@@ -56,6 +58,7 @@ pub fn main(args: &[String]) -> i32 {
             "--project" => value("--project").map(|v| project = Some(v)),
             "--folder" => value("--folder").map(|v| folder = given(&v).map(PathBuf::from)),
             "--data-dir" => value("--data-dir").map(|v| data_dir = given(&v).map(PathBuf::from)),
+            "--agent" => value("--agent").map(|v| scope.agent = Some(v.trim().to_string())),
             "--unattended" => {
                 scope.unattended = true;
                 Ok(())
@@ -110,6 +113,7 @@ pub fn main(args: &[String]) -> i32 {
     // which DevCat Agent connections take delegated work (`agent_delegate` is offered only then)
     crate::ai::init(dir.clone());
     crate::mcp_audit::init(dir.clone());
+    crate::mcp_gate::init(dir.clone());
     // boards are listed here; they're worked in the open DevCat
     crate::tickets::init_reading(dir.clone());
     crate::rooms_tools::set_dir(dir.join("rooms"));
@@ -136,13 +140,20 @@ pub struct Server {
 
 impl Server {
     pub fn new(scope: Scope, folder: Option<PathBuf>) -> Server {
-        Server { scope, folder, client: Mutex::new("an agent".into()), listed: Mutex::new(None) }
+        let client = scope.agent.clone().unwrap_or_else(|| "an agent".into());
+        Server { scope, folder, client: Mutex::new(client), listed: Mutex::new(None) }
+    }
+
+    /// The scope with the agent asking, for projects only some agents reach.
+    fn scope(&self) -> Scope {
+        Scope { agent: Some(self.client.lock().clone()), ..self.scope.clone() }
     }
 
     /// Memory, DevCat's tools for this folder, notes, and the rooms this user lets coding agents
     /// use (answered by the app: `rooms_tools.rs`).
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        tools_for(&self.scope, &self.client.lock(), false)
+        let scope = self.scope();
+        tools_for(&scope, &self.client.lock(), false)
     }
 
     fn names(&self) -> Vec<String> {
@@ -199,14 +210,20 @@ pub(crate) fn tools_for(scope: &Scope, client: &str, in_app: bool) -> Vec<Arc<dy
     tools
 }
 
-/// The agent's name as memories record it.
-fn client_name(info: &Value) -> String {
+/// The agent's name as memories, the activity log and allowed agents use it: the one it gives
+/// itself when DevCat knows it (another agent may read a config written for one), else the one its
+/// config says (`--agent`), else its own.
+fn client_name(info: &Value, config: Option<&str>) -> String {
     let name = info.get("name").and_then(Value::as_str).unwrap_or("").trim().to_lowercase();
-    let known = [("claude", "claude-code"), ("codex", "codex"), ("gemini", "gemini"), ("cursor", "cursor"), ("opencode", "opencode"), ("command code", "command-code"), ("commandcode", "command-code"), ("command-code", "command-code"), ("copilot", "copilot"), ("devcat", "devcat-agent")];
+    // `claude-ai` is Claude Desktop: before `claude`
+    let known = [("claude-ai", "claude-desktop"), ("claude", "claude-code"), ("codex", "codex"), ("gemini", "gemini"), ("cursor", "cursor"), ("opencode", "opencode"), ("command code", "command-code"), ("commandcode", "command-code"), ("command-code", "command-code"), ("copilot", "copilot"), ("visual studio code", "copilot"), ("windsurf", "windsurf"), ("cline", "cline"), ("devcat", "devcat-agent")];
     match known.iter().find(|(k, _)| name.contains(k)) {
         Some((_, n)) => n.to_string(),
-        None if name.is_empty() => "an agent".into(),
-        None => name,
+        None => match config.filter(|c| !c.is_empty()) {
+            Some(c) => c.to_string(),
+            None if name.is_empty() => "an agent".into(),
+            None => name,
+        },
     }
 }
 
@@ -307,7 +324,7 @@ async fn handle(server: &Server, msg: Value) -> Option<Value> {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
             let version = PROTOCOLS.iter().find(|v| **v == asked).unwrap_or(&PROTOCOLS[0]);
-            *server.client.lock() = client_name(params.get("clientInfo").unwrap_or(&Value::Null));
+            *server.client.lock() = client_name(params.get("clientInfo").unwrap_or(&Value::Null), server.scope.agent.as_deref());
             result(
                 id,
                 json!({
@@ -357,14 +374,17 @@ async fn handle(server: &Server, msg: Value) -> Option<Value> {
 /// Run the tool `name` (if this folder has it) and log the call in the MCP activity log as `what`.
 async fn logged(server: &Server, what: &str, name: &str, input: Value) -> ToolOutput {
     let (started, at) = (std::time::Instant::now(), crate::mcp_audit::now_ms());
+    let scope = server.scope();
     let tool = server.tools().into_iter().find(|t| t.spec().name == name);
     let detail = tool.as_ref().and_then(|t| crate::mcp_audit::short(&t.summary(&input)));
     let out = match tool {
+        _ if crate::mcp_gate::paused() => ToolOutput::err(crate::mcp_gate::PAUSED),
         Some(t) => {
             // in the open DevCat if there is one (networks, jobs and ticket runs live there)
             let cwd = std::env::current_dir().unwrap_or_default();
             let client = server.client.lock().clone();
-            match crate::agent_bridge::call(&server.scope, &client, name, &input, &cwd, t.timeout(&input)).await {
+            let limit = crate::mcp_gate::limit(t.as_ref(), &input);
+            match crate::agent_bridge::call(&scope, &client, name, &input, &cwd, limit).await {
                 Some(out) => out,
                 None => call(t, input.clone()).await,
             }
@@ -377,7 +397,7 @@ async fn logged(server: &Server, what: &str, name: &str, input: Value) -> ToolOu
         tool: what.to_string(),
         connection: input.get("connection").and_then(Value::as_str).and_then(crate::mcp_audit::short),
         detail,
-        project: agent_tools::view(&server.scope).project.map(|p| p.name),
+        project: agent_tools::view(&scope).project.map(|p| p.name),
         ok: !out.is_error,
         error: out.is_error.then(|| crate::mcp_audit::short(out.content.lines().next().unwrap_or(""))).flatten(),
         ms: started.elapsed().as_millis() as u64,
@@ -388,10 +408,10 @@ async fn logged(server: &Server, what: &str, name: &str, input: Value) -> ToolOu
 /// Context the agent can attach without a tool call: the connections this folder sees, and each
 /// database's schema (read when the agent opens it).
 fn resources(server: &Server) -> Vec<Value> {
-    if server.scope.room.is_some() {
+    if server.scope.room.is_some() || crate::mcp_gate::paused() {
         return vec![];
     }
-    let v = agent_tools::view(&server.scope);
+    let v = agent_tools::view(&server.scope());
     if v.connections.is_empty() {
         return vec![];
     }
@@ -421,7 +441,7 @@ fn resource_call(server: &Server, uri: &str) -> Option<(&'static str, Value)> {
         return None;
     }
     let rest = uri.strip_prefix("devcat://")?;
-    let v = agent_tools::view(&server.scope);
+    let v = agent_tools::view(&server.scope());
     if let Some(p) = rest.strip_prefix("project/").and_then(|r| r.strip_suffix("/connections")) {
         let here = v.project.as_ref().map(|p| p.id.as_str()).unwrap_or("none");
         return (p == here && !v.connections.is_empty()).then(|| ("devcat_connections", json!({})));
@@ -432,13 +452,14 @@ fn resource_call(server: &Server, uri: &str) -> Option<(&'static str, Value)> {
 
 async fn call(t: Arc<dyn Tool>, input: Value) -> ToolOutput {
     let ctx = ToolCtx::at(std::env::current_dir().unwrap_or_default());
-    match tokio::time::timeout(t.timeout(&input), t.run(input, &ctx)).await {
+    let limit = crate::mcp_gate::limit(t.as_ref(), &input);
+    match tokio::time::timeout(limit, t.run(input, &ctx)).await {
         Ok(out) => {
             let out = ToolOutput { content: devcat_harness::tools::truncate(&out.content), ..out };
             // (checking and scaling images takes a while: not on the runtime's own threads)
             tokio::task::spawn_blocking(move || devcat_harness::images::limit(out)).await.unwrap_or_else(|e| ToolOutput::err(format!("Couldn't read the result: {e}")))
         }
-        Err(_) => ToolOutput::err(format!("Timed out after {} s.", t.timeout(&Value::Null).as_secs())),
+        Err(_) => ToolOutput::err(format!("Timed out after {} s.", limit.as_secs())),
     }
 }
 
@@ -463,6 +484,9 @@ fn instructions(server: &Server) -> String {
     if server.scope.room.is_some() {
         return ROOM_AGENT.into();
     }
+    if crate::mcp_gate::paused() {
+        return crate::mcp_gate::PAUSED.into();
+    }
     // Claude Code loads its own memory for the folder: its copies here aren't repeated
     let claude_own = (*server.client.lock() == "claude-code").then(|| server.folder.as_deref().and_then(crate::memory::claude::memory_dir_for)).flatten();
     let brief = crate::memory::brief(crate::memory::place_for(&server.scope).as_ref(), claude_own.as_deref());
@@ -471,7 +495,7 @@ fn instructions(server: &Server) -> String {
     // nothing about the To do list while it's off (the default): its tools aren't offered either
     let todo = if server.scope.unattended || !crate::todos::enabled() { "" } else { TODO };
     // first: agents cut long instructions (Claude Code does), and the brief and connection list run long
-    format!("{delegate}{brief}{todo}\n# Connections (DevCat)\n{}{rooms}", connections(&server.scope))
+    format!("{delegate}{brief}{todo}\n# Connections (DevCat)\n{}{rooms}", connections(&server.scope()))
 }
 
 /// Told to agents when the user lets them hand work to other models (`agent_delegate`): only when
@@ -667,6 +691,7 @@ mod tests {
             db("access-ro", json!({ "mcpAccess": "read" })),
             db("access-rw", json!({ "mcpAccess": "full" })),
             db("access-off", json!({ "mcpAccess": "off" })),
+            db("access-ask", json!({ "mcpAccess": "full", "mcpConfirm": true })),
             db("access-locked", json!({ "mcpAccess": "full", "readOnly": true })),
             db("edit-ro", json!({ "mcpAccess": "read" })),
             db("edit-full", json!({ "mcpAccess": "full" })),
@@ -696,6 +721,14 @@ mod tests {
         assert_eq!(written["result"]["isError"], false, "{written}");
         let read = call("db_query", json!({ "connection": "access-rw", "query": "SELECT x FROM t" })).await.unwrap();
         assert!(text(&read).contains("7"), "{read}");
+        // set to ask, and no window to ask in: nothing changes, reading goes on
+        std::fs::write(data.join("access-ask.db"), b"").unwrap();
+        let unasked = call("db_query", json!({ "connection": "access-ask", "query": "CREATE TABLE t (x int)" })).await.unwrap();
+        assert!(unasked["result"]["isError"] == true && text(&unasked).contains("isn't open"), "{unasked}");
+        let ask_read = call("db_query", json!({ "connection": "access-ask", "query": "SELECT 1 AS one" })).await.unwrap();
+        assert_eq!(ask_read["result"]["isError"], false, "{ask_read}");
+        let opened = call("db_open_query", json!({ "connection": "access-ask", "query": "CREATE TABLE t (x int)", "run": true })).await.unwrap();
+        assert!(!text(&opened).contains("ran it"), "{opened}");
         let hidden = call("db_query", json!({ "connection": "access-off", "query": "SELECT 1" })).await.unwrap();
         assert!(text(&hidden).contains("No DevCat connection is called"), "{hidden}");
         let locked = call("db_query", json!({ "connection": "access-locked", "query": "CREATE TABLE t (x int)" })).await.unwrap();
@@ -861,10 +894,14 @@ mod tests {
 
     #[test]
     fn clients_are_named_like_the_memories_say() {
-        assert_eq!(client_name(&json!({ "name": "claude-code" })), "claude-code");
-        assert_eq!(client_name(&json!({ "name": "codex-mcp-client" })), "codex");
-        assert_eq!(client_name(&json!({ "name": "gemini-cli-mcp-client" })), "gemini");
-        assert_eq!(client_name(&json!({ "name": "Zed" })), "zed");
-        assert_eq!(client_name(&Value::Null), "an agent");
+        assert_eq!(client_name(&json!({ "name": "claude-code" }), None), "claude-code");
+        assert_eq!(client_name(&json!({ "name": "codex-mcp-client" }), None), "codex");
+        assert_eq!(client_name(&json!({ "name": "gemini-cli-mcp-client" }), None), "gemini");
+        assert_eq!(client_name(&json!({ "name": "Zed" }), None), "zed");
+        assert_eq!(client_name(&Value::Null, None), "an agent");
+        // a config's `--agent` names one that doesn't say who it is, never over one that does
+        assert_eq!(client_name(&json!({ "name": "some-client" }), Some("windsurf")), "windsurf");
+        assert_eq!(client_name(&json!({ "name": "cursor-vscode" }), Some("claude-code")), "cursor");
+        assert_eq!(client_name(&json!({ "name": "claude-ai" }), None), "claude-desktop");
     }
 }

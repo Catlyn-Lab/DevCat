@@ -12,6 +12,19 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Sync MCP: Claude Desktop, GitHub Copilot, Windsurf, Cline and Zed** (#18): their configs get DevCat's server too,
+  edited in place so comments and your other servers stay. **Copy config** gives the entry for any other agent. If you
+  already synced, DevCat adds it to the ones of these you have; untick one in Sync MCP to keep it out.
+- **Sync MCP keeps configs right** (#18): while DevCat (or `devcat serve`) is open, an entry that was removed or changed
+  comes back, and an agent installed later gets one. What you added to DevCat's entry (environment, timeouts) stays.
+- **Pause AI access** (#18): a switch in Sync MCP, or `devcat mcp off` / `on`. While paused every DevCat tool an agent
+  calls is refused.
+- **Ask before an agent changes data** (#18): a connection with AI access Full has a new option, **Ask me before an
+  agent changes data**. DevCat's window shows the query or action and waits for your yes; with the window closed the
+  change is refused.
+- **Projects: git remotes and allowed agents** (#18): in **Code folders & MCP**, add a git remote so any clone counts
+  as the project's folder, and limit a project to some agents.
+- **`devcat mcp sync | status | remove`** (#18): Sync MCP from a terminal, also for a computer with no window.
 - **A crashed window page no longer costs your sessions** (#250): when a window's page crashes (macOS and Windows),
   DevCat loads it again and brings its terminals back in tabs, with Claude Code and its sub-agents still running.
   Edits that weren't saved are gone. A window that only stops answering is left alone.

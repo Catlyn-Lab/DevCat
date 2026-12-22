@@ -52,6 +52,8 @@ export interface ConnectionConfig {
   /** What agents may do with it: off (hidden from every agent), read (MCP agents only read) or full.
    *  Missing on connections saved before the setting: they follow the project's `mcpWrites`. */
   mcpAccess?: McpAccess | null;
+  /** Ask in DevCat's window before an agent over MCP changes data here. */
+  mcpConfirm?: boolean | null;
 }
 
 export type McpAccess = "off" | "read" | "full";
@@ -173,6 +175,19 @@ export interface Project {
   folders?: string[];
   /** Agents over MCP may change data on its connections that have no AI access of their own. */
   mcpWrites?: boolean;
+  /** Git remotes (`github.com/acme/shop`): any clone counts as a code folder. */
+  remotes?: string[] | null;
+  /** The only agents over MCP that reach what's in the project; empty: every agent. */
+  agents?: string[] | null;
+}
+
+/** A change an agent waits to run (src-tauri/src/mcp_gate.rs). */
+export interface McpApproval {
+  id: string;
+  agent: string;
+  connection: string;
+  tool: string;
+  statement: string;
 }
 
 /** Sync MCP: what it changes (or changed) in the coding agents' configs. */

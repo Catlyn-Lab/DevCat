@@ -39,7 +39,7 @@ pub fn sessions(scope: &Scope) -> Vec<(ConnectionConfig, McpAccess)> {
         return vec![];
     }
     let Some(st) = St::try_get() else { return vec![] };
-    let projects = st.projects.list().unwrap_or_default();
+    let projects = crate::agent_tools::projects_for(scope);
     let current = scope.current(&projects);
     st.store
         .load_all()
@@ -260,6 +260,11 @@ impl Tool for SshTool {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if self.op.changes()
+            && let Err(e) = crate::mcp_gate::ask_first(&self.scope, &c, &self.spec().name, &input).await
+        {
+            return e;
+        }
         let mut host = match host_of(&c).await {
             Ok(h) => h,
             Err(e) => return e,

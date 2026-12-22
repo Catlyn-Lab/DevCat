@@ -76,7 +76,10 @@ connections, schema, query, dump, export, drop, k8s get / logs, `brief`; `db.rs`
 `rabbitmq.rs`, `network.rs` VPNs and tunnels, `ssh.rs` SSH sessions (see above), `workspace.rs` adding and editing
 connections, history, scheduled jobs, tickets):
 built into the DevCat Agent, and served to other agents by `devcat mcp` (`mcp_server.rs`, `tools_for`), which Sync
-MCP (`mcp_sync.rs`) writes into Claude Code / Codex / Cursor / Gemini configs. Keep one implementation: a new tool
+MCP (`mcp_sync.rs`) writes into the agents' configs (`AGENTS`; the same code serves `devcat mcp sync|status|remove`,
+`mcp_cli.rs`). Sync changes only DevCat's entry, keeps what the user added to it and, in a config that may hold
+comments, edits in place (`jsonc_servers`). Once synced, the DevCat that serves `devcat mcp` watches the configs
+(`mcp_sync::watch`). Add an agent only with a config format its own docs give. Keep one implementation: a new tool
 goes in `agent_tools/` and both get it. `for_scope` only offers tools for what the folder has (no Docker tools
 without a Docker connection), and `devcat mcp` tells the agent when that changes (`notifications/tools/list_changed`).
 Which connections, network profiles, notes and ticket boards an agent sees follows its folder (`agent_tools::Scope`,
@@ -117,6 +120,13 @@ may not log in by running a program (`infra::k8s::agent_kubeconfig_problem`). Th
 the repository's hooks unless the board allows commands, and no git at all in a repository whose git settings
 (config, attributes, hooks) changed while the agent worked (`tickets::worker::git_setup`), nor in a worktree
 board's clone whose shared settings changed since its job started (`shared_setup`: another run's agent).
+
+Over MCP the user holds three more things (`mcp_gate.rs`, `models.rs`). **Pause AI access** refuses every tool call.
+**Ask me before an agent changes data** (`ConnectionConfig::mcp_confirm`): every tool that changes data calls
+`mcp_gate::ask_first` after its other checks, so a new one must too; it refuses with no window or in an unattended run,
+and the answer is a window command only, never an agent's, a phone's or a chat app's. A project can be mapped to git
+remotes (they scope it like code folders) and limited to some agents (`Project::agents`, applied by `projects_for`):
+that goes by the name an agent gives itself, so it isn't a security boundary.
 
 A connection behind a tunnel profile (SSH or Kubernetes port-forward) connects to the matching forward's live local
 port (`network::route`, used by `db::ssh::open_endpoint` and RabbitMQ's client). A driver that uses it keeps

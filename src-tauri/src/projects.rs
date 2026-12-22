@@ -55,12 +55,21 @@ impl ProjectStore {
                 existing.description = p.description.clone();
                 existing.folders = clean_folders(&p.folders);
                 existing.mcp_writes = p.mcp_writes;
+                if let Some(r) = &p.remotes {
+                    existing.remotes = Some(clean_remotes(r)?);
+                }
+                if let Some(a) = &p.agents {
+                    existing.agents = Some(a.clone());
+                }
+                p.remotes = existing.remotes.clone();
+                p.agents = existing.agents.clone();
                 p.folders = existing.folders.clone();
                 p.order = existing.order;
             }
             None => {
                 p.id = uuid::Uuid::new_v4().to_string();
                 p.folders = clean_folders(&p.folders);
+                p.remotes = p.remotes.as_deref().map(clean_remotes).transpose()?;
                 p.order = all.iter().map(|x| x.order).max().map_or(0, |m| m + 1);
                 all.push(p.clone());
             }
@@ -176,6 +185,32 @@ pub fn for_folder<'a>(projects: &'a [Project], dir: &Path) -> Option<&'a Project
         .map(|(p, _)| p)
 }
 
+/// Git remotes as typed or pasted, in the form folders are matched against, each once.
+fn clean_remotes(list: &[String]) -> AppResult<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in list.iter().map(|r| r.trim()).filter(|r| !r.is_empty()) {
+        // `host/owner/repo` as DevCat saves it, else any git URL
+        let typed = raw.split_once('/').is_some_and(|(host, _)| host.contains('.') && !host.contains([':', '@']));
+        let url = if typed { format!("https://{raw}") } else { raw.to_string() };
+        let remote = crate::memory::sync::plan::norm_remote(&url)
+            .filter(|r| r.split_once('/').is_some_and(|(host, _)| host.contains('.') && !host.contains(char::is_whitespace)))
+            .ok_or_else(|| AppError::msg(format!("Not a git remote: {raw}. Paste a clone address such as git@github.com:acme/shop.git.")))?;
+        if !out.contains(&remote) {
+            out.push(remote);
+        }
+    }
+    Ok(out)
+}
+
+/// The project whose git remotes hold the origin of the repository `dir` is in.
+pub fn for_remote<'a>(projects: &'a [Project], dir: &Path) -> Option<&'a Project> {
+    if projects.iter().all(|p| p.remotes.as_ref().is_none_or(Vec::is_empty)) {
+        return None;
+    }
+    let remote = crate::memory::sync::plan::git_remote(dir)?;
+    projects.iter().find(|p| p.remotes.as_ref().is_some_and(|r| r.contains(&remote)))
+}
+
 /// A path for comparing: symlinks resolved when it exists (macOS /tmp = /private/tmp), and on
 /// Windows in one case with `/` separators.
 fn comparable(p: &Path) -> PathBuf {
@@ -244,6 +279,22 @@ mod tests {
         assert_eq!(at("/src/mono"), Some("Mono"));
         assert_eq!(at("/src/monolith"), None);
         assert_eq!(at("/elsewhere"), None);
+    }
+
+    #[test]
+    fn git_remotes_are_saved_in_one_form_and_kept_by_a_client_without_them() {
+        let dir = tmp();
+        let s = ProjectStore::new(dir.clone());
+        let typed = ["git@github.com:Acme/Shop.git", "https://github.com/acme/shop", " github.com/acme/api ", ""].map(String::from).to_vec();
+        let saved = s.save(Project { name: "Shop".into(), remotes: Some(typed), agents: Some(vec!["codex".into()]), ..Default::default() }).unwrap();
+        assert_eq!(saved.remotes.as_deref().unwrap(), ["github.com/acme/shop", "github.com/acme/api"]);
+        // a save without the two fields (an older client) keeps them
+        let again = s.save(Project { remotes: None, agents: None, ..saved.clone() }).unwrap();
+        assert_eq!((again.remotes, again.agents), (saved.remotes.clone(), saved.agents.clone()));
+        for bad in ["/home/me/shop", "shop", "not a remote"] {
+            assert!(s.save(Project { remotes: Some(vec![bad.into()]), ..saved.clone() }).is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -766,9 +766,16 @@ function AiAccessRow({ cfg, set }: Pick<SectionProps, "cfg" | "set">) {
     : value === "read" ? "Agents read schemas and run queries that only read; anything that may change data is refused."
     : "Agents over MCP may also change data (INSERT, UPDATE, DELETE, DDL, Redis writes).";
   return (
-    <Row label="AI / MCP access" hint={<>{hint}{cfg.readOnly && " A read-only connection can't be Full."} Every call is logged under Sync MCP → Activity.</>}>
-      <div><Segmented value={value} options={options} onChange={(v) => set({ mcpAccess: v })} /></div>
-    </Row>
+    <>
+      <Row label="AI / MCP access" hint={<>{hint}{cfg.readOnly && " A read-only connection can't be Full."} Every call is logged under Sync MCP → Activity.</>}>
+        <div><Segmented value={value} options={options} onChange={(v) => set({ mcpAccess: v })} /></div>
+      </Row>
+      {value === "full" && (
+        <Row label="" hint="Each change an agent over MCP asks for waits for your yes in DevCat's window, which shows exactly what would run. With DevCat's window closed, changes are refused. DevCat Agent asks in its own chat.">
+          <Checkbox label="Ask me before an agent changes data" checked={!!cfg.mcpConfirm} onChange={(v) => set({ mcpConfirm: v })} />
+        </Row>
+      )}
+    </>
   );
 }
 

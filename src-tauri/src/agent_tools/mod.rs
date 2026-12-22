@@ -84,6 +84,9 @@ pub struct Scope {
     /// DevCat Agent in a chat of this computer's window and `devcat mcp` for agents on this
     /// computer, never a phone's, a chat app's or an unattended one.
     pub review: bool,
+    /// Over MCP: the agent asking (`claude-code`, `codex`, …), for projects only some agents reach.
+    /// `None`: DevCat's own agent, which every project is open to.
+    pub agent: Option<String>,
 }
 
 impl Scope {
@@ -93,10 +96,14 @@ impl Scope {
 
     /// The project the agent works in, if any.
     pub fn current(&self, projects: &[Project]) -> Option<Project> {
-        if let Some(id) = &self.project {
-            return projects.iter().find(|p| &p.id == id).cloned();
-        }
-        crate::projects::for_folder(projects, self.folder.as_deref()?).cloned()
+        let found = match &self.project {
+            Some(id) => projects.iter().find(|p| &p.id == id),
+            None => {
+                let folder = self.folder.as_deref()?;
+                crate::projects::for_folder(projects, folder).or_else(|| crate::projects::for_remote(projects, folder))
+            }
+        };
+        found.filter(|p| !p.closed).cloned()
     }
 }
 
@@ -131,10 +138,24 @@ pub fn access(c: &ConnectionConfig, projects: &[Project]) -> McpAccess {
 
 pub fn view(scope: &Scope) -> View {
     let Some(st) = St::try_get() else { return View { project: None, connections: vec![], projects: vec![] } };
-    let projects = st.projects.list().unwrap_or_default();
+    let projects = projects_for(scope);
     let project = scope.current(&projects);
     let connections = st.store.load_all().unwrap_or_default().into_iter().filter(|c| visible(c, &projects, project.as_ref())).collect();
     View { project, connections, projects }
+}
+
+/// Every project, with the ones this scope's agent isn't allowed to reach marked `closed`.
+pub(crate) fn projects_for(scope: &Scope) -> Vec<Project> {
+    let mut all = St::try_get().and_then(|st| st.projects.list().ok()).unwrap_or_default();
+    close(&mut all, scope);
+    all
+}
+
+fn close(projects: &mut [Project], scope: &Scope) {
+    let Some(agent) = &scope.agent else { return };
+    for p in projects.iter_mut() {
+        p.closed = p.agents.as_ref().is_some_and(|only| !only.is_empty() && !only.contains(agent));
+    }
 }
 
 /// Whether an agent working in `current` sees `c`.
@@ -147,11 +168,13 @@ pub fn visible(c: &ConnectionConfig, projects: &[Project], current: Option<&Proj
 
 /// Whether what belongs to project `pid` (a connection, network profile, note or ticket board)
 /// is for an agent working in `current`: a project with code folders keeps its things to them;
-/// no project, a project without folders or one that's gone, everyone's.
+/// no project, a project without folders or git remotes, or one that's gone, everyone's. A
+/// project closed to the agent, nobody's.
 pub(crate) fn in_reach(pid: Option<&str>, projects: &[Project], current: Option<&Project>) -> bool {
     let Some(pid) = pid else { return true };
     match projects.iter().find(|p| p.id == pid) {
-        Some(p) if !p.folders.is_empty() => current.is_some_and(|cur| cur.id == pid),
+        Some(p) if p.closed => false,
+        Some(p) if p.scoped() => current.is_some_and(|cur| cur.id == pid),
         _ => true,
     }
 }
@@ -648,6 +671,11 @@ impl Tool for DbQuery {
                 "DevCat only lets agents read {} over MCP, and this query may change data. To allow changes, the user sets the connection's AI / MCP access to \"Full\" in DevCat (Edit connection → Advanced); a read-only connection can't be.",
                 c.name
             ));
+        }
+        if !reads_only(&c, query)
+            && let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, "db_query", &input).await
+        {
+            return e;
         }
         let max_rows = input.get("max_rows").and_then(Value::as_u64).map(|n| (n as usize).clamp(1, MAX_ROWS)).unwrap_or(DEFAULT_ROWS);
         let database = input.get("database").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
@@ -1403,6 +1431,36 @@ mod tests {
         let mut dep = json!({ "kind": "Deployment", "metadata": { "name": "api", "managedFields": [{ "manager": "kubectl" }], "annotations": { "kubectl.kubernetes.io/last-applied-configuration": "{...}", "note": "kept" } }, "spec": { "replicas": 2 } });
         slim(&mut dep);
         assert_eq!(dep, json!({ "kind": "Deployment", "metadata": { "name": "api", "annotations": { "note": "kept" } }, "spec": { "replicas": 2 } }));
+    }
+
+    #[test]
+    fn git_remotes_and_allowed_agents_scope_a_project() {
+        let base = std::env::temp_dir().join(format!("devcat-scope-{}", uuid::Uuid::new_v4()));
+        let clone = base.join("clone");
+        std::fs::create_dir_all(clone.join(".git")).unwrap();
+        std::fs::create_dir_all(clone.join("api")).unwrap();
+        std::fs::write(clone.join(".git/config"), "[remote \"origin\"]\n\turl = git@github.com:Acme/Shop.git\n").unwrap();
+        let mut projects = vec![
+            Project { id: "shop".into(), name: "Shop".into(), remotes: Some(vec!["github.com/acme/shop".into()]), agents: Some(vec!["codex".into()]), ..Default::default() },
+            Project { id: "misc".into(), name: "Misc".into(), agents: Some(vec![]), ..Default::default() },
+        ];
+        let conns: Vec<ConnectionConfig> = ["shop", "misc"].iter().map(|p| serde_json::from_value(json!({ "id": p, "name": p, "kind": "postgres", "projectId": p })).unwrap()).collect();
+        let sees = |folder: &Path, agent: Option<&str>, projects: &mut Vec<Project>| {
+            let scope = Scope { mcp: true, folder: Some(folder.into()), agent: agent.map(Into::into), ..Scope::default() };
+            projects.iter_mut().for_each(|p| p.closed = false);
+            close(projects, &scope);
+            let current = scope.current(projects);
+            conns.iter().filter(|c| visible(c, projects, current.as_ref())).map(|c| c.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(sees(&clone.join("api"), Some("codex"), &mut projects), ["shop", "misc"], "a clone of its remote is its folder");
+        assert_eq!(sees(&base, Some("codex"), &mut projects), ["misc"], "elsewhere a project with a remote keeps its own");
+        assert_eq!(sees(&clone, Some("cursor"), &mut projects), ["misc"], "an agent it doesn't allow");
+        assert_eq!(sees(&clone, Some("an agent"), &mut projects), ["misc"]);
+        assert_eq!(sees(&clone, None, &mut projects), ["shop", "misc"], "DevCat's own agent");
+        projects.iter_mut().for_each(|p| p.closed = false);
+        close(&mut projects, &Scope { agent: Some("cursor".into()), ..Scope::default() });
+        assert!(Scope { project: Some("shop".into()), ..Scope::default() }.current(&projects).is_none(), "--project doesn't open a closed one");
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

@@ -9,6 +9,15 @@
 //!   Command Code (`~/.commandcode/mcp.json`, its user scope):
 //!   one entry; the server picks the project from the folder the agent works in.
 //! - OpenCode (`~/.config/opencode/opencode.json`, or `.jsonc`): the same, under `mcp`.
+//! - Claude Desktop (`claude_desktop_config.json` in its app folder), GitHub Copilot, which VS Code
+//!   and Copilot CLI read (`~/.copilot/mcp-config.json`), Windsurf (Devin Desktop's
+//!   `~/.config/devin/mcp_config.json`, and `~/.codeium/windsurf/mcp_config.json`), Cline CLI
+//!   (`~/.cline/data/settings/cline_mcp_settings.json`) and Zed (`~/.config/zed/settings.json`,
+//!   under `context_servers`): edited in place, comments and layout kept (`jsonc_servers`).
+//!
+//! Every entry says who it is for (`--agent <id>`), for projects only some agents reach. Once the
+//! user has synced, the open DevCat watches the configs and puts a changed or removed entry back
+//! ([`watch`]); [`snippet`] is the entry to paste into an agent DevCat doesn't write.
 //!
 //! An agent the user switches off loses DevCat's entry and isn't given it again; [`remove`] takes it
 //! out of all of them and stops the syncing.
@@ -22,6 +31,7 @@ use crate::error::{AppError, AppResult};
 use crate::models::{ConnectionConfig, ConnectionKind, Project};
 use crate::state::St;
 use devcat_harness::mcp::is_devcat_server;
+use jsonc_parser::cst::{CstInputValue, CstObjectProp, CstRootNode};
 use once_cell::sync::OnceCell;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -31,8 +41,29 @@ use std::path::{Path, PathBuf};
 /// The servers' name in every config.
 pub const NAME: &str = "devcat";
 
-/// The agents Sync MCP knows.
-const AGENTS: [&str; 6] = ["Claude Code", "Codex", "Cursor", "Gemini CLI", "Command Code", "OpenCode"];
+/// The agents Sync MCP knows: the name shown, and the id `--agent` and a project's allowed
+/// agents use.
+pub const AGENTS: [(&str, &str); 11] = [
+    ("Claude Code", "claude-code"),
+    ("Codex", "codex"),
+    ("Cursor", "cursor"),
+    ("Gemini CLI", "gemini"),
+    ("Command Code", "command-code"),
+    ("OpenCode", "opencode"),
+    ("Claude Desktop", "claude-desktop"),
+    ("GitHub Copilot", "copilot"),
+    ("Windsurf", "windsurf"),
+    ("Cline", "cline"),
+    ("Zed", "zed"),
+];
+
+fn all_agents() -> Vec<String> {
+    AGENTS.iter().map(|a| a.0.to_string()).collect()
+}
+
+fn id_of(agent: &str) -> &'static str {
+    AGENTS.iter().find(|a| a.0 == agent).map(|a| a.1).unwrap_or("")
+}
 
 /// What a sync does (preview) or did.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -157,8 +188,12 @@ impl Env {
         !self.off.iter().any(|a| a == agent)
     }
 
-    fn args(&self, project: Option<&str>, extra: &[&str]) -> Vec<String> {
+    fn args(&self, agent: &str, project: Option<&str>, extra: &[&str]) -> Vec<String> {
         let mut a = vec!["mcp".to_string()];
+        let id = id_of(agent);
+        if !id.is_empty() {
+            a.extend(["--agent".to_string(), id.to_string()]);
+        }
         if let Some(id) = project {
             a.extend(["--project".to_string(), id.to_string()]);
         }
@@ -172,6 +207,23 @@ impl Env {
     /// Code folders with their project (projects without folders have none).
     fn folders(&self) -> Vec<(&Project, &str)> {
         self.projects.iter().flat_map(|p| p.folders.iter().map(move |f| (p, f.as_str()))).collect()
+    }
+
+    /// DevCat's entry as `agent` writes its MCP servers (`vscode` and others: the plain form).
+    fn entry(&self, agent: &str, project: Option<&str>) -> Value {
+        let extra: &[&str] = if agent == "Cursor" { &["--folder", "${workspaceFolder}"] } else { &[] };
+        let args = self.args(agent, project, extra);
+        match agent {
+            "Claude Code" => json!({ "type": "stdio", "command": self.exe, "args": args, "env": {} }),
+            "OpenCode" => {
+                let mut command = vec![self.exe.clone()];
+                command.extend(args);
+                json!({ "type": "local", "command": command, "enabled": true })
+            }
+            "GitHub Copilot" => json!({ "type": "stdio", "command": self.exe, "args": args, "tools": ["*"] }),
+            "Zed" => json!({ "command": self.exe, "args": args, "env": {} }),
+            _ => json!({ "command": self.exe, "args": args }),
+        }
     }
 
     fn shown(&self, p: &Path) -> String {
@@ -301,7 +353,7 @@ pub fn apply(replace: &[String], off: Option<Vec<String>>) -> AppResult<Plan> {
 pub fn remove() -> AppResult<Plan> {
     let _g = LOCK.lock();
     let mut env = Env::current()?;
-    let off = std::mem::replace(&mut env.off, AGENTS.map(String::from).to_vec());
+    let off = std::mem::replace(&mut env.off, all_agents());
     // saved first: a config that can't be written mustn't leave the automatic sync on
     let s = SyncState { enabled: false, dismissed: true, off };
     save_state(&s)?;
@@ -354,14 +406,18 @@ fn run(env: &Env, apply: bool, replace: &[String]) -> AppResult<Plan> {
     }
     let home = &env.home;
     let (cursor, gemini, command_code) = (home.join(".cursor"), home.join(".gemini"), home.join(".commandcode"));
-    each(env, "Cursor", &cursor.join("mcp.json"), &mut plan, |plan| servers_json(env, "Cursor", &cursor, "mcp.json", &["--folder", "${workspaceFolder}"], apply, replace, plan));
-    each(env, "Gemini CLI", &gemini.join("settings.json"), &mut plan, |plan| servers_json(env, "Gemini CLI", &gemini, "settings.json", &[], apply, replace, plan));
-    each(env, "Command Code", &command_code.join("mcp.json"), &mut plan, |plan| servers_json(env, "Command Code", &command_code, "mcp.json", &[], apply, replace, plan));
+    each(env, "Cursor", &cursor.join("mcp.json"), &mut plan, |plan| servers_json(env, "Cursor", &cursor, "mcp.json", apply, replace, plan));
+    each(env, "Gemini CLI", &gemini.join("settings.json"), &mut plan, |plan| servers_json(env, "Gemini CLI", &gemini, "settings.json", apply, replace, plan));
+    each(env, "Command Code", &command_code.join("mcp.json"), &mut plan, |plan| servers_json(env, "Command Code", &command_code, "mcp.json", apply, replace, plan));
     each(env, "Codex", &home.join(".codex").join("config.toml"), &mut plan, |plan| codex(env, apply, replace, plan));
     each(env, "OpenCode", &home.join(".config").join("opencode"), &mut plan, |plan| opencode(env, apply, replace, plan));
+    for t in targets(home) {
+        each(env, t.agent, &t.path, &mut plan, |plan| jsonc_servers(env, &t, apply, replace, plan));
+    }
     repo_lookalikes(env, apply, replace, &mut plan);
     if plan.agents.is_empty() {
-        plan.notes.push("No Claude Code, Codex, Cursor, Gemini CLI, Command Code or OpenCode found on this computer (DevCat looks for their settings in your home folder; run the agent once first).".into());
+        let names = AGENTS.map(|a| a.0).join(", ");
+        plan.notes.push(format!("None of the agents DevCat knows ({names}) was found on this computer. DevCat looks for their settings in your home folder: run the agent once first, or copy the config."));
     }
     Ok(plan)
 }
@@ -379,7 +435,7 @@ fn claude(env: &Env, path: &Path, apply: bool, replace: &[String], plan: &mut Pl
     let mut changed = false;
 
     let on = env.wants(agent);
-    let want = json!({ "type": "stdio", "command": env.exe, "args": env.args(None, &[]), "env": {} });
+    let want = env.entry(agent, None);
     let action = set_server(servers_mut(root), on.then_some(&want));
     changed |= note(plan, agent, &file, EVERY_FOLDER, action);
 
@@ -390,7 +446,7 @@ fn claude(env: &Env, path: &Path, apply: bool, replace: &[String], plan: &mut Pl
             let key = projects.keys().find(|k| same_folder(k, folder)).cloned().unwrap_or_else(|| claude_key(folder));
             let entry = projects.entry(key).or_insert_with(new_claude_project);
             let Some(entry) = entry.as_object_mut() else { continue };
-            let want = json!({ "type": "stdio", "command": env.exe, "args": env.args(Some(&p.id), &[]), "env": {} });
+            let want = env.entry(agent, Some(&p.id));
             let action = set_server(servers_mut(entry), Some(&want));
             changed |= note(plan, agent, &file, &project_scope(p, folder), action);
         }
@@ -455,7 +511,7 @@ fn same_folder(a: &str, b: &str) -> bool {
 // ---------- Cursor, Gemini: `{ "mcpServers": { … } }`
 
 #[allow(clippy::too_many_arguments)]
-fn servers_json(env: &Env, agent: &str, dir: &Path, name: &str, extra: &[&str], apply: bool, replace: &[String], plan: &mut Plan) -> AppResult<()> {
+fn servers_json(env: &Env, agent: &str, dir: &Path, name: &str, apply: bool, replace: &[String], plan: &mut Plan) -> AppResult<()> {
     if !dir.is_dir() {
         return Ok(());
     }
@@ -464,7 +520,7 @@ fn servers_json(env: &Env, agent: &str, dir: &Path, name: &str, extra: &[&str], 
     let file = env.shown(&path);
     let mut doc = if path.exists() { read_json(&path)? } else { json!({}) };
     let Some(root) = doc.as_object_mut() else { return Err(AppError::msg(format!("{file} isn't a JSON object"))) };
-    let want = json!({ "command": env.exe, "args": env.args(None, extra) });
+    let want = env.entry(agent, None);
     let on = env.wants(agent);
     let action = set_server(servers_mut(root), on.then_some(&want));
     let mut changed = note(plan, agent, &file, EVERY_FOLDER, action);
@@ -520,8 +576,37 @@ fn is_ours(name: &str, cfg: &Value) -> bool {
     name == NAME || is_devcat_server(&command, &args)
 }
 
-/// Put DevCat's entry (`want`) in a `mcpServers` map, replacing the one there, or remove it
-/// (`None`). `None` back: nothing to say (no entry to remove).
+/// What of an entry the user's additions stay in: `env`, `tools`, timeouts, approvals and the
+/// like are kept; a way to reach another server isn't.
+fn merged(old: Option<&Value>, want: &Value) -> Value {
+    let (Some(Value::Object(old)), Value::Object(want_map)) = (old, want) else { return want.clone() };
+    let mut m = old.clone();
+    for gone in ["url", "serverUrl", "httpUrl", "headers", "transport"] {
+        m.shift_remove(gone);
+    }
+    if !want_map.contains_key("type") && m.get("type").is_some_and(|t| t != "stdio") {
+        m.shift_remove("type");
+    }
+    for (k, v) in want_map {
+        if !keeps(k, m.get(k)) {
+            m.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(m)
+}
+
+/// Whether the value the user has under `key` in DevCat's entry stays: their own environment
+/// and choice of tools.
+fn keeps(key: &str, has: Option<&Value>) -> bool {
+    match key {
+        "env" => has.is_some_and(|v| v.as_object().is_some_and(|o| !o.is_empty())),
+        "tools" => has.is_some(),
+        _ => false,
+    }
+}
+
+/// Put DevCat's entry (`want`) in a `mcpServers` map, updating the one there ([`merged`]), or
+/// remove it (`None`). `None` back: nothing to say (no entry to remove).
 fn set_server(servers: &mut Map<String, Value>, want: Option<&Value>) -> Option<Action> {
     let ours: Vec<String> = servers.iter().filter(|(k, v)| is_ours(k, v)).map(|(k, _)| k.clone()).collect();
     let Some(want) = want else {
@@ -530,14 +615,15 @@ fn set_server(servers: &mut Map<String, Value>, want: Option<&Value>) -> Option<
         }
         return (!ours.is_empty()).then_some(Action::Remove);
     };
-    if ours == [NAME] && servers.get(NAME) == Some(want) {
+    let want = merged(servers.get(NAME), want);
+    if ours == [NAME] && servers.get(NAME) == Some(&want) {
         return Some(Action::Unchanged);
     }
     for k in ours.iter().filter(|k| *k != NAME) {
         servers.shift_remove(k);
     }
     let action = if ours.is_empty() { Action::Add } else { Action::Update };
-    servers.insert(NAME.into(), want.clone());
+    servers.insert(NAME.into(), want);
     Some(action)
 }
 
@@ -592,7 +678,7 @@ fn codex(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) -> AppResu
         let args = t.get("args").and_then(Item::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
         (command, args)
     };
-    let args = env.args(None, &[]);
+    let args = env.args(agent, None, &[]);
     let ours: Vec<String> = servers
         .iter()
         .filter(|(k, v)| *k == NAME || v.as_table_like().is_some_and(|t| { let (c, a) = entry(t); is_devcat_server(&c, &a) }))
@@ -663,9 +749,7 @@ fn opencode(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) -> AppR
     let path = if jsonc.exists() && !json.exists() { jsonc } else { json };
     let file = env.shown(&path);
     let on = env.wants(agent);
-    let mut command = vec![env.exe.clone()];
-    command.extend(env.args(None, &[]));
-    let want = json!({ "type": "local", "command": command, "enabled": true });
+    let want = env.entry(agent, None);
     let read = if path.exists() { read_json(&path) } else { Ok(json!({ "$schema": "https://opencode.ai/config.json" })) };
     // OpenCode allows comments; rewriting the file would lose them
     let Some(mut doc) = read.ok().filter(Value::is_object) else {
@@ -684,6 +768,250 @@ fn opencode(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) -> AppR
         write_json(&path, &doc)?;
     }
     Ok(())
+}
+
+// ---------- Claude Desktop, GitHub Copilot, Windsurf, Cline, Zed: JSON with comments
+
+/// One config DevCat edits in place.
+struct Target {
+    agent: &'static str,
+    /// There when the agent is installed.
+    dir: PathBuf,
+    path: PathBuf,
+    /// The object that holds the servers.
+    key: &'static str,
+}
+
+fn targets(home: &Path) -> Vec<Target> {
+    // where apps keep their settings, and the XDG-style folder some use on macOS too
+    let app = |name: &str| {
+        if cfg!(target_os = "macos") {
+            home.join("Library").join("Application Support").join(name)
+        } else if cfg!(windows) {
+            home.join("AppData").join("Roaming").join(name)
+        } else {
+            home.join(".config").join(name)
+        }
+    };
+    let config = |name: &str, windows: &str| if cfg!(windows) { home.join("AppData").join("Roaming").join(windows) } else { home.join(".config").join(name) };
+    let t = |agent, dir: PathBuf, file: &str, key| Target { agent, path: dir.join(file), dir, key };
+    let cline = home.join(".cline").join("data");
+    vec![
+        t("Claude Desktop", app("Claude"), "claude_desktop_config.json", "mcpServers"),
+        t("GitHub Copilot", home.join(".copilot"), "mcp-config.json", "mcpServers"),
+        t("Windsurf", config("devin", "devin"), "mcp_config.json", "mcpServers"),
+        t("Windsurf", home.join(".codeium").join("windsurf"), "mcp_config.json", "mcpServers"),
+        Target { agent: "Cline", path: cline.join("settings").join("cline_mcp_settings.json"), dir: cline, key: "mcpServers" },
+        t("Zed", config("zed", "Zed"), "settings.json", "context_servers"),
+    ]
+}
+
+fn cst_value(v: &Value) -> CstInputValue {
+    match v {
+        Value::Null => CstInputValue::Null,
+        Value::Bool(b) => CstInputValue::Bool(*b),
+        Value::Number(n) => CstInputValue::Number(n.to_string()),
+        Value::String(s) => CstInputValue::String(s.clone()),
+        Value::Array(a) => CstInputValue::Array(a.iter().map(cst_value).collect()),
+        Value::Object(o) => CstInputValue::Object(o.iter().map(|(k, v)| (k.clone(), cst_value(v))).collect()),
+    }
+}
+
+/// DevCat's entry in a config that may hold comments (Zed's starts with some): only what's
+/// DevCat's changes, the rest of the text stays as written.
+fn jsonc_servers(env: &Env, t: &Target, apply: bool, replace: &[String], plan: &mut Plan) -> AppResult<()> {
+    let agent = t.agent;
+    if !t.dir.is_dir() {
+        return Ok(());
+    }
+    if !plan.agents.iter().any(|a| a == agent) {
+        plan.agents.push(agent.into());
+    }
+    let on = env.wants(agent);
+    if !on && !t.path.exists() {
+        return Ok(());
+    }
+    let file = env.shown(&t.path);
+    let text = if t.path.exists() { std::fs::read_to_string(&t.path)? } else { String::new() };
+    let left = |why: &str| AppError::msg(format!("{file} {why}; DevCat leaves it alone."));
+    let root = CstRootNode::parse(&text, &Default::default()).map_err(|e| left(&format!("can't be read ({e})")))?;
+    let top = root.object_value_or_create().ok_or_else(|| left("isn't a JSON object"))?;
+    let servers = match top.get(t.key) {
+        Some(p) => Some(p.value().and_then(|v| v.as_object()).ok_or_else(|| left(&format!("has a \"{}\" that isn't an object", t.key)))?),
+        None if on => Some(top.object_value_or_set(t.key)),
+        None => None,
+    };
+    let Some(servers) = servers else { return Ok(()) };
+    let entries = || -> Vec<(String, CstObjectProp, Value)> {
+        let read = |p: CstObjectProp| Some((p.name()?.decoded_value().ok()?, p.value()?.to_serde_value()?, p));
+        servers.properties().into_iter().filter_map(read).map(|(n, v, p)| (n, p, v)).collect()
+    };
+    let ours: Vec<(String, CstObjectProp, Value)> = entries().into_iter().filter(|(n, _, v)| is_ours(n, v)).collect();
+    let mut changed = false;
+    if on {
+        let old = ours.iter().find(|(n, ..)| n == NAME);
+        let want = merged(old.map(|o| &o.2), &env.entry(agent, None));
+        let same = ours.len() == 1 && old.is_some_and(|o| o.2 == want);
+        let action = if same { Action::Unchanged } else if ours.is_empty() { Action::Add } else { Action::Update };
+        changed |= note(plan, agent, &file, EVERY_FOLDER, Some(action));
+        if !same {
+            let old = old.map(|o| (o.1.clone(), o.2.clone()));
+            for (_, prop, _) in ours.into_iter().filter(|(n, ..)| n != NAME) {
+                prop.remove();
+            }
+            match old {
+                // inside the entry too, only what differs changes
+                Some((prop, was)) if was.is_object() => {
+                    let entry = prop.value().and_then(|v| v.as_object()).ok_or_else(|| left("has a DevCat entry it can't edit"))?;
+                    for p in entry.properties() {
+                        if p.name().and_then(|n| n.decoded_value().ok()).is_some_and(|n| want.get(&n).is_none()) {
+                            p.remove();
+                        }
+                    }
+                    for (k, v) in want.as_object().into_iter().flatten() {
+                        match entry.get(k) {
+                            Some(p) if p.value().and_then(|n| n.to_serde_value()).as_ref() == Some(v) => {}
+                            Some(p) => p.set_value(cst_value(v)),
+                            None => {
+                                entry.append(k, cst_value(v));
+                            }
+                        }
+                    }
+                }
+                Some((prop, _)) => prop.set_value(cst_value(&want)),
+                None => {
+                    servers.append(NAME, cst_value(&want));
+                }
+            }
+        }
+        let found: Vec<(String, CstObjectProp, String)> =
+            entries().into_iter().filter(|(n, _, v)| !is_ours(n, v)).filter_map(|(n, p, v)| matching_connection(env, &v.to_string()).map(|c| (n, p, c.name.clone()))).collect();
+        for (server, prop, connection) in found {
+            let id = format!("{file}\n\n{server}");
+            if replace.contains(&id) {
+                prop.remove();
+                changed = true;
+            }
+            plan.lookalikes.push(Lookalike { id, agent: agent.into(), file: file.clone(), scope: EVERY_FOLDER.into(), server, connection });
+        }
+    } else {
+        changed = note(plan, agent, &file, EVERY_FOLDER, (!ours.is_empty()).then_some(Action::Remove));
+        ours.into_iter().for_each(|(_, prop, _)| prop.remove());
+    }
+    if apply && changed {
+        write_file(&t.path, root.to_string().as_bytes())?;
+    }
+    Ok(())
+}
+
+// ---------- the config to paste
+
+/// DevCat's entry for an agent to be set up by hand.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snippet {
+    /// Where it goes.
+    pub file: String,
+    pub text: String,
+}
+
+/// The ids [`snippet`] knows beside the agents'.
+const BY_HAND: [&str; 2] = ["vscode", "other"];
+
+pub fn snippet(agent: &str) -> AppResult<Snippet> {
+    snippet_of(&Env::current()?, agent)
+}
+
+fn snippet_of(env: &Env, id: &str) -> AppResult<Snippet> {
+    let name = match AGENTS.iter().find(|a| a.1 == id) {
+        Some(a) => a.0,
+        None if BY_HAND.contains(&id) => "",
+        None => {
+            let ids: Vec<&str> = AGENTS.iter().map(|a| a.1).chain(BY_HAND).collect();
+            return Err(AppError::msg(format!("Unknown agent \"{id}\": one of {}.", ids.join(", "))));
+        }
+    };
+    let mut entry = env.entry(name, None);
+    let target = targets(&env.home).into_iter().find(|t| t.agent == name);
+    let (file, key) = match (id, &target) {
+        (_, Some(t)) => (env.shown(&t.path), t.key),
+        ("claude-code", _) => ("~/.claude.json".into(), "mcpServers"),
+        ("codex", _) => ("~/.codex/config.toml".into(), "mcp_servers"),
+        ("cursor", _) => ("~/.cursor/mcp.json".into(), "mcpServers"),
+        ("gemini", _) => ("~/.gemini/settings.json".into(), "mcpServers"),
+        ("command-code", _) => ("~/.commandcode/mcp.json".into(), "mcpServers"),
+        ("opencode", _) => ("~/.config/opencode/opencode.json".into(), "mcp"),
+        ("vscode", _) => {
+            entry = json!({ "type": "stdio", "command": env.exe, "args": env.args("GitHub Copilot", None, &[]) });
+            ("VS Code's user mcp.json (command: MCP: Open User Configuration)".into(), "servers")
+        }
+        _ => ("your agent's MCP settings".into(), "mcpServers"),
+    };
+    let text = if id == "codex" {
+        let mut t = toml_edit::Table::new();
+        t.insert("command", toml_edit::value(env.exe.as_str()));
+        t.insert("args", toml_edit::value(env.args(name, None, &[]).iter().map(String::as_str).collect::<toml_edit::Array>()));
+        format!("[{key}.{NAME}]\n{t}")
+    } else {
+        format!("{}\n", serde_json::to_string_pretty(&json!({ key: { NAME: entry } }))?)
+    };
+    Ok(Snippet { file, text })
+}
+
+// ---------- the watcher
+
+/// Every config DevCat writes, and the folders that show an agent is installed.
+fn watched(home: &Path, claude_accounts: &[PathBuf]) -> Vec<PathBuf> {
+    let opencode = home.join(".config").join("opencode");
+    let mut out = vec![
+        home.join(".claude.json"),
+        home.join(".codex").join("config.toml"),
+        home.join(".cursor").join("mcp.json"),
+        home.join(".gemini").join("settings.json"),
+        home.join(".commandcode").join("mcp.json"),
+        opencode.join("opencode.json"),
+        opencode.join("opencode.jsonc"),
+        home.join(".claude"),
+        home.join(".codex"),
+        home.join(".cursor"),
+        home.join(".gemini"),
+        home.join(".commandcode"),
+        opencode,
+    ];
+    out.extend(claude_accounts.iter().map(|d| d.join(".claude.json")));
+    out.extend(targets(home).into_iter().flat_map(|t| [t.path, t.dir]));
+    out
+}
+
+/// What shows a change: a file's time and size, a folder's being there.
+type Stamps = Vec<Option<(Option<std::time::SystemTime>, u64)>>;
+
+fn stamps(paths: &[PathBuf]) -> Stamps {
+    paths.iter().map(|p| std::fs::metadata(p).ok().map(|m| if m.is_dir() { (None, 0) } else { (m.modified().ok(), m.len()) })).collect()
+}
+
+/// How often the configs are looked at.
+const WATCH: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Keep the configs right while DevCat is open: an entry that was removed or changed comes back,
+/// and an agent installed meanwhile gets one (not for agents switched off, not in dev builds; see
+/// [`auto`]). Only the DevCat that serves `devcat mcp` does it, so two of them never undo each
+/// other's program path.
+pub fn watch() {
+    std::thread::spawn(|| {
+        // (the start-up sync runs once, whichever process serves)
+        let now = || home().map(|h| stamps(&watched(&h, &crate::ai::claude_account_dirs())));
+        let mut last = now();
+        auto();
+        loop {
+            std::thread::sleep(WATCH);
+            let next = now();
+            if next != last && crate::agent_bridge::serving() {
+                last = next;
+                auto();
+            }
+        }
+    });
 }
 
 // ---------- look-alike servers
@@ -768,6 +1096,9 @@ fn write_json(path: &Path, v: &Value) -> AppResult<()> {
 
 /// Back the file up once, then replace it in one step (keeping its permissions).
 pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    // a config linked from somewhere else (dotfiles) stays a link: its target is written
+    let target = if path.is_symlink() { std::fs::canonicalize(path)? } else { path.to_path_buf() };
+    let path = target.as_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -799,6 +1130,12 @@ pub async fn mcp_sync_preview(off: Option<Vec<String>>) -> AppResult<Plan> {
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn mcp_sync_apply(replace: Vec<String>, off: Vec<String>) -> AppResult<Plan> {
     tokio::task::spawn_blocking(move || apply(&replace, Some(off))).await.map_err(|e| AppError::msg(e.to_string()))?
+}
+
+/// DevCat's entry to paste into `agent` (its id, `vscode` or `other`).
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn mcp_sync_config(agent: String) -> AppResult<Snippet> {
+    tokio::task::spawn_blocking(move || snippet(&agent)).await.map_err(|e| AppError::msg(e.to_string()))?
 }
 
 /// Take DevCat's server out of every agent.
@@ -871,11 +1208,11 @@ mod tests {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         let keys: Vec<&String> = v["mcpServers"].as_object().unwrap().keys().collect();
         assert_eq!(keys, ["fs", "devcat"], "the old DevCat entry is replaced, the look-alike removed, the rest kept in order");
-        assert_eq!(v["mcpServers"]["devcat"]["args"], json!(["mcp"]));
+        assert_eq!(v["mcpServers"]["devcat"]["args"], json!(["mcp", "--agent", "claude-code"]));
         assert_eq!(v["numStartups"], 3);
         // as Claude Code keys the folder (`/` separators, also on Windows)
         let key = claude_key(&folder.to_string_lossy());
-        assert_eq!(v["projects"][&key]["mcpServers"]["devcat"]["args"], json!(["mcp", "--project", "p1"]));
+        assert_eq!(v["projects"][&key]["mcpServers"]["devcat"]["args"], json!(["mcp", "--agent", "claude-code", "--project", "p1"]));
         assert_eq!(v["projects"][&key]["allowedTools"], json!([]));
         assert_eq!(v["projects"][gone]["mcpServers"], json!({}));
         assert_eq!(v["projects"][gone]["allowedTools"], json!(["Bash"]), "Claude's own settings for the folder stay");
@@ -897,8 +1234,8 @@ mod tests {
         assert_eq!(plan.agents.iter().filter(|a| *a == "Claude Code").count(), 1);
         for f in [home.join(".claude.json"), acct.join(".claude.json")] {
             let v: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
-            assert_eq!(v["mcpServers"]["devcat"]["args"], json!(["mcp"]), "{}", f.display());
-            assert_eq!(v["projects"][claude_key(&folder.to_string_lossy())]["mcpServers"]["devcat"]["args"], json!(["mcp", "--project", "p1"]));
+            assert_eq!(v["mcpServers"]["devcat"]["args"], json!(["mcp", "--agent", "claude-code"]), "{}", f.display());
+            assert_eq!(v["projects"][claude_key(&folder.to_string_lossy())]["mcpServers"]["devcat"]["args"], json!(["mcp", "--agent", "claude-code", "--project", "p1"]));
         }
         let v: Value = serde_json::from_str(&std::fs::read_to_string(acct.join(".claude.json")).unwrap()).unwrap();
         assert_eq!(v["oauthAccount"]["emailAddress"], "b@x.y", "the account's login stays");
@@ -923,12 +1260,12 @@ mod tests {
         assert_eq!(plan.agents, ["Cursor", "Gemini CLI", "Codex"]);
         let toml = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
         assert!(toml.starts_with("# mine\nmodel = \"o4\""), "comments and settings stay: {toml}");
-        assert!(toml.contains("[mcp_servers.devcat]\ncommand = \"/Applications/DevCat.app/Contents/MacOS/devcat\"\nargs = [\"mcp\"]"), "{toml}");
+        assert!(toml.contains("[mcp_servers.devcat]\ncommand = \"/Applications/DevCat.app/Contents/MacOS/devcat\"\nargs = [\"mcp\", \"--agent\", \"codex\"]"), "{toml}");
         assert_eq!(plan.lookalikes.iter().map(|l| (l.agent.as_str(), l.server.as_str(), l.connection.as_str())).collect::<Vec<_>>(), [("Codex", "redis", "cache")]);
         let cursor: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".cursor/mcp.json")).unwrap()).unwrap();
-        assert_eq!(cursor["mcpServers"]["devcat"]["args"], json!(["mcp", "--folder", "${workspaceFolder}"]));
+        assert_eq!(cursor["mcpServers"]["devcat"]["args"], json!(["mcp", "--agent", "cursor", "--folder", "${workspaceFolder}"]));
         let gemini: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".gemini/settings.json")).unwrap()).unwrap();
-        assert_eq!((gemini["theme"].as_str(), gemini["mcpServers"]["devcat"]["args"].clone()), (Some("dark"), json!(["mcp"])));
+        assert_eq!((gemini["theme"].as_str(), gemini["mcpServers"]["devcat"]["args"].clone()), (Some("dark"), json!(["mcp", "--agent", "gemini"])));
 
         let id = plan.lookalikes[0].id.clone();
         let again = run(&env, true, &[id]).unwrap();
@@ -952,7 +1289,7 @@ mod tests {
         assert_eq!(v["other"], 1);
         assert_eq!(v["mcpServers"]["web"]["url"], "https://x.example/mcp");
         assert!(v["mcpServers"].get("old").is_none(), "an old devcat mcp entry is replaced, not duplicated");
-        assert_eq!(v["mcpServers"]["devcat"]["args"], json!(["mcp"]));
+        assert_eq!(v["mcpServers"]["devcat"]["args"], json!(["mcp", "--agent", "command-code"]));
         assert!(home.join(".commandcode/mcp.json.devcat-bak").exists());
         assert!(run(&env, true, &[]).unwrap().changes.iter().all(|c| c.action == Action::Unchanged));
         // removing: only DevCat's entry goes
@@ -972,7 +1309,7 @@ mod tests {
 
         // no config yet: one is made
         run(&env, true, &[]).unwrap();
-        assert_eq!(read("opencode.json")["mcp"]["devcat"], json!({ "type": "local", "command": [env.exe.clone(), "mcp"], "enabled": true }));
+        assert_eq!(read("opencode.json")["mcp"]["devcat"], json!({ "type": "local", "command": [env.exe.clone(), "mcp", "--agent", "opencode"], "enabled": true }));
 
         // an older entry under another name is replaced, other servers and settings stay
         std::fs::write(dir.join("opencode.json"), r#"{"theme":"x","mcp":{"old":{"type":"local","command":["/old/devcat","mcp"]},"web":{"type":"remote","url":"https://x.example/mcp"}}}"#).unwrap();
@@ -1022,7 +1359,7 @@ mod tests {
         assert!(run(&env, true, &[]).unwrap().changes.iter().all(|c| c.agent != "Codex"));
 
         // all off ("Remove from all agents"): every entry goes, every other setting stays
-        env.off = AGENTS.map(String::from).to_vec();
+        env.off = all_agents();
         run(&env, true, &[]).unwrap();
         for f in files {
             assert!(!text(f).contains("devcat mcp") && !text(f).contains("\"devcat\""), "{f}: {}", text(f));
@@ -1058,7 +1395,7 @@ mod tests {
         }
         assert!(std::fs::read_to_string(home.join(".gemini/settings.json")).unwrap().contains("devcat"));
         // removing too: the rest goes, and the plan says what stayed
-        env.off = AGENTS.map(String::from).to_vec();
+        env.off = all_agents();
         let plan = run(&env, true, &[]).unwrap();
         assert_eq!(plan.notes.len(), 3, "{:?}", plan.notes);
         assert!(!std::fs::read_to_string(home.join(".gemini/settings.json")).unwrap().contains("devcat"));
@@ -1088,6 +1425,156 @@ mod tests {
         run(&env, true, &[plan.lookalikes[0].id.clone()]).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(".mcp.json")).unwrap()).unwrap();
         assert_eq!(v["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["web"]);
+        let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
+    }
+
+    fn target(home: &Path, agent: &str) -> Target {
+        targets(home).into_iter().find(|t| t.agent == agent).unwrap()
+    }
+
+    /// What a JSONC config says (comments aside).
+    fn jsonc(path: &Path) -> Value {
+        CstRootNode::parse(&std::fs::read_to_string(path).unwrap(), &Default::default()).unwrap().value().unwrap().to_serde_value().unwrap()
+    }
+
+    #[test]
+    fn a_commented_config_keeps_its_comments_and_other_servers() {
+        let (home, folder) = (tmp(), tmp());
+        let zed = target(&home, "Zed");
+        std::fs::create_dir_all(&zed.dir).unwrap();
+        let mine = "// Zed settings\n{\n  \"theme\": \"One\", // the dark one\n  \"context_servers\": {\n    // my own server\n    \"web\": { \"command\": \"npx\", \"args\": [\"web\"] },\n    \"pg\": { \"command\": \"npx\", \"args\": [\"server-postgres\", \"postgres://localhost:5432/shop\"] },\n  },\n}\n";
+        std::fs::write(&zed.path, mine).unwrap();
+        let mut env = env(&home, &folder);
+        let text = || std::fs::read_to_string(&zed.path).unwrap();
+        let comments = ["// Zed settings", "// the dark one", "// my own server"];
+
+        let preview = run(&env, false, &[]).unwrap();
+        assert_eq!((preview.agents.clone(), preview.changes[0].action), (vec!["Zed".to_string()], Action::Add));
+        assert_eq!(text(), mine, "a preview writes nothing");
+        assert_eq!(preview.lookalikes.iter().map(|l| l.server.as_str()).collect::<Vec<_>>(), ["pg"]);
+
+        run(&env, true, &[]).unwrap();
+        assert!(comments.iter().all(|c| text().contains(c)), "{}", text());
+        let v = jsonc(&zed.path);
+        assert_eq!(v["context_servers"]["devcat"], json!({ "command": env.exe, "args": ["mcp", "--agent", "zed"], "env": {} }));
+        assert_eq!(v["context_servers"].as_object().unwrap().len(), 3);
+        assert_eq!(std::fs::read_to_string(zed.dir.join("settings.json.devcat-bak")).unwrap(), mine);
+        let once = text();
+        assert!(run(&env, true, &[]).unwrap().changes.iter().all(|c| c.action == Action::Unchanged));
+        assert_eq!(text(), once);
+
+        // DevCat moved; what the user added to the entry stays
+        std::fs::write(&zed.path, once.replace("\"env\": {}", "\"env\": { \"A\": \"1\" }, // why\n      \"timeout\": 5")).unwrap();
+        env.exe = "/new/place/devcat".into();
+        assert_eq!(run(&env, true, &[]).unwrap().changes[0].action, Action::Update);
+        let v = jsonc(&zed.path);
+        assert_eq!((v["context_servers"]["devcat"]["command"].clone(), v["context_servers"]["devcat"]["env"].clone()), (json!("/new/place/devcat"), json!({ "A": "1" })));
+        assert!(text().contains("// why") && comments.iter().all(|c| text().contains(c)), "{}", text());
+
+        // switched off: only DevCat's entry goes
+        env.off = vec!["Zed".into()];
+        run(&env, true, &[]).unwrap();
+        assert!(comments.iter().all(|c| text().contains(c)), "{}", text());
+        assert_eq!(jsonc(&zed.path)["context_servers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["web", "pg"]);
+        let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
+    }
+
+    #[test]
+    fn the_other_agents_get_their_entry_where_they_read_it() {
+        let (home, folder) = (tmp(), tmp());
+        let env_of = |off: &[&str]| {
+            let mut e = env(&home, &folder);
+            e.off = off.iter().map(|s| s.to_string()).collect();
+            e
+        };
+        for t in targets(&home) {
+            std::fs::create_dir_all(&t.dir).unwrap();
+        }
+        // switched off and no config yet: none is made
+        run(&env_of(&["Claude Desktop", "GitHub Copilot", "Windsurf", "Cline", "Zed"]), true, &[]).unwrap();
+        assert!(targets(&home).iter().all(|t| !t.path.exists()));
+
+        let plan = run(&env_of(&[]), true, &[]).unwrap();
+        assert_eq!(plan.agents, ["Claude Desktop", "GitHub Copilot", "Windsurf", "Cline", "Zed"]);
+        for t in targets(&home) {
+            let entry = jsonc(&t.path)[t.key]["devcat"].clone();
+            assert_eq!(entry["args"], json!(["mcp", "--agent", id_of(t.agent)]), "{}", t.agent);
+        }
+        assert_eq!(jsonc(&target(&home, "GitHub Copilot").path)["mcpServers"]["devcat"]["tools"], json!(["*"]));
+        assert!(home.join(".cline/data/settings/cline_mcp_settings.json").exists() && home.join(".copilot/mcp-config.json").exists());
+
+        // what isn't an object, or can't be read, is left as it is
+        let desktop = target(&home, "Claude Desktop").path;
+        for broken in ["{ \"mcpServers\": [1] }", "[1]", "{ nonsense"] {
+            std::fs::write(&desktop, broken).unwrap();
+            let plan = run(&env_of(&[]), true, &[]).unwrap();
+            assert!(plan.notes.iter().any(|n| n.starts_with("Claude Desktop:")), "{broken}: {:?}", plan.notes);
+            assert_eq!(std::fs::read_to_string(&desktop).unwrap(), broken);
+        }
+        let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
+    }
+
+    #[test]
+    fn the_users_additions_to_the_entry_stay() {
+        let want = json!({ "type": "stdio", "command": "/new/devcat", "args": ["mcp"], "env": {} });
+        let old = json!({ "type": "http", "url": "https://x.example", "command": "/old/devcat", "args": [], "env": { "A": "1" }, "timeout": 9 });
+        assert_eq!(merged(Some(&old), &want), json!({ "type": "stdio", "command": "/new/devcat", "args": ["mcp"], "env": { "A": "1" }, "timeout": 9 }));
+        assert_eq!(merged(Some(&json!("nonsense")), &want), want);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_config_stays_a_link() {
+        let (home, folder, dotfiles) = (tmp(), tmp(), tmp());
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        std::fs::write(dotfiles.join("mcp.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(dotfiles.join("mcp.json"), home.join(".cursor/mcp.json")).unwrap();
+        run(&env(&home, &folder), true, &[]).unwrap();
+        assert!(home.join(".cursor/mcp.json").is_symlink());
+        assert!(std::fs::read_to_string(dotfiles.join("mcp.json")).unwrap().contains("devcat"));
+        for d in [home, folder, dotfiles] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    #[test]
+    fn the_watcher_sees_a_removed_entry_and_a_new_agent() {
+        let (home, folder) = (tmp(), tmp());
+        std::fs::create_dir_all(home.join(".cursor")).unwrap();
+        let env = env(&home, &folder);
+        run(&env, true, &[]).unwrap();
+        let paths = watched(&home, &[]);
+        let seen = stamps(&paths);
+        std::fs::write(home.join(".cursor/other.log"), "x").unwrap();
+        assert!(stamps(&paths) == seen, "what an agent keeps in its folder isn't a change");
+        std::fs::write(home.join(".cursor/mcp.json"), "{}").unwrap();
+        assert!(stamps(&paths) != seen, "an entry taken out is");
+        run(&env, true, &[]).unwrap();
+        assert!(std::fs::read_to_string(home.join(".cursor/mcp.json")).unwrap().contains("devcat"));
+        let seen = stamps(&paths);
+        std::fs::create_dir_all(home.join(".copilot")).unwrap();
+        assert!(stamps(&paths) != seen, "an agent installed later is");
+        let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
+    }
+
+    #[test]
+    fn every_agent_has_a_config_to_paste() {
+        let (home, folder) = (tmp(), tmp());
+        let env = env(&home, &folder);
+        for id in AGENTS.iter().map(|a| a.1).chain(BY_HAND) {
+            let s = snippet_of(&env, id).unwrap();
+            if id == "codex" {
+                let doc: toml_edit::DocumentMut = s.text.parse().unwrap();
+                assert_eq!(doc["mcp_servers"]["devcat"]["command"].as_str(), Some(env.exe.as_str()), "{}", s.text);
+            } else {
+                let v: Value = serde_json::from_str(&s.text).unwrap();
+                let key = v.as_object().unwrap().keys().next().unwrap().clone();
+                assert!(v[&key]["devcat"].to_string().contains("\"mcp\""), "{id}: {}", s.text);
+            }
+        }
+        assert!(snippet_of(&env, "vscode").unwrap().text.contains("\"servers\""));
+        assert!(snippet_of(&env, "emacs").is_err());
+        assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "nothing is written");
         let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
     }
 }

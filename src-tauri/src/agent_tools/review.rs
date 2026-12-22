@@ -62,7 +62,7 @@ struct ReviewTool {
 
 /// The reviews `scope` may use, and how many more are open for other projects.
 fn reviews(scope: &Scope) -> (Vec<Review>, usize) {
-    let projects = St::try_get().and_then(|st| st.projects.list().ok()).unwrap_or_default();
+    let projects = crate::agent_tools::projects_for(scope);
     let current = scope.current(&projects);
     let (mine, others): (Vec<Review>, Vec<Review>) =
         review_store().list().into_iter().partition(|r| linked_here(r, scope.folder.as_deref()) || visible(r, &projects, current.as_ref()));

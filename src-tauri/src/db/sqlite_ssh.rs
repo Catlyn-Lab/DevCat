@@ -1233,6 +1233,7 @@ impl SnapshotDriver {
             options: HashMap::new(),
             read_only: true,
             mcp_access: None,
+            mcp_confirm: None,
         };
         let inner = match lite::SqliteDriver::connect(&local).await {
             Ok(d) => d,
@@ -1449,6 +1450,7 @@ mod tests {
             options: if create { [("create".to_string(), "true".to_string())].into_iter().collect() } else { HashMap::new() },
             read_only,
             mcp_access: None,
+            mcp_confirm: None,
         };
         let o = || ExecOptions { database: None, schema: None, max_rows: None };
         let path = format!("~/{name}");

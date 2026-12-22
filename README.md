@@ -313,11 +313,14 @@ of these step by step, with every keyboard shortcut on
   it between your own computers.
 - **Pinned files**: pin a file from the AI workspace's file list or its tab, and it stays at the top of **Files**.
 - **Sync MCP** (the plug button above the connections): adds DevCat's MCP server (`devcat mcp`) to Claude Code,
-  Codex, Cursor, Gemini CLI, Command Code and OpenCode, so they read schemas, run queries, work with clusters, containers and queues,
+  Codex, Cursor, Gemini CLI, Command Code, OpenCode, Claude Desktop, GitHub Copilot, Windsurf, Cline and Zed (**Copy
+  config** for any other), and keeps it there, so they read schemas, run queries, work with clusters, containers and queues,
   connect and set up your VPNs and tunnels, add connections and schedule DevCat Agent jobs, without seeing a
   password. Each connection's **AI / MCP access** is off, read-only (the default for new connections) or full, and
-  each VPN's is off, read & connect or full, enforced by DevCat; a read-only connection is never full. Every call
-  goes into **MCP activity**. See [the docs](https://devcathq.github.io/DevCat/home/docs/sync-mcp.html),
+  each VPN's is off, read & connect or full, enforced by DevCat; a read-only connection is never full. A connection
+  can ask you before an agent changes its data, a project can be limited to some agents, and **Pause AI access**
+  (`devcat mcp off`) stops them all. Every call goes into **MCP activity**. From a terminal:
+  `devcat mcp sync | status | remove`. See [the docs](https://devcathq.github.io/DevCat/home/docs/sync-mcp.html),
   [what agents can do](https://devcathq.github.io/DevCat/home/docs/agent-tools.html) and
   [the walkthrough](https://devcathq.github.io/DevCat/home/docs/agent-walkthrough.html).
 - **Rooms** (two people in the left bar): work with other people, peer to peer and end-to-end encrypted, no

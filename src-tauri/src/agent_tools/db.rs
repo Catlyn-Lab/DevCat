@@ -122,6 +122,9 @@ impl Tool for DbImport {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+            return e;
+        }
         let (Some(t), Some(format), Some(path)) = (table_ref(&c, &input), arg(&input, "format"), arg(&input, "path")) else { return ToolOutput::err("Missing `table`, `format` or `path`.") };
         match transfer::import_data(St::get(), c.id.clone(), t.clone(), format, local_path(ctx, &path), options(&input)).await {
             Ok(n) => ToolOutput::ok(format!("Imported {n} row{} into {}.", if n == 1 { "" } else { "s" }, qualified(&t))),
@@ -177,6 +180,9 @@ impl Tool for DbRestore {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+            return e;
+        }
         let Some(path) = arg(&input, "path") else { return ToolOutput::err("Missing `path`.") };
         match transfer::restore_database(St::get(), c.id.clone(), database_of(&c, &input), local_path(ctx, &path), options(&input)).await {
             Ok(summary) => ToolOutput::ok(summary),

@@ -649,7 +649,7 @@ mod tests {
         std::fs::write(repo.join(".git/config"), "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = https://github.com/other/shop\n[remote \"origin\"]\n\turl = git@github.com:acme/shop.git\n").unwrap();
         std::fs::create_dir_all(repo.join("src")).unwrap();
         assert_eq!(git_remote(&repo.join("src")), want, "origin, from a subfolder");
-        let p = Project { id: "p".into(), name: "Shop".into(), color: None, description: None, order: 0, folders: vec![repo.to_string_lossy().into()], mcp_writes: false };
+        let p = Project { id: "p".into(), name: "Shop".into(), color: None, description: None, order: 0, folders: vec![repo.to_string_lossy().into()], mcp_writes: false, ..Default::default() };
         assert_eq!(project_key(&p), "git:github.com/acme/shop");
         assert_eq!(project_key(&Project { folders: vec![], ..p }), "project:shop");
     }

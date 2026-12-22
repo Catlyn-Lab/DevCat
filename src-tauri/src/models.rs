@@ -87,6 +87,10 @@ pub struct ConnectionConfig {
     /// connections saved before the setting existed: they follow their project's `mcp_writes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_access: Option<McpAccess>,
+    /// Ask the user in DevCat's window before an agent over MCP changes data here
+    /// (`mcp_gate`). `None` from a client that doesn't know it: kept as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_confirm: Option<bool>,
 }
 
 /// A connection's AI / MCP access. `Off` hides it from every agent; `Read` lets agents over MCP
@@ -132,6 +136,24 @@ pub struct Project {
     /// their own (saved before that setting existed); else they only read.
     #[serde(default)]
     pub mcp_writes: bool,
+    /// Git remotes (`github.com/acme/shop`, `memory::sync::plan::norm_remote`): any clone of one
+    /// counts as a code folder of the project. `None` from a client that doesn't know it: kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remotes: Option<Vec<String>>,
+    /// The only agents over MCP that reach what belongs to the project (`codex`, …); none or
+    /// empty: every agent. `None` from a client that doesn't know it: kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<Vec<String>>,
+    /// Closed to the agent looking (`agent_tools::projects_for`); never saved.
+    #[serde(skip)]
+    pub closed: bool,
+}
+
+impl Project {
+    /// Whether the project keeps what belongs to it to its own code (folders or git remotes).
+    pub fn scoped(&self) -> bool {
+        !self.folders.is_empty() || self.remotes.as_ref().is_some_and(|r| !r.is_empty())
+    }
 }
 
 /// A sidebar bookmark: one node of a connection's object tree.

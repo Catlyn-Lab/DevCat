@@ -1430,6 +1430,8 @@ fn run_mode(scope: &Scope, c: &ConnectionConfig, sql: &str, want: bool) -> (Opti
         return (Some(AutoRun::ReadOnly), String::new());
     }
     match may_change(scope, c) {
+        // the user pressing Run is their yes
+        Ok(()) if scope.mcp && c.mcp_confirm == Some(true) => (None, " It wasn't run, since it may change data and the user approves every change on this connection. They press Run in the tab.".into()),
         Ok(()) => (Some(AutoRun::Full), String::new()),
         Err(why) => (None, format!(" It wasn't run, since it may change data: {} The user presses Run in the tab.", why.content)),
     }
