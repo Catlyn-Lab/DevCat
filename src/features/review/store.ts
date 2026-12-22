@@ -15,6 +15,8 @@ export function reviewTitle(target: ReviewTarget): string {
   }
 }
 
-export function openReview(target: ReviewTarget): void {
-  openTab("path" in target ? { type: "review", path: target.path } : { type: "review", url: target.url }, reviewTitle(target));
+/** `agent`: the tab of the agent session to link the review to (`knows`: its agent opened the page). */
+export function openReview(target: ReviewTarget, agent?: { tab: string; knows?: boolean }): void {
+  const link = agent ? { agentTab: agent.tab, agentKnows: agent.knows } : {};
+  openTab("path" in target ? { type: "review", path: target.path, ...link } : { type: "review", url: target.url, ...link }, reviewTitle(target));
 }

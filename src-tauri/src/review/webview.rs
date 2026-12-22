@@ -94,6 +94,9 @@ pub fn call(webview: &Webview, r: &Review, method: &str, arg: &serde_json::Value
 struct NewWindow {
     id: String,
     url: String,
+    /// An agent went there (`review_act` navigate), not the page: the new review is linked to the
+    /// same session.
+    agent: bool,
 }
 
 /// The shortest time between two new review tabs one page may open.
@@ -108,7 +111,7 @@ static LAST_NEW_TAB: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new()
 /// can come both ways: at most one tab a second per review, so a page can't flood the window
 /// with tabs and one click opens one tab. Only http(s), never a local target; the new tab starts
 /// through the normal review start, which checks the address again.
-pub(super) fn open_new_tab(app: &AppHandle, review_id: &str, url: &Url) {
+pub(super) fn open_new_tab(app: &AppHandle, review_id: &str, url: &Url, agent: bool) {
     if !may_open(url, dev_url(app).as_ref()) {
         return;
     }
@@ -121,7 +124,7 @@ pub(super) fn open_new_tab(app: &AppHandle, review_id: &str, url: &Url) {
         last.insert(review_id.to_string(), Instant::now());
     }
     if let Some(r) = review_store().get(review_id) {
-        let ev = NewWindow { id: r.id.clone(), url: url.to_string() };
+        let ev = NewWindow { id: r.id.clone(), url: url.to_string(), agent };
         let _ = app.emit_to(EventTarget::webview_window(r.window.as_str()), "review://new-window", ev);
     }
 }
@@ -186,13 +189,15 @@ pub fn create(window: &Window, r: &Review, pos: LogicalPosition<f64>, size: Logi
         // a link or `window.open` asking for a new window opens a new review tab (WebView2 doesn't
         // always report it here; the inspector reports it too, see `open_new_tab`)
         .on_new_window(move |u, _| {
-            open_new_tab(&open_app, &new_id, &u);
+            open_new_tab(&open_app, &new_id, &u, false);
             NewWindowResponse::Deny
         })
         .on_page_load(move |wv, p| {
             if p.event() != PageLoadEvent::Finished {
+                review_store().loading(&id, None);
                 return;
             }
+            review_store().loading(&id, Some(p.url().as_str()));
             let Some(r) = review_store().get(&id) else { return };
             let inspectable = channel::caller_allowed(&r, wv.label(), p.url(), serve::running_origin().as_deref());
             let ev = PageLoaded { id: r.id.clone(), url: p.url().to_string(), inspectable };

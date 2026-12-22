@@ -234,6 +234,78 @@ pub async fn review_close(app: AppHandle, window: Window, state: St, id: String)
     Ok(())
 }
 
+/// Links the review to an agent session of this window (or, None, lets it go). Gives the first
+/// message for that session; the tab sends it.
+#[tauri::command]
+pub async fn review_link(window: Window, id: String, link: Option<super::Link>, as_added: bool) -> AppResult<Option<String>> {
+    let r = owned(&id, &window)?;
+    let linked = link.is_some();
+    review_store().set_link(&id, link)?;
+    Ok(linked.then(|| super::intro(&r, as_added)))
+}
+
+/// Takes the screenshot "Copy as GitHub image link…" uploads: the page as it's on screen now.
+#[tauri::command]
+pub async fn review_picture(app: AppHandle, window: Window, id: String) -> AppResult<()> {
+    let r = owned(&id, &window)?;
+    let (_, pictures) = super::capture::screenshot(&app, &r, None, false).await.map_err(AppError::msg)?;
+    let first = pictures.into_iter().next().ok_or_else(|| AppError::msg("The page gave no picture"))?;
+    review_store().set_shot(&id, first.data);
+    Ok(())
+}
+
+/// One note as a linked session gets it.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteLine {
+    uid: u64,
+    line: String,
+}
+
+/// The lines of these notes, as Finish review renders them.
+#[tauri::command]
+pub async fn review_lines(window: Window, id: String, uids: Vec<u64>) -> AppResult<Vec<NoteLine>> {
+    let r = owned(&id, &window)?;
+    let dir = webview::images_root().map(|root| root.join(&r.id));
+    Ok(r.doc
+        .notes
+        .iter()
+        .filter(|n| uids.contains(&n.uid))
+        .map(|n| NoteLine { uid: n.uid, line: super::format::line(&r.doc, n, false, dir.as_deref()).trim_end().to_string() })
+        .collect())
+}
+
+/// What the drawer shows of the page's log: the entries after `after`, without headers and bodies.
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct LogPart {
+    console: Vec<super::telemetry::Entry>,
+    network: Vec<super::telemetry::Request>,
+    counts: super::telemetry::Counts,
+    last: u64,
+}
+
+/// The console entries and requests of the review's page that are newer than `after` (0: all).
+#[tauri::command]
+pub async fn review_log(window: Window, id: String, after: u64) -> AppResult<LogPart> {
+    owned(&id, &window)?;
+    review_store().log(&id, |l| LogPart {
+        console: l.console.iter().filter(|e| e.id > after).cloned().collect(),
+        network: l.network.iter().filter(|r| r.id > after).cloned().collect(),
+        counts: l.counts(),
+        last: l.last_id(),
+    })
+}
+
+/// One request's headers and body, for the drawer: what `review_network` gives an agent.
+#[tauri::command]
+pub async fn review_request(window: Window, id: String, request: u64) -> AppResult<super::telemetry::Detail> {
+    owned(&id, &window)?;
+    review_store()
+        .log(&id, |l| l.network.iter().find(|r| r.id == request).map(|r| r.detail.clone()))?
+        .ok_or_else(|| AppError::Msg("That request isn't kept any more".into()))
+}
+
 fn images_root() -> AppResult<std::path::PathBuf> {
     webview::images_root().ok_or_else(|| AppError::Msg("DevCat's data folder isn't set".into()))
 }

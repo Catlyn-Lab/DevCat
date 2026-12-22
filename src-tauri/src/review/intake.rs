@@ -3,6 +3,7 @@
 
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 pub const MAX_COMMENT: usize = 2000;
 pub const MAX_SELECTOR: usize = 300;
@@ -36,7 +37,14 @@ pub enum InspectorMsg {
     /// `window.open`): DevCat opens a new review tab there, after the same checks as a new window
     /// the webview itself reports (`webview::open_new_tab`).
     NewWindow { url: String },
+    /// The answer to a request DevCat made for an agent (`review/agent.rs`), by its request id.
+    Result { req: String, ok: bool, value: Value },
+    /// What the page logged and requested since the last batch (`telemetry.rs` caps and cleans it).
+    Telemetry(super::telemetry::Batch),
 }
+
+/// The most an answer to an agent's request may weigh, as JSON.
+pub const MAX_RESULT: usize = 128 * 1024;
 
 /// Line/paragraph separators and Unicode format characters (bidi controls, zero-width marks).
 fn is_invisible(c: char) -> bool {
@@ -89,6 +97,16 @@ fn opt(s: Option<String>, max: usize) -> Option<String> {
     s.map(|s| field(&s, max)).filter(|s| !s.is_empty())
 }
 
+/// Every string in `v` without control characters (line breaks stay).
+fn clean_value(v: Value) -> Value {
+    match v {
+        Value::String(s) => Value::String(clean(&s, true)),
+        Value::Array(a) => Value::Array(a.into_iter().map(clean_value).collect()),
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (clean(&k, false), clean_value(v))).collect()),
+        v => v,
+    }
+}
+
 pub fn parse(raw: &serde_json::Value) -> AppResult<InspectorMsg> {
     let msg: InspectorMsg = serde_json::from_value(raw.clone())
         .map_err(|e| AppError::Msg(format!("Unreadable message from the page: {e}")))?;
@@ -118,13 +136,19 @@ pub fn parse(raw: &serde_json::Value) -> AppResult<InspectorMsg> {
             }
         }
         InspectorMsg::Edit { n, comment } => InspectorMsg::Edit { n, comment: comment_field(&comment)? },
-        m @ InspectorMsg::Remove { .. } => m,
+        m @ (InspectorMsg::Remove { .. } | InspectorMsg::Telemetry(_)) => m,
         InspectorMsg::NewWindow { url } => {
             let url = clean(&url, false);
             if url.chars().count() > MAX_URL {
                 return Err(AppError::Msg("That address is too long".into()));
             }
             InspectorMsg::NewWindow { url }
+        }
+        InspectorMsg::Result { req, ok, value } => {
+            if serde_json::to_string(&value).map_or(true, |s| s.len() > MAX_RESULT) {
+                return Err(AppError::Msg("The page's answer is too long".into()));
+            }
+            InspectorMsg::Result { req: field(&req, 64), ok, value: clean_value(value) }
         }
     })
 }
@@ -182,6 +206,14 @@ mod tests {
         let long = format!("https://example.com/{}", "a".repeat(MAX_URL));
         assert!(parse(&json!({"kind":"newWindow","url":long})).is_err());
         assert!(parse(&json!({"kind":"newWindow"})).is_err());
+    }
+
+    #[test]
+    fn intake_results_are_capped_and_cleaned() {
+        let m = parse(&json!({"kind":"result","req":"ab12\u{0}","ok":true,"value":{"lines":["a\u{202E}b\nc\u{7}"]}})).unwrap();
+        assert_eq!(m, InspectorMsg::Result { req: "ab12".into(), ok: true, value: json!({"lines":["ab\nc"]}) });
+        assert!(parse(&json!({"kind":"result","req":"a","ok":true,"value":"x".repeat(MAX_RESULT)})).is_err());
+        assert!(parse(&json!({"kind":"result","ok":true,"value":1})).is_err());
     }
 
     #[test]

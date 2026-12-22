@@ -65,7 +65,10 @@ export type TabSpec =
   /** Jira / Trello / Linear boards whose tickets the agent works on (see features/tickets). */
   | { type: "tickets" }
   /** Page review: a web page or a local .html file, commented element by element (see features/review). */
-  | { type: "review"; url?: string; path?: string }
+  | { type: "review"; url?: string; path?: string;
+      /** The tab of the agent session it's linked to from the start; `agentKnows`: that agent opened
+       *  it itself, so it isn't told. */
+      agentTab?: string; agentKnows?: boolean }
   | { type: "git"; repo: string; view?: GitView; path?: string | null; sha?: string | null };
 
 export type GitView = "history" | "changes" | "branches" | "stashes";

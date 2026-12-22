@@ -149,6 +149,120 @@
     return schemeOk && (a[3] || "") === (b[3] || "") && (a[2] === b[2] || www(a[2], b[2]) || www(b[2], a[2]));
   }
 
+  // What an agent reads (`review_read`): the visible page as short lines, each control with a
+  // selector `review_act` accepts. Pure: only the DOM it's given.
+  function squash(t, max) {
+    var cps = Array.from(String(t == null ? "" : t).replace(/\s+/g, " ").trim());
+    return cps.length > max ? cps.slice(0, max - 1).join("") + "…" : cps.join("");
+  }
+  // Fields whose value never leaves the page, only whether there is one.
+  function isSecretField(e) {
+    var a = function (n) { return String(e.getAttribute(n) || ""); };
+    return a("type").toLowerCase() === "password" || /password|one-time-code|^cc-/i.test(a("autocomplete")) ||
+      /pass|pwd|secret|token|otp|cvv|cvc|card|csrf|xsrf|(api|access|auth).?key|\bpin\b/i.test(a("name") + " " + a("id"));
+  }
+  function labelOf(e) {
+    var t = "";
+    try { if (e.labels && e.labels.length) t = e.labels[0].innerText; } catch (_) {}
+    var names = ["aria-label", "placeholder", "title", "name"];
+    for (var i = 0; i < names.length && !String(t || "").trim(); i++) t = e.getAttribute(names[i]);
+    return squash(t, 80);
+  }
+  // `selectorFor`, or the whole path of tags when another element matches that first.
+  function agentSelector(e, root) {
+    var s = selectorFor(e, root), found = null;
+    try { found = root.querySelector(s); } catch (_) {}
+    if (found === e) return s;
+    var parts = [];
+    for (var n = e; n && n !== root; n = n.parentElement) {
+      var i = 1;
+      for (var p = n.previousElementSibling; p; p = p.previousElementSibling) if (p.localName === n.localName) i++;
+      parts.unshift(cssEscape(n.localName) + ":nth-of-type(" + i + ")");
+    }
+    return parts.join(" > ");
+  }
+  var SKIPPED = { script: 1, style: 1, noscript: 1, template: 1, svg: 1, canvas: 1, video: 1, audio: 1, object: 1 };
+  var CONTROL_ROLE = /^(button|link|tab|menuitem|menuitemcheckbox|menuitemradio|checkbox|switch|radio|option|combobox|textbox|searchbox|slider|treeitem)$/;
+  function controlLine(e, root) {
+    var tag = e.localName, role = String(e.getAttribute("role") || "").toLowerCase();
+    var off = e.disabled === true || e.getAttribute("aria-disabled") === "true" ? " (disabled)" : "";
+    var at = function () { return "  `" + agentSelector(e, root) + "`"; };
+    if (tag === "input" || tag === "textarea" || tag === "select") {
+      var type = tag === "input" ? String(e.type || "text").toLowerCase() : tag;
+      if (type === "hidden") return null;
+      if (type === "submit" || type === "button" || type === "reset" || type === "image") {
+        return "[button] " + JSON.stringify(squash(e.value || labelOf(e) || type, 80)) + off + at();
+      }
+      var v;
+      if (type === "checkbox" || type === "radio") v = e.checked ? "checked" : "not checked";
+      else if (isSecretField(e)) v = e.value ? "filled in, hidden" : "empty";
+      else if (tag === "select") v = JSON.stringify(squash(e.selectedOptions && e.selectedOptions[0] ? e.selectedOptions[0].innerText : e.value, 80));
+      else v = e.value ? JSON.stringify(squash(e.value, 80)) : "empty";
+      var opts = "";
+      if (tag === "select" && e.options) {
+        var names = [];
+        for (var i = 0; i < e.options.length && i < 12; i++) names.push(squash(e.options[i].innerText, 40));
+        opts = " options: " + names.join(" | ") + (e.options.length > 12 ? " | …" : "");
+      }
+      return "[field " + type + "] " + JSON.stringify(labelOf(e)) + ": " + v + opts + off + at();
+    }
+    if (tag === "a" && e.hasAttribute("href")) {
+      return "[link] " + JSON.stringify(squash(e.innerText || labelOf(e), 80)) + " → " + squash(e.getAttribute("href"), 200) + at();
+    }
+    if (tag === "button" || tag === "summary" || CONTROL_ROLE.test(role) || e.isContentEditable === true && (!e.parentElement || e.parentElement.isContentEditable !== true)) {
+      var state = "", names2 = ["aria-expanded", "aria-selected", "aria-checked", "aria-pressed"];
+      for (var j = 0; j < names2.length; j++) if (e.getAttribute(names2[j]) === "true") state += " (" + names2[j].slice(5) + ")";
+      return "[" + (role || (tag === "button" || tag === "summary" ? "button" : "editable")) + "] " + JSON.stringify(squash(e.innerText || labelOf(e), 80)) + state + off + at();
+    }
+    return null;
+  }
+  // `o`: { style: getComputedStyle, skip: our own host, maxChars, maxNodes }.
+  function outline(root, o) {
+    var lines = [], chars = 0, seen = 0, cut = false;
+    function add(depthText) {
+      if (chars + depthText.length + 1 > o.maxChars) { cut = true; return; }
+      chars += depthText.length + 1;
+      lines.push(depthText);
+    }
+    function walk(e, told) {
+      if (cut || e === o.skip || SKIPPED[e.localName]) return;
+      if (++seen > o.maxNodes) { cut = true; return; }
+      var cs = o.style(e) || {};
+      if (cs.display === "none") return;
+      var shown = cs.visibility !== "hidden" && cs.visibility !== "collapse";
+      if (shown) {
+        var tag = e.localName;
+        var line = controlLine(e, root);
+        if (line) {
+          add(line);
+          if (tag === "select" || tag === "textarea") return;
+          told = true;
+        } else if (tag === "iframe") {
+          add("[iframe] " + squash(e.getAttribute("src"), 200) + " (not read)");
+          return;
+        } else if (!told && /^h[1-6]$/.test(tag)) {
+          var ht = squash(e.innerText, 200);
+          if (ht) add("######".slice(0, +tag.charAt(1)) + " " + ht + "  `" + agentSelector(e, root) + "`");
+          told = true;
+        } else if (!told && tag === "img") {
+          var alt = squash(e.getAttribute("alt"), 80);
+          if (alt) add("[image] " + JSON.stringify(alt));
+        } else if (!told) {
+          var own = false;
+          for (var c = e.firstChild; c && !own; c = c.nextSibling) own = c.nodeType === 3 && /\S/.test(c.nodeValue || "");
+          if (own) {
+            var t = squash(e.innerText, 300);
+            if (t) add(t);
+            told = true;
+          }
+        }
+      }
+      for (var k = e.firstElementChild; k && !cut; k = k.nextElementSibling) walk(k, told);
+    }
+    walk(root.body || root, false);
+    return { lines: lines, cut: cut };
+  }
+
   var lib = {
     sameSite: sameSite,
     isJunkClass: isJunkClass,
@@ -157,6 +271,9 @@
     visibleText: visibleText,
     cssEscape: cssEscape,
     sourceOf: sourceOf,
+    outline: outline,
+    isSecretField: isSecretField,
+    agentSelector: agentSelector,
   };
   if (CONFIG && CONFIG.test === true) return lib;
 
@@ -223,7 +340,7 @@
   // this one would run first too: the opener plugin's link-click script did, taking every new-tab
   // click, so it stays off (`lib.rs`).
   function onLinkClick(e) {
-    if (inspect || e.defaultPrevented) return;
+    if (inspect && !acting || e.defaultPrevented) return;
     var a = linkOf(e.target);
     if (!a || a.hasAttribute("download")) return;
     var t = String(a.getAttribute("target") || "").trim().toLowerCase();
@@ -242,6 +359,8 @@
   var boxTarget = null, entries = [], missingNow = [], shownPage = null;
   var queued = false, helloTimer = 0, domTimer = 0, highlighted = null;
   var reported = null; // the `missing` list DevCat last heard, as text
+  var acting = false; // an agent's own click or key is on its way: Inspect leaves it alone
+  var agentMark = null; // the element an agent points at (`review_act` highlight)
 
   function pageName() {
     var p = String(W.location.pathname);
@@ -437,7 +556,7 @@
       en.pin.className = en.n === highlighted ? "pin on" : "pin";
       if (!sheetOk) en.pin.style.background = en.n === highlighted ? "#f59e0b" : "#2563eb";
     }
-    var he = highlighted == null ? null : entryFor(highlighted);
+    var he = highlighted == null ? (agentMark ? { el: agentMark } : null) : entryFor(highlighted);
     if (he && he.el.isConnected) frame(hlBox, rectOf(he.el)); else hlBox.style.display = "none";
     drawHover();
     placeBox();
@@ -518,20 +637,20 @@
   }
 
   function onMove(e) {
-    if (!inspect || e.target === host) return;
+    if (!inspect || acting || e.target === host) return;
     setHover(e.target);
   }
   function onOut(e) {
     if (inspect && e.relatedTarget == null && e.target !== host) { hovered = null; drawHover(); }
   }
   function swallow(e) {
-    if (!inspect || e.target === host) return;
+    if (!inspect || acting || e.target === host) return;
     e.preventDefault();
     e.stopPropagation();
     if (e.stopImmediatePropagation) e.stopImmediatePropagation();
   }
   function onClick(e) {
-    if (!inspect || e.target === host) return;
+    if (!inspect || acting || e.target === host) return;
     swallow(e);
     if (boxTarget && String(area.value || "").trim()) return; // keep the draft on its element
     var t = hovered && hovered.isConnected ? hovered : e.target;
@@ -545,7 +664,7 @@
     else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); saveBox(); }
   }
   function onKey(e) {
-    if (e.target === host || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (acting || e.target === host || e.metaKey || e.ctrlKey || e.altKey) return;
     if (typing(e.target)) return;
     if (e.key === "i" || e.key === "I") { e.preventDefault(); setInspect(!inspect); }
     else if (e.key === "Escape" && inspect) { e.preventDefault(); setInspect(false); }
@@ -554,6 +673,501 @@
       if (p) { e.preventDefault(); setHover(p); }
     }
   }
+
+  // Agent -----------------------------------------------------------------------------------------
+  // `review_read` and `review_act` (review/agent.rs): DevCat asks with a request id and the page
+  // answers with a `result` message. Everything answered is data from an untrusted page to DevCat.
+  var MAX_ANSWER = 40000;
+  function answer(req, ok, value) {
+    try {
+      Promise.resolve(rawInvoke("plugin:devcat-review|msg", { review: review, secret: secret, msg: { kind: "result", req: req, ok: ok, value: value } }))
+        .catch(function () {});
+    } catch (_) {}
+  }
+  function why(e) { return String((e && e.name ? e.name + ": " : "") + (e && e.message || e)).slice(0, 1000); }
+  function fail(m) { var e = new Error(m); e.name = ""; throw e; }
+  function need(sel) {
+    if (typeof sel !== "string" || !sel.trim()) fail("Give the element's `selector` (review_read lists them).");
+    var e = null;
+    try { e = queryOne(sel); } catch (_) { fail("Not a CSS selector: " + sel.slice(0, 200)); }
+    if (!e || e === host) fail("No element on the page matches " + sel.slice(0, 200) + ". Read the page again: it may have changed.");
+    return e;
+  }
+  function where() {
+    var root = D.documentElement;
+    return { url: String(W.location.href), title: squash(D.title, 200), width: Math.round(W.innerWidth), height: Math.round(W.innerHeight),
+      scrollY: Math.round(W.scrollY || 0), pageHeight: Math.round(root ? root.scrollHeight || 0 : 0) };
+  }
+  function intoView(e) { try { e.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {} }
+  function fire(e, Ctor, type, init) {
+    init = init || {};
+    init.bubbles = true; init.cancelable = true; init.composed = true; init.view = W;
+    var C = typeof W[Ctor] === "function" ? W[Ctor] : W.Event;
+    return e.dispatchEvent(new C(type, init));
+  }
+  var STYLES = ["display", "position", "box-sizing", "margin", "padding", "color", "background-color", "background-image", "font-family", "font-size", "font-weight",
+    "line-height", "letter-spacing", "text-align", "border", "border-radius", "box-shadow", "opacity", "visibility", "overflow", "z-index", "flex", "flex-direction",
+    "align-items", "justify-content", "gap", "grid-template-columns", "transform", "cursor", "pointer-events"];
+  var ops = {
+    snapshot: function (a) {
+      var o = outline(D.documentElement, { style: getCS, skip: host, maxChars: Math.max(500, Math.min(+a.maxChars || 16000, 20000)), maxNodes: 8000 });
+      var out = { page: where(), lines: o.lines, cut: o.cut };
+      if (a.styles) {
+        var e = need(a.styles), cs = getCS(e), r = rectOf(e), st = {};
+        for (var i = 0; i < STYLES.length; i++) st[STYLES[i]] = squash(cs.getPropertyValue(STYLES[i]), 300);
+        out.styles = { selector: a.styles, x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height), computed: st };
+      }
+      return out;
+    },
+    click: function (a) {
+      var e = need(a.selector);
+      if (e.disabled === true) fail("That control is disabled.");
+      intoView(e);
+      var r = rectOf(e), x = r.left + r.width / 2, y = r.top + r.height / 2, over = null;
+      if (!r.width && !r.height) fail("That element isn't shown on the page.");
+      try { over = D.elementFromPoint(x, y); } catch (_) {}
+      var covered = over && over !== host && over !== e && !e.contains(over) && !over.contains(e) ? agentSelector(over, D.documentElement) : null;
+      var at = { clientX: x, clientY: y, button: 0, detail: 1 };
+      acting = true;
+      try {
+        fire(e, "PointerEvent", "pointerdown", at);
+        fire(e, "MouseEvent", "mousedown", at);
+        try { if (typeof e.focus === "function") e.focus({ preventScroll: true }); } catch (_) {}
+        fire(e, "PointerEvent", "pointerup", at);
+        fire(e, "MouseEvent", "mouseup", at);
+        if (typeof e.click === "function") e.click(); else fire(e, "MouseEvent", "click", at);
+      } finally { acting = false; }
+      return { covered: covered };
+    },
+    type: function (a) {
+      var e = need(a.selector), tag = e.localName, text = String(a.text == null ? "" : a.text);
+      if (e.disabled === true || e.readOnly === true) fail("That field can't be changed (disabled or read-only).");
+      var kind = tag === "input" ? String(e.type || "text").toLowerCase() : tag;
+      if (kind === "file") fail("Files can't be chosen for a page: the user does that.");
+      if (kind === "checkbox" || kind === "radio") fail("Click a checkbox or radio button instead of typing into it.");
+      intoView(e);
+      acting = true;
+      try {
+        try { e.focus({ preventScroll: true }); } catch (_) {}
+        if (tag === "select") {
+          var hit = null;
+          for (var i = 0; i < e.options.length; i++) {
+            if (e.options[i].value === text || squash(e.options[i].innerText, 1000) === squash(text, 1000)) { hit = e.options[i]; break; }
+          }
+          if (!hit) fail("The list has no option " + JSON.stringify(text.slice(0, 80)) + ".");
+          e.value = hit.value;
+        } else if (tag === "input" || tag === "textarea") {
+          // the prototype's setter: React and others watch the element's own `value`
+          var proto = tag === "input" ? W.HTMLInputElement : W.HTMLTextAreaElement;
+          var d = proto && Object.getOwnPropertyDescriptor(proto.prototype, "value");
+          if (d && d.set) d.set.call(e, text); else e.value = text;
+        } else if (e.isContentEditable === true) {
+          e.textContent = text;
+        } else fail("That element isn't a field to type into.");
+        fire(e, "InputEvent", "input", { data: text, inputType: "insertText" });
+        fire(e, "Event", "change");
+        if (a.submit === true) {
+          var enter = { key: "Enter", code: "Enter", keyCode: 13, which: 13 };
+          var go = fire(e, "KeyboardEvent", "keydown", enter);
+          fire(e, "KeyboardEvent", "keyup", enter);
+          if (go && tag === "input" && e.form) { if (e.form.requestSubmit) e.form.requestSubmit(); else e.form.submit(); }
+        }
+      } finally { acting = false; }
+      return {};
+    },
+    scroll: function (a) {
+      if (a.selector) intoView(need(a.selector));
+      else if (typeof a.y === "number" && isFinite(a.y)) W.scrollTo(0, a.y);
+      else fail("Give a `selector` or `y` (pixels from the top).");
+      return {};
+    },
+    highlight: function (a) {
+      if (typeof a.n === "number") {
+        var en = entryFor(a.n);
+        if (!en) fail("Note " + a.n + " has no element on this page.");
+        highlighted = a.n; agentMark = null;
+        intoView(en.el);
+      } else {
+        agentMark = need(a.selector); highlighted = null;
+        intoView(agentMark);
+      }
+      place();
+      return {};
+    },
+  };
+  function agentCall(call) {
+    if (!call || typeof call.req !== "string") return;
+    var op = Object.prototype.hasOwnProperty.call(ops, call.op) ? ops[call.op] : null;
+    var out;
+    try { if (!op) fail("Unknown request"); out = op(call.arg || {}); } catch (e) { answer(call.req, false, why(e)); return; }
+    Promise.resolve(out).then(function (v) { answer(call.req, true, v); }, function (e) { answer(call.req, false, why(e)); });
+  }
+  // The value of an agent's JavaScript as JSON; what JSON can't hold as text.
+  function jsonable(v) {
+    if (v === undefined) return { value: null, note: "undefined" };
+    if (v && v.nodeType === 1) return { value: agentSelector(v, D.documentElement), note: "an element, as its selector" };
+    var text;
+    try { text = JSON.stringify(v); } catch (_) {}
+    if (typeof text !== "string") return { value: squash(String(v), 2000), note: "as text" };
+    if (text.length > MAX_ANSWER) return { value: text.slice(0, MAX_ANSWER), note: "cut, as text" };
+    return { value: JSON.parse(text) };
+  }
+  // DevCat runs an agent's JavaScript natively (a page's CSP doesn't stop it), as an expression and
+  // then as statements: whichever parses first is run, the other finds its request taken.
+  var ranReq = null;
+  function agentRun(req, fn) {
+    if (typeof req !== "string" || ranReq === req) return;
+    ranReq = req;
+    if (typeof fn !== "function") { answer(req, false, "SyntaxError: the JavaScript can't be parsed"); return; }
+    Promise.resolve().then(fn).then(jsonable).then(function (v) { answer(req, true, v); }, function (e) { answer(req, false, why(e)); });
+  }
+
+  // Console and network ---------------------------------------------------------------------------
+  // What `review_console`, `review_network` and the tab's Console · Network drawer show: console
+  // calls, uncaught errors, fetch / XMLHttpRequest and the resources the page loads, sent to DevCat
+  // in batches (telemetry.rs keeps the last ones). Nothing here may change what the page sees: the
+  // originals are called with the page's own arguments, and every hook's own work is in a try.
+  var CLOCK = W.Date || Date, perf = W.performance, nativeFetch = W.fetch;
+  var MAX_ENTRIES = 200, MAX_WEIGHT = 400000, MAX_BODY = 32768;
+  var docId = newDoc(), pending = { console: [], network: [] }, weight = 0, lost = 0, teleTimer = 0, sending = null;
+  var inflight = 0, lastNet = now(), brokenUrls = {}, resources = [];
+  function newDoc() { return Math.random().toString(36).slice(2) + CLOCK.now().toString(36); }
+  function now() { return CLOCK.now(); }
+  function cutTo(s, max) { s = String(s); return s.length > max ? s.slice(0, max) + "…" : s; }
+  function push(kind, e, size) {
+    if (pending[kind].length >= MAX_ENTRIES || weight + size > MAX_WEIGHT) { lost++; return; }
+    weight += size;
+    pending[kind].push(e);
+    later();
+  }
+  function later() { if (!teleTimer) teleTimer = setT(flush, 250); }
+  function flush() {
+    if (teleTimer) { clearT(teleTimer); teleTimer = 0; }
+    takeResources();
+    if (!pending.console.length && !pending.network.length && !lost) return sending || Promise.resolve();
+    var msg = { kind: "telemetry", doc: docId, console: pending.console, network: pending.network, lost: lost };
+    pending = { console: [], network: [] }; weight = 0; lost = 0;
+    var before = sending;
+    try {
+      sending = Promise.resolve(rawInvoke("plugin:devcat-review|msg", { review: review, secret: secret, msg: msg })).then(function () {}, function () {});
+    } catch (_) { return Promise.resolve(); }
+    return before ? Promise.all([before, sending]) : sending;
+  }
+
+  // "file.js:12:3" of the first frame with a web address: ours have none (an injected script).
+  function framesOf(stack, max) {
+    var out = [], lines = String(stack || "").split("\n");
+    for (var i = 0; i < lines.length && out.length < max; i++) {
+      var m = /((?:https?|blob):[^\s()]+:\d+(?::\d+)?)\)?\s*$/.exec(lines[i]);
+      if (!m) continue;
+      var name = /^\s*at (?:async )?([^\s(]+) \(/.exec(lines[i]) || /^([^@\s]+)@/.exec(lines[i]);
+      out.push({ at: cutTo(m[1], 500), name: name ? cutTo(name[1], 100) : "" });
+    }
+    return out;
+  }
+  // A value as the console shows it, short; getters aren't run.
+  function preview(v, depth) {
+    if (typeof v === "string") return depth ? JSON.stringify(cutTo(v, 200)) : cutTo(v, 4000);
+    if (v === null || typeof v !== "object" && typeof v !== "function") return typeof v === "bigint" ? v + "n" : String(v);
+    if (typeof v === "function") return "ƒ " + (v.name || "");
+    if (isError(v)) return errorText(v, depth);
+    if (v.nodeType === 1) return "<" + v.localName + classesOf(v).map(function (c) { return "." + c; }).join("") + ">";
+    if (v.nodeType) return v.nodeName;
+    if (depth > 2) return Array.isArray(v) ? "[…]" : "{…}";
+    var arr = Array.isArray(v), keys = arr ? null : Object.keys(v), n = arr ? v.length : keys.length, out = [], room = 1500;
+    for (var i = 0; i < n && i < 30 && room > 0; i++) {
+      var k = arr ? i : keys[i], d = Object.getOwnPropertyDescriptor(v, k);
+      var s = !d ? "" : "value" in d ? preview(d.value, depth + 1) : "(…)";
+      room -= s.length;
+      out.push(arr ? s : k + ": " + s);
+    }
+    if (i < n) out.push("… " + (n - i) + " more");
+    var ctor = "";
+    try { ctor = !arr && v.constructor && v.constructor !== Object && v.constructor.name ? v.constructor.name + " " : ""; } catch (_) {}
+    return ctor + (arr ? "[" : "{") + out.join(", ") + (arr ? "]" : "}");
+  }
+  function isError(v) { return Object.prototype.toString.call(v) === "[object Error]" || v instanceof Error || (W.Error && v instanceof W.Error); }
+  function errorText(e, depth) {
+    var s = cutTo((e.name || "Error") + (e.message ? ": " + e.message : ""), 2000);
+    if (depth) return s;
+    return s + framesOf(e.stack, 5).map(function (f) { return "\n    at " + (f.name ? f.name + " " : "") + f.at; }).join("");
+  }
+  function sayArgs(args) {
+    var list = Array.prototype.slice.call(args), out = [];
+    if (typeof list[0] === "string" && list.length > 1 && /%[sdifoOc]/.test(list[0])) {
+      var rest = list.slice(1);
+      out.push(cutTo(list[0], 4000).replace(/%([sdifoOc%])/g, function (m, t) {
+        if (t === "%") return "%";
+        if (!rest.length) return m;
+        var v = rest.shift();
+        return t === "c" ? "" : preview(v, 0);
+      }));
+      list = rest;
+    }
+    for (var i = 0; i < list.length && i < 20; i++) out.push(preview(list[i], 0));
+    return cutTo(out.join(" "), 4000);
+  }
+  function say(level, text, at) {
+    if (/^IPC custom protocol failed|^\[TAURI\]/.test(text)) return; // DevCat's own channel, not the page
+    push("console", { level: level, text: text, at: at || null, time: now() }, text.length + 200);
+  }
+  function hookConsole(c) {
+    if (!c) return;
+    [["log", "log"], ["info", "info"], ["warn", "warn"], ["error", "error"], ["debug", "debug"], ["trace", "log"], ["dir", "log"], ["table", "log"], ["assert", "error"]].forEach(function (p) {
+      var orig = c[p[0]];
+      if (typeof orig !== "function") return;
+      try {
+        c[p[0]] = function () {
+          try {
+            if (p[0] !== "assert" || !arguments[0]) {
+              if (pending.console.length >= MAX_ENTRIES) lost++;
+              else {
+                var f = framesOf(new Error().stack, 1)[0];
+                say(p[1], p[0] === "assert" ? "Assertion failed: " + sayArgs(Array.prototype.slice.call(arguments, 1)) : sayArgs(arguments), f && f.at);
+              }
+            }
+          } catch (_) {}
+          return orig.apply(this, arguments);
+        };
+      } catch (_) {}
+    });
+  }
+
+  function absolute(u) { try { return new URLCtor(String(u), D.baseURI || loc.href).href; } catch (_) { return String(u); } }
+  // The web's own requests: not DevCat's channel, and not data the page made itself.
+  function onWeb(u) { return /^https?:/i.test(u) && !/^https?:\/\/(ipc|tauri|asset)\.localhost(?=[:/]|$)/i.test(u); }
+  var SENSITIVE = /^(set-)?cookie2?$|authorization|token|secret|api-?key|csrf|xsrf|session|^x-auth|(access|auth)-?key/i;
+  function headerList(h) {
+    var out = [];
+    try {
+      if (!h) return out;
+      new W.Headers(h).forEach(function (v, k) { if (out.length < 60) out.push([cutTo(k, 100), SENSITIVE.test(k) ? "<hidden>" : cutTo(v, 1000)]); });
+    } catch (_) {}
+    return out;
+  }
+  function ownSite(u) {
+    try { var o = new URLCtor(u).origin; return o === loc.origin || sameSite(loc.origin, o); } catch (_) { return false; }
+  }
+  function readable(type) { return /json|text\/|xml|javascript|graphql|urlencoded/i.test(type || "") && !/event-stream/i.test(type || ""); }
+  function pushRequest(e) {
+    e.url = cutTo(e.url, 2000);
+    lastNet = now();
+    push("network", e, JSON.stringify(e).length);
+  }
+  // The first 32 KB of a response as text, read from a copy; the page's own is untouched.
+  function readBody(r) {
+    var reader = r.clone().body.getReader(), dec = new W.TextDecoder(), text = "";
+    return new Promise(function (ok) {
+      var t = setT(function () { end(true); }, 3000);
+      function end(cut) {
+        clearT(t);
+        if (cut) try { reader.cancel().catch(function () {}); } catch (_) {}
+        ok({ text: text.slice(0, MAX_BODY), cut: cut || text.length > MAX_BODY });
+      }
+      (function next() {
+        reader.read().then(function (p) {
+          if (p.done) return end(false);
+          text += dec.decode(p.value, { stream: true });
+          if (text.length > MAX_BODY) end(true); else next();
+        }).catch(function () { end(true); });
+      })();
+    });
+  }
+  function hookFetch() {
+    if (typeof nativeFetch !== "function") return;
+    W.fetch = function (input, init) {
+      var q = null;
+      try {
+        var isReq = W.Request && input instanceof W.Request;
+        var url = isReq ? input.url : absolute(input);
+        if (onWeb(url)) q = { type: "fetch", url: url, method: cutTo((init && init.method || isReq && input.method || "GET"), 20).toUpperCase(), time: now(), requestHeaders: headerList(init && init.headers || isReq && input.headers) };
+      } catch (_) {}
+      if (!q) return nativeFetch.apply(W, arguments);
+      inflight++;
+      var out;
+      try { out = nativeFetch.apply(W, arguments); } catch (e) { inflight--; throw e; }
+      // (a derived promise: a failure the page doesn't handle stays an unhandled rejection)
+      return out.then(function (r) {
+        inflight--; lastNet = now();
+        try { fetched(q, r); } catch (_) {}
+        return r;
+      }, function (e) {
+        inflight--;
+        try {
+          q.ms = now() - q.time;
+          q.error = e && e.name === "AbortError" ? "canceled" : cutTo(e && e.message || "failed", 300);
+          pushRequest(q);
+        } catch (_) {}
+        throw e;
+      });
+    };
+  }
+  function fetched(q, r) {
+    q.ms = now() - q.time;
+    q.status = r.status;
+    q.responseHeaders = headerList(r.headers);
+    q.mime = r.headers.get("content-type") || "";
+    var len = parseInt(r.headers.get("content-length"), 10);
+    if (len >= 0) q.size = len;
+    if (r.type === "opaque" || !r.body || !readable(q.mime) || !ownSite(r.url || q.url)) return pushRequest(q);
+    readBody(r).then(function (b) {
+      q.body = b.text; q.bodyCut = b.cut;
+      if (q.size == null && !b.cut) q.size = b.text.length;
+      pushRequest(q);
+    });
+  }
+  function hookXhr() {
+    var P = W.XMLHttpRequest && W.XMLHttpRequest.prototype;
+    if (!P || typeof W.WeakMap !== "function") return;
+    var known = new W.WeakMap(), nOpen = P.open, nHeader = P.setRequestHeader, nSend = P.send, listen = W.EventTarget && W.EventTarget.prototype.addEventListener || P.addEventListener;
+    P.open = function (m, u) {
+      try { var url = absolute(u); known.set(this, onWeb(url) ? { type: "xhr", method: cutTo(m, 20).toUpperCase(), url: url, requestHeaders: [] } : null); } catch (_) {}
+      return nOpen.apply(this, arguments);
+    };
+    P.setRequestHeader = function (k, v) {
+      try { var q = known.get(this); if (q && q.requestHeaders.length < 60) q.requestHeaders.push([cutTo(k, 100), SENSITIVE.test(k) ? "<hidden>" : cutTo(v, 1000)]); } catch (_) {}
+      return nHeader.apply(this, arguments);
+    };
+    P.send = function () {
+      var x = this, q = null;
+      try { q = known.get(this); } catch (_) {}
+      if (q) {
+        q.time = now(); inflight++;
+        [["error", "Network error"], ["timeout", "Timed out"], ["abort", "canceled"]].forEach(function (p) { listen.call(x, p[0], function () { q.error = p[1]; }, { once: true }); });
+        listen.call(x, "loadend", function () {
+          inflight--;
+          try {
+            q.ms = now() - q.time;
+            q.status = x.status || 0;
+            q.mime = x.getResponseHeader("content-type") || "";
+            q.responseHeaders = String(x.getAllResponseHeaders() || "").split(/\r?\n/).filter(Boolean).slice(0, 60).map(function (l) {
+              var i = l.indexOf(":"), k = l.slice(0, i);
+              return [cutTo(k, 100), SENSITIVE.test(k) ? "<hidden>" : cutTo(l.slice(i + 1).trim(), 1000)];
+            });
+            if (!q.error && readable(q.mime) && ownSite(x.responseURL || q.url)) {
+              var t = x.responseType, body = t === "" || t === "text" ? x.responseText : t === "json" ? JSON.stringify(x.response) : null;
+              if (typeof body === "string") { q.size = body.length; q.body = body.slice(0, MAX_BODY); q.bodyCut = body.length > MAX_BODY; }
+            }
+            pushRequest(q);
+          } catch (_) {}
+        }, { once: true });
+      }
+      try { return nSend.apply(this, arguments); } catch (e) { if (q) inflight--; throw e; }
+    };
+  }
+  // Scripts, styles, images…: timing entries, and the error event of the ones that didn't load.
+  function takeResources() {
+    var list = resources; resources = [];
+    list.forEach(function (e) {
+      var broken = brokenUrls[e.name] === true;
+      if (broken) brokenUrls[e.name] = "sent";
+      else if (brokenUrls[e.name]) return;
+      var status = e.responseStatus || 0;
+      pushRequest({ type: e.initiatorType === "navigation" ? "document" : e.initiatorType || "other", method: "GET", url: e.name, status: status, ms: Math.round(e.duration),
+        size: e.encodedBodySize || e.transferSize || null, time: Math.round((perf.timeOrigin || now()) + e.startTime), error: broken && status < 400 ? "Didn't load" : null });
+    });
+    for (var u in brokenUrls) if (brokenUrls[u] === true) {
+      brokenUrls[u] = "sent";
+      pushRequest({ type: "resource", method: "GET", url: u, status: 0, ms: null, time: now(), error: "Didn't load" });
+    }
+  }
+  function hookResources() {
+    if (typeof W.PerformanceObserver !== "function") return;
+    try {
+      new W.PerformanceObserver(function (l) {
+        l.getEntries().forEach(function (e) {
+          if (!onWeb(e.name) || e.initiatorType === "fetch" || e.initiatorType === "xmlhttprequest" || resources.length >= MAX_ENTRIES) return;
+          resources.push(e); lastNet = now(); later();
+        });
+      }).observe({ type: "resource", buffered: true });
+    } catch (_) {}
+    W.addEventListener("load", function () {
+      // after the handlers: the navigation entry has its duration then
+      setT(function () { try { var n = perf.getEntriesByType("navigation")[0]; if (n) { resources.unshift(n); later(); } } catch (_) {} }, 0);
+    });
+  }
+  function watch() {
+    hookConsole(W.console);
+    hookFetch();
+    hookXhr();
+    hookResources();
+    W.addEventListener("error", function (e) {
+      try {
+        var t = e.target;
+        if (t && t !== W && t.nodeType === 1) {
+          var url = absolute(t.currentSrc || t.src || t.href || "");
+          if (onWeb(url) && !brokenUrls[url] && Object.keys(brokenUrls).length < 500) { brokenUrls[url] = true; later(); }
+          return;
+        }
+        var text = isError(e.error) ? errorText(e.error, 0) : cutTo(e.message || "Error", 2000);
+        say("error", "Uncaught " + text.replace(/^Uncaught /, ""), e.filename ? e.filename + ":" + (e.lineno || 0) + (e.colno ? ":" + e.colno : "") : null);
+      } catch (_) {}
+    }, true);
+    W.addEventListener("unhandledrejection", function (e) {
+      try {
+        var f = isError(e.reason) ? framesOf(e.reason.stack, 1)[0] : null;
+        say("error", "Uncaught (in promise) " + preview(e.reason, 0), f && f.at);
+      } catch (_) {}
+    });
+    D.addEventListener("securitypolicyviolation", function (e) {
+      try {
+        if (/^(ipc|tauri)\b/.test(e.blockedURI || "") || !onWeb(e.blockedURI || "") && !/^(inline|eval|data|blob)/.test(e.blockedURI || "")) return;
+        say("error", "Blocked by the page's Content Security Policy (" + e.violatedDirective + "): " + cutTo(e.blockedURI, 500), e.sourceFile ? e.sourceFile + ":" + e.lineNumber : null);
+      } catch (_) {}
+    });
+    W.addEventListener("pagehide", function () { flush(); });
+    // shown again from the back-forward cache: a new section, like a load
+    W.addEventListener("pageshow", function (e) { if (e.persisted) docId = newDoc(); });
+  }
+
+  // Requests of the reading tools -----------------------------------------------------------------
+  ops.flush = function () { return flush().then(function () { return { doc: docId }; }); };
+  ops.waiting = function (a) {
+    var found = false;
+    if (a.selector) {
+      try { found = !!queryOne(a.selector); } catch (_) { fail("Not a CSS selector: " + String(a.selector).slice(0, 200)); }
+    }
+    return { found: found, idle: inflight === 0 && D.readyState === "complete" && now() - lastNet >= 500 };
+  };
+  function pause(ms) { return new Promise(function (ok) { setT(ok, ms); }); }
+  function jump(y) { try { W.scrollTo({ left: W.scrollX, top: y, behavior: "instant" }); } catch (_) { W.scrollTo(W.scrollX, y); } }
+  function sizes() { return { width: W.innerWidth, height: W.innerHeight, y: Math.round(W.scrollY || 0), pageHeight: D.documentElement.scrollHeight }; }
+  ops.rect = function (a) {
+    var e = need(a.selector);
+    try { e.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" }); } catch (_) {}
+    return pause(150).then(function () {
+      var r = rectOf(e), s = sizes();
+      var x = Math.max(0, r.left), y = Math.max(0, r.top), right = Math.min(s.width, r.left + r.width), bottom = Math.min(s.height, r.top + r.height);
+      if (right - x < 1 || bottom - y < 1) fail("That element isn't shown on the page.");
+      s.rect = { x: x, y: y, width: right - x, height: bottom - y };
+      s.cut = r.width - (right - x) > 1 || r.height - (bottom - y) > 1;
+      return s;
+    });
+  };
+  // A whole page, screen by screen: what sticks to the screen is in the first one only.
+  var tiled = null;
+  ops.tile = function (a) {
+    if (!tiled) {
+      tiled = { y: W.scrollY || 0, hidden: [] };
+    }
+    jump(+a.y || 0);
+    if (+a.y > 0 && !tiled.hidden.length) {
+      var all = D.querySelectorAll("body *");
+      for (var i = 0; i < all.length && i < 8000; i++) {
+        var p = getCS(all[i]).position;
+        if ((p === "fixed" || p === "sticky") && all[i] !== host) { tiled.hidden.push([all[i], all[i].style.getPropertyValue("visibility"), all[i].style.getPropertyPriority("visibility")]); }
+      }
+      tiled.hidden.forEach(function (h) { h[0].style.setProperty("visibility", "hidden", "important"); });
+    }
+    return pause(150).then(sizes);
+  };
+  ops.untile = function () {
+    if (!tiled) return {};
+    var t = tiled; tiled = null;
+    t.hidden.forEach(function (h) { if (h[1]) h[0].style.setProperty("visibility", h[1], h[2]); else h[0].style.removeProperty("visibility"); });
+    jump(t.y);
+    return {};
+  };
 
   // Install -------------------------------------------------------------------------------------
   function install() {
@@ -628,12 +1242,14 @@
     var api = Object.freeze({
       setInspect: function (on) { setInspect(on); },
       setNotes: function (list) { notes = cleanNotes(list); renderPins(); recheck(); },
-      highlight: function (n) { highlighted = typeof n === "number" ? n : null; place(); },
+      agent: function (call) { agentCall(call); },
+      run: function (req, fn) { agentRun(req, fn); },
+      highlight: function (n) { highlighted = typeof n === "number" ? n : null; agentMark = null; place(); },
       scrollTo: function (n) {
         var en = typeof n === "number" ? entryFor(n) : null;
         if (!en) return;
         try { en.el.scrollIntoView({ block: "center", inline: "nearest" }); } catch (_) {}
-        highlighted = n;
+        highlighted = n; agentMark = null;
         place();
       },
     });
@@ -645,6 +1261,7 @@
     else W.addEventListener("load", hello);
   }
 
+  try { watch(); } catch (_) {}
   if (D.documentElement) install();
   else D.addEventListener("DOMContentLoaded", install);
   return undefined;

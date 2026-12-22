@@ -12,7 +12,7 @@ use devcat_harness::mcp::{McpTool, Server};
 use crate::agent_rules::Use;
 use devcat_harness::prompt::{Environment, PROJECT_RULES, USER_RULES, home_dir, skills, system_prompt};
 use devcat_harness::tools::Registry;
-use devcat_harness::{Agent, AgentEvent, Approver, Block, Cancel, Llm, Policy, Session, SessionEvent, Usage};
+use devcat_harness::{Agent, AgentEvent, Approver, Block, Cancel, Llm, Mode, Policy, Session, SessionEvent, Usage};
 use once_cell::sync::{Lazy, OnceCell};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -307,11 +307,32 @@ fn now_ms() -> u64 {
 
 type Asked<T> = Mutex<HashMap<String, oneshot::Sender<T>>>;
 
+/// Calls only the computer's window answers, never a phone or a chat app, though either may answer
+/// others in the same chat: page review is desktop only, and whoever allows an action on the page
+/// has to see that page (AGENTS.md, "Page review").
+const AT_COMPUTER: &[&str] = &["review_act"];
+
+/// A phone or chat app tried to allow a call of [`AT_COMPUTER`].
+pub const ANSWER_AT_COMPUTER: &str = "This is allowed in DevCat on the computer, where the page is.";
+
+/// Whether an approval of `tool` is for the computer's window only (`Tool::at_computer`: no mode
+/// set from a phone or a chat app stands in for it either).
+pub fn at_computer(tool: &str) -> bool {
+    AT_COMPUTER.contains(&tool)
+}
+
+/// Whether the request `tool_use_id` waits for an answer at the computer ([`at_computer`]).
+pub fn waits_at_computer(session_id: &str, tool_use_id: &str) -> bool {
+    RUNS.lock().get(session_id).is_some_and(|r| r.approver.here.lock().contains(tool_use_id))
+}
+
 /// Asks the window: sends the request as an event and waits for `agent_approve` (for a question
 /// `agent_answer`, for a plan `agent_plan`).
 #[derive(Default)]
 struct UiApprover {
     session_id: String,
+    /// Requests waiting for the computer's window ([`AT_COMPUTER`]).
+    here: Mutex<std::collections::HashSet<String>>,
     /// Someone looks at this chat, so a plan can wait for them (not a job's, a delegated task's or a
     /// chat app's: those get the plan as the answer).
     plans: bool,
@@ -330,11 +351,17 @@ impl Approver for UiApprover {
         if crate::agent_jobs::is_delegated(&self.session_id) {
             return (Decision::Deny { reason: Some(crate::agent_jobs::DELEGATED_DENY.into()) }, "delegated".into());
         }
+        // (before it can be answered)
+        if at_computer(&req.tool) {
+            self.here.lock().insert(req.tool_use_id.clone());
+        }
         let rx = self.wait_for(&self.pending, &req.tool_use_id);
         self.send(json!({ "type": "approval", "request": req }));
         chat_changed(&self.session_id);
         crate::agent_jobs::waiting(&self.session_id, &req.summary);
-        match rx.answer().await {
+        let answer = rx.answer().await;
+        self.here.lock().remove(&req.tool_use_id);
+        match answer {
             Some(d) => (d, "user".into()),
             // the tab was closed or the turn stopped: fail closed
             None => (Decision::Deny { reason: Some("Nobody answered.".into()) }, "closed".into()),
@@ -852,6 +879,8 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
     // the user's SSH sessions they opened to agents (`ssh_*`): in a chat of this computer's window
     // only, never a phone's or a chat app's (AGENTS.md)
     scope.ssh = origin == "desktop" && ghost.is_none() && connections;
+    // and the pages open in Review tabs (`review_*`): the same chats
+    scope.review = scope.ssh;
     if let Some(c) = &focus {
         system.push_str("\n\n");
         system.push_str(&crate::agent_tools::brief(&scope, c).await);
@@ -1468,6 +1497,13 @@ pub async fn agent_send(session_id: String, text: String, policy: Policy, model:
     start_turn(&session_id, text, policy, model, attachments.unwrap_or_default(), context_window, sandbox, effort, mentions, true).await.map(|_| ())
 }
 
+/// [`agent_send`] for a phone or a chat app: its mode answers for no call that needs a yes at the
+/// computer ([`at_computer`]). (The sandbox and `@path`s are the computer's to choose.)
+pub async fn send_from_away(session_id: String, text: String, policy: Policy, model: Option<String>, attachments: Vec<String>, context_window: Option<u64>, effort: Option<String>) -> AppResult<()> {
+    let effort = effort.map(|e| devcat_harness::Effort::parse(&e));
+    start_turn(&session_id, text, Mode::away(policy), model, attachments, context_window, None, effort, None, true).await.map(|_| ())
+}
+
 /// The slash commands a chat in `cwd` has: the user's command templates and skills (see
 /// `devcat_harness::commands`), for the chat box's list. None in a folder on an SSH host: skills
 /// and commands belong to this computer (see `start_turn`).
@@ -1681,7 +1717,8 @@ fn compact_focus(text: &str) -> Option<String> {
 /// Start a turn in the background; the handle gives how it ended. While one runs, the message is
 /// queued for it instead (`queue`, the chat's messages: no handle then), or refused (a job's).
 #[allow(clippy::too_many_arguments)]
-async fn start_turn(session_id: &str, text: String, policy: Policy, model: Option<String>, attachments: Vec<String>, context_window: Option<u64>, sandbox: Option<bool>, effort: Option<Option<devcat_harness::Effort>>, mentions: Option<Vec<String>>, queue: bool) -> AppResult<Option<tokio::task::JoinHandle<(Value, Option<String>)>>> {
+async fn start_turn(session_id: &str, text: String, mode: impl Into<Mode>, model: Option<String>, attachments: Vec<String>, context_window: Option<u64>, sandbox: Option<bool>, effort: Option<Option<devcat_harness::Effort>>, mentions: Option<Vec<String>>, queue: bool) -> AppResult<Option<tokio::task::JoinHandle<(Value, Option<String>)>>> {
+    let mode = mode.into();
     let run = run_of(session_id)?;
     if text.trim().is_empty() && attachments.is_empty() {
         return Err(AppError::msg("Type a message first"));
@@ -1731,9 +1768,9 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
             // The user's own switch comes by `agent_policy`. A message (which may come from a phone
             // or a chat app, with the mode chosen there) only makes a running turn stricter.
             let mut event = json!({ "type": "queued", "text": text, "attachments": attachments, "here": here });
-            if run.policy.tighten(policy) {
+            if run.policy.tighten(mode) {
                 // the chats' mode switches follow (desktop and phone)
-                event["policy"] = json!(policy);
+                event["policy"] = json!(mode.policy);
             }
             run.inbox.push_with(message, images, with_it(&run));
             run.approver.send_with(&mut live, event);
@@ -1745,7 +1782,7 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
             return Ok(None);
         }
         // (here, not in the turn's task: a switch right after this message must not be undone by it)
-        run.policy.set(policy);
+        run.policy.set(mode);
         run.busy.store(true, Ordering::SeqCst);
     }
     let command = with_it(&run);
@@ -1941,9 +1978,18 @@ async fn crashed(run: &Arc<Run>, started: std::time::Instant, why: String) -> (V
 /// The next message brings its own mode.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn agent_policy(session_id: String, policy: Policy) -> AppResult<()> {
-    let run = run_of(&session_id)?;
+    switch(&session_id, policy.into())
+}
+
+/// [`agent_policy`] from a phone: it settles nothing that waits for a yes at the computer.
+pub fn policy_from_away(session_id: &str, policy: Policy) -> AppResult<()> {
+    switch(session_id, Mode::away(policy))
+}
+
+fn switch(session_id: &str, mode: Mode) -> AppResult<()> {
+    let run = run_of(session_id)?;
     let mut live = run.approver.live.lock();
-    run.policy.set(policy);
+    run.policy.set(mode);
     // a chat opened from here on must not go back to what a queued message set before this switch
     for e in live.events.iter_mut().filter_map(Value::as_object_mut) {
         e.remove("policy");
@@ -2284,6 +2330,44 @@ mod tests {
         assert!(run_of(&id).unwrap().approver.live.lock().events.iter().all(|e| e.get("policy").is_none()));
         RUNS.lock().remove(&id);
         assert!(agent_policy(id, Policy::Ask).await.is_err(), "the chat is closed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An action on a reviewed page waits for the computer's window: a phone or a chat app sees that
+    /// it does (`waits_at_computer`), whoever else may answer in the chat.
+    #[tokio::test]
+    async fn an_action_on_a_reviewed_page_is_allowed_at_the_computer() {
+        let (run, dir) = open_chat(Default::default(), true).await;
+        let req = |tool: &str, id: &str| ApprovalRequest { tool_use_id: id.into(), tool: tool.into(), kind: devcat_harness::approval::Kind::Exec, summary: "x".into(), input: json!({}), confirm: None, warning: None, always: None, rule: None };
+        let (act, shell) = (req("review_act", "t1"), req("shell", "t2"));
+        let answers = async {
+            while run.approver.pending.lock().len() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            assert!(waits_at_computer(&run.id, "t1") && !waits_at_computer(&run.id, "t2") && !waits_at_computer("gone", "t1"));
+            agent_approve(run.id.clone(), "t1".into(), Decision::Allow).await.unwrap();
+            agent_approve(run.id.clone(), "t2".into(), Decision::Allow).await.unwrap();
+        };
+        let ((a, _), (b, _), ()) = tokio::join!(run.approver.decide(&act), run.approver.decide(&shell), answers);
+        assert_eq!((a, b), (Decision::Allow, Decision::Allow));
+        assert!(!waits_at_computer(&run.id, "t1"), "answered");
+        RUNS.lock().remove(&run.id);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A mode a phone or a chat app sets never stands in for the yes at the computer, whichever way
+    /// it comes; the computer's own does.
+    #[tokio::test]
+    async fn a_mode_from_a_phone_is_marked_as_one() {
+        let (run, dir) = open_chat(Default::default(), true).await;
+        policy_from_away(&run.id, Policy::Bypass).unwrap();
+        assert_eq!(run.policy.mode(), Mode::away(Policy::Bypass));
+        agent_policy(run.id.clone(), Policy::Bypass).await.unwrap();
+        assert_eq!(run.policy.mode(), Policy::Bypass.into());
+        // queued into a turn the computer runs
+        send_from_away(run.id.clone(), "press Delete".into(), Policy::Bypass, None, vec![], None, None).await.unwrap();
+        assert_eq!(run.policy.mode(), Mode::away(Policy::Bypass));
+        RUNS.lock().remove(&run.id);
         let _ = std::fs::remove_dir_all(dir);
     }
 

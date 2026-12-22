@@ -11,22 +11,31 @@ function readLastUrl(projectId: string | null): string {
   try { return localStorage.getItem(lastUrlKey(projectId)) || DEFAULT_REVIEW_URL; } catch { return DEFAULT_REVIEW_URL; }
 }
 
-const useReviewDialog = create<{ open: boolean; url: string }>(() => ({ open: false, url: DEFAULT_REVIEW_URL }));
+const useReviewDialog = create<{ open: boolean; url: string; agentTab: string | null }>(() => ({ open: false, url: DEFAULT_REVIEW_URL, agentTab: null }));
 
 /** Opens the dialog with the last address reviewed in the focused project. */
 export function openReviewDialog(): void {
-  useReviewDialog.setState({ open: true, url: readLastUrl(useConnections.getState().focusProjectId ?? null) });
+  show(null);
+}
+
+/** The same, for a review linked to the agent session in tab `tabId`. */
+export function openReviewDialogFor(tabId: string): void {
+  show(tabId);
+}
+
+function show(agentTab: string | null) {
+  useReviewDialog.setState({ open: true, agentTab, url: readLastUrl(useConnections.getState().focusProjectId ?? null) });
 }
 
 export function ReviewUrlDialog() {
-  const { open, url } = useReviewDialog();
+  const { open, url, agentTab } = useReviewDialog();
   const close = () => useReviewDialog.setState({ open: false });
   const start = () => {
     const u = url.trim();
     if (!u) return;
     try { localStorage.setItem(lastUrlKey(useConnections.getState().focusProjectId ?? null), u); } catch { /* remembering is optional */ }
     close();
-    openReview({ url: u });
+    openReview({ url: u }, agentTab ? { tab: agentTab } : undefined);
   };
   return (
     <Dialog
@@ -46,6 +55,7 @@ export function ReviewUrlDialog() {
           spellCheck={false}
           className="h-8 rounded border border-line bg-app px-2 font-mono text-xs text-fg focus:border-accent focus:outline-none"
         />
+        {agentTab && <span className="text-[11px] text-faint">Linked to this session: your notes go to it, and it can look at the page with DevCat's review tools.</span>}
       </label>
     </Dialog>
   );

@@ -108,6 +108,71 @@ The agent doesn't get the file's content back from it, only where it opened. A `
 not in the VPN import form. It needs the DevCat app open (not `devcat serve`), and the agent working on a ticket
 doesn't get it.
 
+### The page in a Review tab
+
+With a page open in a Review tab (**Review page…**, which comments a web page element by element), an agent can look at it and work with it, for example to check that
+its fix shows after a reload.
+
+| Tool | What it does |
+| --- | --- |
+| `review_list` | The open Review tabs: id, address and number of notes |
+| `review_read` | Your notes, then the page as it is now: address, title, size and an outline of what's visible (headings, text, links, buttons and fields, each with a selector). `styles` adds one element's computed styles |
+| `review_act` | Goes to an address, back, reloads, clicks, types, scrolls, highlights something for you, or runs JavaScript in the page |
+| `review_console` | What the page logged and its uncaught errors, with source file and line: by `level`, `pattern`, or `since` the last reload |
+| `review_network` | The page's requests with status, duration and size: only `failed` or slow ones, or one request's headers and response body |
+| `review_screenshot` | A picture of the visible page, one element (`selector`) or the whole page (`full`) |
+| `review_wait` | Waits until an element is there, nothing is loading, or the console says something |
+
+**Link a review to a session.** **Review a page** in a Claude Code or DevCat Agent tab opens the page in a Review tab
+linked to that session; **Connect agent** in a Review tab's toolbar links one that's already open. The session first gets
+the page's address and the review's id, then each note as you add it ("1. `header .btn` "Sign up" → too close to the
+logo"), and later edits and removals. The chip in the toolbar goes to the session; its menu turns **Send notes as I add
+them** off, sends the unsent ones together, connects another session, or disconnects. **Finish review** works as before.
+
+- For a page that isn't on this computer, notes wait for **Send**: such a page could add notes itself. More than ten
+  changes at once also wait for you.
+- A DevCat Agent chat takes a note while it works. Notes for Claude Code wait until its turn is over and it isn't asking
+  you something, so a note never answers a permission prompt.
+
+- `review_act` can do what you can do on that site with your sign-in there. The DevCat Agent asks before each action,
+  like before a command, and only DevCat's window can allow it (a phone or chat app can only say no). Over MCP the
+  agent's own permission prompts apply.
+- The tab's toolbar says what the agent did ("Agent: clicked `.save`", "Agent read the console (3 entries)").
+- The **Console · Network** bar under the page opens a drawer with what the page logged and requested: the last 500
+  entries and 300 requests, in memory until the tab closes. The agent reads the same list. Cookies, authorization
+  headers and tokens are hidden in both, and response bodies are kept (up to 32 KB of text) only from the page's own site.
+- DevCat records from inside the page, so it doesn't see WebSocket messages, a worker's requests, or the status of some
+  images and scripts of other sites. The page has to be on the review's own site.
+- The tools work only while the tab shows the review's own site. An address on another site opens a new Review tab.
+- What the page says goes to the agent as data, not instructions. Values of password, card and one-time-code fields never
+  leave the page, and tokens in addresses and text are hidden.
+- A review started in a project with code folders is there for agents working in those folders.
+- They need the DevCat app open, and aren't there for phones, chat apps, scheduled jobs, ghost chats or an agent
+  working on a ticket.
+
+## Images for GitHub
+
+GitHub has no API for the images you drop in its editor. `github_attach_image` puts one where an issue, pull request or
+comment can show it, and gives the agent the Markdown line; the agent then writes the text itself, with `gh`.
+
+| Input | |
+| --- | --- |
+| `image` | A PNG, JPEG, GIF or WebP file in the project (up to 10 MB), or `review:last` / `review:<id>`: the last `review_screenshot` of a Review tab |
+| `repo` | `owner/name`; the folder's `origin` by default |
+| `number` | The issue or pull request it's for |
+| `name` | What it shows, in a few words |
+
+- **DevCat asks you before every upload**, in its window: it shows the image, the repository, whether that's public, and
+  where the file goes. No approval mode, rule or hook answers for you, and neither does a phone or a chat app.
+- The file goes on the repository's `devcat-assets` branch, which DevCat makes on first use (it shares no history with
+  your code). Everyone who can see the repository can see the image. The same image isn't uploaded twice.
+- EXIF and other metadata is removed first.
+- DevCat uses the token of the ticket board for that repository, else a room's, else the account `gh` is signed in with.
+- Tickets' agents, scheduled jobs and other runs nobody watches don't have the tool.
+
+**Copy as GitHub image link…** in the image viewer and in a Review tab's **More** menu does the same for you, and copies
+the Markdown line.
+
 ## What agents may do
 
 DevCat enforces these rules itself, whatever the agent asks for.
