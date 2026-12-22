@@ -8,6 +8,7 @@ use crate::error::{AppError, AppResult};
 use async_trait::async_trait;
 use devcat_harness::approval::{ApprovalRequest, Decision, Question, PlanAnswer, PlanRequest};
 use devcat_harness::mcp::{McpTool, Server};
+use crate::agent_rules::Use;
 use devcat_harness::prompt::{Environment, PROJECT_RULES, USER_RULES, home_dir, skills, system_prompt};
 use devcat_harness::tools::Registry;
 use devcat_harness::{Agent, AgentEvent, Approver, Block, Cancel, Llm, Policy, Session, SessionEvent, Usage};
@@ -143,7 +144,7 @@ pub fn close_ghosts_of(window: &str) {
     }
 }
 
-fn dir() -> AppResult<&'static PathBuf> {
+pub(crate) fn dir() -> AppResult<&'static PathBuf> {
     DIR.get().ok_or_else(|| AppError::msg("DevCat Agent is not initialised"))
 }
 
@@ -181,6 +182,9 @@ struct Run {
     inbox: devcat_harness::Inbox,
     /// The agent's own permission mode: a change while it works counts from its next tool call on.
     policy: devcat_harness::LivePolicy,
+    /// The agent's own permission rules, and which of them count in this chat (`agent_rules.rs`).
+    rules: devcat_harness::rules::LiveRules,
+    rules_use: Use,
     cancel: Mutex<Cancel>,
     approver: Arc<UiApprover>,
     busy: AtomicBool,
@@ -232,6 +236,9 @@ pub struct AgentContext {
     /// Hooks the user hasn't allowed for this folder yet (or that changed since): they don't run
     /// until the user allows them on the computer.
     pub hooks_review: Option<HooksReview>,
+    /// Allow rules in the project's own files the user hasn't accepted yet: they don't count until
+    /// the user does (`agent_rules.rs`).
+    pub rules_waiting: usize,
     /// The folder is on an SSH host (its name): the agent's files and commands are there.
     pub host: Option<String>,
     /// That folder as the host resolved it (`ssh://…/home/me/app` for `ssh://…/~/app`): what the
@@ -298,6 +305,8 @@ struct UiApprover {
     /// Someone looks at this chat, so a plan can wait for them (not a job's, a delegated task's or a
     /// chat app's: those get the plan as the answer).
     plans: bool,
+    /// The folder whose permission rules this chat may add to; None: it doesn't.
+    rules_folder: Option<String>,
     pending: Asked<Decision>,
     questions: Asked<String>,
     planned: Asked<PlanAnswer>,
@@ -332,6 +341,14 @@ impl Approver for UiApprover {
         chat_changed(&self.session_id);
         crate::agent_jobs::waiting(&self.session_id, &q.question);
         rx.answer().await
+    }
+
+    fn saves_rules(&self) -> bool {
+        self.rules_folder.is_some()
+    }
+
+    async fn save_rules(&self, rules: &[String]) -> Result<(), String> {
+        crate::agent_rules::save(self.rules_folder.as_deref().ok_or("Rules aren't saved in this chat.")?, rules)
     }
 
     fn takes_plans(&self) -> bool {
@@ -590,7 +607,7 @@ fn hooks_file() -> AppResult<PathBuf> {
     Ok(dir()?.parent().unwrap_or(dir()?).join("agent-hooks.json"))
 }
 
-fn folder_key(cwd: &str) -> String {
+pub(crate) fn folder_key(cwd: &str) -> String {
     let p = cwd.trim_end_matches(['/', '\\']).replace('\\', "/");
     if cfg!(windows) { p.to_lowercase() } else { p }
 }
@@ -662,6 +679,32 @@ pub async fn agent_trust_hooks(session_id: String, digest: String) -> AppResult<
     Ok(())
 }
 
+/// The permission rules of a chat: its folder, which of them count, and the live ones.
+pub(crate) fn rules_of(session_id: &str) -> AppResult<(String, Use, devcat_harness::rules::LiveRules)> {
+    let run = run_of(session_id)?;
+    Ok((run.cwd.clone(), run.rules_use, run.rules.clone()))
+}
+
+/// The permission rules of `cwd` changed: every open chat there goes by them from its next call on.
+pub(crate) fn rules_changed(cwd: &str) {
+    let key = folder_key(cwd);
+    let runs: Vec<Arc<Run>> = RUNS.lock().values().filter(|r| folder_key(&r.cwd) == key).cloned().collect();
+    runs.iter().for_each(|r| reread_rules(r));
+}
+
+fn reread_rules(run: &Run) {
+    let (_, waiting) = crate::agent_rules::refresh(&run.rules, run.rules_use, &run.cwd);
+    let ctx = {
+        let mut c = run.context.lock();
+        if c.rules_waiting == waiting {
+            return;
+        }
+        c.rules_waiting = waiting;
+        c.clone()
+    };
+    emit(&run.id, json!({ "type": "context", "context": ctx }));
+}
+
 /// MCP servers get this long to start; the chat works without them meanwhile.
 const MCP_START: std::time::Duration = std::time::Duration::from_secs(25);
 
@@ -692,7 +735,9 @@ fn heavy_tools_notice(name: &str, tools: usize, chars: usize, deferred: bool) ->
 async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, owner: &str, focus: Option<&str>, ghost: Option<&str>, connections: bool) -> AppResult<Arc<Run>> {
     let (provider, cfg) = crate::ai::agent_config(provider_id)?;
     let id = session.id.clone();
-    let approver = Arc::new(UiApprover { session_id: id.clone(), plans: owner != SCHEDULE && !owner.starts_with("integration:"), ..Default::default() });
+    let rules_use = Use::of(ghost.is_some(), crate::agent_ssh::is_remote(cwd), owner);
+    let rules_folder = (rules_use == Use::Full).then(|| cwd.to_string());
+    let approver = Arc::new(UiApprover { session_id: id.clone(), rules_folder, plans: owner != SCHEDULE && !owner.starts_with("integration:"), ..Default::default() });
     let dir = std::path::Path::new(cwd);
     let home = home_dir();
     // a folder on an SSH host: the agent's files and commands are there (agent_ssh.rs)
@@ -822,6 +867,10 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
     let log = Snapshot::of(&agent, &session);
     let inbox = agent.inbox.clone();
     let policy = agent.policy.clone();
+    let rules = agent.rules.clone();
+    let (problems, waiting) = crate::agent_rules::refresh(&rules, rules_use, cwd);
+    context.notices.extend(problems);
+    context.rules_waiting = waiting;
     let run = Arc::new(Run {
         id,
         cwd: cwd.to_string(),
@@ -836,6 +885,8 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
         turn: tokio::sync::Mutex::new((agent, session)),
         inbox,
         policy,
+        rules,
+        rules_use,
         cancel: Mutex::new(Cancel::default()),
         approver,
         busy: AtomicBool::new(false),
@@ -1408,6 +1459,8 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
         ap.send(json!({ "type": "turnStart", "text": text, "attachments": attachments }));
         chat_changed(&run.id);
         let work = async {
+        // (the files may have been changed outside DevCat)
+        reread_rules(&run);
         let mut g = run.turn.lock().await;
         let (agent, session) = &mut *g;
         // a new model or effort from this message on (the same connection and key)
@@ -1575,7 +1628,7 @@ async fn crashed(run: &Arc<Run>, started: std::time::Instant, why: String) -> (V
 }
 
 /// Switch the chat's permission mode now: while the agent works it counts from its next tool call
-/// on (a call already waiting for the user's yes keeps waiting; plan mode refuses it even then).
+/// on, and settles one that waits for the user's yes when the new mode does.
 /// The next message brings its own mode.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn agent_policy(session_id: String, policy: Policy) -> AppResult<()> {
@@ -1786,6 +1839,8 @@ mod tests {
             turn: tokio::sync::Mutex::new((agent, session)),
             inbox,
             policy: policy.clone(),
+            rules: Default::default(),
+            rules_use: Use::Off,
             cancel: Mutex::new(Cancel::default()),
             approver,
             busy: AtomicBool::new(true),

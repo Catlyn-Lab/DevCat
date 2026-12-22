@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  POLICIES, SUBAGENT, SUGGESTIONS, ZERO, allowAllLabel, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, retryLabel, str, summarize, toBlocks, writing,
+  POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, retryLabel, str, summarize, toBlocks, writing,
   type ChatView, type Item, type ToolItem, type ToolStatus,
 } from "../../../src/features/agent/model";
 import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPolicy } from "../../../src/lib/types";
@@ -503,7 +503,7 @@ function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working:
         {size && <span className="shrink-0 text-[11.5px] text-faint tabular-nums">{size}</span>}
         {d.plus !== undefined && item.input && item.status !== "denied" && <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{d.plus}</span> <span className="text-danger">−{d.minus}</span></span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
-          {item.status === "denied" && <span className="text-[11px] text-faint">declined</span>}
+          {item.status === "denied" && <span className="text-[11px] text-faint">{byRule(item.output) ? "refused by a rule" : "declined"}</span>}
           {stale ? <X className="size-3.5 text-faint" /> : <StatusIcon status={item.status} />}
         </span>
       </button>
@@ -589,6 +589,8 @@ function ApprovalCard({ item, ctx }: { item: ToolItem; ctx: ItemCtx }) {
   const req = item.request!;
   const i = item.input ?? {};
   const title = approvalTitle(item.name, req.kind, item.input);
+  // (rules for the project are added on the computer)
+  const always = alwaysAllow(item.name, req, false);
   return (
     <div data-needs className="rounded-xl border border-accent/40 bg-accent/5 p-3">
       <div className="mb-2 flex items-center gap-2 text-[14px] font-semibold"><ShieldAlert className="size-4 text-accent" />{title}</div>
@@ -615,9 +617,11 @@ function ApprovalCard({ item, ctx }: { item: ToolItem; ctx: ItemCtx }) {
           </div>
           {req.warning ? (
             <div className="text-[12px] text-danger">{req.warning} It asks every time, whatever this chat's permissions.</div>
-          ) : (
-            <button onClick={() => ctx.onDecide(item.id, { decision: "allow-for-session" })} className="w-full py-1.5 text-center text-[12.5px] font-semibold text-accent active:opacity-70">
-              Always allow {allowAllLabel(item.name)} in this chat
+          ) : req.rule ? (
+            <div className="text-[12px] text-muted">Asks in every mode because of {req.rule}.</div>
+          ) : always && (
+            <button onClick={() => ctx.onDecide(item.id, always.decision)} className="w-full py-1.5 text-center text-[12.5px] font-semibold text-accent active:opacity-70">
+              Always allow {always.code ? <code className="font-mono text-[12px] break-all">{always.what}</code> : always.what} {always.where}
             </button>
           )}
         </div>

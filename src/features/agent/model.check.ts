@@ -2,7 +2,7 @@
 // (features/agent/model.ts), for the parts a long turn leans on: a step that's tried again, a
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
-import { ZERO, applyAll, describe, fmtBytes, writing, hookLabel, itemsFromLog, retryLabel, toBlocks, type ChatView, type Item, type ToolItem } from "./model.ts";
+import { ZERO, applyAll, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, retryLabel, toBlocks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -86,5 +86,20 @@ const items = itemsFromLog(log);
 eq(shape(items), ["user", "answer:Working on it", "hook", "answer:…done so far.", "end:stepLimit", "user", "end:stopped", "user", "end:error"], "a pause at the step limit reads as a pause, not as an error");
 eq(items.filter((i) => i.kind === "end").map((i) => (i.kind === "end" ? i.error : "")), [null, null, "model provider: 500 boom"], "only a failure carries an error");
 eq([hookLabel("DevCat"), hookLabel("Stop")], ["DevCat told the agent", "Stop hook"], "what DevCat told the agent isn't a hook of the user's");
+
+// "Always allow": a command by its first words (the harness's rule), never all commands
+const always = (name: string, more: object, here = true) => {
+  const a = alwaysAllow(name, { toolUseId: "t", tool: name, kind: "exec", summary: "", input: {}, ...more }, here);
+  return a && `${a.what} ${a.where} -> ${a.decision.decision}`;
+};
+const npm = { always: { rules: ["Bash(npm test:*)"], saves: true } };
+eq(always("shell", npm), "npm test … in this project -> allow-rule", "kept for the project");
+eq(always("shell", npm, false), "npm test … in this chat -> allow-for-session", "a phone allows for the chat only");
+eq(always("shell", { always: { rules: ["Bash(rm -rf x)", "Bash(git status:*)"], saves: false } }), "rm -rf x, git status … in this chat -> allow-for-session", "a chain names each command");
+eq([always("shell", {}), always("git", {}), always("shell", { ...npm, warning: "w" }), always("shell", { ...npm, rule: "r" })], [null, null, null, null], "not offered where no rule covers it, or it must ask each time");
+eq(always("edit", {}), "edits in this chat -> allow-for-session", "edits stay for the chat");
+
+const ruled = applyAll({ ...chat(), items: [{ kind: "tool", key: "t1", id: "t1", name: "shell", input: { command: "rm x" }, status: "pending", output: "", request: null }] }, [{ type: "toolResult", id: "t1", content: "Not run: the user's permission rule `Bash(rm:*)` refuses it.", is_error: true }]).items[0];
+eq(ruled.kind === "tool" && [ruled.status, byRule(ruled.output)], ["denied", true], "a call a rule refuses reads as refused, not as failed");
 
 console.log("agent model: ok");

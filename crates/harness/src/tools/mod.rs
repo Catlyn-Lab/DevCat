@@ -138,17 +138,20 @@ impl Tool for Subagent {
 /// Output kept from one tool call; longer output keeps its start and end.
 pub const MAX_OUTPUT: usize = 30_000;
 
+#[derive(Clone)]
 pub struct ToolCtx {
     /// The project folder: relative paths start here, and edits outside it need approval.
     pub cwd: PathBuf,
     /// Commands run in the OS sandbox: they can write only in the project (see [`crate::sandbox`]).
     pub sandbox: bool,
+    /// The chat's permission rules: searches leave out the files a rule keeps from the agent.
+    pub rules: crate::rules::LiveRules,
 }
 
 impl ToolCtx {
     /// In `cwd`, without the sandbox.
     pub fn at(cwd: impl Into<PathBuf>) -> ToolCtx {
-        ToolCtx { cwd: cwd.into(), sandbox: false }
+        ToolCtx { cwd: cwd.into(), sandbox: false, rules: Default::default() }
     }
 }
 

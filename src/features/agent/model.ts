@@ -3,7 +3,7 @@
 // desktop chat (./AgentChat.tsx) and the phone / browser version (mobile/src/screens/agentchat.tsx),
 // so nothing here may import Tauri.
 import { AppWindow, Bot, Boxes, Database, DatabaseBackup, DatabaseZap, FileDown, FilePen, FilePlus, FileText, FolderSearch, GitBranch, Globe, ListTodo, MessageCircleQuestion, NotebookPen, Plug, ScrollText, Search, SquareTerminal, StickyNote, Wrench, History, BookOpen } from "lucide-react";
-import type { AgentApprovalRequest, AgentBlock, AgentContext, AgentLiveEvent, AgentModel, AgentPolicy, AgentQuestion, AgentSessionEvent, AgentUsage } from "../../lib/types";
+import type { AgentApprovalRequest, AgentBlock, AgentContext, AgentDecision, AgentLiveEvent, AgentModel, AgentPolicy, AgentQuestion, AgentSessionEvent, AgentUsage } from "../../lib/types";
 
 export type ToolStatus = "pending" | "approval" | "question" | "running" | "done" | "error" | "denied";
 
@@ -37,7 +37,8 @@ export const SUBAGENT = "subagent";
 export const HARNESS = "DevCat";
 
 /** Who a hook note is from: "Stop hook", or "DevCat told the agent". */
-export const hookLabel = (event: string) => (event === HARNESS ? "DevCat told the agent" : event === CHECKPOINT ? "Undo" : event === LEARNED ? "Learned" : `${event} hook`);
+const PERMISSIONS = "Permissions";
+export const hookLabel = (event: string) => (event === PERMISSIONS ? event : event === HARNESS ? "DevCat told the agent" : event === CHECKPOINT ? "Undo" : event === LEARNED ? "Learned" : `${event} hook`);
 
 /** The `hook` event of what the agent saved to memory looking back over the chat. */
 export const LEARNED = "Learned";
@@ -174,8 +175,9 @@ function addBlocks(items: Item[], tools: Map<string, ToolItem>, content: AgentBl
   }
 }
 
-/** A result saying the call was declined: by the user, or by a PermissionRequest hook in their place. */
-const declined = (content: string) => content.startsWith("The user declined") || content.startsWith("Not run: a PermissionRequest hook declined");
+/** A result saying the call was declined: by the user, a rule of theirs, or a PermissionRequest hook in their place. */
+export const byRule = (content: string) => content.startsWith("Not run: the user's permission rule");
+const declined = (content: string) => byRule(content) || content.startsWith("The user declined") || content.startsWith("Not run: a PermissionRequest hook declined");
 
 function finishTool(t: ToolItem | undefined, content: string, isError: boolean) {
   if (!t) return;
@@ -492,10 +494,20 @@ export function toBlocks(items: Item[]): Block[] {
  *  this only sorts them for the summary line). */
 const GIT_READS = new Set(["status", "diff", "log", "show", "blame", "grep", "ls-files", "rev-parse", "describe", "shortlog", "merge-base"]);
 
+/** The "Always allow …" button of an approval card: the words around what it covers, and the answer
+ *  it gives. For a command that's its first words (the harness's rules, never all commands); null
+ *  when it isn't offered. `here`: the app may keep the rules for the project (a phone can't). */
+export function alwaysAllow(name: string, req: AgentApprovalRequest, here: boolean): { what: string; code: boolean; where: string; decision: AgentDecision } | null {
+  if (req.warning || req.rule || req.confirm != null) return null;
+  if (name !== "shell" && name !== "git") return { what: allowAllLabel(name), code: false, where: "in this chat", decision: { decision: "allow-for-session" } };
+  if (!req.always?.rules.length) return null;
+  const what = req.always.rules.map((r) => r.replace(/^Bash\(([\s\S]*)\)$/, "$1").replace(/:\*$/, " …")).join(", ");
+  const saves = here && req.always.saves;
+  return { what, code: true, where: saves ? "in this project" : "in this chat", decision: { decision: saves ? "allow-rule" : "allow-for-session" } };
+}
+
 /** What "Always allow … in this chat" covers for a tool: the whole tool, for the rest of the chat. */
 export function allowAllLabel(name: string) {
-  if (name === "shell") return "commands";
-  if (name === "git") return "git commands";
   if (name === "devcat_notes") return "reading notes";
   if (name === "devcat_note_write") return "saving notes";
   if (name === "web_fetch") return "fetching pages";

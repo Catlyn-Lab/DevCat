@@ -6,7 +6,7 @@ import clsx from "clsx";
 import {
   ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
 } from "lucide-react";
-import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button, Empty, Spinner } from "../../components/ui";
 import type { AgentModel, AgentPolicy, AiProvider } from "../../lib/types";
 import { api } from "../../lib/api";
@@ -15,11 +15,12 @@ import { Markdown } from "../claude/Markdown";
 import { openManageProviders } from "../claude/providers";
 import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
-import { GHOST_SUGGESTIONS, HARNESS, POLICIES, SUBAGENT, SUGGESTIONS, allowAllLabel, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, retryLabel, stillChanged, str, summarize, toBlocks, todoList, writing, type Item, type ToolItem, type ToolStatus } from "./model";
+import { GHOST_SUGGESTIONS, HARNESS, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, retryLabel, stillChanged, str, summarize, toBlocks, todoList, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
 import { EFFORTS, answer, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox } from "./store";
 import { useClaude } from "../claude/store";
 import { isRemote } from "../../lib/remotePath";
+import { PermissionsDialog } from "./Permissions";
 import { historyFor, remember } from "./history";
 
 export default function AgentChat({ tabId, cwd, connId = null, ghost = false, provider, visible, onReview }: { tabId: string; cwd: string; connId?: string | null; ghost?: boolean; provider: AiProvider; visible: boolean; onReview: () => void }) {
@@ -59,6 +60,8 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [scrolledUp, setScrolledUp] = useState(false);
+  const [permissions, setPermissions] = useState(false);
+  const closePermissions = useCallback(() => setPermissions(false), []);
 
   // Follow new content while the view is at the bottom.
   useLayoutEffect(() => {
@@ -140,7 +143,13 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
       <TodoPanel items={chat.items} busy={chat.busy} />
       <EditedFiles items={chat.items} tabId={tabId} cwd={cwd} onReview={onReview} />
       <HooksReview tabId={tabId} />
-      <Composer tabId={tabId} cwd={cwd} visible={visible} provider={provider} />
+      {!!chat.context?.rulesWaiting && (
+        <div className="mx-auto w-full max-w-[780px] px-5 pb-1 text-[12px] text-muted">
+          This project's files allow {chat.context.rulesWaiting} thing{chat.context.rulesWaiting === 1 ? "" : "s"} without asking. They don't count until you accept them. <button onClick={() => setPermissions(true)} className="text-accent hover:underline">Review</button>
+        </div>
+      )}
+      <Composer tabId={tabId} cwd={cwd} visible={visible} provider={provider} onPermissions={() => setPermissions(true)} />
+      {permissions && <PermissionsDialog tabId={tabId} onClose={closePermissions} />}
     </div>
   );
 }
@@ -386,7 +395,7 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
           <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{d.plus}</span> <span className="text-danger">−{d.minus}</span></span>
         )}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
-          {item.status === "denied" && <span className="text-[11px] text-faint">declined</span>}
+          {item.status === "denied" && <span className="text-[11px] text-faint">{byRule(item.output) ? "refused by a rule" : "declined"}</span>}
           {stale ? <X className="size-3.5 text-faint" /> : <StatusIcon status={item.status} />}
           <ChevronRight className={clsx("size-3 text-faint opacity-0 transition group-hover:opacity-100", open && "rotate-90 opacity-100")} />
         </span>
@@ -510,6 +519,7 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   if (req.confirm != null) return <ConfirmCard item={item} tabId={tabId} />;
   const i = item.input ?? {};
   const title = approvalTitle(item.name, req.kind, item.input);
+  const always = alwaysAllow(item.name, req, true);
   const deny = () => void answer(tabId, item.id, { decision: "deny" });
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); deny(); }
@@ -526,10 +536,11 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
       {!["shell", "edit", "write", "db_query", "devcat_note_write", "skill_save"].includes(item.name) && <Code>{req.summary}</Code>}
       {/* a command a person must always allow: it asks every time, whatever the chat's setting */}
       {req.warning && <div className="mt-2 flex items-start gap-1.5 text-[12.5px] text-danger"><ShieldAlert className="mt-0.5 size-3.5 shrink-0" />{req.warning} It asks every time, whatever this chat's permissions.</div>}
+      {req.rule && <div className="mt-2 text-[12px] text-muted">Asks in every mode because of {req.rule}.</div>}
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <Button ref={focusIfIdle} size="sm" variant="primary" className="group" onClick={() => void answer(tabId, item.id, { decision: "allow" })}>Allow <kbd className="ml-1 hidden opacity-60 group-focus:inline">↵</kbd></Button>
-        {!req.warning && <Button size="sm" onClick={() => void answer(tabId, item.id, { decision: "allow-for-session" })}>
-          Always allow {allowAllLabel(item.name)} in this chat
+        {always && <Button size="sm" title={always.code ? `Always allow ${always.what} ${always.where}` : undefined} onClick={() => void answer(tabId, item.id, always.decision)}>
+          <span className="flex min-w-0 items-center gap-1">Always allow {always.code ? <code className="max-w-[260px] truncate font-mono text-[11.5px]">{always.what}</code> : always.what} {always.where}</span>
         </Button>}
         <Button size="sm" variant="ghost" onClick={deny}>Deny <kbd className="ml-1 opacity-60">Esc</kbd></Button>
       </div>
@@ -767,8 +778,9 @@ function ContextMeter({ tabId, models }: { tabId: string; models: AgentModel[] }
 
 type SlashCommand = { name: string; description: string; argumentHint: string; skill: boolean };
 const COMPACT: SlashCommand = { name: "compact", description: "Summarize the conversation now, to free the context window", argumentHint: "[what to keep]", skill: false };
+const PERMISSIONS: SlashCommand = { name: "permissions", description: "See and change what runs without asking, always asks or never runs", argumentHint: "", skill: false };
 
-function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: string; visible: boolean; provider: AiProvider }) {
+function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: string; cwd: string; visible: boolean; provider: AiProvider; onPermissions: () => void }) {
   const chat = useAgent((s) => s.chats[tabId])!;
   const [text, setText] = useState("");
   // ↑ / ↓: where in the history (null = the message being written), and that message meanwhile
@@ -789,8 +801,13 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
   const [dismissed, setDismissed] = useState<string | null>(null);
   const slash = /^\/(\S*)$/.exec(text);
   // (not while stepping through what was sent: ↑ / ↓ keep doing that)
-  const matches = slash && dismissed !== text && !recall ? [COMPACT, ...commands].filter((c) => c.name.startsWith(slash[1])).slice(0, 8) : [];
+  const matches = slash && dismissed !== text && !recall ? [COMPACT, PERMISSIONS, ...commands.filter((c) => c.name !== PERMISSIONS.name)].filter((c) => c.name.startsWith(slash[1])).slice(0, 8) : [];
   const complete = (c: SlashCommand) => {
+    // nothing to add to this one: it opens right away
+    if (c === PERMISSIONS) {
+      setText("");
+      return onPermissions();
+    }
     setText(`/${c.name} `);
     setPick(0);
     box.current?.focus();
@@ -818,6 +835,8 @@ function Composer({ tabId, cwd, visible, provider }: { tabId: string; cwd: strin
     if (!text.trim() && !chat.attachments.length) return;
     const t = text;
     setText("");
+    // DevCat's own: never sent to the model
+    if (t.trim() === `/${PERMISSIONS.name}`) return onPermissions();
     setRecall(null);
     // a ghost chat's messages aren't kept for ↑ either
     if (await send(tabId, t)) { if (!chat.context?.ghost) remember(cwd, t); }

@@ -415,6 +415,10 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             if matches!(decision, devcat_harness::Decision::Confirm { .. }) {
                 return Err(json!("This can't be undone, so it's confirmed in DevCat on the computer."));
             }
+            // Permission rules for a project are added at the computer: a phone allows for the chat.
+            if decision == devcat_harness::Decision::AllowRule {
+                return Err(json!("Rules for a project are added in DevCat on the computer. Here you can allow it for this chat."));
+            }
             out(crate::agent::agent_approve(a!("sessionId"), a!("toolUseId"), decision).await)
         }
         "agent_answer" => out(crate::agent::agent_answer(a!("sessionId"), a!("toolUseId"), a!("answer")).await),

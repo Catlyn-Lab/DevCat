@@ -25,6 +25,7 @@ pub mod mcp;
 pub mod message;
 pub mod prompt;
 pub mod review;
+pub mod rules;
 pub mod sandbox;
 pub mod session;
 pub mod tools;

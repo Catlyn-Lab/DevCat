@@ -120,14 +120,32 @@ pub struct ApprovalRequest {
     /// [`crate::danger::floor`]). Such a call is allowed once at a time, never for the session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
+    /// The permission rules "always allow" adds for this command ([`crate::rules::suggest`]). None:
+    /// a call it isn't offered for (when it's a command), or one allowed by its tool.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub always: Option<Always>,
+    /// Why a permission rule makes this call ask, whatever the policy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Always {
+    pub rules: Vec<String>,
+    /// They can be kept for the project ([`Decision::AllowRule`]), not only for the chat.
+    pub saves: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "decision", rename_all = "kebab-case")]
 pub enum Decision {
     Allow,
-    /// Allow this tool for the rest of the session without asking again.
+    /// Allow this tool for the rest of the session without asking again; for a command, only what
+    /// `ApprovalRequest::always` names.
     AllowForSession,
+    /// Allow it, and what `ApprovalRequest::always` names from now on in this project. (The rules are
+    /// the harness's own: whoever answers can't choose others.)
+    AllowRule,
     Deny { reason: Option<String> },
     /// Allow a call that names what to type (`ApprovalRequest::confirm`), with what the user typed.
     /// For any other call it's a plain allow.
@@ -182,6 +200,14 @@ pub trait Approver: Send + Sync {
     /// Put a question to the user and wait for the answer (None = nobody can answer).
     async fn ask(&self, _q: &Question) -> Option<String> {
         None
+    }
+    /// Whether this chat may keep permission rules for its project.
+    fn saves_rules(&self) -> bool {
+        false
+    }
+    /// Keep `rules` (allow) for the project; they count from here on.
+    async fn save_rules(&self, _rules: &[String]) -> Result<(), String> {
+        Err("rules can't be saved here".into())
     }
     /// Whether someone is there to look at a plan ([`Approver::plan`]): only then does the model
     /// get the `plan_ready` tool; without it, it answers with the plan.

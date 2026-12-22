@@ -305,6 +305,17 @@ Ideas taken from Hermes Agent (MIT), adapted to these rules:
 - **The danger floor** (`danger::floor`): a `shell` command it names asks whatever the policy, hooks or an earlier
   "always allow" say, and is allowed one call at a time (`ApprovalRequest::warning`). Tests of it must never run
   such a command for real: use a fake `shell` tool.
+- **Permission rules** (`crates/harness/src/rules.rs`, `src-tauri/src/agent_rules.rs`) are Claude Code's, from its
+  files. Order: deny, then the floor and `Tool::confirm`, then ask rules, then allow, then the mode; a deny holds
+  in every mode, for helpers, and over hooks. Allow fails closed: `rules::split` refuses what it doesn't know
+  (substitutions, redirections, groups, odd characters) and each part of a chain needs its own rule; loosen it only
+  with tests of what still doesn't get through. "Always allow" for a command is never the whole `shell` tool: the
+  harness suggests the rule (`rules::suggest`) and the answer only says yes (`Decision::AllowRule`). DevCat writes
+  only the project's `.claude/settings.local.json`. An allow rule in the project's files counts once the user
+  accepted it for that folder (`agent-permissions.json`), so a cloned repository can't allow itself, and the agent's
+  edits to these files ask in every mode but Bypass (`rules::guards`). Scheduled, delegated and chat-app chats take
+  only deny and ask rules; ghost and SSH chats none; adding or accepting one is for the computer's window (the phone
+  dispatcher refuses `allow-rule` and has no `agent_permission*`).
 - **`chat_search`** reads the folder's earlier chats, which hold what agents read from connections: it's given only
   where connections are (`agent::build`, `connections`), never in a ghost chat, and redacts secrets.
 - **Background review** (`review.rs`, `AgentSettings::learn`, off by default): a fork in `<session>.agents/` with

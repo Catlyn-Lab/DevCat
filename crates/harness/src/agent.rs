@@ -1,10 +1,11 @@
 //! The agent loop. One user message is a *turn*: the model takes steps, each step may ask for
 //! tool calls, the calls go through the pipeline (approval → timeout → truncation → event) and
 //! their results go back to the model, until it answers without a tool call.
-use crate::approval::{ApprovalRequest, Approver, Decision, DenyAll, Kind, LivePolicy, PlanAnswer, PlanRequest, Policy, Question};
+use crate::approval::{Always, ApprovalRequest, Approver, Decision, DenyAll, Kind, LivePolicy, PlanAnswer, PlanRequest, Policy, Question};
 use crate::hooks::{self, Hooks, Outcome};
 use crate::llm::{Delta, Llm, Reply, Request, UNPARSED, is_overflow};
 use crate::message::{Block, Message, Role, ToolSpec, Usage};
+use crate::rules::{self, LiveRules, Verdict};
 use crate::session::{Session, SessionEvent};
 use crate::tools::{ASK_USER, FOUND, MAX_OUTPUT, PLAN_READY, PlanReady, Registry, SUBAGENT, TODO_WRITE, TOOL_SEARCH, Tool, ToolCtx, ToolOutput, WEB_SEARCH, WebSearch, truncate};
 use crate::{Error, Result};
@@ -88,6 +89,14 @@ const UPDATE_SUMMARY: &str = "\n\nThe conversation starts with the summary made 
 /// What marks a message the harness wrote to the model itself, in the user's place: in the
 /// session log (`User::hook`) and in the chat ([`AgentEvent::Hook`]).
 pub const NOTE: &str = "DevCat";
+
+/// The event of what the user should know about their permission rules ([`AgentEvent::Hook`]).
+const PERMISSIONS: &str = "Permissions";
+
+/// The result of a call a deny rule refuses.
+fn denied(rule: &str) -> ToolOutput {
+    ToolOutput::err(format!("Not run: the user's permission rule `{rule}` refuses it. Don't look for another way to do the same; if it has to be done, say so and leave it to the user."))
+}
 
 /// An answer cut off at the output limit is asked to go on this many times in a row.
 const MAX_CUT_OFF: u32 = 3;
@@ -576,6 +585,9 @@ pub struct Agent {
     /// Steps per turn before it stops with [`TurnEnd::StepLimit`]; 0 = no limit. [`MAX_STEPS`]
     /// by default.
     pub max_steps: u32,
+    /// The user's permission rules ([`crate::rules`]). The app keeps a clone: what the user adds or
+    /// removes counts from the next call on.
+    pub rules: LiveRules,
     /// Tools the user allowed for the rest of the session.
     allowed: std::sync::Mutex<HashSet<String>>,
     /// A helper started by `subagent` (that call's id): it only looks, never asks, and starts no
@@ -597,7 +609,7 @@ pub struct Agent {
 
 impl Agent {
     pub fn new(model: Arc<dyn Model>, tools: Registry, policy: Policy, approver: Arc<dyn Approver>, system: String) -> Agent {
-        Agent { model, tools, policy: LivePolicy::new(policy), approver, system, context_window: None, hooks: Arc::default(), sandbox: false, inbox: Inbox::default(), checkpoints: None, checkpointed: false, told_no_checkpoint: false, only: None, seen: Default::default(), rules_given: Default::default(), max_steps: MAX_STEPS, allowed: Default::default(), helper: None, started: false, halt: watch::channel(None).0, hooking: Default::default(), asking: Default::default(), decided: Default::default() }
+        Agent { model, tools, policy: LivePolicy::new(policy), approver, system, context_window: None, hooks: Arc::default(), sandbox: false, inbox: Inbox::default(), checkpoints: None, checkpointed: false, told_no_checkpoint: false, only: None, seen: Default::default(), rules_given: Default::default(), max_steps: MAX_STEPS, rules: Default::default(), allowed: Default::default(), helper: None, started: false, halt: watch::channel(None).0, hooking: Default::default(), asking: Default::default(), decided: Default::default() }
     }
 
     /// Run the hooks of `event` (see [`Hooks::run`]); what they say to the user is sent on. Stop
@@ -917,7 +929,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
     }
 
     async fn run(&mut self, session: &mut Session, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<TurnEnd> {
-        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox };
+        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone() };
         // what stops a model that's stuck (see `guard.rs`)
         let mut guard = crate::guard::Guard::default();
         // a Stop hook already sent the agent back to work this turn
@@ -1358,6 +1370,9 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         Box::pin(async move {
             let (dir, cwd) = (parent.path().with_extension("agents"), parent.cwd.as_str());
             let mut input = input.clone();
+            if let Verdict::Deny(rule) = self.rules.check(SUBAGENT, &input, &ToolCtx::at(cwd)) {
+                return (denied(&rule), Usage::default());
+            }
             // PreToolUse hooks on the call itself (as `Task`): they may block it or change the prompt
             let foreign = |input: &Value| {
                 let (tool_name, tool_input) = hooks::foreign_tool(SUBAGENT, input, Path::new(cwd));
@@ -1411,6 +1426,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 seen: Default::default(),
                 rules_given: Default::default(),
                 max_steps: HELPER_MAX_STEPS,
+                rules: self.rules.clone(),
                 allowed: std::sync::Mutex::new(self.allowed.lock().unwrap_or_else(|e| e.into_inner()).clone()),
                 helper: Some(id.to_string()),
                 started: true,
@@ -1685,14 +1701,27 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
     /// A call got ready while the ones before it ran: it still needs the user's yes when the mode
     /// asks for it now and nobody gave one, and it doesn't run when the mode refuses it now.
     async fn still_allowed(&self, session: &Session, ctx: &ToolCtx, ready: Ready, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Prepared {
-        let policy = self.policy_now();
-        if policy.refuses(ready.kind) {
+        if let Verdict::Deny(rule) = self.rules.check(&ready.name, &ready.input, ctx) {
+            return Prepared::Done(denied(&rule));
+        }
+        if self.policy_now().refuses(ready.kind) {
             return Prepared::Done(ToolOutput::err(PLANNING));
         }
-        if ready.granted || !policy.needs_approval(ready.kind) {
+        if ready.granted || self.free(&ready, ctx) {
             return Prepared::Run(ready);
         }
         self.approve(session, ctx, ready, cancel, on).await
+    }
+
+    /// Whether a call runs without a yes of its own: the policy, an earlier "always allow" or a rule
+    /// lets it. Changing what the agent may do (its settings files) takes a yes in every mode that
+    /// asks at all.
+    fn free(&self, call: &Ready, ctx: &ToolCtx) -> bool {
+        let policy = self.policy_now();
+        if policy != Policy::Bypass && changes_rules(call, ctx) {
+            return false;
+        }
+        !policy.needs_approval(call.kind) || self.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&call.name) || matches!(self.rules.check(&call.name, &call.input, ctx), Verdict::Allow(_))
     }
 
     /// The policy and the user's approval for a call. Questions to the user go one at a time.
@@ -1700,6 +1729,12 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         let (id, name, kind) = (ready.id.clone(), ready.name.clone(), ready.kind);
         let (id, name, input) = (id.as_str(), name.as_str(), ready.input.clone());
         let summary = ready.tool.summary(&input);
+        // 0. the user's rules: a refused call never runs, whatever the mode, a hook or an earlier yes
+        let verdict = self.rules.check(name, &input, ctx);
+        if let Verdict::Deny(rule) = &verdict {
+            self.decided(id, name, false, "rule".into());
+            return Prepared::Done(denied(rule));
+        }
         // what the user types to allow a call that can't be undone (after a hook's rewrite: the
         // text names what this call does)
         let confirm = ready.tool.confirm(&input);
@@ -1717,8 +1752,10 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         // can answer for the user, and a helper can't ask. A call with `confirm` always asks the
         // user: no policy, hook or earlier "always allow" answers for them.
         // it must be a person's yes to this very call
-        let must = ready.hook_asks || confirm.is_some() || warning.is_some();
-        let needs = |ready: &Ready| must || (self.policy_now().needs_approval(kind) && !ready.granted && !self.allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(name));
+        let rule = if let Verdict::Ask(why) = verdict { Some(why) } else { None };
+        let must = ready.hook_asks || confirm.is_some() || warning.is_some() || rule.is_some();
+        let guarded = changes_rules(&ready, ctx);
+        let needs = |ready: &Ready| must || (!ready.granted && !self.free(ready, ctx));
         let mut ask = needs(&ready);
         let mut turn = None;
         if ask {
@@ -1728,6 +1765,9 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             }
             // (the question before this one may have settled it: "always allow", another mode)
             ask = needs(&ready);
+        }
+        if !ask && !ready.granted && self.policy_now().needs_approval(kind) && matches!(self.rules.check(name, &input, ctx), Verdict::Allow(_)) {
+            self.decided(id, name, true, "rule".into());
         }
         if ask {
             let names = hooks::tool_names(name);
@@ -1749,7 +1789,9 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             if self.helper.is_some() {
                 return Prepared::Done(ToolOutput::err("Not run: this needs the user's OK, and a helper can't ask. If you need it, say so in your answer."));
             }
-            let req = ApprovalRequest { tool_use_id: id.to_string(), tool: name.to_string(), kind, summary: summary.clone(), input: input.clone(), confirm: confirm.clone(), warning: warning.map(|w| format!("This command {w}.")) };
+            // for a command: what "always allow" would cover, which is never all commands
+            let always = if must { None } else { rules::suggest(name, &input) }.map(|rules| Always { rules, saves: self.approver.saves_rules() });
+            let req = ApprovalRequest { always: always.clone(), rule, tool_use_id: id.to_string(), tool: name.to_string(), kind, summary: summary.clone(), input: input.clone(), confirm: confirm.clone(), warning: warning.map(|w| format!("This command {w}.")) };
             // The user may answer with the mode instead: one that lets this call run (or, plan mode,
             // refuses it) settles it, unless it must be a person's yes to this very call.
             let (decision, by) = tokio::select! {
@@ -1757,7 +1799,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 _ = cancel.cancelled() => return Prepared::Done(ToolOutput::err(STOPPED)),
                 _ = self.halted() => return Prepared::Done(ToolOutput::err(HALTED)),
                 d = self.approver.decide(&req) => d,
-                p = self.policy.until(|p| p.refuses(kind) || (!must && !p.needs_approval(kind))) => {
+                p = self.policy.until(|p| p.refuses(kind) || (!must && !p.needs_approval(kind) && (!guarded || p == Policy::Bypass))) => {
                     if p.refuses(kind) {
                         return Prepared::Done(ToolOutput::err(PLANNING));
                     }
@@ -1778,10 +1820,23 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                     let want = confirm.unwrap_or_default();
                     return Prepared::Done(ToolOutput::err(format!("Not run: this can't be undone, so it runs only when the user types \"{want}\" to confirm it in DevCat, and they didn't.")));
                 }
-                // (one with a warning is allowed this once: the next one asks again)
-                Decision::AllowForSession if confirm.is_none() && warning.is_none() => {
-                    self.allowed.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string());
-                }
+                // (one that must ask is allowed this once: the next one asks again)
+                Decision::AllowRule | Decision::AllowForSession if !must => match always {
+                    Some(always) => {
+                        let saved = if decision == Decision::AllowRule && always.saves { self.approver.save_rules(&always.rules).await } else { Err(String::new()) };
+                        if let Err(why) = saved {
+                            self.rules.allow(&always.rules);
+                            if !why.is_empty() {
+                                on(AgentEvent::Hook { event: PERMISSIONS.into(), message: format!("{why} It's allowed in this chat only.") });
+                            }
+                        }
+                    }
+                    // (no rule can cover this command: only this once)
+                    None if matches!(name, "shell" | "git") => {}
+                    None => {
+                        self.allowed.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string());
+                    }
+                },
                 _ => {}
             }
             ready.granted = true;
@@ -2000,6 +2055,11 @@ fn touched(session: &Session, ctx: &ToolCtx, path: &Path) -> bool {
         }
     }
     false
+}
+
+/// Whether a call writes a file that decides what the agent may do ([`rules::guards`]).
+fn changes_rules(call: &Ready, ctx: &ToolCtx) -> bool {
+    matches!(call.kind, Kind::Edit | Kind::EditOutside) && call.input.get("path").and_then(Value::as_str).is_some_and(|p| rules::guards(ctx, p))
 }
 
 /// What hooks get about a call: the tool and its input under the names they know.

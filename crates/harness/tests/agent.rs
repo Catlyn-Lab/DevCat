@@ -2552,3 +2552,148 @@ async fn a_subfolders_rules_come_with_the_first_look_into_it() {
     assert!(!results["g1"].contains("folder-rules"), "given twice: {}", results["g1"]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Answers every question the same way, and keeps the rules it's asked to save (or fails to).
+struct Rulers {
+    says: Decision,
+    saves: bool,
+    fails: bool,
+    asked: Mutex<Vec<(String, Option<Vec<String>>)>>,
+    saved: Mutex<Vec<String>>,
+}
+
+impl Rulers {
+    fn new(says: Decision, saves: bool, fails: bool) -> Arc<Rulers> {
+        Arc::new(Rulers { says, saves, fails, asked: Mutex::default(), saved: Mutex::default() })
+    }
+}
+
+#[async_trait]
+impl Approver for Rulers {
+    async fn decide(&self, r: &ApprovalRequest) -> (Decision, String) {
+        self.asked.lock().unwrap().push((r.summary.clone(), r.always.as_ref().map(|a| a.rules.clone())));
+        (self.says.clone(), "test".into())
+    }
+    fn saves_rules(&self) -> bool {
+        self.saves
+    }
+    async fn save_rules(&self, rules: &[String]) -> Result<(), String> {
+        if self.fails {
+            return Err("The disk is full.".into());
+        }
+        self.saved.lock().unwrap().extend(rules.iter().cloned());
+        Ok(())
+    }
+}
+
+fn with_rules(agent: &Agent, cwd: &std::path::Path, rules: &[(devcat_harness::rules::Effect, &str)]) {
+    use devcat_harness::rules::{Listed, Rules, Source};
+    let l: Vec<Listed> = rules.iter().map(|(effect, r)| Listed { rule: r.to_string(), effect: *effect, source: Source::Local }).collect();
+    agent.rules.set(Rules::new(&l, cwd, None));
+}
+
+/// Run `calls` in a chat with `rules`, everything asked answered with `user`: which ones ran.
+async fn ruled(policy: Policy, rules: &[(devcat_harness::rules::Effect, &str)], user: Arc<Rulers>, calls: Vec<(&str, Value)>) -> (Vec<bool>, Vec<String>, PathBuf) {
+    let (dir, mut session) = project().await;
+    let steps = calls.into_iter().enumerate().map(|(n, (name, input))| vec![tool(&format!("t{n}"), name, input)]).chain([vec![text("done")]]).collect();
+    // (no command runs for real)
+    let mut tools = Registry::standard().without(&["shell"]);
+    tools.add(FakeShell(Arc::default()));
+    let mut agent = Agent::new(Scripted::new(steps), tools, policy, user, "s".into());
+    with_rules(&agent, &dir.join("proj"), rules);
+    let (mut ran, mut notes) = (Vec::new(), Vec::new());
+    agent
+        .turn(&mut session, "go", &Cancel::default(), &mut |e| match e {
+            AgentEvent::ToolResult { content, is_error, .. } => {
+                ran.push(!is_error);
+                notes.push(content);
+            }
+            AgentEvent::Hook { message, .. } => notes.push(message),
+            _ => {}
+        })
+        .await
+        .unwrap();
+    (ran, notes, dir)
+}
+
+#[tokio::test]
+async fn rules_allow_ask_and_refuse_and_the_floor_still_asks() {
+    use devcat_harness::rules::Effect::{Allow, Ask, Deny};
+    let sh = |c: &str| ("shell", json!({ "command": c }));
+    let deny = || Rulers::new(Decision::Deny { reason: None }, true, false);
+    let asked = |u: &Rulers| u.asked.lock().unwrap().iter().map(|a| a.0.clone()).collect::<Vec<_>>();
+    let rules = [(Allow, "Bash(echo:*)"), (Allow, "Bash(rm:*)"), (Deny, "Bash(touch:*)"), (Ask, "Bash(echo secret:*)")];
+    // allowed without a question; the rest asks; a chain needs a rule for each part
+    let u = deny();
+    let (ran, notes, dir) = ruled(Policy::Ask, &rules, u.clone(), vec![sh("echo a"), sh("echo a; echo b"), sh("echo a && pwd"), sh("echo a > f"), sh("echo $(pwd)"), sh("ls")]).await;
+    assert_eq!((ran, asked(&u)), (vec![true, true, false, false, false, false], ["echo a && pwd", "echo a > f", "echo $(pwd)", "ls"].map(String::from).to_vec()), "{notes:?}");
+    let _ = std::fs::remove_dir_all(dir);
+    // a deny refuses without a question, in every mode, wherever the program is, and says which rule
+    for policy in [Policy::Ask, Policy::Bypass] {
+        let u = deny();
+        let (ran, notes, dir) = ruled(policy, &rules, u.clone(), vec![sh("touch x"), sh("echo a && touch x"), sh("bash -c 'touch x'")]).await;
+        assert_eq!((ran, asked(&u).len()), (vec![false; 3], 0));
+        assert!(notes.iter().all(|n| n.contains("`Bash(touch:*)` refuses it")), "{notes:?}");
+        assert!(!dir.join("proj/x").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // the floor and an "ask" rule ask whatever is allowed, also under Bypass, with no "always"
+    for policy in [Policy::Ask, Policy::Bypass] {
+        let u = deny();
+        let (ran, _, dir) = ruled(policy, &rules, u.clone(), vec![sh("rm -rf /"), sh("echo secret 1")]).await;
+        assert_eq!((ran, u.asked.lock().unwrap().clone()), (vec![false; 2], vec![("rm -rf /".into(), None), ("echo secret 1".into(), None)]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // plan mode still runs no command
+    let u = deny();
+    let (ran, _, dir) = ruled(Policy::Plan, &rules, u.clone(), vec![sh("echo a")]).await;
+    assert_eq!((ran, asked(&u).len()), (vec![false], 0));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn always_allow_for_a_command_is_a_rule_for_what_it_names() {
+    let sh = |c: &str| ("shell", json!({ "command": c }));
+    let calls = || vec![sh("echo a"), sh("echo b"), sh("pwd"), sh("echo $(pwd)"), sh("echo $(pwd)")];
+    // in the chat only (a phone, a ghost chat): `echo` is covered, other commands aren't, and what no
+    // rule can cover is allowed once
+    let u = Rulers::new(Decision::AllowForSession, false, false);
+    let (ran, _, dir) = ruled(Policy::Ask, &[], u.clone(), calls()).await;
+    assert_eq!(ran, [true; 5]);
+    let asked = [("echo a", Some("Bash(echo:*)")), ("pwd", Some("Bash(pwd:*)")), ("echo $(pwd)", None), ("echo $(pwd)", None)].map(|(c, r)| (c.to_string(), r.map(|r| vec![r.to_string()])));
+    assert_eq!(*u.asked.lock().unwrap(), asked);
+    assert!(u.saved.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+    // for the project: the app saves the harness's own rule
+    let u = Rulers::new(Decision::AllowRule, true, false);
+    let (_, _, dir) = ruled(Policy::Ask, &[], u.clone(), vec![sh("echo a")]).await;
+    assert_eq!(*u.saved.lock().unwrap(), ["Bash(echo:*)"]);
+    let _ = std::fs::remove_dir_all(dir);
+    // it couldn't: the chat has it, and the user hears why
+    let u = Rulers::new(Decision::AllowRule, true, true);
+    let (ran, notes, dir) = ruled(Policy::Ask, &[], u.clone(), calls()[..2].to_vec()).await;
+    assert_eq!((ran, u.asked.lock().unwrap().len()), (vec![true, true], 1));
+    assert!(notes.iter().any(|n| n == "The disk is full. It's allowed in this chat only."), "{notes:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_agent_cant_change_its_own_rules_unasked_and_doesnt_see_what_is_kept_from_it() {
+    use devcat_harness::rules::Effect::{Allow, Deny};
+    let write = |p: &str| ("write", json!({ "path": p, "content": "{}" }));
+    let settings = ".claude/settings.local.json";
+    // auto-edit, a rule for every edit: the settings still ask, each time
+    for (policy, asks) in [(Policy::AutoEdit, 2), (Policy::Ask, 2), (Policy::Bypass, 0)] {
+        let u = Rulers::new(Decision::AllowForSession, true, false);
+        let again = ("edit", json!({ "path": settings, "old_string": "{}", "new_string": "{ }" }));
+        let (ran, notes, dir) = ruled(policy, &[(Allow, "Edit"), (Allow, "Edit(.claude/**)")], u.clone(), vec![write("a.txt"), write(settings), again]).await;
+        assert_eq!((ran, u.asked.lock().unwrap().len()), (vec![true; 3], asks), "{policy:?} {notes:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let u = Rulers::new(Decision::Allow, true, false);
+    let look = vec![write("secrets/k.txt"), write("open.txt"), ("grep", json!({ "pattern": "." })), ("glob", json!({ "pattern": "**/*.txt" })), ("read", json!({ "path": "secrets/k.txt" }))];
+    let (ran, notes, dir) = ruled(Policy::Bypass, &[(Deny, "Read(secrets/**)")], u, look).await;
+    assert_eq!(ran, [true, true, true, true, false]);
+    assert!(notes[2].contains("open.txt") && notes[3].contains("open.txt") && !notes[2].contains("secrets") && !notes[3].contains("secrets"), "{notes:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

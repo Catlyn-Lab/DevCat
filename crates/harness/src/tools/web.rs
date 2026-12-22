@@ -39,7 +39,7 @@ impl Tool for WebFetch {
     fn timeout(&self, _: &Value) -> Duration {
         Duration::from_secs(45)
     }
-    async fn run(&self, input: Value, _: &ToolCtx) -> ToolOutput {
+    async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
         let url = match str_arg(&input, "url") {
             Ok(u) => u.trim(),
             Err(e) => return e,
@@ -47,7 +47,16 @@ impl Tool for WebFetch {
         if !(url.starts_with("http://") || url.starts_with("https://")) {
             return ToolOutput::err("Only http:// and https:// URLs can be fetched.");
         }
+        // a page can send us on to a site a rule refuses
+        let rules = ctx.clone();
+        let redirects = reqwest::redirect::Policy::custom(move |a| {
+            if matches!(rules.rules.check("web_fetch", &json!({ "url": a.url().as_str() }), &rules), crate::rules::Verdict::Deny(_)) {
+                return a.error("it redirects to a site the user's permission rules refuse");
+            }
+            if a.previous().len() >= 10 { a.error("too many redirects") } else { a.follow() }
+        });
         let http = match reqwest::Client::builder()
+            .redirect(redirects)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(40))
             .user_agent(concat!("DevCat-Agent/", env!("CARGO_PKG_VERSION")))

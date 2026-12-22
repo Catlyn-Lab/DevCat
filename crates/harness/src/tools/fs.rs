@@ -288,8 +288,10 @@ pub fn edited(text: &str, changes: &[super::edit::Change], input: &Value, shown:
 }
 
 /// Files under `root` (respecting .gitignore), with their path relative to `root`.
-fn walk(root: &Path) -> impl Iterator<Item = (std::path::PathBuf, String)> {
+/// The files under `root`, without the ones a deny rule keeps from the agent.
+fn walk(root: &Path, ctx: ToolCtx) -> impl Iterator<Item = (std::path::PathBuf, String)> {
     let root2 = root.to_path_buf();
+    let hides = ctx.rules.hides_any();
     ignore::WalkBuilder::new(root)
         .hidden(true)
         .git_ignore(true)
@@ -297,6 +299,7 @@ fn walk(root: &Path) -> impl Iterator<Item = (std::path::PathBuf, String)> {
         .build()
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter(move |e| !hides || !ctx.rules.hides(&ctx, e.path()))
         .map(move |e| {
             let rel = e.path().strip_prefix(&root2).unwrap_or(e.path()).to_string_lossy().replace('\\', "/");
             (e.into_path(), rel)
@@ -340,8 +343,9 @@ impl Tool for Glob {
             Ok(m) => m,
             Err(e) => return e,
         };
+        let ctx = ctx.clone();
         let hits = tokio::task::spawn_blocking(move || {
-            let mut hits: Vec<(std::time::SystemTime, String)> = walk(&root)
+            let mut hits: Vec<(std::time::SystemTime, String)> = walk(&root, ctx)
                 .filter(|(_, rel)| matches(rel))
                 .map(|(p, rel)| (std::fs::metadata(&p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), rel))
                 .collect();
@@ -450,12 +454,13 @@ impl Tool for Grep {
             None => None,
         };
         let root = input.get("path").and_then(Value::as_str).map(|p| resolve(ctx, p)).unwrap_or_else(|| ctx.cwd.clone());
+        let ctx = ctx.clone();
         let (out, shown, total) = tokio::task::spawn_blocking(move || {
             let files: Vec<(std::path::PathBuf, String)> = if root.is_file() {
                 let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 vec![(root.clone(), name)]
             } else {
-                walk(&root).collect()
+                walk(&root, ctx).collect()
             };
             let mut out: Vec<String> = Vec::new();
             // matches (files, in the modes that list files): how many are in `out`, and in all

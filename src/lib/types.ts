@@ -620,7 +620,8 @@ export interface KeepAwakeState { on: boolean; until?: number | null; lid?: bool
 // ---- DevCat Agent (crates/harness) ----
 export type AgentPolicy = "plan" | "ask" | "auto-edit" | "bypass";
 /** `confirm`: allows a call that can't be undone (`AgentApprovalRequest.confirm`) with what the user typed. */
-export type AgentDecision = { decision: "allow" } | { decision: "allow-for-session" } | { decision: "deny"; reason?: string | null } | { decision: "confirm"; text: string };
+/** `allow-rule`: allows it, and what `AgentApprovalRequest.always` names in this project from now on. */
+export type AgentDecision = { decision: "allow" } | { decision: "allow-for-session" } | { decision: "allow-rule" } | { decision: "deny"; reason?: string | null } | { decision: "confirm"; text: string };
 export interface AgentUsage { input_tokens: number; output_tokens: number; cache_read_tokens: number }
 export type AgentBlock =
   | { type: "text"; text: string }
@@ -651,6 +652,8 @@ export interface AgentContext {
   hooks?: string[];
   /** Hooks found but not allowed for this folder yet: they don't run until the user allows them. */
   hooksReview?: { files: string[]; commands: string[]; skipped: string[]; digest: string } | null;
+  /** Allow rules in the project's own files the user hasn't accepted yet: they don't count. */
+  rulesWaiting?: number;
   /** The folder is on an SSH host (its name): the agent's files and commands are there. */
   host?: string | null;
   /** That folder as the host resolved it (`ssh://…/home/me/app` for `ssh://…/~/app`). */
@@ -681,7 +684,14 @@ export interface AgentTrace { events: AgentTraceEvent[]; helpers: Record<string,
 export interface AgentChatInfo { sessionId: string; cwd: string; title: string; providerId: string; providerName: string; origin: string; busy: boolean; waiting: string | null; since: number }
 export interface AgentQuestion { toolUseId: string; question: string; options: string[] }
 /** `confirm`: the call can't be undone (dropping a database): the user types this to allow it. */
-export interface AgentApprovalRequest { toolUseId: string; tool: string; kind: "read" | "edit" | "edit-outside" | "exec" | "fetch" | "query"; summary: string; input: Record<string, unknown>; confirm?: string; warning?: string }
+export interface AgentApprovalRequest { toolUseId: string; tool: string; kind: "read" | "edit" | "edit-outside" | "exec" | "fetch" | "query"; summary: string; input: Record<string, unknown>; confirm?: string; warning?: string;
+  /** For a command: the permission rules "always allow" adds; `saves`: for the project, not only this chat. */
+  always?: { rules: string[]; saves: boolean };
+  /** Why a permission rule makes this call ask, whatever the mode. */
+  rule?: string }
+/** A permission rule in effect for a chat (`/permissions`). `on`: an allow rule from the project's files counts once accepted. */
+export interface AgentPermissionRule { rule: string; effect: "allow" | "ask" | "deny"; source: "user" | "project" | "local" | "chat"; file: string; on: boolean; problem: string | null }
+export interface AgentPermissions { rules: AgentPermissionRule[]; problems: string[]; note: string | null }
 /** Payload of `agent-event`. */
 export type AgentLiveEvent =
   | { type: "turnStart"; text: string; attachments?: string[] }

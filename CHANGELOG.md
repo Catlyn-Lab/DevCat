@@ -36,6 +36,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **DevCat Agent: web search and a better search in files** (#247): with an Anthropic or OpenAI (Responses) connection
   the agent can search the web through the provider, which bills it. Its `grep` can show the lines around a match, list only
   files or counts, match across lines and take a file type.
+- **DevCat Agent: permission rules** (#239): the approval card of a command offers **Always allow `npm test …` in this
+  project** instead of all commands. The rule goes in the project's `.claude/settings.local.json` and works in new chats
+  too. The agent also follows the allow, ask and deny rules you have for Claude Code, and `/permissions` lists them and
+  removes them. Allow rules that come with a project count only after you accept them there. "Always allow" on the
+  phone covers the same command, for that chat.
 - **DevCat Agent: a command that times out keeps its output** (#238): the agent gets what the command printed until
   then, and a command that prints a lot no longer takes all of it in memory (the first and last 1 MB of each stream
   are kept).

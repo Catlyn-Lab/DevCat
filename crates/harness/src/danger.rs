@@ -73,10 +73,40 @@ static FORK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([^(){};|&]+)\(\)\{
 /// selectors, the byte-order mark, soft hyphens and bidi controls. `r\u{200B}m` runs nothing in a
 /// shell, but a model can be led into writing it, and a check that sees two words is fooled.
 fn visible(command: &str) -> String {
-    command
-        .chars()
-        .filter(|&c| !matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{FE00}'..='\u{FE0F}' | '\u{00AD}' | '\u{180E}' | '\u{202A}'..='\u{202E}'))
-        .collect()
+    command.chars().filter(|&c| !invisible(c)).collect()
+}
+
+pub(crate) fn invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{FE00}'..='\u{FE0F}' | '\u{00AD}' | '\u{180E}' | '\u{202A}'..='\u{202E}')
+}
+
+/// Every command `command` runs, also inside others (`bash -c`, `$( … )`, `find -exec`), as its
+/// words, once from each place that can name a program: `sudo rm x` is `sudo rm x` and `rm x`. And
+/// whether some of it can't be known (a program in a variable, a quote that isn't closed). For the
+/// deny rules (`rules.rs`).
+pub(crate) fn commands(command: &str) -> (Vec<Vec<String>>, bool) {
+    let mut all = All::default();
+    let read = run(&visible(command), &mut all);
+    (all.commands, all.unclear || read.is_err())
+}
+
+#[derive(Default)]
+struct All {
+    commands: Vec<Vec<String>>,
+    unclear: bool,
+}
+
+impl Visit for All {
+    fn command(&mut self, words: &[Word]) {
+        let at = unwrap(words).at;
+        for from in 0..=at.min(words.len().saturating_sub(1)) {
+            self.commands.extend((!words.is_empty()).then(|| words[from..].iter().map(|w| w.text.clone()).collect()));
+        }
+        self.unclear |= words.get(at).is_some_and(|w| !w.subs.is_empty() || w.text.contains(['$', '*', '?', '[']));
+    }
+    fn pipeline(&mut self, _: &[Prog]) -> Option<&'static str> {
+        None
+    }
 }
 
 #[derive(Debug)]
@@ -136,6 +166,8 @@ trait Visit {
     fn text(&mut self, _: &str) -> Option<&'static str> {
         None
     }
+    /// One command as it's written, before its wrappers are taken off.
+    fn command(&mut self, _: &[Word]) {}
     /// One pipeline, each command unwrapped.
     fn pipeline(&mut self, progs: &[Prog]) -> Option<&'static str>;
 }
@@ -155,6 +187,7 @@ fn walk(text: &str, b: &mut Budget, depth: usize, v: &mut dyn Visit) -> Found {
 
 fn walk_script(script: &Script, b: &mut Budget, depth: usize, v: &mut dyn Visit) -> Found {
     for pipe in &script.pipelines {
+        pipe.iter().for_each(|c| v.command(&c.words));
         let progs: Vec<Prog> = pipe.iter().map(Prog::of).collect();
         if let Some(r) = visit(&progs, b, depth, v)? {
             return Ok(Some(r));
@@ -182,10 +215,11 @@ fn visit(progs: &[Prog], b: &mut Budget, depth: usize, v: &mut dyn Visit) -> Fou
                 return Ok(Some(r));
             }
         }
-        if let Some(words) = p.find_exec()
-            && let Some(r) = visit(&[Prog::from_words(words, &[])], b, depth + 1, v)?
-        {
-            return Ok(Some(r));
+        if let Some(words) = p.find_exec() {
+            v.command(words);
+            if let Some(r) = visit(&[Prog::from_words(words, &[])], b, depth + 1, v)? {
+                return Ok(Some(r));
+            }
         }
     }
     Ok(None)
@@ -577,7 +611,7 @@ fn known(name: &str) -> bool {
 /// The program a word names, lowercased, without its folder or `.exe`. A backslash is an escape in
 /// bash (`\rm` is `rm`) and a folder separator on Windows (`C:\Windows\System32\cmd.exe`): the
 /// reading that gives a program this module knows wins.
-fn prog_name(word: &str) -> String {
+pub(crate) fn prog_name(word: &str) -> String {
     let lower = word.to_lowercase();
     let plain = lower.replace('\\', "");
     let bash = plain.rsplit('/').next().unwrap_or("");

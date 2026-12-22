@@ -33,7 +33,7 @@ async fn sandboxed_commands_write_only_in_the_project() {
         return;
     }
     let (root, proj, outside) = folders();
-    let ctx = ToolCtx { cwd: proj.clone(), sandbox: true };
+    let ctx = ToolCtx { sandbox: true, ..ToolCtx::at(&proj) };
     let sh = |command: String| Shell.run(json!({ "command": command }), &ctx);
 
     let inside = sh("echo inside > in.txt && cat in.txt && echo quiet > /dev/null".into()).await;

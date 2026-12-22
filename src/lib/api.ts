@@ -2,7 +2,7 @@
 // their own api files under src/features/<feature>/api.ts.
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  AgentDecision, AgentJob, AgentModel, AgentOpened, AgentPolicy, AgentSettings, AgentTrace,
+  AgentDecision, AgentPermissions, AgentJob, AgentModel, AgentOpened, AgentPolicy, AgentSettings, AgentTrace,
   KeepAwakeState,
   UpdateInfo,
   GitRepo, GitLogQuery, GitCommit, GitCommitDetail, GitBlame, GitRefs, GitStash, CommitAction, RemoteOpts,
@@ -257,6 +257,9 @@ export const api = {
   /** Allow the hooks of a chat's folder as they are now (they run commands on this computer). */
   /** `digest`: the review the user saw; nothing is allowed if the hooks changed since. */
   agentTrustHooks: (sessionId: string, digest: string) => invoke<void>("agent_trust_hooks", { sessionId, digest }),
+  /** The permission rules in effect for a chat (`/permissions`). */
+  agentPermissions: (sessionId: string) => invoke<AgentPermissions>("agent_permissions", { sessionId }),
+  agentPermissionChange: (sessionId: string, rule: string, effect: string, source: string, action: "accept" | "decline" | "remove") => invoke<void>("agent_permission_change", { sessionId, rule, effect, source, action }),
   /** A chat's log and its helpers' logs, for the Trace view. */
   agentTrace: (sessionId: string) => invoke<AgentTrace>("agent_trace", { sessionId }),
   /** Scheduled DevCat Agent jobs (those of `cwd` when given). */
