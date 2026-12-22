@@ -47,6 +47,19 @@ export function mentionsIn(text: string, known: (path: string) => boolean): stri
   return out;
 }
 
+/** Every name `text` has after an `@`, as `mentionsIn` may take it: with and without what follows it. */
+export function namedIn(text: string): Set<string> {
+  const out = new Set<string>();
+  mentionsIn(text, (p) => { out.add(p.replace(/\/$/, "")); return false; });
+  return out;
+}
+
+/** `known` for `mentionsIn`, leaving `names` (from `namedIn`) out. */
+export const without = (names: Set<string>, known: (path: string) => boolean) => (path: string) => !names.has(path.replace(/\/$/, "")) && known(path);
+
+/** A message put back in the chat box, which mustn't become a command there (it may be a phone's). */
+export const asText = (text: string) => (shellCommand(text) === null ? text : ` ${text}`);
+
 /** The command of a message that starts with `!` (empty while there's only the `!`), else null. A
  *  Markdown picture (`![…](…)`) is text. */
 export function shellCommand(text: string): string | null {

@@ -337,12 +337,12 @@ export function dismissError(tabId: string) {
 
 /** Put a message back in the chat box to write it again. */
 export function writeAgain(tabId: string, text: string) {
-  patch(tabId, () => ({ draft: text }));
+  patch(tabId, () => ({ draft: text, draftElsewhere: null }));
 }
 
 /** The chat box took the unsent messages back. */
 export function clearDraft(tabId: string) {
-  patch(tabId, () => ({ draft: null }));
+  patch(tabId, () => ({ draft: null, draftElsewhere: null }));
 }
 
 /** Allow the hooks of a chat's folder as the chat shows them (`digest`); the chat's context updates
@@ -367,6 +367,10 @@ export async function editMessage(tabId: string, key: string) {
   const it = c.items[at];
   if (!it || it.kind !== "user") return;
   const nth = c.items.slice(0, at).filter((i) => i.kind === "user" && !i.queued && i.text === it.text).length;
+  if (!(await mayEndShells(tabId, "Edit this message?", "Stop & edit"))) return;
+  // (the chat may have moved on while that was asked: a phone's message, another chat in the tab)
+  const now = useAgent.getState().chats[tabId];
+  if (now?.sessionId !== c.sessionId || now.busy) return;
   try {
     const id = await api.agentFork(c.sessionId, it.text, nth);
     const old = c.sessionId;
@@ -374,7 +378,7 @@ export async function editMessage(tabId: string, key: string) {
     carryTabColor(old, id);
     // the tab's chat changes (AgentChat opens it); what was written comes back to the chat box
     // (no session until the new one is open: a message sent meanwhile mustn't go to the old one)
-    patch(tabId, () => ({ draft: it.text, attachments: it.attachments, sessionId: null, opening: true }));
+    patch(tabId, () => ({ draft: it.text, draftElsewhere: null, attachments: it.attachments, sessionId: null, opening: true }));
     useTabs.getState().update(tabId, { sessionId: id } as never);
     lastSeq.delete(old);
     await api.agentClose(old).catch(() => {});

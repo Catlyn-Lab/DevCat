@@ -7,7 +7,7 @@ import { api, errMsg } from "../../lib/api";
 import type { AgentModel } from "../../lib/types";
 import { fmtCost } from "../claude/util";
 import { relTime } from "../files/format";
-import { composing } from "./keys";
+import { composing, leftOver } from "./keys";
 import { chatCost, fmtTokens } from "./model";
 import type { SlashCommand } from "./slash";
 import { resumeChat, setModel, useAgent } from "./store";
@@ -17,6 +17,7 @@ function PickList<T>({ rows, placeholder, start = "", text, row, onPick, none }:
   const [q, setQ] = useState(start);
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
+  const [since] = useState(() => performance.now());
   const shown = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     return rows.filter((r) => words.every((w) => text(r).toLowerCase().includes(w)));
@@ -26,7 +27,8 @@ function PickList<T>({ rows, placeholder, start = "", text, row, onPick, none }:
   const onKey = (e: KeyboardEvent) => {
     if (composing(e.nativeEvent)) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (shown.length) setAt((sel + (e.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length); }
-    else if (e.key === "Enter") { e.preventDefault(); if (shown[sel]) onPick(shown[sel]); }
+    // (the Enter that opened the list, held down or pressed again at once, picks nothing)
+    else if (e.key === "Enter") { e.preventDefault(); if (shown[sel] && !leftOver(e.nativeEvent, since, performance.now())) onPick(shown[sel]); }
   };
   return (
     <div className="flex flex-col gap-2">

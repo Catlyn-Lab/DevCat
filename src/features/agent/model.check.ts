@@ -2,9 +2,9 @@
 // (features/agent/model.ts), for the parts a long turn leans on: a step that's tried again, a
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
-import { escape, nextPolicy, numberKey, tooSoon } from "./keys.ts";
+import { escape, leftOver, nextPolicy, numberKey, tooSoon } from "./keys.ts";
 import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, alwaysThinks, diffRows, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, resultLine, retryLabel, shellsLabel, toBlocks, turnStart, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
-import { mention, mentionAt, mentionsIn, shellCommand } from "./mentions.ts";
+import { asText, mention, mentionAt, mentionsIn, namedIn, shellCommand, without } from "./mentions.ts";
 import { fuzzy } from "../files/fuzzy.ts";
 import { allCommands, findModel, whatToDo } from "./slash.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
@@ -130,6 +130,9 @@ eq([numberKey(key("2"), 3, false), numberKey(key("4"), 3, false), numberKey(key(
 // two quick presses: the second is for the card before, not for the one that came up meanwhile
 eq(["1", "3", "Enter", " ", "Escape"].map((k) => [tooSoon(key(k), 1_000, 1_200), tooSoon(key(k), 1_000, 1_500)]), Array(5).fill([true, false]), "a card that just came up doesn't take an answer");
 eq([tooSoon(key("a"), 1_000, 1_200), tooSoon(key("Tab"), 1_000, 1_200), tooSoon(key("1", { metaKey: true }), 1_000, 1_200), tooSoon(key("Enter", { ctrlKey: true }), 1_000, 1_200)], [false, false, false, true], "typing, moving and shortcuts go on; Enter presses the button with any modifier");
+// nor does the press that opened a confirm or a list answer it, held down or pressed again at once
+eq([leftOver(key("Enter"), 1_000, 1_120), leftOver(key("Enter", { repeat: true }), 1_000, 5_000), leftOver(key(" ", { repeat: true }), 1_000, 5_000), leftOver(key("Enter"), 1_000, 1_500), leftOver(key("Tab", { repeat: true }), 1_000, 5_000)],
+  [true, true, true, false, false], "a second Enter doesn't confirm /clear, /resume or /model");
 const esc = (chat: { busy: boolean; empty: boolean; waiting?: boolean }, last: number, now: number, more: object = {}) => escape(key("Escape", more), chat, last, now);
 eq(esc({ busy: true, empty: false }, 0, 1_000), { act: "stop", last: 0 }, "Esc stops the agent, whatever is written");
 eq([esc({ busy: true, empty: true, waiting: true }, 0, 1).act, esc({ busy: true, empty: false, waiting: true }, 0, 1).act], ["deny", "deny"], "with a card waiting, Esc refuses that call and the turn goes on");
@@ -284,6 +287,16 @@ eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ bus
   eq(["clean", "x\n(exit code 1)", "Not run: the user's permission rule `x` refuses it.", "The user declined this call."].map((o) => [log(o).status, log(o).output === o, log(o).mine]),
     [["done", true, true], ["error", true, true], ["denied", true, true], ["denied", true, true]], "read back from the log");
   eq(toBlocks(after.items!).map((b) => b.kind), ["item", "item", "item"], "not folded");
+}
+
+// --- what a stopped turn didn't read, back in the chat box: no command, and no files for a phone's
+{
+  const end = { type: "turnEnd", end: "stopped", error: null, usage, title: "t", elapsedMs: 1, unsent: ["!rm -rf @key", "see @README.md, please", "look at @src/a.ts"] } as AgentLiveEvent;
+  const c = play([{ type: "turnStart", text: "go" }, { type: "queued", text: "!rm -rf @key" }, { type: "queued", text: "see @README.md, please" }, { type: "queued", text: "look at @src/a.ts", here: true }, end]);
+  eq(c.draftElsewhere, "!rm -rf @key\n\nsee @README.md, please", "what came from elsewhere");
+  eq([shellCommand(asText(c.draft!)), asText(c.draft!).trim(), asText("hello")], [null, c.draft, "hello"], "put back as text");
+  eq(mentionsIn(c.draft!, without(namedIn(c.draftElsewhere!), () => true)), ["src/a.ts"], "only what was written here names files");
+  eq(play([{ type: "turnStart", text: "go" }, { type: "queued", text: "mine", here: true }, { ...end, unsent: ["mine"] } as AgentLiveEvent]).draftElsewhere, null, "one's own");
 }
 
 // --- commands in the background

@@ -37,6 +37,10 @@ export function tooSoon(e: Key, since: number, now: number): boolean {
   return !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "Escape" || /^[1-9]$/.test(e.key));
 }
 
+/** Whether a key that would confirm a dialog or take a row of a list is left over from the press that
+ *  opened it: held down, or a second press right after. `since`: when it showed up. */
+export const leftOver = (e: Key, since: number, now: number): boolean => (!!e.repeat && (e.key === "Enter" || e.key === " ")) || tooSoon(e, since, now);
+
 /** What Esc does in a chat, when nothing in it took the key: refuse the call that waits for a yes
  *  (`waiting`), else stop the agent; twice in a row with nothing going on, go back to an earlier
  *  message. `last`: when the Esc before it was (0 = none). */

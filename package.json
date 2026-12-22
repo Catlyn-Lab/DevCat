@@ -23,7 +23,7 @@
     "check:tree": "node --experimental-strip-types src/features/connections/tree/rows.check.ts",
     "check:osc52": "node --experimental-strip-types src/lib/osc52.check.ts",
     "check:panes": "node --experimental-strip-types src/store/panes.check.ts",
-    "check:agent": "node --experimental-strip-types src/features/agent/model.check.ts",
+    "check:agent": "node --experimental-strip-types src/features/agent/model.check.ts && node src/features/agent/store.check.mjs",
     "check:html-assets": "node --experimental-strip-types src/features/files/viewers/htmlAssets.check.ts",
     "check:tab-colors": "node --experimental-strip-types src/features/claude/tabColors.check.ts",
     "check:todos": "node --experimental-strip-types src/features/todos/model.check.ts",

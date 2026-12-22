@@ -32,7 +32,7 @@ import { fuzzy } from "../files/fuzzy";
 import { useContextMenu } from "../connections/ContextMenu";
 import { ShellsBar, useRunningShells } from "./Shells";
 import { Highlight } from "../files/QuickOpen";
-import { mention, mentionAt, mentionsIn, shellCommand } from "./mentions";
+import { asText, mention, mentionAt, mentionsIn, namedIn, shellCommand, without } from "./mentions";
 
 export default function AgentChat({ tabId, cwd, connId = null, ghost = false, provider, visible, onReview }: { tabId: string; cwd: string; connId?: string | null; ghost?: boolean; provider: AiProvider; visible: boolean; onReview: () => void }) {
   const chat = useAgent((s) => s.chats[tabId]);
@@ -1284,13 +1284,19 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
   }, [text]);
 
-  // what it didn't read (it was stopped) comes back here
+  // what it didn't read (it was stopped) comes back here. As text: it's no `!command`, and what a
+  // phone or a chat app sent names no files (`held`: those names, until the box is emptied or sent)
+  const held = useRef(new Set<string>());
   useEffect(() => {
     if (!chat.draft) return;
     const d = chat.draft;
-    setText((t) => (t.trim() ? `${t}\n\n${d}` : d));
+    if (chat.draftElsewhere) {
+      for (const name of namedIn(chat.draftElsewhere)) held.current.add(name);
+      setNotice("A message sent from elsewhere came back unread. It's plain text here: a ! runs nothing, and an @ sends no file.");
+    }
+    setText((t) => (t.trim() ? `${t}\n\n${d}` : asText(d)));
     clearDraft(tabId);
-  }, [chat.draft, tabId]);
+  }, [chat.draft, chat.draftElsewhere, tabId]);
 
   // while it works too: the message goes in before its next step, as in Claude Code
   const submit = async (t = text) => {
@@ -1317,9 +1323,11 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
     // a ghost chat's messages aren't kept for ↑ either
     const known = new Set(files?.files);
     // (a name the list doesn't have may be a new file: the backend leaves out what isn't there)
-    const mentions = ghost ? [] : mentionsIn(t, (p) => known.has(p) || !/[.,;:!?)\]}'’”]$/.test(p));
-    if (await send(tabId, t, mentions)) { if (!chat.context?.ghost) remember(cwd, t); }
-    else setText(t);
+    const mentions = ghost ? [] : mentionsIn(t, without(held.current, (p) => known.has(p) || !/[.,;:!?)\]}'’”]$/.test(p)));
+    if (await send(tabId, t, mentions)) {
+      held.current.clear();
+      if (!chat.context?.ghost) remember(cwd, t);
+    } else setText(t);
   };
   /** Step through what was sent in this folder; false when there's nowhere to go. */
   const step = (back: boolean, el: HTMLTextAreaElement) => {
@@ -1490,7 +1498,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
           data-composer
           rows={2}
           value={text}
-          onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); setRecall(null); setPick(0); setNotice(null); }}
+          onChange={(e) => { if (!e.target.value) held.current.clear(); setText(e.target.value); setCaret(e.target.selectionStart); setRecall(null); setPick(0); setNotice(null); }}
           onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKey}
           onPaste={(e) => {

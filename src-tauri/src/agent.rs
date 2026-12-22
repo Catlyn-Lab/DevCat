@@ -1465,7 +1465,7 @@ pub async fn agent_plan(session_id: String, tool_use_id: String, answer: PlanAns
 /// None from a phone or a chat app: there they're only text).
 pub async fn agent_send(session_id: String, text: String, policy: Policy, model: Option<String>, attachments: Option<Vec<String>>, context_window: Option<u64>, sandbox: Option<bool>, effort: Option<String>, mentions: Option<Vec<String>>) -> AppResult<()> {
     let effort = effort.map(|e| devcat_harness::Effort::parse(&e));
-    start_turn(&session_id, text, policy, model, attachments.unwrap_or_default(), context_window, sandbox, effort, mentions.unwrap_or_default(), true).await.map(|_| ())
+    start_turn(&session_id, text, policy, model, attachments.unwrap_or_default(), context_window, sandbox, effort, mentions, true).await.map(|_| ())
 }
 
 /// The slash commands a chat in `cwd` has: the user's command templates and skills (see
@@ -1497,7 +1497,7 @@ pub async fn agent_sandbox() -> AppResult<SandboxInfo> {
 /// Send a message the way the chat does, and wait for the turn to end: (how it ended, the error).
 /// For scheduled jobs (agent_jobs.rs).
 pub async fn run_turn(session_id: &str, text: &str, policy: Policy, context_window: Option<u64>, sandbox: bool) -> AppResult<(String, Option<String>)> {
-    let done = start_turn(session_id, text.to_string(), policy, None, vec![], context_window, Some(sandbox), None, vec![], false)
+    let done = start_turn(session_id, text.to_string(), policy, None, vec![], context_window, Some(sandbox), None, None, false)
         .await?
         .ok_or_else(|| AppError::msg("The agent is still working. Stop it or wait for it to finish."))?;
     let (end, error) = done.await.map_err(|e| AppError::msg(e.to_string()))?;
@@ -1533,7 +1533,7 @@ async fn with_mentions(run: &Run, mentions: Vec<String>) -> (devcat_harness::men
         for m in mentions {
             let path = devcat_harness::tools::resolve(&ctx, &m);
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            let picture = IMAGE_TYPES.iter().find(|(e, _)| *e == ext).filter(|_| images.len() < MAX_IMAGES && devcat_harness::mentions::refused(&m, &ctx).is_none());
+            let picture = IMAGE_TYPES.iter().find(|(e, _)| *e == ext).filter(|_| images.len() < MAX_IMAGES && devcat_harness::mentions::refused(&m, &ctx).is_none() && !devcat_harness::mentions::leads_out(&m, &ctx));
             let small = tokio::fs::metadata(&path).await.is_ok_and(|x| x.is_file() && x.len() <= MAX_IMAGE);
             match picture.filter(|_| small) {
                 Some((_, media_type)) => {
@@ -1548,7 +1548,21 @@ async fn with_mentions(run: &Run, mentions: Vec<String>) -> (devcat_harness::men
         out.context.extend(shown);
         return (out, images);
     };
-    (devcat_harness::mentions::read(&mentions, &crate::agent_ssh::Read(host.clone()), &ctx).await, vec![])
+    // the host says where its links lead; what it can't say and isn't plainly inside stays behind too
+    let (mut inside, mut outside) = (Vec::new(), Vec::new());
+    for m in mentions {
+        let at = host.path(&m);
+        match host.real_path(&at).await {
+            Some(real) if host.inside(&real) => inside.push(m),
+            None if host.inside(&at) => {}
+            _ => outside.push(m),
+        }
+    }
+    let mut out = devcat_harness::mentions::read(&inside, &crate::agent_ssh::Read(host.clone()), &ctx).await;
+    for m in outside {
+        out.keep_outside(&m);
+    }
+    (out, vec![])
 }
 
 /// The files and folders of a chat's folder, for the chat box's `@` list.
@@ -1667,7 +1681,7 @@ fn compact_focus(text: &str) -> Option<String> {
 /// Start a turn in the background; the handle gives how it ended. While one runs, the message is
 /// queued for it instead (`queue`, the chat's messages: no handle then), or refused (a job's).
 #[allow(clippy::too_many_arguments)]
-async fn start_turn(session_id: &str, text: String, policy: Policy, model: Option<String>, attachments: Vec<String>, context_window: Option<u64>, sandbox: Option<bool>, effort: Option<Option<devcat_harness::Effort>>, mentions: Vec<String>, queue: bool) -> AppResult<Option<tokio::task::JoinHandle<(Value, Option<String>)>>> {
+async fn start_turn(session_id: &str, text: String, policy: Policy, model: Option<String>, attachments: Vec<String>, context_window: Option<u64>, sandbox: Option<bool>, effort: Option<Option<devcat_harness::Effort>>, mentions: Option<Vec<String>>, queue: bool) -> AppResult<Option<tokio::task::JoinHandle<(Value, Option<String>)>>> {
     let run = run_of(session_id)?;
     if text.trim().is_empty() && attachments.is_empty() {
         return Err(AppError::msg("Type a message first"));
@@ -1684,11 +1698,21 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
     let compact = if theirs.is_none() && attachments.is_empty() { compact_focus(&text) } else { None };
     let command = theirs.or_else(|| if run.ghost.is_none() { devcat_harness::commands::built_in(&text) } else { None });
     let (message, mut images) = with_attachments(&text, &attachments, run.remote.as_deref()).await;
-    let (files, pictures) = if compact.is_none() { mentioned(&run, mentions).await } else { Default::default() };
+    // (only the computer's window says which files a message names: see `agent_send`)
+    let here = mentions.is_some();
+    let (files, pictures) = if compact.is_none() { mentioned(&run, mentions.unwrap_or_default()).await } else { Default::default() };
     images.extend(pictures);
+    let devcat_harness::mentions::Mentioned { context, kept_back: held } = files;
     let kept_back = |why: &String| json!({ "type": "hook", "event": "Permissions", "message": why });
-    // the files were put back to a checkpoint since the agent last worked (`agent_restore`)
-    let command: Vec<String> = if compact.is_none() { run.restored.lock().take().into_iter().chain(command).chain(files.context).chain(run.jobs.news()).collect() } else { command.into_iter().collect() };
+    // What the model gets with the message. Called once the message is taken: a refused one mustn't use
+    // up what's told once (that the files were put back to a checkpoint, `agent_restore`; the
+    // background commands that ended).
+    let with_it = |run: &Run| -> Vec<String> {
+        if compact.is_some() {
+            return command.into_iter().collect();
+        }
+        run.restored.lock().take().into_iter().chain(command).chain(context).chain(run.jobs.news()).collect()
+    };
     // While it works, a message from the chat goes in before its next step, as in Claude Code: no
     // need to stop it first (a job's is refused). Decided under `live`, where a turn also ends, so
     // a message is either read by the turn or starts the next one.
@@ -1706,14 +1730,14 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
             }
             // The user's own switch comes by `agent_policy`. A message (which may come from a phone
             // or a chat app, with the mode chosen there) only makes a running turn stricter.
-            let mut event = json!({ "type": "queued", "text": text, "attachments": attachments });
+            let mut event = json!({ "type": "queued", "text": text, "attachments": attachments, "here": here });
             if run.policy.tighten(policy) {
                 // the chats' mode switches follow (desktop and phone)
                 event["policy"] = json!(policy);
             }
-            run.inbox.push_with(message, images, command);
+            run.inbox.push_with(message, images, with_it(&run));
             run.approver.send_with(&mut live, event);
-            for why in &files.kept_back {
+            for why in &held {
                 run.approver.send_with(&mut live, kept_back(why));
             }
             drop(live);
@@ -1724,6 +1748,7 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
         run.policy.set(policy);
         run.busy.store(true, Ordering::SeqCst);
     }
+    let command = with_it(&run);
     let cancel = Cancel::default();
     *run.cancel.lock() = cancel.clone();
     run.since.store(now_ms(), Ordering::SeqCst);
@@ -1735,7 +1760,7 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
         let started = std::time::Instant::now();
         let ap = run.approver.clone();
         ap.send(json!({ "type": "turnStart", "text": text, "attachments": attachments }));
-        for why in &files.kept_back {
+        for why in &held {
             ap.send(kept_back(why));
         }
         chat_changed(&run.id);
@@ -2243,7 +2268,7 @@ mod tests {
     async fn the_mode_of_a_working_chat_changes_at_once() {
         let (run, dir) = open_chat(Default::default(), true).await;
         let (id, policy) = (run.id.clone(), run.policy.clone());
-        let queue = async |policy| start_turn(&id, "and this".into(), policy, None, vec![], None, None, None, vec![], true).await.unwrap().is_none();
+        let queue = async |policy| start_turn(&id, "and this".into(), policy, None, vec![], None, None, None, None, true).await.unwrap().is_none();
         agent_policy(id.clone(), Policy::AutoEdit).await.unwrap();
         assert_eq!(policy.get(), Policy::AutoEdit);
         // a queued message with a stricter mode brings it; one with a looser mode (sent from a phone or a
@@ -2348,6 +2373,42 @@ mod tests {
         let told = m.context.join("\n");
         assert!(told.contains("# Shop") && told.contains("@logo.png: it's picture 1") && !told.contains("hunter2") && !told.contains("nobody"), "{told}");
         assert_eq!((images.len(), m.kept_back.len()), (1, 1));
+        RUNS.lock().remove(&run.id);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mentions_on_an_ssh_host_stay_in_its_folder() {
+        let dir = std::env::temp_dir().join(format!("devcat-mentions-ssh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("proj")).unwrap();
+        std::fs::write(dir.join("key"), "hunter2").unwrap();
+        std::fs::write(dir.join("proj/README.md"), "# Shop").unwrap();
+        std::os::unix::fs::symlink("../key", dir.join("proj/link")).unwrap();
+        let uri = format!("ssh://{}{}", crate::claude::remote::LOCAL_TEST_HOST, dir.join("proj").canonicalize().unwrap().display());
+        let host = Arc::new(crate::agent_ssh::probe(&uri).await.unwrap());
+        let (run, chat) = open_chat(devcat_harness::tools::Registry::standard(), false).await;
+        RUNS.lock().remove(&run.id);
+        let mut run = Arc::into_inner(run).unwrap();
+        run.remote = Some(host);
+        let names = ["README.md", "../key", "link", "nobody"].map(String::from).to_vec();
+        let (m, _) = with_mentions(&run, names).await;
+        let told = m.context.join("\n");
+        assert!(told.contains("# Shop") && !told.contains("hunter2"), "{told}");
+        assert_eq!(m.kept_back.len(), 2, "{:?}", m.kept_back);
+        let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(chat));
+    }
+
+    #[tokio::test]
+    async fn a_refused_message_leaves_what_the_next_one_tells() {
+        let (run, dir) = open_chat(devcat_harness::tools::Registry::standard(), true).await;
+        *run.restored.lock() = Some("The files were put back.".into());
+        let out = run.turn.lock().await.0.tools.get("shell").unwrap().run(json!({ "command": "sleep 300", "background": true }), &devcat_harness::tools::ToolCtx::at(&dir)).await;
+        assert!(out.content.contains("job_1"), "{}", out.content);
+        // (stopped by the user: the model hasn't heard)
+        assert!(run.jobs.stop("job_1").await);
+        assert!(run_turn(&run.id, "a job's", Policy::Ask, None, false).await.is_err());
+        assert!(run.restored.lock().is_some() && run.jobs.news().is_some(), "the refused message used them up");
         RUNS.lock().remove(&run.id);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -774,8 +774,12 @@ if command -v setsid >/dev/null 2>&1; then setsid "$2" -lc "$3" </dev/null 3<&- 
 else set -m; "$2" -lc "$3" </dev/null 3<&- & set +m; fi
 job=$!
 (cat <&3; kill -TERM -- "-$job"; sleep 2; kill -KILL -- "-$job") >/dev/null 2>&1 &
+watch=$!
 wait "$job"
 code=$?
+# the watchdog first: left there, it would signal the group's number after it's free
+kill -KILL "$watch" 2>/dev/null
+wait "$watch" 2>/dev/null
 kill -KILL -- "-$job" 2>/dev/null
 exit "$code""#;
 
@@ -1068,6 +1072,32 @@ mod tests {
         }
         let end = t.get(SHELL_OUTPUT).unwrap().run(json!({ "id": "job_1" }), &ctx).await;
         assert!(end.content.starts_with("job_1 has ended with exit code 5") && end.content.ends_with("\nb"), "{}", end.content);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A command that ends by itself leaves no watchdog behind: the connection closing later must
+    /// signal nothing (the group's number may be another program's by then).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_watchdog_is_gone_once_the_command_has_ended() {
+        let (dir, h) = project();
+        let log = dir.join("signals");
+        // (`kill` is a builtin: a function of that name sees what the script and its watchdog signal)
+        let script = format!("kill() {{ echo \"$*\" >> {}; command kill \"$@\" 2>/dev/null; }}\n{BACKGROUND}", sh_quote(&log.to_string_lossy()));
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", &script, "devcat", &h.root, "sh", "exit 3"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+        let mut child = cmd.spawn().unwrap();
+        let connection = child.stdin.take().unwrap();
+        // (waited for by hand: `Child::wait` would close the connection first)
+        let code = loop {
+            if let Some(status) = child.try_wait().unwrap() { break status.code() }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(code, Some(3));
+        std::fs::write(&log, "").unwrap();
+        drop(connection);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "", "signalled after the command was over");
         let _ = std::fs::remove_dir_all(dir);
     }
 

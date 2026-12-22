@@ -10,7 +10,7 @@ export type ToolStatus = "pending" | "approval" | "question" | "plan" | "running
 
 export type Item =
   /** `queued`: sent while the agent worked, not read yet; `during`: read by a turn that was under way. */
-  | { kind: "user"; key: string; text: string; attachments: string[]; queued?: boolean; during?: boolean }
+  | { kind: "user"; key: string; text: string; attachments: string[]; queued?: boolean; during?: boolean; here?: boolean }
   | { kind: "answer"; key: string; text: string; thinking: string; streaming: boolean; thinkingMs: number | null; thinkingStart: number | null }
   /** `helper`: for a `subagent` call, the tool calls its helper made (live only; they're in the
    *  helper's own session). `live`: the last lines a running command printed so far. `mine`: a command the user ran from the chat box. */
@@ -109,6 +109,8 @@ export interface ChatView {
   policy?: AgentPolicy;
   /** Messages it didn't read (it stopped), back for the chat box. */
   draft?: string | null;
+  /** The part of `draft` that was sent from elsewhere (a phone, a chat app). */
+  draftElsewhere?: string | null;
 }
 
 export const ZERO: AgentUsage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 };
@@ -289,7 +291,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
     case "userCommandEnd":
       return { items: items.map((i): Item => (i.kind === "tool" && i.mine && (i.status === "pending" || i.status === "running" || i.status === "approval") ? { ...i, status: "error", request: null, output: i.output || (i.live ?? ""), live: undefined } : i)), busy: false, error: e.error };
     case "queued":
-      items.push({ kind: "user", key: key(), text: e.text, attachments: e.attachments ?? [], queued: true });
+      items.push({ kind: "user", key: key(), text: e.text, attachments: e.attachments ?? [], queued: true, here: !!e.here });
       return e.policy ? { items, policy: e.policy } : { items };
     case "userMessage": {
       // the oldest one waiting is the one it read (or a hook refused: it goes, the hook's note says why)
@@ -425,14 +427,18 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       return { items };
     case "turnEnd": {
       // what it didn't read goes back to the chat box
-      const draft = e.unsent?.length ? e.unsent.map((t) => splitAttachments(t).text).join("\n\n") : null;
+      const unsent = e.unsent?.map((t) => splitAttachments(t).text) ?? [];
+      const draft = unsent.length ? unsent.join("\n\n") : null;
+      // those of them this computer's window didn't send (when in doubt: not its own)
+      const own = items.flatMap((i) => (i.kind === "user" && i.queued && i.here ? [i.text] : []));
+      const elsewhere = unsent.filter((t) => { const at = own.indexOf(t); if (at >= 0) own.splice(at, 1); return at < 0; }).join("\n\n");
       const closed = items.filter((i) => !(i.kind === "user" && i.queued) && i.kind !== "retry").map((i): Item => (i.kind === "answer" && i.streaming ? { ...i, streaming: false }
         : i.kind === "tool" && (i.status === "pending" || i.status === "running" || i.status === "approval" || i.status === "question" || i.status === "plan") ? { ...i, status: "error" as const, request: null, question: null, output: i.output || (i.live ?? ""), live: undefined }
         : i.kind === "compacted" && i.state === "running" ? { ...i, state: "failed" }
         : i));
       const tokens = e.usage.input_tokens + e.usage.output_tokens;
       closed.push({ kind: "end", key: key(), end: e.end, error: e.error, elapsedMs: e.elapsedMs, tokens });
-      return { items: closed, busy: false, usage: e.usage, title: e.title, ...(draft ? { draft } : {}) };
+      return { items: closed, busy: false, usage: e.usage, title: e.title, ...(draft ? { draft, draftElsewhere: elsewhere || null } : {}) };
     }
   }
 }

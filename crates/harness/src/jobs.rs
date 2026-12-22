@@ -362,7 +362,14 @@ impl Jobs {
             let mut stop = watched.stop.subscribe();
             let ends = async {
                 tokio::join!(pour(stdout, &watched, mark), pour(stderr, &watched, None));
-                child.wait().await
+                let status = child.wait().await;
+                // a child without a group of its own (the local ssh) is reaped now: its number may be
+                // another process's before long, so no signal goes to it anymore
+                #[cfg(unix)]
+                if !group && status.is_ok() {
+                    lock(&watched.tree).take().into_iter().for_each(Tree::done);
+                }
+                status
             };
             tokio::pin!(ends);
             let state = tokio::select! {
@@ -672,6 +679,37 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         false
+    }
+
+    /// As the SSH starter does it: a child without a process group of its own.
+    struct Alone(Arc<Mutex<u32>>);
+
+    #[async_trait]
+    impl Starter for Alone {
+        async fn start(&self, _: &str, _: &ToolCtx) -> Result<Started, ToolOutput> {
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.args(["-c", "echo up"]).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+            let child = cmd.spawn().map_err(|e| ToolOutput::err(e.to_string()))?;
+            *lock(&self.0) = child.id().unwrap();
+            Ok(Started { child, group: false, mark: None, keep: Box::new(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_child_without_a_group_is_not_signalled_once_it_is_reaped() {
+        let pid: Arc<Mutex<u32>> = Arc::default();
+        let jobs = Jobs::default();
+        let job = jobs.add("x", Alone(pid.clone()).start("x", &ToolCtx::at(".")).await.unwrap()).unwrap();
+        for _ in 0..100 {
+            if !job.running() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(!job.running());
+        jobs.close();
+        let pid = *lock(&pid) as i32;
+        assert!(!crate::hooks::SIGNALED.lock().unwrap().contains(&pid), "{pid} was signalled after it was reaped");
     }
 
     #[tokio::test]

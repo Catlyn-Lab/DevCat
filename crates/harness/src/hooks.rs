@@ -564,8 +564,14 @@ impl Tree {
     }
 }
 
+/// Tests: what was signalled.
+#[cfg(all(test, unix))]
+pub(crate) static SIGNALED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
 #[cfg(unix)]
 fn send_signal(pid: i32, sig: i32) {
+    #[cfg(test)]
+    SIGNALED.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
     unsafe extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
