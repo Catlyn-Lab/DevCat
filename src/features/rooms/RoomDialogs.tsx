@@ -168,8 +168,8 @@ export function SettingsDialog({ open, onClose, room, view }: { open: boolean; o
   useEffect(() => {
     if (!open) return;
     setName(view.settings.name);
-    // DevCat Agent and Claude Code connections (each Claude account with its own login is one)
-    void api.aiProvidersList().then((p) => setProviders(p.filter((x) => x.kind === "agent" || x.kind === "claude"))).catch(() => {});
+    // DevCat Agent, Claude Code (each account with its own login is one) and Hermes Agent connections
+    void api.aiProvidersList().then((p) => setProviders(p.filter((x) => x.kind === "agent" || x.kind === "claude" || x.kind === "hermes"))).catch(() => {});
   }, [open, view.settings.name]);
   const run = async (f: () => Promise<unknown>, done?: string) => {
     try {
@@ -223,17 +223,19 @@ export function SettingsDialog({ open, onClose, room, view }: { open: boolean; o
             label="AI connection"
             hint={
               providers.length === 0
-                ? "Add a DevCat Agent or Claude Code connection first (AI → Connections)."
+                ? "Add a DevCat Agent, Claude Code or Hermes Agent connection first (AI → Connections)."
                 : chosen?.kind === "claude"
                   ? "Claude Code runs on this computer with only the room's tools: no shell, no files, no connections, no web, none of your MCP servers, hooks or plugins."
-                  : undefined
+                  : chosen?.kind === "hermes"
+                    ? "Hermes runs on this computer with only the room's tools: no shell, no files, no web, none of your Hermes tools, skills, memory or plugins. The first answer with a new Hermes version takes longer: DevCat checks that version first. macOS and Linux only."
+                    : undefined
             }
           >
             <Select value={view.prefs.agentProvider ?? ""} onChange={(e) => setPrefs({ agentProvider: e.target.value || null })}>
               <option value="">The first DevCat Agent connection</option>
               {providers.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.kind === "claude" ? `${p.name} (Claude Code${p.login ? `, ${p.login}` : ""})` : p.name}
+                  {p.kind === "claude" ? `${p.name} (Claude Code${p.login ? `, ${p.login}` : ""})` : p.kind === "hermes" ? `${p.name} (Hermes Agent${p.hermes?.model ? `, ${p.hermes.model}` : ""})` : p.name}
                 </option>
               ))}
             </Select>

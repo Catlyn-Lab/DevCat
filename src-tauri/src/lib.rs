@@ -50,6 +50,7 @@ mod review;
 mod rooms;
 mod rooms_agent;
 mod rooms_github;
+mod rooms_hermes;
 mod rooms_memory;
 mod rooms_tools;
 mod rt;

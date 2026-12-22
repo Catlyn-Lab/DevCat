@@ -531,6 +531,16 @@ so what comes from a room is untrusted input. Keep these rules:
   (`Scope::room`: that room's agent tools, nothing else), none of the user's settings, hooks or plugins, and
   `dontAsk` with exactly the room tools allowed. An instruction not to use Bash isn't enough: keep the tools
   absent, and keep `Scope::room` offering nothing beyond the room tools.
+- **Neither has Hermes Agent** (`rooms_hermes.rs`): a `HERMES_HOME` made for the run and deleted after it, with DevCat's
+  `config.yaml` alone (one MCP server, `devcat mcp --room <id>`, `-t mcp-devcat`, tool search and every built-in
+  toolset off), an environment built from a list (the providers' keys, never `HERMES_*`), and the user's `auth.json`
+  linked in. Hermes fills in `@file:` / `@url:` in a prompt without any tool, so `inert` breaks them. `hermes chat`
+  leaves its work to a background gateway, so DevCat starts that gateway itself and ends its process group and what it
+  started. In a new home an installed Hermes also downloads a Python environment and plugins, in a detached process:
+  lazy installs are off, and the user's `installs` folder is linked in. Hermes updates itself, so `check` first runs
+  each version against a model DevCat plays and refuses it if it offers anything but the room's tools. Change the way
+  a run is started only together with that check, and run `DEVCAT_TEST_HERMES=<hermes> cargo test
+  --no-default-features --lib real_hermes -- --ignored` against a real one.
 - **A room linked to a project lends the room agent that project's memory, read-only** (`rooms_memory.rs`,
   `Prefs::folder` / `Prefs::project`, local, never shared; no `ssh://` folder). Its turn lists that place's
   memories (`memory::place_brief`: never the ones for every project, they're about the user), and it gets

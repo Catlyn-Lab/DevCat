@@ -12,6 +12,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Rooms: Hermes Agent as your room agent** (#217): **Room settings → AI connection** also lists your Hermes Agent
+  connections, so a free model can answer in a room. Hermes gets only the room's tools: no shell, files, web, browser,
+  memory or skills, and none of your Hermes setup but its login and model. The first answer with a new Hermes version
+  takes longer: DevCat first checks that this version keeps to the room's tools, and doesn't use it in rooms if it
+  doesn't. macOS and Linux only.
 - **A crashed window page no longer costs your sessions** (#250): when a window's page crashes (macOS and Windows),
   DevCat loads it again and brings its terminals back in tabs, with Claude Code and its sub-agents still running.
   Edits that weren't saved are gone. A window that only stops answering is left alone.

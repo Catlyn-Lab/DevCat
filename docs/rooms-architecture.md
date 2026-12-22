@@ -325,6 +325,26 @@ reply, claims released, Stop works. A test drives a stand-in `claude` that asks 
 Not yet: the room's linked project folder (#206) as its working folder (never an `ssh://` one), images in
 `room_read` (MCP answers are text), Codex and Gemini.
 
+### 6.1.2 Hermes Agent as the room agent (built)
+
+The same picker lists Hermes Agent connections (macOS and Linux). `rooms_hermes.rs` runs `hermes chat --oneshot` so
+that Hermes's own tools don't exist for it:
+
+- a `HERMES_HOME` of its own for each run, deleted after it, with a `config.yaml` DevCat writes: one MCP server
+  (`devcat mcp --room <id>`, only the room agent's tools of that moment), `-t mcp-devcat`, every built-in toolset and
+  tool search off, 30 turns, the room agent's prompt as `agent.system_prompt`;
+- of the user's `~/.hermes`: `auth.json` (linked, so a renewed login is kept), the providers' keys of `.env`, and the
+  `model` section if the connection names no provider. No other variable or setting;
+- `@file:`, `@url:`, `@diff` and the like in room text are broken before Hermes sees them: it would fill them in itself;
+- Hermes does the work in a background gateway that outlives `hermes chat`. DevCat starts that gateway, in a process
+  group with a watchdog, and ends the group (and what it started in others) after the answer, on Stop, at the time
+  limit and if DevCat goes away;
+- installs are off (`HERMES_DISABLE_LAZY_INSTALLS`), and the run uses the Python environments the user's Hermes has
+  (`installs`, linked): in a new home Hermes would download hundreds of MB and leave a detached installer running;
+- before the first run of each Hermes version (while DevCat is open), the same setup runs against a model DevCat
+  plays on 127.0.0.1: the tools offered must be exactly the room's, and calls to its shell, file and other tools must
+  leave nothing behind. Otherwise DevCat refuses to run it in rooms.
+
 ### 6.2 Between a room and the rest of DevCat (built)
 
 - **In:** a note, a memory (into `memory/`), a skill folder (into `skills/`) or a repository's diff (into
