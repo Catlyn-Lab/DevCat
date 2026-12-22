@@ -12,6 +12,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Rooms: Hermes Agent as your room agent** (#217): **Room settings → AI connection** also lists your Hermes Agent
+  connections, so a free model can answer in a room. Hermes gets only the room's tools: no shell, files, web, browser,
+  memory or skills, and none of your Hermes setup but its login and model. The first answer with a new Hermes version
+  takes longer: DevCat first checks that this version keeps to the room's tools, and doesn't use it in rooms if it
+  doesn't. macOS and Linux only.
 - **Sync MCP: Claude Desktop, GitHub Copilot, Windsurf, Cline and Zed** (#18): Sync MCP can put DevCat's server in
   their configs too, edited in place so comments and your other servers stay. If you already synced, DevCat only offers
   them: tick the ones you want in Sync MCP. **Copy config** gives the entry for any other agent.

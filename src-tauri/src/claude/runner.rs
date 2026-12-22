@@ -435,7 +435,7 @@ pub(super) async fn spawn_run(sink: Sink, cwd: &str, spec: Spawn) -> AppResult<S
 /// then SIGKILL. A run that ends in DevCat sends the line, and it leaves. In its own process
 /// group, so a Ctrl+C meant for DevCat (in a terminal) doesn't stop it first.
 #[cfg(unix)]
-fn watchdog(pgid: u32) -> std::io::Result<tokio::process::Child> {
+pub(crate) fn watchdog(pgid: u32) -> std::io::Result<tokio::process::Child> {
     let mut cmd = tokio::process::Command::new("/bin/sh");
     cmd.args(["-c", "read _ || { kill -TERM -\"$1\"; sleep 2; kill -KILL -\"$1\"; } 2>/dev/null", "devcat-watchdog", &pgid.to_string()])
         .stdin(Stdio::piped())

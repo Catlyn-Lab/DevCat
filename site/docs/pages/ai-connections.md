@@ -46,6 +46,9 @@ An *AI connection* tells DevCat which agent CLI to start in the AI workspace. Cl
 DevCat starts it as `hermes chat --model=… --provider=…`, so a connection's choice applies only to its own chats.
 Hermes's other settings (tools, skills, memory) are its own, in `~/.hermes`.
 
+It can also be your agent in a room (macOS and Linux): choose the connection in **Room settings → AI connection**.
+There it gets only the room's tools, and of `~/.hermes` only your login, the model and its provider's API key.
+
 ## DevCat Agent
 
 DevCat Agent is built into DevCat: no CLI to install. It talks to a model API directly and has its own chat view.

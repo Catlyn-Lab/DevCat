@@ -218,7 +218,7 @@ pub(crate) fn tools_for(scope: &Scope, client: &str, in_app: bool) -> Vec<Arc<dy
 fn client_name(info: &Value, config: Option<&str>) -> String {
     let name = info.get("name").and_then(Value::as_str).unwrap_or("").trim().to_lowercase();
     // `claude-ai` is Claude Desktop: before `claude`
-    let known = [("claude-ai", "claude-desktop"), ("claude", "claude-code"), ("codex", "codex"), ("gemini", "gemini"), ("cursor", "cursor"), ("opencode", "opencode"), ("command code", "command-code"), ("commandcode", "command-code"), ("command-code", "command-code"), ("copilot", "copilot"), ("visual studio code", "copilot"), ("windsurf", "windsurf"), ("cline", "cline"), ("devcat", "devcat-agent")];
+    let known = [("claude-ai", "claude-desktop"), ("claude", "claude-code"), ("codex", "codex"), ("gemini", "gemini"), ("cursor", "cursor"), ("opencode", "opencode"), ("command code", "command-code"), ("commandcode", "command-code"), ("command-code", "command-code"), ("copilot", "copilot"), ("visual studio code", "copilot"), ("hermes", crate::rooms_hermes::CLIENT), ("windsurf", "windsurf"), ("cline", "cline"), ("devcat", "devcat-agent")];
     match known.iter().find(|(k, _)| name.contains(k)) {
         Some((_, n)) => n.to_string(),
         None => match config.filter(|c| !c.is_empty()) {

@@ -2,8 +2,8 @@
 //! reads the room, discusses, claims a section before changing it, and proposes changes for
 //! people to accept (or, if the room's owner allows it, edits inside its claim). Its answer is
 //! posted to the thread. It runs with this DevCat user's model and key: a DevCat Agent connection,
-//! or Claude Code (`run_claude`, with the same room tools over `devcat mcp --room` and Claude
-//! Code's own tools off).
+//! or Claude Code or Hermes Agent (`run_claude`, `run_hermes`: the same room tools over `devcat mcp
+//! --room`, and none of their own).
 //!
 //! It only has room tools: no shell, no files on this computer, no connections, no web (only the
 //! room's GitHub repository, where this user set one up and turned it on: `rooms_github.rs`). What
@@ -134,18 +134,18 @@ fn within_rate(room: &str) -> bool {
     true
 }
 
-/// The AI connection the agent uses in this room: the room's choice (a DevCat Agent or a Claude
-/// Code connection), else the first DevCat Agent connection.
+/// The AI connection the agent uses in this room: the room's choice (a DevCat Agent, Claude Code or
+/// Hermes Agent connection), else the first DevCat Agent connection.
 async fn provider(r: &Room) -> Result<crate::ai::AiProvider, AppError> {
     use crate::ai::AiKind;
     let all = crate::ai::providers().await?;
     let p = match r.prefs().agent_provider {
         Some(id) => all.into_iter().find(|p| p.id == id).ok_or_else(|| AppError::msg("The AI connection chosen for this room is gone: choose another one in Room settings."))?,
-        None => all.into_iter().find(|p| p.kind == AiKind::Agent).ok_or_else(|| AppError::msg("Add a DevCat Agent connection (AI → Connections), or choose Claude Code in Room settings, so your agent can answer in rooms."))?,
+        None => all.into_iter().find(|p| p.kind == AiKind::Agent).ok_or_else(|| AppError::msg("Add a DevCat Agent connection (AI → Connections), or choose Claude Code or Hermes Agent in Room settings, so your agent can answer in rooms."))?,
     };
     match p.kind {
-        AiKind::Agent | AiKind::Claude => Ok(p),
-        k => Err(AppError::msg(format!("Your agent in rooms runs on a DevCat Agent or Claude Code connection; \"{}\" is {}.", p.name, k.label()))),
+        AiKind::Agent | AiKind::Claude | AiKind::Hermes => Ok(p),
+        k => Err(AppError::msg(format!("Your agent in rooms runs on a DevCat Agent, Claude Code or Hermes Agent connection; \"{}\" is {}.", p.name, k.label()))),
     }
 }
 
@@ -161,6 +161,11 @@ async fn answer(r: &Arc<Room>, trigger: &Message, cancel: &Cancel) -> Result<(),
         let work = dir.join(CLAUDE_WORK_DIR);
         std::fs::create_dir_all(&work).map_err(|e| AppError::msg(e.to_string()))?;
         return run_claude(r, trigger, l.program.into(), l.env, &work, cancel).await;
+    }
+    if p.kind == crate::ai::AiKind::Hermes {
+        // the connection's model, provider and variables; its extra arguments are left out, as above
+        let l = crate::ai::launch(&p.id, vec![]).await?;
+        return run_hermes(r, trigger, l.program.into(), l.env, p.hermes.unwrap_or_default(), RUN_TIMEOUT, cancel).await;
     }
     let (_, cfg) = crate::ai::agent_config(&p.id)?;
     // the project this user linked the room to: its memory (rooms_memory.rs)
@@ -210,12 +215,42 @@ async fn run_claude(r: &Arc<Room>, trigger: &Message, program: std::path::PathBu
     };
     let c = cancel.clone();
     let res = crate::claude::headless::run(job, Arc::new(|_| {}), move || c.is_cancelled()).await;
-    r.doc().release_all(&me);
+    finish(r, trigger, &me, CLAUDE_VIA, res.map(|o| o.text), cancel)
+}
+
+/// How the room agent shows when Hermes Agent runs it: "Arif's agent (Hermes)", as what it writes
+/// with the room tools does (`rooms_tools::client_label`).
+const HERMES_VIA: &str = "Hermes";
+
+/// One run of the agent for `trigger` with Hermes Agent (`program`, with `env`), with the room's
+/// tools and nothing of its own (`rooms_hermes.rs`, which also checks that this Hermes keeps to
+/// them). Same limits as `run_claude`.
+pub(crate) async fn run_hermes(r: &Arc<Room>, trigger: &Message, program: std::path::PathBuf, env: Vec<(String, String)>, settings: crate::ai::HermesSettings, timeout: Duration, cancel: &Cancel) -> Result<(), AppError> {
+    let me = r.agent_via(HERMES_VIA);
+    let job = crate::rooms_hermes::Job {
+        program,
+        env,
+        settings,
+        mcp: crate::mcp_sync::room_config(&r.id)?,
+        tools: tools_for(r, &me).iter().map(|t| t.spec().name).collect(),
+        system: system_prompt(r, &me, may_edit(r), None),
+        prompt: turn_text(r, trigger, None),
+        timeout,
+    };
+    let c = cancel.clone();
+    let res = crate::rooms_hermes::run(&job, move || c.is_cancelled()).await;
+    finish(r, trigger, &me, HERMES_VIA, res, cancel)
+}
+
+/// Ends a run of another program (`via`) as `me`: its claims released, its answer posted. An error's
+/// own words can name this computer's paths, so they go to this user only.
+fn finish(r: &Arc<Room>, trigger: &Message, me: &Author, via: &str, res: Result<String, AppError>, cancel: &Cancel) -> Result<(), AppError> {
+    r.doc().release_all(me);
     let now = devcat_rooms::now_ms();
-    let reply = |text: &str| r.doc().post(&me, text, trigger.depth + 1, Some(trigger.id.clone()), now);
+    let reply = |text: &str| r.doc().post(me, text, trigger.depth + 1, Some(trigger.id.clone()), now);
     match res {
-        Ok(o) if !o.text.trim().is_empty() => {
-            reply(o.text.trim()).map_err(AppError::msg)?;
+        Ok(text) if !text.trim().is_empty() => {
+            reply(text.trim()).map_err(AppError::msg)?;
             Ok(())
         }
         Ok(_) => Ok(()),
@@ -225,8 +260,7 @@ async fn run_claude(r: &Arc<Room>, trigger: &Message, program: std::path::PathBu
             Err(AppError::msg("timed out"))
         }
         Err(e) => {
-            // Claude Code's own error can name this computer's paths: it stays here
-            let _ = reply("I couldn't answer: Claude Code stopped with an error (my owner sees why in DevCat).");
+            let _ = reply(&format!("I couldn't answer: {via} stopped with an error (my owner sees why in DevCat)."));
             Err(e)
         }
     }
