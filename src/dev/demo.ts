@@ -503,7 +503,7 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
     case "agent_close": case "agent_send": case "agent_stop": case "agent_policy": return null;
     case "integrations_status": return integrations;
     // Sync MCP already set up (no "let your agents use your connections?" suggestion in the shots)
-    case "mcp_sync_preview": return { changes: [], lookalikes: [], agents: ["Claude Code", "Codex", "Cursor", "Gemini CLI"], notes: [], enabled: true, dismissed: false };
+    case "mcp_sync_preview": return { changes: [], lookalikes: [], agents: ["Claude Code", "Codex", "Cursor", "Gemini CLI", "OpenCode"], off: [], notes: [], enabled: true, dismissed: false };
     default: return undefined;
   }
 }

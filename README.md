@@ -37,7 +37,7 @@ memory**, and keep your agents going from **your phone** or a **Telegram / Disco
 | AI | AI Workspace (terminal, diff, code review) running your installed coding agent: Claude Code (default), Cursor, OpenAI Codex, Gemini CLI, GitHub Copilot, Aider, opencode, Command Code, Hermes Agent or a custom CLI; or the built-in DevCat Agent (its own harness: tools, approvals, hooks, MCP, sandbox, helpers) with any OpenAI- or Anthropic-compatible model. Ask the agent about any connection, or start a ghost chat that keeps nothing |
 | Memory | One memory every agent shares (Claude Code, Codex, Cursor, Gemini, DevCat Agent), synced between your own computers |
 | Rooms | Work with other people, peer to peer and end-to-end encrypted: files, docs, whiteboards, a thread, tasks, and everyone's agents |
-| MCP | Sync MCP: DevCat's MCP server in Claude Code, Codex, Cursor and Gemini CLI: databases, Kubernetes, Docker, RabbitMQ, VPNs and tunnels, adding connections, scheduled jobs and tickets, with off / read-only / full access per connection and per VPN, and an activity log |
+| MCP | Sync MCP: DevCat's MCP server in Claude Code, Codex, Cursor, Gemini CLI, Command Code and OpenCode: databases, Kubernetes, Docker, RabbitMQ, VPNs and tunnels, adding connections, scheduled jobs and tickets, with off / read-only / full access per connection and per VPN, and an activity log |
 | Tickets | Jira, Trello, Linear and GitHub Issues: the agent fixes tickets from a column on their own branches, comments on them and moves them on (e.g. to Testing), with a draft pull request on GitHub; results to Slack |
 | Git | Nested repo discovery, commit graph, blame, branches, tags, stashes, fetch/pull/push |
 | SQL databases | PostgreSQL, MySQL / MariaDB, SQLite, SQL Server |
@@ -313,7 +313,7 @@ of these step by step, with every keyboard shortcut on
   it between your own computers.
 - **Pinned files**: pin a file from the AI workspace's file list or its tab, and it stays at the top of **Files**.
 - **Sync MCP** (the plug button above the connections): adds DevCat's MCP server (`devcat mcp`) to Claude Code,
-  Codex, Cursor and Gemini CLI, so they read schemas, run queries, work with clusters, containers and queues,
+  Codex, Cursor, Gemini CLI, Command Code and OpenCode, so they read schemas, run queries, work with clusters, containers and queues,
   connect and set up your VPNs and tunnels, add connections and schedule DevCat Agent jobs, without seeing a
   password. Each connection's **AI / MCP access** is off, read-only (the default for new connections) or full, and
   each VPN's is off, read & connect or full, enforced by DevCat; a read-only connection is never full. Every call

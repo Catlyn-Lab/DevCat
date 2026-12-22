@@ -8,6 +8,7 @@ import { api, errMsg } from "../../lib/api";
 import type { ClaudeInfo, ClaudeMsg, ClaudePermissionMode, GitStatus } from "../../lib/types";
 import { useTabs } from "../../store/tabs";
 import { isRemote } from "../../lib/remotePath";
+import { carryTabColor } from "./tabColorsStore";
 
 export interface Finding {
   severity: string;
@@ -139,7 +140,8 @@ export function claudeLaunchArgs(tabId: string): string[] {
     return [];
   }
   const args: string[] = [];
-  // A new chat's id that detectSession never confirmed (its launch was cancelled): pick a new one.
+  // A new chat's id that detectSession never confirmed (its launch was cancelled, or it got no
+  // message before a restart): pick a new one.
   let sessionId = s.sessionFresh ? null : s.sessionId;
   let sessionFresh = false;
   if (sessionId) args.push("--resume", sessionId);
@@ -149,6 +151,7 @@ export function claudeLaunchArgs(tabId: string): string[] {
     sessionId = crypto.randomUUID();
     sessionFresh = true;
     args.push("--session-id", sessionId);
+    if (s.sessionFresh) carryTabColor(s.sessionId, sessionId);
   }
   if (s.options.model) args.push("--model", s.options.model);
   // Manual is the CLI's default: omit the flag.
@@ -184,6 +187,24 @@ export const setPty = (tabId: string, ptyId: string | null) => patch(tabId, { pt
 
 export const setLaunchOptions = (tabId: string, p: Partial<LaunchOptions>) => patch(tabId, (s) => ({ options: { ...s.options, ...p } }));
 
+/** The newest session of the tab's folder updated since its Claude was launched, that no other tab
+ *  is on. */
+async function newestSession(tabId: string, s: TabState) {
+  const list = await api.claudeSessions(s.cwd);
+  const since = (s.launchedAt ?? 0) - 2000;
+  // Another tab's agent in the same folder keeps its session updated too: never take that one.
+  const others = new Set(Object.entries(useClaude.getState().tabs).flatMap(([id, t]) => (id !== tabId && t.sessionId ? [t.sessionId] : [])));
+  return list
+    .filter((x) => x.updatedAt && Date.parse(x.updatedAt) >= since && !others.has(x.id))
+    .sort((a, b) => Date.parse(b.updatedAt!) - Date.parse(a.updatedAt!))[0];
+}
+
+/** The tab's Claude is on session `id` now (after `/clear` or `/resume`): its color comes along. */
+function moveTo(tabId: string, from: string | null, id: string) {
+  carryTabColor(from, id);
+  patch(tabId, { sessionId: id, sessionFresh: false });
+}
+
 /**
  * Session the claude process worked on since it was launched: the newest session of the folder
  * updated after launch (covers /clear and /resume inside the TUI) that no other tab is on, else the
@@ -196,24 +217,34 @@ export async function detectSession(tabId: string): Promise<string | null> {
   if (s.isCursor) return s.sessionId;
   if (!s.isClaude) return null;
   try {
-    const list = await api.claudeSessions(s.cwd);
-    const since = (s.launchedAt ?? 0) - 2000;
-    // Another tab's agent in the same folder keeps its session updated too: never take that one.
-    const others = new Set(Object.entries(useClaude.getState().tabs).flatMap(([id, t]) => (id !== tabId && t.sessionId ? [t.sessionId] : [])));
-    const newest = list
-      .filter((x) => x.updatedAt && Date.parse(x.updatedAt) >= since && !others.has(x.id))
-      .sort((a, b) => Date.parse(b.updatedAt!) - Date.parse(a.updatedAt!))[0];
+    const newest = await newestSession(tabId, s);
     if (newest) {
-      patch(tabId, { sessionId: newest.id, sessionFresh: false });
+      moveTo(tabId, s.sessionId, newest.id);
       return newest.id;
     }
-    // New chat with nothing written yet: there's nothing to resume.
-    if (s.sessionFresh) {
-      patch(tabId, { sessionId: null, sessionFresh: false });
-      return null;
-    }
+    // New chat with nothing written yet: there's nothing to resume. (The tab keeps the unused id
+    // until the next launch replaces it: its color is kept by it.)
+    if (s.sessionFresh) return null;
   } catch { /* backend not ready: keep the known session */ }
   return s.sessionId;
+}
+
+/**
+ * Keep the tab's color with the session its Claude is on: `/clear` moves it on without the tab
+ * hearing of it, and DevCat may be quit before anything else asks. Called as Claude starts and
+ * stops working. Only with one Claude tab in the folder: with two, the newest session may be the
+ * other's.
+ */
+export async function followSession(tabId: string) {
+  const s = get(tabId);
+  if (!s?.isClaude || !s.launchedAt) return;
+  if (Object.entries(useClaude.getState().tabs).some(([id, t]) => id !== tabId && t.isClaude && t.cwd === s.cwd)) return;
+  try {
+    const newest = await newestSession(tabId, s);
+    // (unless the tab moved on meanwhile: restarted, or a new session)
+    const now = get(tabId);
+    if (newest && now?.sessionId === s.sessionId && now.launchedAt === s.launchedAt && newest.id !== s.sessionId) moveTo(tabId, s.sessionId, newest.id);
+  } catch { /* backend not ready: the next one finds it */ }
 }
 
 /** Restart the agent (Claude: resuming the current session, e.g. after changing launch options or an exit). */

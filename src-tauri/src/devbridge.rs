@@ -195,8 +195,9 @@ async fn call(cmd: &str, args: &Value) -> Result<Value, Value> {
         "list_projects" => out(bridge_stores().1.list()),
         // the app's command (same throwaway folder): it also keeps synced MCP configs right
         "save_project" => out(crate::commands::projects::save_project(crate::state::St::get(), arg(args, "project")?).await),
-        "mcp_sync_preview" => out(c!(crate::mcp_sync::mcp_sync_preview)),
-        "mcp_sync_apply" => out(c!(crate::mcp_sync::mcp_sync_apply, "replace")),
+        "mcp_sync_preview" => out(c!(crate::mcp_sync::mcp_sync_preview, "off")),
+        "mcp_sync_apply" => out(c!(crate::mcp_sync::mcp_sync_apply, "replace", "off")),
+        "mcp_sync_remove" => out(c!(crate::mcp_sync::mcp_sync_remove)),
         "mcp_sync_dismiss" => out(c!(crate::mcp_sync::mcp_sync_dismiss)),
         "mcp_audit" => out(c!(crate::mcp_audit::mcp_audit, "limit")),
         "mcp_audit_clear" => out(c!(crate::mcp_audit::mcp_audit_clear)),

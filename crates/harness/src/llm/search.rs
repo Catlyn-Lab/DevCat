@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn only_the_providers_own_apis_search() {
-        let has = |protocol, base: &str| Llm::new(LlmConfig { protocol, base_url: base.into(), api_key: None, model: "m".into(), max_tokens: 10, effort: None }).has_search();
+        let has = |protocol, base: &str| Llm::new(LlmConfig { protocol, base_url: base.into(), api_key: None, model: "m".into(), max_tokens: 10, effort: None, thinking_off: false }).has_search();
         assert!(has(Protocol::Anthropic, "https://api.anthropic.com"));
         assert!(has(Protocol::OpenaiResponses, "https://api.openai.com/v1"));
         assert!(!has(Protocol::OpenaiChat, "https://api.openai.com/v1"));

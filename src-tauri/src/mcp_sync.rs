@@ -1,6 +1,6 @@
 //! Sync MCP: writes DevCat's MCP server (`devcat mcp`, see `mcp_server.rs`) into the coding
-//! agents' configs, so Claude Code, Codex, Cursor, Gemini and Command Code find the user's connections without
-//! setting anything up.
+//! agents' configs, so Claude Code, Codex, Cursor, Gemini, Command Code and OpenCode find the user's
+//! connections without setting anything up.
 //!
 //! - Claude Code (`~/.claude.json`): one entry for every folder (`mcpServers.devcat`), and one per
 //!   code folder of a project (`projects["<folder>"].mcpServers.devcat`, Claude's private "local"
@@ -8,6 +8,10 @@
 //! - Codex (`~/.codex/config.toml`), Cursor (`~/.cursor/mcp.json`), Gemini (`~/.gemini/settings.json`),
 //!   Command Code (`~/.commandcode/mcp.json`, its user scope):
 //!   one entry; the server picks the project from the folder the agent works in.
+//! - OpenCode (`~/.config/opencode/opencode.json`, or `.jsonc`): the same, under `mcp`.
+//!
+//! An agent the user switches off loses DevCat's entry and isn't given it again; [`remove`] takes it
+//! out of all of them and stops the syncing.
 //!
 //! An existing DevCat entry (named `devcat`, or any `devcat mcp` command) is replaced, never
 //! duplicated, and entries for folders no project has any more are removed. Other servers are
@@ -27,6 +31,9 @@ use std::path::{Path, PathBuf};
 /// The servers' name in every config.
 pub const NAME: &str = "devcat";
 
+/// The agents Sync MCP knows.
+const AGENTS: [&str; 6] = ["Claude Code", "Codex", "Cursor", "Gemini CLI", "Command Code", "OpenCode"];
+
 /// What a sync does (preview) or did.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +42,8 @@ pub struct Plan {
     pub lookalikes: Vec<Lookalike>,
     /// Agents found on this computer.
     pub agents: Vec<String>,
+    /// Agents switched off: DevCat's entry is taken out of them.
+    pub off: Vec<String>,
     pub notes: Vec<String>,
     /// Synced before: DevCat keeps the configs up to date as projects change.
     pub enabled: bool,
@@ -82,6 +91,9 @@ struct SyncState {
     enabled: bool,
     #[serde(default)]
     dismissed: bool,
+    /// Agents the user switched off.
+    #[serde(default)]
+    off: Vec<String>,
 }
 
 static DATA_DIR: OnceCell<PathBuf> = OnceCell::new();
@@ -129,6 +141,8 @@ struct Env {
     /// Config folders of the Claude Code connections with a login of their own (`ai::claude_account`):
     /// each has its own `.claude.json`.
     claude_accounts: Vec<PathBuf>,
+    /// Agents DevCat stays out of.
+    off: Vec<String>,
 }
 
 impl Env {
@@ -136,7 +150,11 @@ impl Env {
         let st = St::try_get().ok_or_else(|| AppError::msg("DevCat isn't ready yet"))?;
         let home = HOME.get().cloned().or_else(dirs::home_dir).ok_or_else(|| AppError::msg("Can't find your home folder"))?;
         let (exe, data_dir) = program()?;
-        Ok(Env { home, exe, data_dir, projects: st.projects.list()?, connections: st.store.load_all()?, claude_accounts: crate::ai::claude_account_dirs() })
+        Ok(Env { home, exe, data_dir, projects: st.projects.list()?, connections: st.store.load_all()?, claude_accounts: crate::ai::claude_account_dirs(), off: load_state().off })
+    }
+
+    fn wants(&self, agent: &str) -> bool {
+        !self.off.iter().any(|a| a == agent)
     }
 
     fn args(&self, project: Option<&str>, extra: &[&str]) -> Vec<String> {
@@ -253,23 +271,42 @@ fn project_scope(p: &Project, folder: &str) -> String {
     format!("{} · {folder}", p.name)
 }
 
-/// What Sync MCP would change, and the look-alike servers it could replace.
-pub fn preview() -> AppResult<Plan> {
+/// What Sync MCP would change, and the look-alike servers it could replace. `off`: the agents to
+/// leave out, when trying a choice that isn't saved yet.
+pub fn preview(off: Option<Vec<String>>) -> AppResult<Plan> {
     let _g = LOCK.lock();
-    let mut plan = run(&Env::current()?, false, &[])?;
+    let mut env = Env::current()?;
+    env.off = off.unwrap_or(env.off);
+    let mut plan = run(&env, false, &[])?;
     let s = load_state();
     (plan.enabled, plan.dismissed) = (s.enabled, s.dismissed);
     Ok(plan)
 }
 
-/// Sync, replacing the look-alikes in `replace` (their ids); from now on DevCat keeps the configs
-/// up to date as projects change.
-pub fn apply(replace: &[String]) -> AppResult<Plan> {
+/// Sync, replacing the look-alikes in `replace` (their ids) and staying out of the agents in `off`
+/// (`None`: the ones saved); from now on DevCat keeps the configs up to date as projects change.
+pub fn apply(replace: &[String], off: Option<Vec<String>>) -> AppResult<Plan> {
     let _g = LOCK.lock();
-    let mut plan = run(&Env::current()?, true, replace)?;
-    let s = SyncState { enabled: true, dismissed: false };
+    let mut env = Env::current()?;
+    env.off = off.unwrap_or(env.off);
+    let mut plan = run(&env, true, replace)?;
+    let s = SyncState { enabled: true, dismissed: false, off: env.off };
     save_state(&s)?;
     (plan.enabled, plan.dismissed) = (s.enabled, s.dismissed);
+    Ok(plan)
+}
+
+/// Take DevCat's entry out of every agent's config and stop keeping them up to date (and suggesting
+/// it). The agents switched off stay so for a later sync.
+pub fn remove() -> AppResult<Plan> {
+    let _g = LOCK.lock();
+    let mut env = Env::current()?;
+    let off = std::mem::replace(&mut env.off, AGENTS.map(String::from).to_vec());
+    // saved first: a config that can't be written mustn't leave the automatic sync on
+    let s = SyncState { enabled: false, dismissed: true, off };
+    save_state(&s)?;
+    let mut plan = run(&env, true, &[])?;
+    (plan.enabled, plan.dismissed, plan.off) = (s.enabled, s.dismissed, s.off);
     Ok(plan)
 }
 
@@ -282,33 +319,49 @@ pub fn auto() {
         return;
     }
     let _g = LOCK.lock();
-    if let Err(e) = Env::current().and_then(|env| run(&env, true, &[])) {
-        eprintln!("MCP sync failed: {e}");
+    match Env::current().and_then(|env| run(&env, true, &[])) {
+        Ok(plan) => plan.notes.iter().for_each(|n| eprintln!("MCP sync: {n}")),
+        Err(e) => eprintln!("MCP sync failed: {e}"),
+    }
+}
+
+/// One agent's config (`path`) at a time: one that can't be read or written is a note, and the
+/// others are still done.
+fn each(env: &Env, agent: &str, path: &Path, plan: &mut Plan, f: impl FnOnce(&mut Plan) -> AppResult<()>) {
+    let (changes, lookalikes) = (plan.changes.len(), plan.lookalikes.len());
+    if let Err(e) = f(plan) {
+        // what it listed wasn't done
+        plan.changes.truncate(changes);
+        plan.lookalikes.truncate(lookalikes);
+        plan.notes.push(format!("{agent}: {} was left as it is. {e}", env.shown(path)));
     }
 }
 
 fn run(env: &Env, apply: bool, replace: &[String]) -> AppResult<Plan> {
-    let mut plan = Plan::default();
+    let mut plan = Plan { off: env.off.clone(), ..Default::default() };
     let main = env.home.join(".claude.json");
     if main.exists() {
-        claude(env, &main, apply, replace, &mut plan)?;
-    } else if env.home.join(".claude").is_dir() {
+        each(env, "Claude Code", &main, &mut plan, |plan| claude(env, &main, apply, replace, plan));
+    } else if env.home.join(".claude").is_dir() && env.wants("Claude Code") {
         plan.notes.push("Claude Code: start it once so it creates ~/.claude.json, then sync again.".into());
     }
     // the other Claude accounts, once they've been started (Claude Code makes the file)
     for dir in &env.claude_accounts {
         let path = dir.join(".claude.json");
         if path.exists() {
-            claude(env, &path, apply, replace, &mut plan)?;
+            each(env, "Claude Code", &path, &mut plan, |plan| claude(env, &path, apply, replace, plan));
         }
     }
-    servers_json(env, "Cursor", &env.home.join(".cursor"), "mcp.json", &["--folder", "${workspaceFolder}"], apply, replace, &mut plan)?;
-    servers_json(env, "Gemini CLI", &env.home.join(".gemini"), "settings.json", &[], apply, replace, &mut plan)?;
-    servers_json(env, "Command Code", &env.home.join(".commandcode"), "mcp.json", &[], apply, replace, &mut plan)?;
-    codex(env, apply, replace, &mut plan)?;
-    repo_lookalikes(env, apply, replace, &mut plan)?;
+    let home = &env.home;
+    let (cursor, gemini, command_code) = (home.join(".cursor"), home.join(".gemini"), home.join(".commandcode"));
+    each(env, "Cursor", &cursor.join("mcp.json"), &mut plan, |plan| servers_json(env, "Cursor", &cursor, "mcp.json", &["--folder", "${workspaceFolder}"], apply, replace, plan));
+    each(env, "Gemini CLI", &gemini.join("settings.json"), &mut plan, |plan| servers_json(env, "Gemini CLI", &gemini, "settings.json", &[], apply, replace, plan));
+    each(env, "Command Code", &command_code.join("mcp.json"), &mut plan, |plan| servers_json(env, "Command Code", &command_code, "mcp.json", &[], apply, replace, plan));
+    each(env, "Codex", &home.join(".codex").join("config.toml"), &mut plan, |plan| codex(env, apply, replace, plan));
+    each(env, "OpenCode", &home.join(".config").join("opencode"), &mut plan, |plan| opencode(env, apply, replace, plan));
+    repo_lookalikes(env, apply, replace, &mut plan);
     if plan.agents.is_empty() {
-        plan.notes.push("No Claude Code, Codex, Cursor, Gemini CLI or Command Code found on this computer (DevCat looks for their settings in your home folder; run the agent once first).".into());
+        plan.notes.push("No Claude Code, Codex, Cursor, Gemini CLI, Command Code or OpenCode found on this computer (DevCat looks for their settings in your home folder; run the agent once first).".into());
     }
     Ok(plan)
 }
@@ -325,14 +378,15 @@ fn claude(env: &Env, path: &Path, apply: bool, replace: &[String], plan: &mut Pl
     let Some(root) = doc.as_object_mut() else { return Err(AppError::msg(format!("{file} isn't a JSON object"))) };
     let mut changed = false;
 
+    let on = env.wants(agent);
     let want = json!({ "type": "stdio", "command": env.exe, "args": env.args(None, &[]), "env": {} });
-    let action = set_server(servers_mut(root), Some(&want));
+    let action = set_server(servers_mut(root), on.then_some(&want));
     changed |= note(plan, agent, &file, EVERY_FOLDER, action);
 
     let folders = env.folders();
     let projects = root.entry("projects").or_insert_with(|| json!({}));
     if let Some(projects) = projects.as_object_mut() {
-        for (p, folder) in &folders {
+        for (p, folder) in folders.iter().filter(|_| on) {
             let key = projects.keys().find(|k| same_folder(k, folder)).cloned().unwrap_or_else(|| claude_key(folder));
             let entry = projects.entry(key).or_insert_with(new_claude_project);
             let Some(entry) = entry.as_object_mut() else { continue };
@@ -340,24 +394,29 @@ fn claude(env: &Env, path: &Path, apply: bool, replace: &[String], plan: &mut Pl
             let action = set_server(servers_mut(entry), Some(&want));
             changed |= note(plan, agent, &file, &project_scope(p, folder), action);
         }
-        // folders no project has any more: DevCat's entry goes, the rest of Claude's settings stay
+        let scope_of = |key: &str| folders.iter().find(|(_, f)| same_folder(key, f)).map(|(p, f)| project_scope(p, f));
+        // folders no project has any more (all of them when switched off): DevCat's entry goes, the
+        // rest of Claude's settings stay
         for (key, entry) in projects.iter_mut() {
-            if folders.iter().any(|(_, f)| same_folder(key, f)) {
+            let scope = scope_of(key);
+            if on && scope.is_some() {
                 continue;
             }
             if let Some(servers) = entry.get_mut("mcpServers").and_then(Value::as_object_mut) {
                 let action = set_server(servers, None);
-                changed |= note(plan, agent, &file, key, action);
+                changed |= note(plan, agent, &file, scope.as_deref().unwrap_or(key), action);
             }
         }
-        for (key, entry) in projects.iter_mut() {
-            let scope = folders.iter().find(|(_, f)| same_folder(key, f)).map(|(p, f)| project_scope(p, f)).unwrap_or_else(|| key.clone());
+        for (key, entry) in projects.iter_mut().filter(|_| on) {
+            let scope = scope_of(key).unwrap_or_else(|| key.clone());
             if let Some(servers) = entry.get_mut("mcpServers").and_then(Value::as_object_mut) {
                 changed |= lookalikes(env, servers, agent, &file, &format!("projects/{key}"), &scope, replace, plan);
             }
         }
     }
-    changed |= lookalikes(env, servers_mut(root), agent, &file, "", EVERY_FOLDER, replace, plan);
+    if on {
+        changed |= lookalikes(env, servers_mut(root), agent, &file, "", EVERY_FOLDER, replace, plan);
+    }
     if apply && changed {
         write_json(path, &doc)?;
     }
@@ -406,9 +465,12 @@ fn servers_json(env: &Env, agent: &str, dir: &Path, name: &str, extra: &[&str], 
     let mut doc = if path.exists() { read_json(&path)? } else { json!({}) };
     let Some(root) = doc.as_object_mut() else { return Err(AppError::msg(format!("{file} isn't a JSON object"))) };
     let want = json!({ "command": env.exe, "args": env.args(None, extra) });
-    let action = set_server(servers_mut(root), Some(&want));
+    let on = env.wants(agent);
+    let action = set_server(servers_mut(root), on.then_some(&want));
     let mut changed = note(plan, agent, &file, EVERY_FOLDER, action);
-    changed |= lookalikes(env, servers_mut(root), agent, &file, "", EVERY_FOLDER, replace, plan);
+    if on {
+        changed |= lookalikes(env, servers_mut(root), agent, &file, "", EVERY_FOLDER, replace, plan);
+    }
     if apply && changed {
         write_json(&path, &doc)?;
     }
@@ -417,37 +479,45 @@ fn servers_json(env: &Env, agent: &str, dir: &Path, name: &str, extra: &[&str], 
 
 /// Look-alikes in the projects' own folders (`.mcp.json`, `.cursor/mcp.json`); DevCat writes
 /// nothing else there.
-fn repo_lookalikes(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) -> AppResult<()> {
+fn repo_lookalikes(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) {
     for (p, folder) in env.folders() {
         for (agent, rel) in [("Claude Code", ".mcp.json"), ("Cursor", ".cursor/mcp.json")] {
             let path = Path::new(folder).join(rel);
-            if !path.exists() {
+            if !env.wants(agent) || !path.exists() {
                 continue;
             }
             let Ok(mut doc) = read_json(&path) else { continue };
             let file = env.shown(&path);
             let Some(servers) = doc.get_mut("mcpServers").and_then(Value::as_object_mut) else { continue };
             if lookalikes(env, servers, agent, &file, "", &project_scope(p, folder), replace, plan) && apply {
-                write_json(&path, &doc)?;
+                each(env, agent, &path, plan, |_| write_json(&path, &doc));
             }
         }
     }
-    Ok(())
 }
 
 fn servers_mut(obj: &mut Map<String, Value>) -> &mut Map<String, Value> {
-    let v = obj.entry("mcpServers").or_insert_with(|| json!({}));
+    object_mut(obj, "mcpServers")
+}
+
+/// The object under `key`, made (or replacing what isn't one) as needed.
+fn object_mut<'a>(obj: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<String, Value> {
+    let v = obj.entry(key).or_insert_with(|| json!({}));
     if !v.is_object() {
         *v = json!({});
     }
     v.as_object_mut().expect("just made an object")
 }
 
-/// Whether `cfg` (one entry of `mcpServers`) is DevCat's.
+/// Whether `cfg` (one entry of `mcpServers`, or of OpenCode's `mcp`) is DevCat's.
 fn is_ours(name: &str, cfg: &Value) -> bool {
-    let command = cfg.get("command").and_then(Value::as_str).unwrap_or("");
-    let args: Vec<String> = cfg.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
-    name == NAME || is_devcat_server(command, &args)
+    let list = |key: &str| -> Option<Vec<String>> { Some(cfg.get(key)?.as_array()?.iter().filter_map(Value::as_str).map(String::from).collect()) };
+    let (command, args) = match list("command") {
+        // OpenCode: the program and its arguments in one list
+        Some(mut all) if !all.is_empty() => (all.remove(0), all),
+        _ => (cfg.get("command").and_then(Value::as_str).unwrap_or("").to_string(), list("args").unwrap_or_default()),
+    };
+    name == NAME || is_devcat_server(&command, &args)
 }
 
 /// Put DevCat's entry (`want`) in a `mcpServers` map, replacing the one there, or remove it
@@ -528,6 +598,16 @@ fn codex(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) -> AppResu
         .filter(|(k, v)| *k == NAME || v.as_table_like().is_some_and(|t| { let (c, a) = entry(t); is_devcat_server(&c, &a) }))
         .map(|(k, _)| k.to_string())
         .collect();
+    if !env.wants(agent) {
+        for k in &ours {
+            servers.remove(k);
+        }
+        let changed = note(plan, agent, &file, EVERY_FOLDER, (!ours.is_empty()).then_some(Action::Remove));
+        if apply && changed {
+            write_file(&path, doc.to_string().as_bytes())?;
+        }
+        return Ok(());
+    }
     let same = ours == [NAME] && servers.get(NAME).and_then(Item::as_table_like).is_some_and(|t| entry(t) == (env.exe.clone(), args.clone()));
     let action = if same { Action::Unchanged } else if ours.is_empty() { Action::Add } else { Action::Update };
     let mut changed = note(plan, agent, &file, EVERY_FOLDER, Some(action));
@@ -566,6 +646,42 @@ fn codex(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) -> AppResu
     }
     if apply && changed {
         write_file(&path, doc.to_string().as_bytes())?;
+    }
+    Ok(())
+}
+
+// ---------- OpenCode: `{ "mcp": { "devcat": { "type": "local", "command": [program, …] } } }`
+
+fn opencode(env: &Env, apply: bool, replace: &[String], plan: &mut Plan) -> AppResult<()> {
+    let agent = "OpenCode";
+    let dir = env.home.join(".config").join("opencode");
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    plan.agents.push(agent.into());
+    let (json, jsonc) = (dir.join("opencode.json"), dir.join("opencode.jsonc"));
+    let path = if jsonc.exists() && !json.exists() { jsonc } else { json };
+    let file = env.shown(&path);
+    let on = env.wants(agent);
+    let mut command = vec![env.exe.clone()];
+    command.extend(env.args(None, &[]));
+    let want = json!({ "type": "local", "command": command, "enabled": true });
+    let read = if path.exists() { read_json(&path) } else { Ok(json!({ "$schema": "https://opencode.ai/config.json" })) };
+    // OpenCode allows comments; rewriting the file would lose them
+    let Some(mut doc) = read.ok().filter(Value::is_object) else {
+        let what = if on { format!("Add the server there yourself, under \"mcp\": \"{NAME}\": {want}") } else { format!("Remove \"{NAME}\" from its \"mcp\" yourself if it's there.") };
+        plan.notes.push(format!("OpenCode: {file} has comments or isn't plain JSON, so DevCat leaves it alone. {what}"));
+        return Ok(());
+    };
+    let root = doc.as_object_mut().expect("filtered to an object");
+    let servers = object_mut(root, "mcp");
+    let action = set_server(servers, on.then_some(&want));
+    let mut changed = note(plan, agent, &file, EVERY_FOLDER, action);
+    if on {
+        changed |= lookalikes(env, servers, agent, &file, "", EVERY_FOLDER, replace, plan);
+    }
+    if apply && changed {
+        write_json(&path, &doc)?;
     }
     Ok(())
 }
@@ -675,14 +791,20 @@ pub(crate) fn write_file(path: &Path, bytes: &[u8]) -> AppResult<()> {
 
 /// What Sync MCP would change (nothing is written).
 #[cfg_attr(feature = "gui", tauri::command)]
-pub async fn mcp_sync_preview() -> AppResult<Plan> {
-    tokio::task::spawn_blocking(preview).await.map_err(|e| AppError::msg(e.to_string()))?
+pub async fn mcp_sync_preview(off: Option<Vec<String>>) -> AppResult<Plan> {
+    tokio::task::spawn_blocking(move || preview(off)).await.map_err(|e| AppError::msg(e.to_string()))?
 }
 
-/// Sync now, replacing the ticked look-alikes.
+/// Sync now, replacing the ticked look-alikes and leaving out the agents switched off.
 #[cfg_attr(feature = "gui", tauri::command)]
-pub async fn mcp_sync_apply(replace: Vec<String>) -> AppResult<Plan> {
-    tokio::task::spawn_blocking(move || apply(&replace)).await.map_err(|e| AppError::msg(e.to_string()))?
+pub async fn mcp_sync_apply(replace: Vec<String>, off: Vec<String>) -> AppResult<Plan> {
+    tokio::task::spawn_blocking(move || apply(&replace, Some(off))).await.map_err(|e| AppError::msg(e.to_string()))?
+}
+
+/// Take DevCat's server out of every agent.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn mcp_sync_remove() -> AppResult<Plan> {
+    tokio::task::spawn_blocking(remove).await.map_err(|e| AppError::msg(e.to_string()))?
 }
 
 /// "Not now" to setting it up (the app stops suggesting it).
@@ -715,6 +837,7 @@ mod tests {
             projects: vec![Project { id: "p1".into(), name: "Shop".into(), folders: vec![folder.to_string_lossy().to_string()], ..Default::default() }],
             connections: vec![conn(json!({ "id": "c1", "name": "shop-db", "kind": "postgres", "host": "localhost", "port": 5432, "projectId": "p1" }))],
             claude_accounts: vec![],
+            off: vec![],
         }
     }
 
@@ -836,6 +959,112 @@ mod tests {
         let mut doc = read();
         set_server(servers_mut(doc.as_object_mut().unwrap()), None);
         assert_eq!(doc["mcpServers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["web"]);
+        let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
+    }
+
+    #[test]
+    fn opencode_gets_its_entry_and_keeps_the_rest() {
+        let (home, folder) = (tmp(), tmp());
+        let dir = home.join(".config").join("opencode");
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = env(&home, &folder);
+        let read = |f: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join(f)).unwrap()).unwrap() };
+
+        // no config yet: one is made
+        run(&env, true, &[]).unwrap();
+        assert_eq!(read("opencode.json")["mcp"]["devcat"], json!({ "type": "local", "command": [env.exe.clone(), "mcp"], "enabled": true }));
+
+        // an older entry under another name is replaced, other servers and settings stay
+        std::fs::write(dir.join("opencode.json"), r#"{"theme":"x","mcp":{"old":{"type":"local","command":["/old/devcat","mcp"]},"web":{"type":"remote","url":"https://x.example/mcp"}}}"#).unwrap();
+        let plan = run(&env, true, &[]).unwrap();
+        assert_eq!((plan.agents.clone(), plan.changes[0].action), (vec!["OpenCode".to_string()], Action::Update));
+        let v = read("opencode.json");
+        assert_eq!(v["mcp"].as_object().unwrap().keys().collect::<Vec<_>>(), ["web", "devcat"]);
+        assert_eq!(v["theme"], "x");
+        assert!(run(&env, true, &[]).unwrap().changes.iter().all(|c| c.action == Action::Unchanged));
+
+        // a .jsonc with comments is left exactly as it is, and the plan says what to do
+        std::fs::remove_file(dir.join("opencode.json")).unwrap();
+        let mine = "{\n  // mine\n  \"theme\": \"x\"\n}\n";
+        std::fs::write(dir.join("opencode.jsonc"), mine).unwrap();
+        let plan = run(&env, true, &[]).unwrap();
+        assert!(plan.changes.is_empty());
+        assert!(plan.notes.iter().any(|n| n.contains("opencode.jsonc") && n.contains("\"devcat\"")), "{:?}", plan.notes);
+        assert_eq!(std::fs::read_to_string(dir.join("opencode.jsonc")).unwrap(), mine);
+        assert!(!dir.join("opencode.json").exists());
+        let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
+    }
+
+    #[test]
+    fn a_switched_off_agent_loses_only_devcats_entry() {
+        let (home, folder) = (tmp(), tmp());
+        for d in [".codex", ".cursor", ".gemini", ".config/opencode"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        std::fs::write(home.join(".claude.json"), r#"{"numStartups":1,"mcpServers":{"fs":{"command":"npx"}}}"#).unwrap();
+        std::fs::write(home.join(".codex/config.toml"), "model = \"o4\"\n\n[mcp_servers.fs]\ncommand = \"npx\"\n").unwrap();
+        let mut env = env(&home, &folder);
+        run(&env, true, &[]).unwrap();
+        let text = |f: &str| std::fs::read_to_string(home.join(f)).unwrap();
+        let files = [".claude.json", ".codex/config.toml", ".cursor/mcp.json", ".gemini/settings.json", ".config/opencode/opencode.json"];
+        assert!(files.iter().all(|f| text(f).contains("devcat")));
+
+        // one off: only that one changes
+        env.off = vec!["Codex".into()];
+        let preview = run(&env, false, &[]).unwrap();
+        assert_eq!(preview.off, ["Codex"]);
+        let removed: Vec<&str> = preview.changes.iter().filter(|c| c.action == Action::Remove).map(|c| c.agent.as_str()).collect();
+        assert_eq!(removed, ["Codex"]);
+        run(&env, true, &[]).unwrap();
+        assert_eq!(text(".codex/config.toml"), "model = \"o4\"\n\n[mcp_servers.fs]\ncommand = \"npx\"\n");
+        assert!(text(".cursor/mcp.json").contains("devcat"));
+        // and it stays out
+        assert!(run(&env, true, &[]).unwrap().changes.iter().all(|c| c.agent != "Codex"));
+
+        // all off ("Remove from all agents"): every entry goes, every other setting stays
+        env.off = AGENTS.map(String::from).to_vec();
+        run(&env, true, &[]).unwrap();
+        for f in files {
+            assert!(!text(f).contains("devcat mcp") && !text(f).contains("\"devcat\""), "{f}: {}", text(f));
+        }
+        let claude: Value = serde_json::from_str(&text(".claude.json")).unwrap();
+        assert_eq!((claude["numStartups"].clone(), claude["mcpServers"]["fs"]["command"].clone()), (json!(1), json!("npx")));
+
+        // on again
+        env.off.clear();
+        run(&env, true, &[]).unwrap();
+        assert!(files.iter().all(|f| text(f).contains("devcat")));
+        let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
+    }
+
+    #[test]
+    fn an_unreadable_config_is_a_note_and_the_others_are_still_done() {
+        let (home, folder) = (tmp(), tmp());
+        for d in [".codex", ".cursor", ".gemini"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let broken = [(".claude.json", "[1]"), (".codex/config.toml", "= nonsense"), (".cursor/mcp.json", "{ // mine\n }")];
+        for (f, text) in broken {
+            std::fs::write(home.join(f), text).unwrap();
+        }
+        let mut env = env(&home, &folder);
+        for apply in [false, true] {
+            let plan = run(&env, apply, &[]).unwrap();
+            assert_eq!(plan.changes.iter().map(|c| c.agent.as_str()).collect::<Vec<_>>(), ["Gemini CLI"]);
+            for name in ["Claude Code: ~/.claude.json", "Codex: ~/.codex/config.toml", "Cursor: ~/.cursor/mcp.json"] {
+                assert!(plan.notes.iter().any(|n| n.starts_with(name)), "{name}: {:?}", plan.notes);
+            }
+            assert_eq!(plan.notes.len(), 3, "{:?}", plan.notes);
+        }
+        assert!(std::fs::read_to_string(home.join(".gemini/settings.json")).unwrap().contains("devcat"));
+        // removing too: the rest goes, and the plan says what stayed
+        env.off = AGENTS.map(String::from).to_vec();
+        let plan = run(&env, true, &[]).unwrap();
+        assert_eq!(plan.notes.len(), 3, "{:?}", plan.notes);
+        assert!(!std::fs::read_to_string(home.join(".gemini/settings.json")).unwrap().contains("devcat"));
+        for (f, text) in broken {
+            assert_eq!(std::fs::read_to_string(home.join(f)).unwrap(), text, "left as it was");
+        }
         let _ = (std::fs::remove_dir_all(home), std::fs::remove_dir_all(folder));
     }
 

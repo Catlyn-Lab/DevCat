@@ -6,6 +6,7 @@ import { create } from "zustand";
 import { api, errMsg } from "../../lib/api";
 import { useProviders } from "../claude/providers";
 import { chatTabTitle } from "../claude/open";
+import { carryTabColor } from "../claude/tabColorsStore";
 import { useTabs } from "../../store/tabs";
 import { WINDOW_LABEL } from "../../lib/windows";
 import type { AiProvider, AgentModel, AgentDecision, AgentLiveEvent, AgentPlanAnswer, AgentPolicy } from "../../lib/types";
@@ -354,6 +355,8 @@ export async function editMessage(tabId: string, key: string) {
   try {
     const id = await api.agentFork(c.sessionId, it.text, nth);
     const old = c.sessionId;
+    // the same tab goes on under the new chat: its color comes along
+    carryTabColor(old, id);
     // the tab's chat changes (AgentChat opens it); what was written comes back to the chat box
     // (no session until the new one is open: a message sent meanwhile mustn't go to the old one)
     patch(tabId, () => ({ draft: it.text, attachments: it.attachments, sessionId: null, opening: true }));

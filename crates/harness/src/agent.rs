@@ -431,6 +431,16 @@ impl Model for Llm {
     }
 }
 
+/// The tool calls that brought images since the model's last step: it hasn't had those yet.
+/// (Images of earlier ones it may well have seen, or an earlier model of the chat.)
+fn calls_with_new_images(events: &[SessionEvent]) -> Vec<String> {
+    let since = events.iter().rposition(|e| matches!(e, SessionEvent::Assistant { .. })).map_or(0, |i| i + 1);
+    let of = events[since..].iter().filter_map(|e| if let SessionEvent::ToolResults { image_of, .. } = e { Some(image_of) } else { None });
+    let mut calls: Vec<String> = of.flatten().cloned().collect();
+    calls.dedup();
+    calls
+}
+
 /// What happens during a turn, for the UI.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -456,7 +466,17 @@ pub enum AgentEvent {
     Retry { attempt: u32, of: u32, reason: String },
     /// A tool call is about to run (after approval, if it needed one).
     ToolCall { id: String, name: String, summary: String, input: Value },
-    ToolResult { id: String, content: String, is_error: bool },
+    ToolResult {
+        id: String,
+        content: String,
+        is_error: bool,
+        /// Images it brought, which the model sees with the result.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Block>,
+    },
+    /// The model's provider didn't take images: it got a short note in their place. `calls`:
+    /// the tool calls whose images it never had; `blind`: it takes no images at all.
+    ImagesRefused { calls: Vec<String>, blind: bool },
     /// The helper started by `subagent` call `id` made a tool call.
     HelperTool { id: String, name: String, input: Value },
     /// The helper started by `subagent` call `id` finished a step; its tokens count for the chat.
@@ -1005,6 +1025,9 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             }
             let messages = session.messages();
             let req = Request { system: &system, messages: &messages, tools: &specs, cache_key: Some(&session.id) };
+            // the calls whose images go to a model for the first time with this step
+            let new_calls = calls_with_new_images(session.events());
+            let mut unseen = None;
             let mut forward = |d: Delta| {
                 on(match d {
                     Delta::Text(text) => AgentEvent::Text { text },
@@ -1012,6 +1035,10 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                     Delta::ToolStart { id, name } => AgentEvent::ToolStart { id, name },
                     Delta::ToolInput { id, input, bytes, preview } => AgentEvent::ToolInput { id, input, bytes, preview },
                     Delta::Retry { attempt, of, reason } => AgentEvent::Retry { attempt, of, reason },
+                    Delta::ImagesRefused { blind } => {
+                        unseen = Some(blind);
+                        AgentEvent::ImagesRefused { calls: new_calls.clone(), blind }
+                    }
                 })
             };
             let reply = tokio::select! {
@@ -1068,6 +1095,10 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 {
                     *input = json!({ UNPARSED: format!("{}… ({} characters)", raw.chars().take(400).collect::<String>(), raw.chars().count()) });
                 }
+            }
+            // noted, so a chat opened again doesn't show them as seen
+            if let Some(blind) = unseen {
+                session.append(SessionEvent::ImagesUnseen { calls: new_calls, blind }).await?;
             }
             session.append(SessionEvent::Assistant { content: reply.content.clone(), model: self.model.name(), usage: reply.usage }).await?;
             on(AgentEvent::Step { content: reply.content.clone(), usage: reply.usage });
@@ -1152,6 +1183,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             let mut usage = Usage::default();
             let mut took_ms = Vec::new();
             let mut images = Vec::new();
+            let mut image_of = Vec::new();
             // Calls that only look (read, glob, grep, read-only git, web pages) and stand next to
             // each other run at the same time: one after the other, a step that reads ten files
             // waits for each. Each starts as soon as it may: hooks and questions to the user go one
@@ -1187,6 +1219,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                         noted(&id, &mut out);
                         usage += out.usage;
                         took_ms.push(took);
+                        image_of.extend(out.images.iter().map(|_| id.clone()));
                         results.push(Block::ToolResult { tool_use_id: id, content: out.content, is_error: out.is_error });
                         images.extend(out.images);
                     }
@@ -1207,13 +1240,14 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 };
                 usage += out.usage;
                 took_ms.push(started.elapsed().as_millis() as u64);
-                on(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error });
+                on(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error, images: out.images.clone() });
+                image_of.extend(out.images.iter().map(|_| id.clone()));
                 results.push(Block::ToolResult { tool_use_id: id, content: out.content, is_error: out.is_error });
                 images.extend(out.images);
             }
             // Tools' images go after all the results (Anthropic wants the results first).
             results.extend(images);
-            session.append(SessionEvent::ToolResults { results, usage, took_ms }).await?;
+            session.append(SessionEvent::ToolResults { results, usage, took_ms, image_of }).await?;
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -1360,7 +1394,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                         on(e);
                     }
                     let out = fit(session, &id, SUBAGENT, out).await;
-                    on(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error });
+                    on(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error, images: out.images.clone() });
                     done.insert(id, (out, usage, took));
                 }
             }
@@ -1550,7 +1584,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                         None => self.execute(session, ctx, ready, cancel, &mut say).await,
                     },
                 };
-                say(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error });
+                say(AgentEvent::ToolResult { id: id.clone(), content: out.content.clone(), is_error: out.is_error, images: out.images.clone() });
                 (id, out, started.elapsed().as_millis() as u64)
             }
         }));

@@ -27,3 +27,20 @@ async fn lists_and_calls_tools() {
     let out = tools[0].run(json!({ "a": 2, "b": 40 }), &ToolCtx::at(std::env::temp_dir())).await;
     assert_eq!((out.content.as_str(), out.is_error), ("42", false));
 }
+
+#[tokio::test]
+async fn images_a_tool_returns_come_beside_the_text() {
+    let Some(py) = python() else {
+        eprintln!("no python: skipped");
+        return;
+    };
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp_server.py");
+    let cfg = ServerConfig { name: "browser".into(), command: py.into(), args: vec![script.to_string_lossy().into()], source: "test".into(), ..Default::default() };
+    let tools = McpTool::all(&Server::start(&cfg).await.expect("server starts"));
+    let out = tools[1].run(json!({}), &ToolCtx::at(std::env::temp_dir())).await;
+    assert_eq!(out.content, "the page\n[image 1×1 png]\n[image 1×1 png]\n[image left out: image/svg+xml isn't png, jpeg, gif or webp]");
+    assert!(!out.is_error);
+    // the image block and the embedded image resource
+    assert_eq!(out.images.len(), 2);
+    assert!(out.images.iter().all(|i| matches!(i, devcat_harness::Block::Image { media_type, data } if media_type == "image/png" && data.starts_with("iVBOR"))));
+}

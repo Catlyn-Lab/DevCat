@@ -57,7 +57,7 @@ async fn main() {
             _ => prompt.push(a),
         }
     }
-    let llm = Llm::new(LlmConfig { protocol, base_url: base, api_key: key, model, max_tokens: 8192, effort: None });
+    let llm = Llm::new(LlmConfig { protocol, base_url: base, api_key: key, model, max_tokens: 8192, effort: None, thinking_off: false });
     let mut session = match resume {
         Some(p) => Session::open(&p).await.expect("open session"),
         None => Session::create(&cwd.join(".devcat-sessions"), &cwd.to_string_lossy()).await.expect("create session"),
@@ -85,6 +85,7 @@ async fn main() {
             AgentEvent::Compacted { summary, .. } => eprintln!("[compacted to {} characters]", summary.len()),
             AgentEvent::CompactFailed { message } => eprintln!("[couldn't summarize: {message}]"),
             AgentEvent::Retry { attempt, of, reason } => eprintln!("\n[trying again ({attempt} of {of}): {reason}]"),
+            AgentEvent::ImagesRefused { .. } => eprintln!("[the model didn't take the images]"),
             AgentEvent::HelperTool { id, name, .. } => println!("  [{id}] {name}"),
             AgentEvent::HelperStep { .. } => {}
             AgentEvent::Hook { event, message } => eprintln!("[{event} hook] {message}"),

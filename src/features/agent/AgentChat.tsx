@@ -4,7 +4,7 @@
 // carries the permission mode, model and token use.
 import clsx from "clsx";
 import {
-  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, CircleHelp, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X,
+  ArrowDown, ArrowUp, Ban, Ghost, BookOpen, ClipboardList, Layers, Database, ListTodo, Circle, CircleCheck, CircleDot, CircleHelp, FoldVertical, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, FilePen, File as FileIcon, MessageCircleQuestion, Paperclip, Pencil, Plug, RotateCcw, TriangleAlert, Upload, GitCompare, Container, Shield, ShieldAlert, ShieldCheck, ShieldOff, Server, Square, Webhook, X, ImageOff,
 } from "lucide-react";
 import { Fragment, memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button, Dialog, Empty, Spinner, dialogOpen } from "../../components/ui";
@@ -15,7 +15,7 @@ import { Markdown } from "../claude/Markdown";
 import { openManageProviders } from "../claude/providers";
 import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
-import { GHOST_SUGGESTIONS, HARNESS, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
+import { alwaysThinks, GHOST_SUGGESTIONS, HARNESS, IMAGES, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
 import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
 import { composing, escape, nextPolicy, numberKey, tooSoon } from "./keys";
@@ -343,7 +343,7 @@ const ItemView = memo(function ItemView({ item, tabId, cwd, working }: { item: I
 function HookNote({ item }: { item: Extract<Item, { kind: "hook" }> }) {
   return (
     <div className="flex items-start gap-2 px-1 text-[12px] text-muted">
-      {item.event === HARNESS ? <Bot className="mt-0.5 size-3.5 shrink-0" /> : <Webhook className="mt-0.5 size-3.5 shrink-0" />}
+      {item.event === HARNESS ? <Bot className="mt-0.5 size-3.5 shrink-0" /> : item.event === IMAGES ? <ImageOff className="mt-0.5 size-3.5 shrink-0" /> : <Webhook className="mt-0.5 size-3.5 shrink-0" />}
       <span className="min-w-0 whitespace-pre-wrap"><span className="text-fg">{hookLabel(item.event)}</span> · {item.text.replace(/^\w+ hook feedback:\n/, "")}</span>
     </div>
   );
@@ -481,6 +481,27 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
         <pre aria-hidden className="mt-0.5 ml-[22px] flex h-[4.6em] flex-col justify-end overflow-hidden border-l border-line pl-2.5 font-mono text-[11px] leading-snug whitespace-pre text-faint">{item.progress.preview.split("\n").slice(-4).join("\n")}</pre>
       )}
       {open && <ToolDetails item={item} cwd={cwd} />}
+      {item.images && <ToolImages images={item.images} unseen={!!item.unseen} />}
+    </div>
+  );
+}
+
+/** The images a call brought (a screenshot), under its row; a click shows one full size. */
+function ToolImages({ images, unseen }: { images: string[]; unseen: boolean }) {
+  const [big, setBig] = useState<string | null>(null);
+  return (
+    <div className="mt-1 mb-0.5 ml-[22px] flex flex-wrap items-end gap-1.5">
+      {images.map((src, n) => (
+        <button key={n} type="button" onClick={() => setBig(src)} title="Open full size" className="overflow-hidden rounded-md border border-line bg-panel hover:border-faint">
+          <img src={src} alt={`Image ${n + 1} from this call`} className="max-h-28 max-w-[220px] cursor-zoom-in object-contain" />
+        </button>
+      ))}
+      <span className="text-[11px] text-faint">{unseen ? `this model couldn't see ${images.length > 1 ? "them" : "it"}` : "shown to the model"}</span>
+      {big && (
+        <Dialog open onClose={() => setBig(null)} title="Image" width={900}>
+          <img src={big} alt="The image, full size" className="mx-auto max-h-[70vh] max-w-full object-contain" />
+        </Dialog>
+      )}
     </div>
   );
 }
@@ -554,18 +575,20 @@ function ToolDetails({ item, cwd }: { item: ToolItem; cwd: string }) {
   );
 }
 
-/** How hard the model thinks before it answers, for the next messages. */
-function EffortPicker({ tabId }: { tabId: string }) {
+/** How hard the model thinks before it answers, for the next messages. `off`: the connection turns
+ *  thinking off, which is what "Auto" then means. */
+function EffortPicker({ tabId, off }: { tabId: string; off: boolean }) {
   const effort = useAgent((s) => s.chats[tabId]?.effort ?? "auto");
-  const e = EFFORTS.find((x) => x.id === effort) ?? EFFORTS[0];
+  const efforts = off ? EFFORTS.map((x) => (x.id === "auto" ? { ...x, label: "Off", hint: "the connection turns thinking off" } : x)) : EFFORTS;
+  const e = efforts.find((x) => x.id === effort) ?? efforts[0];
   return (
-    <label title={`Thinking: ${e.label}, ${e.hint}. For the next messages; providers that don't reason may refuse anything but Auto.`}
+    <label title={`Thinking: ${e.label}, ${e.hint}. For the next messages; providers that don't reason may refuse anything but ${efforts[0].label}.`}
       className={clsx("relative flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[12px] whitespace-nowrap transition-colors", effort === "auto" ? "border-line text-muted hover:border-faint hover:text-fg" : "border-accent/40 bg-accent/10 text-accent")}>
       <Brain className="size-3.5" />
-      {effort === "auto" ? "Thinking" : e.label}
+      {effort === "auto" ? (off ? "Thinking off" : "Thinking") : e.label}
       <ChevronDown className="size-3 opacity-60" />
       <select value={effort} onChange={(ev) => setEffort(tabId, ev.target.value as Effort)} className="absolute inset-0 cursor-pointer opacity-0" aria-label="Thinking effort">
-        {EFFORTS.map((x) => <option key={x.id} value={x.id}>{x.label}: {x.hint}</option>)}
+        {efforts.map((x) => <option key={x.id} value={x.id}>{x.label}: {x.hint}</option>)}
       </select>
     </label>
   );
@@ -1260,7 +1283,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
             </select>
           </label>
           {!isRemote(cwd) && <SandboxChip tabId={tabId} />}
-          <EffortPicker tabId={tabId} />
+          <EffortPicker tabId={tabId} off={!!provider.agent?.thinkingOff && provider.agent.protocol === "anthropic" && !alwaysThinks(chat.model)} />
           <label className="relative flex h-7 max-w-[240px] min-w-0 cursor-pointer items-center gap-1.5 rounded-full bg-hover/70 px-2.5 text-[12px] text-muted hover:text-fg"
             title={models.length ? `Model for the next messages (${chat.providerName})` : `${chat.providerName}: ${chat.model}`}>
             <Cpu className="size-3.5 shrink-0" /><span className="truncate">{chat.model}</span>

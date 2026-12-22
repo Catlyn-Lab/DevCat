@@ -14,6 +14,7 @@
 //! they don't have; a web page can't read the file, so it can't call it. `devcat mcp` still logs
 //! every call in the MCP activity log, wherever it ran.
 use crate::agent_tools::Scope;
+use devcat_harness::Block;
 use devcat_harness::tools::{ToolCtx, ToolOutput};
 use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
@@ -27,10 +28,13 @@ const FILE: &str = "agent-bridge.json";
 /// Calls and answers change shape: a `devcat mcp` and a DevCat of different versions don't
 /// talk (the call runs in `devcat mcp` instead). 2: calls carry `unattended`, which a DevCat
 /// speaking 1 would drop (and run a ticket's call with the full tool set). 3: calls carry `room`
-/// (a room's agent run by a CLI), which a DevCat speaking 2 would drop.
-const VERSION: u32 = 3;
+/// (a room's agent run by a CLI), which a DevCat speaking 2 would drop. 4: answers carry `images`,
+/// which a `devcat mcp` speaking 3 would drop.
+const VERSION: u32 = 4;
 /// Longest call or answer line (a tool's input; answers are truncated before this).
 const MAX_LINE: u64 = 16 * 1024 * 1024;
+/// An answer may also carry images, each within `devcat_harness::images`' limits.
+const MAX_REPLY: u64 = 64 * 1024 * 1024;
 /// How long reading a call may take once connected.
 const READ_CALL: Duration = Duration::from_secs(10);
 /// How often DevCat writes the file again if it's gone (another DevCat that took over quit).
@@ -70,6 +74,9 @@ struct Call {
 struct Reply {
     content: String,
     is_error: bool,
+    /// The tool's images (`Block::Image`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<Block>,
     /// DevCat doesn't have this tool (or speaks another version): `devcat mcp` runs it itself.
     #[serde(default)]
     unknown: bool,
@@ -160,11 +167,23 @@ async fn serve(stream: TcpStream, token: &str) {
     if !same(&call.token, token) {
         return;
     }
-    let reply = if call.v != VERSION { Reply { content: String::new(), is_error: false, unknown: true } } else { run(call).await };
+    let reply = if call.v != VERSION { Reply::unknown() } else { run(call).await };
     let mut out = serde_json::to_string(&reply).unwrap_or_default();
     out.push('\n');
     let _ = w.write_all(out.as_bytes()).await;
     let _ = w.flush().await;
+}
+
+impl Reply {
+    fn unknown() -> Reply {
+        Reply { content: String::new(), is_error: false, images: vec![], unknown: true }
+    }
+
+    /// A tool's result: long text cut, images within the limits.
+    fn of(out: ToolOutput) -> Reply {
+        let out = devcat_harness::images::limit(ToolOutput { content: devcat_harness::tools::truncate(&out.content), ..out });
+        Reply { content: out.content, is_error: out.is_error, images: out.images, unknown: false }
+    }
 }
 
 async fn run(call: Call) -> Reply {
@@ -173,14 +192,15 @@ async fn run(call: Call) -> Reply {
     let unattended = call.unattended || call.room.is_some();
     let scope = Scope { project: call.project, folder: call.folder, mcp: true, unattended, room: call.room, ssh: !unattended };
     let tool = crate::mcp_server::tools_for(&scope, &call.client, true).into_iter().find(|t| t.spec().name == call.tool);
-    let Some(tool) = tool else { return Reply { content: String::new(), is_error: false, unknown: true } };
+    let Some(tool) = tool else { return Reply::unknown() };
     let ctx = ToolCtx::at(call.cwd);
     let limit = tool.timeout(&call.input);
     let out = match tokio::time::timeout(limit, tool.run(call.input, &ctx)).await {
         Ok(o) => o,
         Err(_) => ToolOutput::err(format!("Timed out after {} s.", limit.as_secs())),
     };
-    Reply { content: devcat_harness::tools::truncate(&out.content), is_error: out.is_error, unknown: false }
+    // (checking and scaling images takes a while: not on the runtime's own threads)
+    tokio::task::spawn_blocking(move || Reply::of(out)).await.unwrap_or_else(|e| Reply::of(ToolOutput::err(format!("Couldn't read the result: {e}"))))
 }
 
 // ---------------------------------------------------------------- `devcat mcp`'s side
@@ -219,7 +239,7 @@ async fn call_at(dir: &Path, scope: &Scope, client: &str, name: &str, input: &Va
     w.write_all(line.as_bytes()).await.ok()?;
     let _ = w.flush().await;
     let mut answer = String::new();
-    let mut reader = BufReader::new(r.take(MAX_LINE));
+    let mut reader = BufReader::new(r.take(MAX_REPLY));
     // DevCat applies the tool's own limit; a little more for the way there and back
     let read = tokio::time::timeout(limit + Duration::from_secs(15), reader.read_line(&mut answer)).await;
     let failed = |why: &str| Some(ToolOutput::err(format!("DevCat took the call but {why}; it may have done part of it. Check before trying again.")));
@@ -230,7 +250,7 @@ async fn call_at(dir: &Path, scope: &Scope, client: &str, name: &str, input: &Va
     }
     match serde_json::from_str::<Reply>(&answer) {
         Ok(r) if r.unknown => None,
-        Ok(r) => Some(ToolOutput { content: r.content, is_error: r.is_error, ..ToolOutput::ok("") }),
+        Ok(r) => Some(ToolOutput { content: r.content, is_error: r.is_error, images: r.images, ..ToolOutput::ok("") }),
         Err(_) => failed("answered something this `devcat mcp` doesn't understand"),
     }
 }
@@ -246,6 +266,17 @@ mod tests {
         assert!(same(&t, &t.clone()));
         assert!(!same(&t, &token()));
         assert!(!same(&t, &t[..63]));
+    }
+
+    #[test]
+    fn an_answer_carries_the_tools_images() {
+        // a 1×1 png
+        const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+        let reply = Reply::of(ToolOutput::image("a shot", "image/png", PIXEL.into()));
+        let read: Reply = serde_json::from_str(&serde_json::to_string(&reply).unwrap()).unwrap();
+        assert_eq!(read.images, [Block::Image { media_type: "image/png".into(), data: PIXEL.into() }]);
+        // text only: the line is as before
+        assert!(!serde_json::to_string(&Reply::of(ToolOutput::ok("x"))).unwrap().contains("images"));
     }
 
     #[tokio::test]

@@ -14,7 +14,9 @@ export type Item =
   | { kind: "answer"; key: string; text: string; thinking: string; streaming: boolean; thinkingMs: number | null; thinkingStart: number | null }
   /** `helper`: for a `subagent` call, the tool calls its helper made (live only; they're in the
    *  helper's own session). */
-  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null }
+  | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null;
+      /** Images the call brought (`data:` URLs), and `unseen` when the model couldn't take them. */
+      images?: string[]; unseen?: boolean }
   | { kind: "end"; key: string; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; elapsedMs: number | null; tokens: number }
   /** The conversation before it was summarized (automatically, or `/compact`). `error`: why it
    *  failed. */
@@ -67,7 +69,7 @@ export const HARNESS = "DevCat";
 
 /** Who a hook note is from: "Stop hook", or "DevCat told the agent". */
 const PERMISSIONS = "Permissions";
-export const hookLabel = (event: string) => (event === PERMISSIONS ? event : event === HARNESS ? "DevCat told the agent" : event === CHECKPOINT ? "Undo" : event === LEARNED ? "Learned" : `${event} hook`);
+export const hookLabel = (event: string) => (event === PERMISSIONS ? event : event === HARNESS ? "DevCat told the agent" : event === CHECKPOINT ? "Undo" : event === LEARNED ? "Learned" : event === IMAGES ? "Images" : `${event} hook`);
 
 /** The `hook` event of what the agent saved to memory looking back over the chat. */
 export const LEARNED = "Learned";
@@ -132,6 +134,15 @@ export function focusSuggestions(kind: string | null | undefined): string[] {
 let seq = 0;
 const key = () => `i${++seq}`;
 
+/** The event of the note that a model can't see images. */
+export const IMAGES = "Images";
+
+/** What the chat says when the model didn't take images. */
+const imagesNote = (blind?: boolean): Item => ({ kind: "hook", key: key(), event: IMAGES, text: blind === false ? "The provider refused an image: the model got a short note in its place." : "This model can't see images: it got a short note in their place." });
+
+/** The `data:` URL of an image block. */
+const imageUrl = (b: AgentBlock) => (b.type === "image" ? `data:${b.media_type};base64,${b.data}` : null);
+
 /** Items for a session log (an opened or resumed chat). */
 export function itemsFromLog(events: AgentSessionEvent[]): Item[] {
   const items: Item[] = [];
@@ -142,6 +153,17 @@ export function itemsFromLog(events: AgentSessionEvent[]): Item[] {
     else if (e.event === "assistant") addBlocks(items, tools, e.content);
     else if (e.event === "tool_results") {
       for (const r of e.results) if (r.type === "tool_result") finishTool(tools.get(r.tool_use_id), r.content, !!r.is_error);
+      e.results.filter((r) => r.type === "image").forEach((r, n) => {
+        const t = tools.get(e.image_of?.[n] ?? "");
+        const url = imageUrl(r);
+        if (t && url) t.images = [...(t.images ?? []), url];
+      });
+    } else if (e.event === "images_unseen") {
+      for (const id of e.calls ?? []) {
+        const t = tools.get(id);
+        if (t) t.unseen = true;
+      }
+      items.push(imagesNote(e.blind));
     } else if (e.event === "approval" && !e.allowed) {
       const t = tools.get(e.tool_use_id);
       if (t) t.status = "denied";
@@ -181,6 +203,19 @@ export function contextWindow(model: string, listed: AgentModel[] = []): { token
   ];
   const hit = known.find(([re]) => re.test(m));
   return hit ? { tokens: hit[1], exact: true } : { tokens: 128_000, exact: false };
+}
+
+/** Claude models whose thinking can't be turned off, so "Thinking off" would be untrue. As
+ *  `thinking_off` in the harness (crates/harness/src/llm/anthropic.rs); Sonnet 5.5 can skip the
+ *  thinking before an answer. */
+export function alwaysThinks(model: string): boolean {
+  const m = model.toLowerCase();
+  if (!m.includes("claude")) return false;
+  if (m.includes("fable") || m.includes("mythos")) return true;
+  const v = /claude-(opus|sonnet)-(\d+)(?:[-.](\d{1,2})(?!\d))?/.exec(m);
+  if (!v) return false;
+  const version = Number(v[2]) * 100 + Number(v[3] ?? 0);
+  return version >= 505 && !(v[1] === "sonnet" && version === 505);
 }
 
 const ATTACHED = "\n\nAttached files:\n";
@@ -341,6 +376,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
     case "toolResult":
       setTool(e.id, (t) => ({
         output: e.content,
+        ...(e.images?.length ? { images: e.images.map(imageUrl).filter((u): u is string => !!u) } : {}),
         request: null,
         question: null,
         status: t.status === "approval" || declined(e.content) ? "denied" : e.is_error ? "error" : "done",
@@ -348,6 +384,12 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       // the plan was started elsewhere: a chip still on Plan follows
       const started = c.policy === "plan" ? planStart(items, e) : null;
       return started ? { items, policy: started } : { items };
+    case "imagesRefused": {
+      // only those no model had: earlier ones it (or a model before it) may well have seen
+      const marked = items.map((i): Item => (i.kind === "tool" && i.images && e.calls?.includes(i.id) ? { ...i, unseen: true } : i));
+      marked.push(imagesNote(e.blind));
+      return { items: marked };
+    }
     // the files were saved before a change: the user can put them back from their message
     case "checkpoint":
       return {};

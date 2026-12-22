@@ -256,7 +256,7 @@ mod tests {
     }
 
     fn cfg(model: &str, base: &str) -> LlmConfig {
-        LlmConfig { protocol: super::super::Protocol::OpenaiResponses, base_url: base.into(), api_key: None, model: model.into(), max_tokens: 1000, effort: None }
+        LlmConfig { protocol: super::super::Protocol::OpenaiResponses, base_url: base.into(), api_key: None, model: model.into(), max_tokens: 1000, effort: None, thinking_off: false }
     }
 
     #[test]
