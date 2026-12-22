@@ -12,6 +12,14 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **No silent loss of work**: tabs with unsaved edits and working agents or terminals ask before they close, a dialog
+  you typed in no longer closes on Esc or a click outside, and Revert, switching AI connections and Redis "Discard?"
+  now wait for your answer.
+- **Safer keys and confirms**: an approval card no longer takes focus while you type, Cmd+S no longer saves hidden
+  Redis tabs or inserts rows twice, a SQL comment no longer skips the production confirm, and a stash action finds its
+  stash again before it runs.
+- **DevCat Agent chat**: Stop stays beside Send while you type, open todo items stay visible after a turn, and a
+  "Latest" button jumps back to the end of the chat.
 - **DevCat Agent: a mode change counts at once** (#245): switching the permission mode while the agent works applies
   from its next tool call on, also inside the step it's on, instead of from the next message.
 - **DevCat Agent: a command that times out keeps its output** (#238): the agent gets what the command printed until
