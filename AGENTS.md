@@ -313,7 +313,10 @@ Ideas taken from Hermes Agent (MIT), adapted to these rules:
   `$( … )`, a pattern), or a script that isn't in the command (`… | sh`), asks (`Fit::Maybe`, `Prog::hides_script`),
   never "no match". A prefix rule doesn't cover options that write or run something (`rules::more_options`: `rg --pre`,
   `git diff --output`); a program added to `LOOKS` or `VERBS` needs its own there. While a `Read` deny exists, the `git`
-  tool asks before it prints file contents (`git_prints`) and refuses a call that names such a file. A settings file
+  tool refuses a call that names such a file and asks before it prints file contents. Two readings let a call through,
+  and both fail closed: `git_prints` (every option is in the command's list, before `--`; never look for a safe option
+  anywhere in the arguments) and `git_only_named` (each path is a plain path of a file, each revision a commit; git is
+  asked, since a blob's or a folder's id doesn't say what's in it). A settings file
   that can't be read keeps the rules it had (`LAST_GOOD`), and the chat says so. "Always allow" for a command is never the whole `shell` tool: the
   harness suggests the rule (`rules::suggest`) and the answer only says yes (`Decision::AllowRule`). DevCat writes
   only the project's `.claude/settings.local.json`. An allow rule in the project's files counts once the user
