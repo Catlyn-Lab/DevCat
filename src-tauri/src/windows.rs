@@ -25,7 +25,8 @@ fn pick_fallback<'a>(labels: impl Iterator<Item = &'a str>, ghosts: &HashSet<Str
 /// warning for one). `main` may be gone: closed, or replaced after its web view died.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn fallback_window(app: AppHandle) -> AppResult<Option<String>> {
-    let windows = app.webview_windows();
+    // `windows`, not `webview_windows`: the latter leaves out a window with a Review page in it
+    let windows = app.windows();
     Ok(pick_fallback(windows.keys().map(String::as_str), &GHOSTS.lock()).map(str::to_string))
 }
 

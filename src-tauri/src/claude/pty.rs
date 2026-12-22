@@ -573,9 +573,7 @@ pub async fn pty_ack(id: String, end: Option<u64>) -> AppResult<()> {
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn pty_hidden(id: String, hidden: bool) -> AppResult<()> {
     let Ok(pty) = get(&id) else { return Ok(()) };
-    if pty.flow.set_hidden(hidden) {
-        redraw_soon(&id);
-    }
+    pty.flow.set_hidden(hidden);
     Ok(())
 }
 

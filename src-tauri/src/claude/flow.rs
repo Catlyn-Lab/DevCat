@@ -13,7 +13,8 @@
 //!   silently.
 //!
 //! While the window's page is hidden (`pty_hidden`) it draws slowly, so the program never waits for it:
-//! it falls behind as soon as `HIGH` bytes are on their way, and catches up once it's shown again.
+//! it falls behind as soon as `HIGH` bytes are on their way, and catches up as soon as it has worked
+//! through them, still hidden: its titles, bells and working / done state come from the output.
 //!
 //! A terminal no tab answers for (`devcat serve`, an older page) is sent as it comes.
 use crate::events::Sink;
@@ -113,23 +114,16 @@ impl Flow {
         let end = end.min(st.sent).max(st.acked.unwrap_or(0));
         st.acked = Some(end);
         st.given = st.given.max(end);
-        let lost = self.catch_up_if_near(&mut st);
+        // a window that fell behind and has little left to go through gets what it missed
+        let lost = st.behind && st.given.saturating_sub(end) <= LOW && self.catch_up(&mut st);
         self.moved.notify_all();
         lost
     }
 
-    /// The window's page was hidden or shown. True as for `ack`.
-    pub fn set_hidden(&self, hidden: bool) -> bool {
-        let mut st = self.st.lock();
-        st.hidden = hidden;
-        let lost = self.catch_up_if_near(&mut st);
+    /// The window's page was hidden or shown.
+    pub fn set_hidden(&self, hidden: bool) {
+        self.st.lock().hidden = hidden;
         self.moved.notify_all();
-        lost
-    }
-
-    /// `catch_up` for a window that fell behind, is shown and has little left to go through.
-    fn catch_up_if_near(&self, st: &mut State) -> bool {
-        st.behind && !st.hidden && st.acked.is_some_and(|a| st.given.saturating_sub(a) <= LOW) && self.catch_up(st)
     }
 
     /// No tab shows the terminal any more: nobody to wait for.
@@ -168,8 +162,9 @@ impl Flow {
             (self.out.window)("pty-output", ev);
             return false;
         }
-        // RIS first: the screen no longer fits what follows
-        let mut data = format!("\x1bc\x1b[2m[DevCat: this window was hidden or did not answer. {} KB of earlier output is not shown.]\x1b[0m\r\n", (missed - have).div_ceil(1024)).into_bytes();
+        // cancel a cut-off escape sequence and reset the modes, but keep what's on the screen and
+        // above it (a full reset would erase the history the user has)
+        let mut data = format!("\x18\x1b[!p\x1b[0m\r\n\x1b[2m[DevCat: this window was hidden or did not answer. {} KB of earlier output is not shown.]\x1b[0m\r\n", (missed - have).div_ceil(1024)).into_bytes();
         data.extend_from_slice(&st.scrollback);
         let ev = self.event(&data, st.sent);
         (self.out.window)("pty-output", ev);
@@ -277,7 +272,7 @@ mod tests {
         assert_eq!(end, total as u64);
         assert!(screen.ends_with(&sb), "the scrollback follows");
         let said = String::from_utf8_lossy(&screen[..screen.len() - sb.len()]).into_owned();
-        assert!(said.starts_with("\x1bc") && said.contains(&format!("{} KB of earlier output is not shown", (total - given - sb.len()) / 1024)), "{said:?}");
+        assert!(said.starts_with("\x18\x1b[!p") && !said.contains("\x1bc") && said.contains(&format!("{} KB of earlier output is not shown", (total - given - sb.len()) / 1024)), "{said:?}");
         // and it's live again
         f.ack(end);
         f.push(b"next");
@@ -285,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_window_holds_nothing_up_and_catches_up_when_shown() {
+    fn a_hidden_window_holds_nothing_up_and_is_still_fed() {
         let (f, win, tap) = flow(Duration::from_secs(60));
         f.ack(0);
         // one that waits already goes on when the page is hidden
@@ -294,23 +289,22 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert!(!p.is_finished(), "the program waits");
         let t = Instant::now();
-        assert!(!f.set_hidden(true));
+        f.set_hidden(true);
         while tap.lock().len() < total - CHUNK {
             assert!(t.elapsed() < Duration::from_secs(20), "still waiting");
             std::thread::sleep(Duration::from_millis(5));
         }
         p.join().unwrap(); // (`finish` gives the window the rest)
         assert!(*win.lock() == bytes(0, total - CHUNK));
-        // hidden and behind again: draining its queue brings nothing new until it's shown
+        // hidden and behind again: draining its queue brings the rest, so titles and bells arrive
         f.ack(f.snapshot().1);
         for at in (total - CHUNK..2 * total).step_by(CHUNK) {
             f.push(&bytes(at, CHUNK));
         }
         let given = f.st.lock().given;
         let had = win.lock().len();
-        assert!(!f.ack(given));
-        assert_eq!(win.lock().len(), had);
-        assert!(!f.set_hidden(false), "the scrollback still has all of it");
+        assert!(!f.ack(given), "the scrollback still has all of it");
+        assert!(win.lock().len() > had);
         assert!(*win.lock() == *tap.lock(), "without a gap");
     }
 
