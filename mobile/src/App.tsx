@@ -238,7 +238,7 @@ export function App() {
   const r = stack[stack.length - 1];
   return (
     <>
-      <div className="h-full" key={stack.length + r.s + (r.s === "claudechat" ? (r.runId ?? "") : "")}>{screen(r)}</div>
+      <div className="h-full" key={stack.length + r.s + (r.s === "claudechat" ? (r.runId ?? "") : r.s === "agentchat" && !r.started ? (r.sessionId ?? "") : "")}>{screen(r)}</div>
       <OpenOffer />
       <Toasts />
     </>

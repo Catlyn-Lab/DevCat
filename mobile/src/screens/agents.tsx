@@ -75,8 +75,13 @@ function scanChoices(t: XTerm): Choice[] {
   const b = t.buffer.active;
   const found: Choice[] = [];
   for (let y = b.baseY; y < b.baseY + t.rows; y++) {
-    const m = OPTION.exec(b.getLine(y)?.translateToString(true) ?? "");
-    if (!m) continue;
+    const line = b.getLine(y)?.translateToString(true) ?? "";
+    const m = OPTION.exec(line);
+    if (!m) {
+      // a prompt further down: what was above is the chat's text, not an open menu
+      if (/^[\s│|]*[❯›>](\s|$)/.test(line)) found.length = 0;
+      continue;
+    }
     // A "1." starts a new list: keep only the last one on screen.
     if (m[2] === "1") found.length = 0;
     if (Number(m[2]) === found.length + 1) found.push({ n: m[2], label: m[3], current: !!m[1] });
