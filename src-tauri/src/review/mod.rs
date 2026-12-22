@@ -70,6 +70,18 @@ pub enum Target {
     File { root: PathBuf, rel: String },
 }
 
+impl Target {
+    /// A page on this computer (`onThisComputer` in link.ts). The scripts of another one can add
+    /// notes of their own, so its notes are the user's only once the user sent them.
+    pub fn on_this_computer(&self) -> bool {
+        let Target::Url { origin } = self else { return true };
+        let Ok(url) = reqwest::Url::parse(origin) else { return false };
+        // (a parsed address has its host in small letters)
+        let host = url.host_str().unwrap_or_default();
+        host == "localhost" || host.ends_with(".localhost") || host == "[::1]" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewDoc {

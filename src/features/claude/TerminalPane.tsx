@@ -9,7 +9,7 @@ import "@xterm/xterm/css/xterm.css";
 import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityDetector } from "./activity";
-import { setScreen } from "./screen";
+import { isGrey, noteTyping, rowOf, setScreen } from "./screen";
 import { api, errMsg } from "../../lib/api";
 import { b64ToBytes } from "./pty";
 import { FORGOTTEN, localPty, remotePty } from "../terminal/ptyBackend";
@@ -243,7 +243,17 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     // the visible rows, for text DevCat types by itself (a linked review's notes)
     const screenGone = activityId ? setScreen(activityId, () => {
       const buf = term.buffer.active;
-      return Array.from({ length: term.rows }, (_, i) => buf.getLine(buf.baseY + i)?.translateToString(true) ?? "").join("\n");
+      const rows = Array.from({ length: term.rows }, (_, y) => {
+        const line = buf.getLine(buf.baseY + y);
+        return rowOf(Array.from({ length: line?.length ?? 0 }, (_, x) => {
+          const c = line!.getCell(x);
+          if (!c || c.getWidth() === 0) return { ch: "", inverse: false, hint: false }; // the second half of a wide one
+          const fg = c.getFgColor();
+          const hint = !!c.isDim() || (c.isFgRGB() ? isGrey(fg) : !!c.isFgPalette() && (fg === 8 || (fg >= 236 && fg <= 251)));
+          return { ch: c.getChars() || " ", inverse: !!c.isInverse(), hint };
+        }));
+      });
+      return { text: rows.map((r) => r.text.trimEnd()).join("\n"), typed: rows.map((r) => r.typed.trimEnd()).join("\n") };
     }) : null;
 
     term.attachCustomKeyEventHandler((e) => {
@@ -388,7 +398,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       if (heldInput.current) return void heldInput.current.push(d);
       if (ptyRef.current) {
         // a key or a paste is the user at this screen; a focus report or an answer to the program is not
-        if (!isTerminalReport(d)) claimSize();
+        if (!isTerminalReport(d)) { claimSize(); if (activityId) noteTyping(activityId); }
         sendKeys(ptyRef.current, d);
       }
     });

@@ -5,13 +5,14 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { ImageUp } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { Badge, Button, Dialog, Field, Input } from "../../components/ui";
 import { api, errMsg } from "../../lib/api";
 import type { GithubImageAsk, GithubImageSource } from "../../lib/types";
 import { IS_MAIN_WINDOW } from "../../lib/windows";
+import { FRESH_MS, leftOver, settled } from "../agent/keys";
 import { fmtSize } from "../files/format";
 
 const useAsks = create<{ asks: GithubImageAsk[] }>(() => ({ asks: [] }));
@@ -42,7 +43,19 @@ function Prompt({ ask, more }: { ask: GithubImageAsk; more: number }) {
   const [busy, setBusy] = useState(false);
   const [picture, setPicture] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // what was typed or clicked for something else as this came up answers nothing: Upload waits until
+  // the picture has been there a moment, and a key held down or pressed again at once doesn't count
+  const [since] = useState(() => performance.now());
+  const seenAt = useRef<number | null>(null);
   const [seen, setSeen] = useState(false);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!seen) return;
+    seenAt.current = performance.now();
+    const t = window.setTimeout(() => setReady(true), FRESH_MS);
+    return () => clearTimeout(t);
+  }, [seen]);
+  const guard = (e: React.KeyboardEvent) => { if (leftOver(e.nativeEvent, seenAt.current ?? since, performance.now())) e.preventDefault(); };
   useEffect(() => { api.githubImagePicture(ask.id).then(setPicture, (e) => setError(errMsg(e))); }, [ask.id]);
   const answer = async (ok: boolean) => {
     setBusy(true);
@@ -58,15 +71,15 @@ function Prompt({ ask, more }: { ask: GithubImageAsk; more: number }) {
   return (
     <Dialog
       open
-      onClose={() => void answer(false)}
+      onClose={() => { if (settled(since, performance.now())) void answer(false); }}
       title={<span className="inline-flex items-center gap-2"><ImageUp className="size-4" />Upload this image to GitHub?</span>}
       width={600}
       footer={
         <>
           {more > 0 && <span className="mr-auto text-[12px] text-muted">{more} more waiting</span>}
-          <Button autoFocus onClick={() => void answer(false)} disabled={busy}>Don't upload</Button>
+          <Button autoFocus onKeyDown={guard} onClick={() => void answer(false)} disabled={busy}>Don't upload</Button>
           {/* only what the user could see */}
-          <Button variant="primary" onClick={() => void answer(true)} disabled={busy || !seen}>Upload</Button>
+          <Button variant="primary" onKeyDown={guard} onClick={() => { if (settled(seenAt.current, performance.now())) void answer(true); }} disabled={busy || !ready}>Upload</Button>
         </>
       }
     >

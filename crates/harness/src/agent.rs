@@ -1,7 +1,7 @@
 //! The agent loop. One user message is a *turn*: the model takes steps, each step may ask for
 //! tool calls, the calls go through the pipeline (approval → timeout → truncation → event) and
 //! their results go back to the model, until it answers without a tool call.
-use crate::approval::{Always, ApprovalRequest, Approver, Decision, DenyAll, Kind, LivePolicy, PlanAnswer, PlanRequest, Policy, Question};
+use crate::approval::{Always, ApprovalRequest, Approver, Decision, DenyAll, Kind, LivePolicy, Mode, PlanAnswer, PlanRequest, Policy, Question};
 use crate::hooks::{self, Hooks, Outcome};
 use crate::llm::{Delta, Llm, Reply, Request, UNPARSED, is_overflow};
 use crate::message::{Block, Message, Role, ToolSpec, Usage};
@@ -1343,7 +1343,12 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
 
     /// The policy right now. Plan mode is about the user's plan; a helper's limits are its own.
     fn policy_now(&self) -> Policy {
-        match self.policy.get() {
+        self.policy_for(false)
+    }
+
+    /// The same for one call: see [`Mode::for_call`].
+    fn policy_for(&self, at_computer: bool) -> Policy {
+        match self.policy.mode().for_call(at_computer) {
             Policy::Plan if self.helper.is_some() => Policy::Ask,
             p => p,
         }
@@ -1398,15 +1403,16 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             biased;
             _ = cancel.cancelled() => return ToolOutput::err("Not answered: stopped by the user."),
             a = self.approver.plan(&req) => a,
-            policy = self.policy.until(|p| p != Policy::Plan) => Some(PlanAnswer::Start { policy }),
+            mode = self.policy.until(|m| m.policy != Policy::Plan) => Some(PlanAnswer::Start { policy: mode.policy }),
             _ = self.inbox.arrived() => return ToolOutput::ok(format!("{PLAN_KEPT} They sent a message about it, which comes next: revise the plan with it and call `plan_ready` again, or answer it if it's a question.")),
         };
         match answer {
             Some(PlanAnswer::Start { policy }) => {
                 // (a plan is started in a mode that asks for commands; full access only from the
                 // mode menu, which is the switch above)
-                if self.policy.get() == Policy::Plan {
-                    self.policy.set(if policy == Policy::AutoEdit { policy } else { Policy::Ask });
+                let mode = self.policy.mode();
+                if mode.policy == Policy::Plan {
+                    self.policy.set(Mode { policy: if policy == Policy::AutoEdit { policy } else { Policy::Ask }, ..mode });
                 }
                 let how = match self.policy.get() {
                     Policy::AutoEdit => "Edits in the project run without asking; commands still ask.",
@@ -1824,7 +1830,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
     /// lets it. Changing what the agent may do (its settings files) takes a yes in every mode that
     /// asks at all.
     fn free(&self, call: &Ready, ctx: &ToolCtx) -> bool {
-        let policy = self.policy_now();
+        let policy = self.policy_for(call.tool.at_computer());
         if policy != Policy::Bypass && changes_rules(call, ctx) {
             return false;
         }
@@ -1863,6 +1869,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         let must = ready.hook_asks || confirm.is_some() || warning.is_some() || rule.is_some();
         let guarded = changes_rules(&ready, ctx);
         let own = ready.tool.asks_itself();
+        let here = ready.tool.at_computer();
         let needs = |ready: &Ready| must || (!own && !ready.granted && !self.free(ready, ctx));
         let mut ask = needs(&ready);
         let mut turn = None;
@@ -1907,8 +1914,8 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 _ = cancel.cancelled() => return Prepared::Done(ToolOutput::err(STOPPED)),
                 _ = self.halted() => return Prepared::Done(ToolOutput::err(HALTED)),
                 d = self.approver.decide(&req) => d,
-                p = self.policy.until(|p| p.refuses(kind) || (!must && !p.needs_approval(kind) && (!guarded || p == Policy::Bypass))) => {
-                    if p.refuses(kind) {
+                m = self.policy.until(|m| { let p = m.for_call(here); p.refuses(kind) || (!must && !p.needs_approval(kind) && (!guarded || p == Policy::Bypass)) }) => {
+                    if m.policy.refuses(kind) {
                         return Prepared::Done(ToolOutput::err(PLANNING));
                     }
                     (Decision::Allow, "mode".into())

@@ -8,7 +8,7 @@ import { useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
 import { send as sendToChat, useAgent } from "../agent/store";
 import { useAgentActivity } from "../claude/activity";
-import { asksSomething, screenOf } from "../claude/screen";
+import { asksSomething, justTyped, mayHaveDraft, screenOf } from "../claude/screen";
 import { submitPaste, useClaude } from "../claude/store";
 import { basename } from "../claude/util";
 
@@ -45,13 +45,14 @@ export function useSessionAlive(s: Session | null): boolean {
   return useMemo(() => !!s && tabs.some((t) => t.id === s.tabId) && (s.kind === "agent" ? chat : pty) === s.id, [s, tabs, pty, chat]);
 }
 
-/** Sent; "busy" / "asking": not now, try again; "gone": the session ended. */
-export type Delivery = "sent" | "busy" | "asking" | "gone";
+/** Sent; "busy" / "asking" / "draft" (the user's own text may be in the prompt): not now, try again; "gone": the session ended. */
+export type Delivery = "sent" | "busy" | "asking" | "draft" | "gone";
 
 /**
  * A DevCat Agent chat queues a message while it works. In a terminal it's typed, with Enter: only while
  * Claude Code sits at its empty turn. While it works it may ask for a permission at any moment, and a
- * typed "1" or Enter would answer that. So the message waits here until the turn is over.
+ * typed "1" or Enter would answer that. So the message waits here until the turn is over, and until the
+ * prompt is surely empty: Enter would send what the user began to write there.
  */
 export async function deliver(s: Session, text: string): Promise<Delivery> {
   if (!sessions().some((x) => x.tabId === s.tabId && x.id === s.id)) return "gone";
@@ -59,7 +60,9 @@ export async function deliver(s: Session, text: string): Promise<Delivery> {
   const say = stripControls(isRemote(s.folder) ? await api.reviewTextFor(s.folder, text) : text);
   if (s.kind === "agent") return (await sendToChat(s.tabId, say, [], false)) ? "sent" : "gone";
   const status = (await api.agentsStatus().catch(() => [])).find((a) => a.ptyId === s.id)?.status;
-  if (status === "waiting" || asksSomething(screenOf(s.tabId))) return "asking";
+  const screen = screenOf(s.tabId);
+  if (status === "waiting" || asksSomething(screen.text)) return "asking";
   if (status === "working" || useAgentActivity.getState().tabs[s.tabId]?.working) return "busy";
+  if (justTyped(s.tabId) || mayHaveDraft(screen)) return "draft";
   return (await submitPaste(s.tabId, s.id, say)) ? "sent" : "gone";
 }

@@ -63,11 +63,39 @@ impl Policy {
     }
 }
 
+/// The policy, and whether someone away from the computer chose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mode {
+    pub policy: Policy,
+    /// It was set, or the turn was last spoken to, from a phone or a chat app: such a mode answers
+    /// for no call that needs a yes at the computer ([`crate::tools::Tool::at_computer`]).
+    pub away: bool,
+}
+
+impl From<Policy> for Mode {
+    fn from(policy: Policy) -> Mode {
+        Mode { policy, away: false }
+    }
+}
+
+impl Mode {
+    pub fn away(policy: Policy) -> Mode {
+        Mode { policy, away: true }
+    }
+    /// The policy for one call: a call for the computer asks there whatever was chosen elsewhere.
+    pub fn for_call(self, at_computer: bool) -> Policy {
+        match self.policy {
+            Policy::AutoEdit | Policy::Bypass if self.away && at_computer => Policy::Ask,
+            p => p,
+        }
+    }
+}
+
 /// The policy a running agent goes by. Shared: the app keeps a clone, so a mode the user switches to
 /// while the agent works counts from its next tool call on, not from the next message. Whoever waits
 /// for the user hears of the switch too ([`LivePolicy::until`]).
 #[derive(Debug, Clone)]
-pub struct LivePolicy(Arc<watch::Sender<Policy>>);
+pub struct LivePolicy(Arc<watch::Sender<Mode>>);
 
 impl Default for LivePolicy {
     fn default() -> Self {
@@ -77,28 +105,37 @@ impl Default for LivePolicy {
 
 impl LivePolicy {
     pub fn new(policy: Policy) -> LivePolicy {
-        LivePolicy(Arc::new(watch::channel(policy).0))
+        LivePolicy(Arc::new(watch::channel(policy.into()).0))
     }
     pub fn get(&self) -> Policy {
+        self.mode().policy
+    }
+    pub fn mode(&self) -> Mode {
         *self.0.borrow()
     }
-    pub fn set(&self, policy: Policy) {
-        self.0.send_replace(policy);
+    pub fn set(&self, mode: impl Into<Mode>) {
+        self.0.send_replace(mode.into());
     }
     /// Switch to `policy` only if it allows less than the one now: what a message sent while the
     /// agent works may do (it can come from a phone or a chat app, with that place's own mode).
-    /// True when it switched.
-    pub fn tighten(&self, policy: Policy) -> bool {
+    /// True when it switched. One from away counts as [`Mode::away`] either way: from here on the
+    /// turn does what it said.
+    pub fn tighten(&self, mode: impl Into<Mode>) -> bool {
+        let mode = mode.into();
+        let mut stricter = false;
         self.0.send_if_modified(|now| {
-            let stricter = policy.freedom() < now.freedom();
+            let before = *now;
+            stricter = mode.policy.freedom() < now.policy.freedom();
             if stricter {
-                *now = policy;
+                *now = mode;
             }
-            stricter
-        })
+            now.away |= mode.away;
+            *now != before
+        });
+        stricter
     }
-    /// Wait until the policy is one `is` says yes to, and return it (at once when it already is).
-    pub(crate) async fn until(&self, is: impl Fn(Policy) -> bool + Send) -> Policy {
+    /// Wait until the mode is one `is` says yes to, and return it (at once when it already is).
+    pub(crate) async fn until(&self, is: impl Fn(Mode) -> bool + Send) -> Mode {
         let mut rx = self.0.subscribe();
         // (the sender lives as long as `self`, so waiting can't fail)
         rx.wait_for(|p| is(*p)).await.map(|p| *p).unwrap_or_default()
@@ -249,6 +286,23 @@ mod tests {
         // the user's own switch goes both ways
         p.clone().set(Policy::Bypass);
         assert_eq!(p.get(), Policy::Bypass);
+    }
+
+    #[test]
+    fn a_mode_from_away_answers_for_no_call_at_the_computer() {
+        for p in [Policy::Ask, Policy::AutoEdit, Policy::Bypass, Policy::Plan] {
+            assert_eq!((Mode::from(p).for_call(true), Mode::away(p).for_call(false)), (p, p));
+            assert!(Mode::away(p).for_call(true).needs_approval(Kind::Exec) && Mode::away(p).for_call(true).needs_approval(Kind::Query));
+        }
+        assert!(Mode::away(Policy::Plan).for_call(true).refuses(Kind::Exec));
+        // a message from a phone into a turn the computer let run free
+        let p = LivePolicy::new(Policy::Bypass);
+        assert!(!p.tighten(Mode::away(Policy::Bypass)));
+        assert_eq!(p.mode(), Mode::away(Policy::Bypass));
+        // the computer's own message brings no freer mode, its switch does
+        assert!(!p.tighten(Policy::Bypass) && p.mode().away);
+        p.set(Policy::Bypass);
+        assert_eq!(p.mode(), Policy::Bypass.into());
     }
 
     #[test]

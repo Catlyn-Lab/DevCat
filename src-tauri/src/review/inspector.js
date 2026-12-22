@@ -159,7 +159,7 @@
   function isSecretField(e) {
     var a = function (n) { return String(e.getAttribute(n) || ""); };
     return a("type").toLowerCase() === "password" || /password|one-time-code|^cc-/i.test(a("autocomplete")) ||
-      /pass|pwd|secret|token|otp|cvv|cvc|card|api.?key|\bpin\b/i.test(a("name") + " " + a("id"));
+      /pass|pwd|secret|token|otp|cvv|cvc|card|csrf|xsrf|(api|access|auth).?key|\bpin\b/i.test(a("name") + " " + a("id"));
   }
   function labelOf(e) {
     var t = "";
@@ -936,7 +936,7 @@
   function absolute(u) { try { return new URLCtor(String(u), D.baseURI || loc.href).href; } catch (_) { return String(u); } }
   // The web's own requests: not DevCat's channel, and not data the page made itself.
   function onWeb(u) { return /^https?:/i.test(u) && !/^https?:\/\/(ipc|tauri|asset)\.localhost(?=[:/]|$)/i.test(u); }
-  var SENSITIVE = /^(set-)?cookie2?$|authorization|token|secret|api-?key|csrf|xsrf|session/i;
+  var SENSITIVE = /^(set-)?cookie2?$|authorization|token|secret|api-?key|csrf|xsrf|session|^x-auth|(access|auth)-?key/i;
   function headerList(h) {
     var out = [];
     try {

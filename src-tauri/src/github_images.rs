@@ -227,12 +227,34 @@ async fn accounts(site: &str, repo: &str, boards: &[crate::tickets::Board]) -> R
     Ok(out)
 }
 
-/// The token `gh` is signed in with on `host`.
+/// What `gh` takes for a token without being signed in anywhere: an Enterprise one for any host it's
+/// asked about, so for whatever host a folder's `origin` names.
+const ENV_TOKENS: [&str; 4] = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+
+/// `gh auth token` for `host`, which gives only a token of that very host: for others than github.com
+/// one `gh` is signed in with there, or the environment's when `GH_HOST` (`env_host`) says it's for it.
+/// None: a host `gh` would take for github.com.
+fn ask_gh(mut cmd: tokio::process::Command, host: &str, env_host: Option<&str>) -> Option<tokio::process::Command> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.starts_with('-') || host.ends_with(".github.com") {
+        return None;
+    }
+    if host != "github.com" && !env_host.is_some_and(|h| h.trim().eq_ignore_ascii_case(&host)) {
+        for name in ENV_TOKENS {
+            cmd.env_remove(name);
+        }
+    }
+    cmd.args(["auth", "token", "--hostname", &host]);
+    Some(cmd)
+}
+
+/// The token `gh` is signed in with on `host`. It goes there before the user is asked ([`prepare`]).
 async fn gh_token(host: &str) -> Option<String> {
     let gh = crate::claude::locate::find_program("gh").await?;
-    let mut cmd = crate::claude::locate::tool_command(&gh.to_string_lossy()).await;
+    let cmd = crate::claude::locate::tool_command(&gh.to_string_lossy()).await;
+    let mut cmd = ask_gh(cmd, host, std::env::var("GH_HOST").ok().as_deref())?;
     // (not in the project's folder: nothing there has a say)
-    cmd.args(["auth", "token", "--hostname", host]).current_dir(std::env::temp_dir()).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    cmd.current_dir(std::env::temp_dir()).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(10), cmd.output()).await.ok()?.ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|t| !t.is_empty())
 }

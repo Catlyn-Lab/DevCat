@@ -206,6 +206,11 @@ pub trait Tool: Send + Sync {
     fn asks_itself(&self) -> bool {
         false
     }
+    /// The user answers for these calls at the computer itself: a mode set from a phone or a chat
+    /// app ([`crate::approval::Mode::away`]) never lets one run without that yes.
+    fn at_computer(&self) -> bool {
+        false
+    }
     /// Whether this call may run at the same time as the calls next to it in a step that may too:
     /// it only reads, asks nobody and depends on nothing they do (read, glob, grep, read-only
     /// git). Off by default; a tool turns it on only when that holds for every input it says yes

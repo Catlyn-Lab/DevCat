@@ -39,10 +39,15 @@ export function markSent(sent: Sent, notes: ReviewNote[], done: Change[]): Sent 
   return out;
 }
 
+/** A selector of the page's in the message: no arrow of its own, as `page` in format.rs has it. */
+const plain = (s: string) => s.replace(/[`\r\n]/g, " ")
+  .replace(/[\u2190-\u21ff\u2794-\u27be\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff\u20d6\u20d7\u20e1\u20ee\u20ef\u25b6\u25ba\uffe9-\uffec]|\ud83e[\udc00-\udcff]/g, " ")
+  .replace(/([-=~\u2010-\u2015\u2212\u2500\u2501\ufe58\ufe63\uff0d\uff1d])(?=[>\u203a\u276f\u27e9\u3009\ufe65\uff1e])/g, "$1\\");
+
 /** The message: `lines` are the notes as DevCat renders them (`review_lines`), by uid. */
 export function message(review: string, list: Change[], lines: Record<number, string>): string {
   const said = list.flatMap((c) => {
-    if (c.kind === "removed") return [`note ${c.n} removed (\`${c.selector.replace(/[`\r\n]/g, " ")}\`)`];
+    if (c.kind === "removed") return [`note ${c.n} removed (\`${plain(c.selector)}\`)`];
     const line = lines[c.uid];
     if (!line) return []; // removed meanwhile: the next message says so
     return [c.kind === "changed" ? `note ${c.n} changed: ${line}` : line];

@@ -75,6 +75,24 @@ async fn the_first_account_that_can_write_is_used() {
     assert!(e.contains("can't see it"), "{e}");
 }
 
+#[test]
+fn gh_is_asked_only_for_a_token_of_that_very_host() {
+    let ask = |host: &str, env_host: Option<&str>| ask_gh(tokio::process::Command::new("gh"), host, env_host);
+    // the environment's tokens it doesn't get
+    let hidden = |c: &tokio::process::Command| c.as_std().get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_string_lossy().into_owned()).collect::<std::collections::BTreeSet<_>>();
+    let all = std::collections::BTreeSet::from(ENV_TOKENS.map(String::from));
+    for host in ["git.evil.example", "github.com.evil.example", "acme.ghe.com"] {
+        let c = ask(host, None).unwrap();
+        assert_eq!(hidden(&c), all, "{host}");
+        assert_eq!(c.as_std().get_args().collect::<Vec<_>>(), ["auth", "token", "--hostname", host]);
+        assert_eq!(hidden(&ask(host, Some("ghe.acme.com")).unwrap()), all);
+    }
+    assert!(hidden(&ask("github.com", None).unwrap()).is_empty());
+    assert!(hidden(&ask("ghe.acme.com", Some("GHE.acme.com")).unwrap()).is_empty(), "the user named that host for them");
+    // `gh` reads these as github.com
+    assert!(ask("x.github.com", None).is_none() && ask("", None).is_none() && ask("--help", None).is_none());
+}
+
 #[tokio::test]
 async fn only_the_users_yes_to_this_picture_uploads_it() {
     let gh = MockGithub::start(mock()).await;

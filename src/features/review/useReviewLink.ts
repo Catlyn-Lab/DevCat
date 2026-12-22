@@ -85,7 +85,9 @@ export function useReviewLink({ tabId, id, doc, first, quiet, say }: {
         say(notes.length ? `Sent ${notes.length === 1 ? "1 note" : `${notes.length} notes`} to ${s.label}` : `Connected to ${s.label}`);
       } else if (how !== "gone") {
         again = true;
-        say(how === "asking" ? "Claude Code asks something: answer it there, then the notes go to it" : "Claude Code is working: the notes go to it when its turn ends");
+        say(how === "asking" ? "Claude Code asks something: answer it there, then the notes go to it"
+          : how === "draft" ? "Claude Code's prompt isn't empty: send or clear your text there, then the notes go to it"
+          : "Claude Code is working: the notes go to it when its turn ends");
       }
     } catch (e) {
       forced.current = false;
