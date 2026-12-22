@@ -44,6 +44,9 @@ Usage:
                            always-on machine, then add its id in the room (owner only)
   devcat mcp [options]     Your connections as an MCP server (stdio) for Claude Code, Codex,
                            Cursor or Gemini; Sync MCP in the app sets it up (`devcat mcp --help`)
+  devcat mcp sync|status|remove|off|on|config
+                           Set up, check or take out that server in your agents, pause AI
+                           access, or print the config to paste
   devcat help              This help
   devcat version           The version
 
@@ -120,6 +123,11 @@ pub fn main(args: &[String]) -> Option<i32> {
                 Some(dir) => crate::serve_bg::attach_main(&dir),
                 None => 1,
             }
+        }
+        // `devcat mcp sync` and the like are typed in a terminal
+        "mcp" if args.get(1).is_some_and(|a| crate::mcp_cli::is_command(a)) => {
+            attach_console();
+            crate::mcp_cli::main(&args[1..])
         }
         // no console attached: stdin / stdout are the agent's pipes
         "mcp" => crate::mcp_server::main(&args[1..]),

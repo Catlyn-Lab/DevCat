@@ -1584,14 +1584,17 @@ async fn with_mentions(run: &Run, mentions: Vec<String>) -> (devcat_harness::men
         out.context.extend(shown);
         return (out, images);
     };
-    // the host says where its links lead; what it can't say and isn't plainly inside stays behind too
+    // the host says where its links lead; what is there but can't be told, and isn't plainly inside,
+    // stays behind too
     let (mut inside, mut outside) = (Vec::new(), Vec::new());
     for m in mentions {
         let at = host.path(&m);
         match host.real_path(&at).await {
             Some(real) if host.inside(&real) => inside.push(m),
             None if host.inside(&at) => {}
-            _ => outside.push(m),
+            // (`@/components/Button` in pasted code is an import, not a file)
+            _ if host.exists(&at).await => outside.push(m),
+            _ => {}
         }
     }
     let mut out = devcat_harness::mentions::read(&inside, &crate::agent_ssh::Read(host.clone()), &ctx).await;
@@ -2475,10 +2478,10 @@ mod tests {
         RUNS.lock().remove(&run.id);
         let mut run = Arc::into_inner(run).unwrap();
         run.remote = Some(host);
-        let names = ["README.md", "../key", "link", "nobody"].map(String::from).to_vec();
+        let names = ["README.md", "../key", "link", "nobody", "@/components/Button", "/components/Button", "/nobody-here", "../nobody"].map(String::from).to_vec();
         let (m, _) = with_mentions(&run, names).await;
         let told = m.context.join("\n");
-        assert!(told.contains("# Shop") && !told.contains("hunter2"), "{told}");
+        assert!(told.contains("# Shop") && !told.contains("hunter2") && !told.contains("nobody") && !told.contains("Button"), "{told}");
         assert_eq!(m.kept_back.len(), 2, "{:?}", m.kept_back);
         let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(chat));
     }

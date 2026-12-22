@@ -96,6 +96,8 @@ getrandom = "0.3"
 if-addrs = "0.15"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 trash = "5"
+# Sync MCP edits agents' JSON configs that hold comments (Zed's) in place.
+jsonc-parser = { version = "0.34.2", features = ["cst", "serde_json"] }
 
 
 # Dev builds: line numbers for our own code (readable backtraces) and no debug info for

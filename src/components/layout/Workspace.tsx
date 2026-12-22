@@ -1,7 +1,8 @@
 import clsx from "clsx";
-import { ArrowRightLeft, Columns2, Copy, CopyPlus, Pencil, Pin, PinOff, RotateCcw, Rows2, Sparkle, SquareArrowOutUpRight, SquareSplitHorizontal, SquareSplitVertical, Unplug, X, Zap } from "lucide-react";
+import { ArrowRightLeft, ClipboardCopy, Columns2, Copy, CopyPlus, Pencil, Pin, PinOff, RotateCcw, Rows2, Sparkle, SquareArrowOutUpRight, SquareSplitHorizontal, SquareSplitVertical, Unplug, X, Zap } from "lucide-react";
 import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { toast } from "sonner";
 import { Group, Panel, Separator, type Layout } from "react-resizable-panels";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -9,13 +10,15 @@ import { useTabLayout } from "../../features/appearance/tabs";
 import { isPinned, pin, unpin, usePins } from "../../features/files/pins";
 import { noteInFocus, useNotes } from "../../features/notes/store";
 import { inFocus, useConnections } from "../../store/connections";
+import { agentKindOf, copyTabConversation, copyTabResume } from "../../features/claude/conversation";
 import { useContextMenu, type MenuItem } from "../../features/connections/ContextMenu";
 import { confirmDialog } from "../../features/connections/dialogs";
 import { detectSession } from "../../features/claude/store";
 import { useTabActivity } from "../../features/claude/activity";
 import { TabTint, tabColorMenu } from "../../features/claude/TabTint";
 import { useQuickCommands } from "../../features/terminal/quickCommands";
-import { detachRemoteTab } from "../../features/terminal/ptyBackend";
+import { freshRemote } from "../../features/computers/open";
+import { remoteTabPty } from "../../features/terminal/ptyBackend";
 import { openNewWindow, type TabTransfer } from "../../lib/windows";
 import { paneKey, SPLIT_DOWN_SHORTCUT, SPLIT_RIGHT_SHORTCUT, type PaneKey } from "../../lib/paneKeys";
 import { folderInFocus, useFolderProjects } from "../../store/folderProjects";
@@ -82,7 +85,8 @@ function neighbourPane(from: string, dir: "left" | "right" | "up" | "down"): str
 /** A new tab like this one (same target), to put beside it. */
 function copyOf(t: Tab) {
   const { id: _id, title, dirty: _d, ...spec } = t;
-  return { spec: freshTerminal(spec), title };
+  // on another computer: a new program there, not this one shown twice
+  return { spec: spec.type === "terminal" && spec.computer ? freshRemote(spec) : freshTerminal(spec), title };
 }
 
 /** A terminal that came back after a crash (`own`) belongs to its one tab: a copy starts a new one. */
@@ -425,15 +429,26 @@ function tabMenuItems(t: Tab): MenuItem[] {
     { label: "Move to new window", icon: <SquareArrowOutUpRight className="size-3.5" />, disabled: !transferable || (t.type === "claude" && !!t.ghost), onClick: () => void moveTabToWindow(t) },
     // A copy of an AI workspace tab would run a second agent on the same session.
     ...(t.type !== "claude"
-      ? [{ label: "Open copy in new window", icon: <Copy className="size-3.5" />, disabled: !transferable, onClick: async () => void openNewWindow(focusId, await tabTransfer(t)) } as MenuItem]
+      ? [{ label: "Open copy in new window", icon: <Copy className="size-3.5" />, disabled: !transferable, onClick: async () => {
+          const { spec, title } = copySpec();
+          void openNewWindow(focusId, t.type === "terminal" && t.computer ? { ...spec, title } : await tabTransfer(t));
+        } } as MenuItem]
       : []),
     // Another shell / file browser on the same host (Xshell's duplicate session).
     ...(dup
       ? [{ label: "Duplicate tab", icon: <CopyPlus className="size-3.5" />, onClick: () => { const { spec, title } = copySpec(); openTab(spec, title); } } as MenuItem]
       : []),
-    // A terminal on another computer ends its program when the tab closes; Detach leaves it running there.
-    ...(t.type === "terminal" && t.computer && !t.attach
-      ? [{ label: `Detach (leave it running on ${t.computerName ?? "the computer"})`, icon: <Unplug className="size-3.5" />, onClick: () => { detachRemoteTab(t.id); s.close(t.id, true); } } as MenuItem]
+    // Closing the tab of a terminal on another computer ends its program there (features/computers/closeTab.ts);
+    // Detach leaves it running: a forced close asks and ends nothing.
+    ...(t.type === "terminal" && t.computer
+      ? [{ label: `Detach (keep it running on ${t.computerName ?? "the computer"})`, icon: <Unplug className="size-3.5" />, onClick: () => s.close(t.id, true) } as MenuItem]
+      : []),
+    // the agent's conversation, on this computer's clipboard wherever it runs
+    ...(agentKindOf(t)
+      ? [
+          { label: "Copy conversation", icon: <ClipboardCopy className="size-3.5" />, onClick: () => void copyTabConversation(t) } as MenuItem,
+          { label: "Copy resume command", icon: <Copy className="size-3.5" />, onClick: () => void copyTabResume(t) } as MenuItem,
+        ]
       : []),
     // pinned files show at the top of the AI workspace's Files (features/files/pins.ts)
     ...(t.type === "file"
@@ -518,6 +533,12 @@ async function tabTransfer(t: Tab): Promise<TabTransfer> {
   if (spec.type === "query") return { ...spec, dirty };
   // AI workspace on Claude: resume the session the terminal is on (it may have changed since the tab opened).
   if (spec.type === "claude") return { ...spec, sessionId: (await detectSession(id)) ?? spec.sessionId ?? null };
+  // a terminal on another computer goes on running: the new window shows the same one
+  const pty = spec.type === "terminal" && spec.computer ? remoteTabPty(id) : null;
+  if (spec.type === "terminal" && pty && pty !== spec.attach) {
+    const { args: _args, ...rest } = spec;
+    return { ...rest, attach: pty, mine: true };
+  }
   return freshTerminal(spec);
 }
 
@@ -531,6 +552,11 @@ async function moveTabToWindow(t: Tab) {
     });
     if (!ok) return;
   }
+  if (t.type === "terminal" && t.computer && !remoteTabPty(t.id)) {
+    toast.info(`Nothing runs in this tab on ${t.computerName ?? "the computer"} yet, or it ended. There is nothing to move.`);
+    return;
+  }
+  // (closed with `force`: a program on another computer keeps running there)
   if (await openNewWindow(useConnections.getState().focusProjectId, await tabTransfer(t))) useTabs.getState().close(t.id, true);
 }
 

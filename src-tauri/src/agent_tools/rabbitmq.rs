@@ -265,6 +265,9 @@ impl Tool for RmqPublish {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+            return e;
+        }
         let payload = input.get("payload").and_then(Value::as_str).unwrap_or("").to_string();
         let encoding = if arg_bool(&input, "base64") == Some(true) { "base64" } else { "string" };
         let props = input.get("properties").filter(|p| p.is_object()).cloned();
@@ -323,6 +326,9 @@ impl Tool for RmqManage {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+            return e;
+        }
         let (st, id, vh) = (St::get(), c.id.clone(), vhost(&c, &input));
         let b = |k: &str| arg_bool(&input, k);
         let need = |k: &str| arg(&input, k).ok_or_else(|| ToolOutput::err(format!("Missing `{k}`.")));
@@ -406,6 +412,9 @@ impl Tool for RmqDelete {
             Ok(c) => c,
             Err(e) => return e,
         };
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+            return e;
+        }
         let Some(name) = arg(&input, "name") else { return ToolOutput::err("Missing `name`.") };
         let (st, id, vh, b) = (St::get(), c.id.clone(), vhost(&c, &input), |k: &str| arg_bool(&input, k));
         let op = arg(&input, "op").unwrap_or_default();

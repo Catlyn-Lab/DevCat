@@ -48,6 +48,22 @@ pub struct PtyInfo {
     pub started_at: i64,
     pub cols: u16,
     pub rows: u16,
+    /// The agent's session it was started on, if its arguments name one. It may have moved on since
+    /// (`/clear`): the hooks' `session_id` (`AgentStatus`, Claude Code only) is newer when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// The session a coding agent's arguments name, in every form DevCat resumes one with
+/// (`ai::history::resume_args`), so that a past session that runs is shown, not started twice.
+fn session_arg(args: &[String]) -> Option<String> {
+    const FLAGS: &[&str] = &["--resume", "--session-id", "--conversation", "--session", "resume"];
+    let id = args.iter().enumerate().find_map(|(i, a)| match a.split_once('=') {
+        Some((f, id)) if f.starts_with("--") && FLAGS.contains(&f) => Some(id),
+        _ if FLAGS.contains(&a.as_str()) => args.get(i + 1).map(String::as_str),
+        _ => None,
+    })?;
+    (!id.starts_with('-') && super::sessions::valid_session_id(id)).then(|| id.to_string())
 }
 
 struct Pty {
@@ -300,6 +316,7 @@ pub(crate) async fn open(
         started_at: chrono::Utc::now().timestamp_millis(),
         cols,
         rows,
+        session: session_arg(&args),
     };
     let cmd = match &remote {
         Some(t) => {
@@ -737,6 +754,36 @@ pub fn shutdown_all() {
 mod tests {
     use super::*;
     use crate::claude::runner::tests::channel_sink;
+
+    #[test]
+    fn the_session_an_agent_starts_on() {
+        let a = |l: &[&str]| session_arg(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(a(&["--settings", "{}", "--resume", "s1"]).as_deref(), Some("s1"));
+        assert_eq!(a(&["--session-id", "s2", "--model", "opus"]).as_deref(), Some("s2"));
+        // the picker (`--resume` alone), or no session named
+        assert_eq!(a(&["--resume"]), None);
+        assert_eq!(a(&["--resume", "--model"]), None);
+        assert_eq!(a(&["--model", "opus"]), None);
+        // every agent that can go on with a session, with a connection's own arguments before it
+        for kind in &crate::ai::AiKind::BUILT_IN {
+            let mut args = vec!["--verbose".to_string()];
+            args.extend(crate::ai::history::resume_args(*kind, "s-1"));
+            assert_eq!(session_arg(&args).as_deref(), (args.len() > 1).then_some("s-1"), "{kind:?}");
+        }
+        assert_eq!(a(&["resume", "--last"]), None);
+        assert_eq!(a(&["-c", "echo resume it"]), None);
+    }
+
+    #[tokio::test]
+    async fn a_running_agent_says_its_session() {
+        let (sink, _rx) = channel_sink();
+        // (`cat` stands for codex: it isn't Claude Code, and it waits)
+        let args = ["-c", "cat", "codex", "resume", "x-1"].map(String::from).to_vec();
+        let id = open(sink, "/tmp", Some("sh".into()), args, vec![], 80, 24, "phone:Test").await.unwrap();
+        let i = info(&id).unwrap();
+        assert_eq!((i.agent, i.session.as_deref()), (false, Some("x-1")));
+        pty_close(id).await.unwrap();
+    }
 
     async fn collect_until_exit(rx: &mut tokio::sync::mpsc::UnboundedReceiver<(&'static str, serde_json::Value)>) -> (String, serde_json::Value) {
         let mut out = Vec::new();

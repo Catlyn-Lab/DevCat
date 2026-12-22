@@ -2,9 +2,9 @@
 export type {
   CellValue, ColumnDef, ConnectionConfig, ConnectionKind, HistoryEntry, NetProfile, NetStatus, Project, QueryResult,
   RowChange, SavedQuery, SessionMeta, ClaudeProject, TableDataPage, TableRef, TableStructure, TrafficSample, TreeNode, AiProvider, AiUsage,
-  AgentChatInfo,
+  AgentChatInfo, AiConversation, AiSession, AiSessions,
 } from "../../../src/lib/types";
-import type { CellValue, TableRef } from "../../../src/lib/types";
+import type { AiSession, CellValue, TableRef } from "../../../src/lib/types";
 
 export interface PtyInfo {
   id: string;
@@ -61,6 +61,7 @@ export type Route =
   | { s: "newchat"; cwd?: string }
   | { s: "sessions"; cwd?: string }
   | { s: "transcript"; cwd: string; sessionId: string; title: string }
+  | { s: "conversation"; cwd: string; session: AiSession }
   /** A DevCat Agent chat: `sessionId` null = a new one; `first` = a message to send right away;
    *  `ghost`: a ghost chat (no project, keeps nothing, ends when this screen closes). */
   | { s: "agentchat"; cwd: string; providerId: string; sessionId: string | null; first?: string; firstFiles?: File[]; ghost?: boolean }

@@ -78,6 +78,9 @@ pub struct SessionMeta {
     /// what each further step reads again (`sessions::context_tokens`). None when not known.
     #[serde(default)]
     pub context_tokens: Option<u64>,
+    /// Its history is so long that only part of it was read (`ai::history::MAX_READ`).
+    #[serde(skip)]
+    pub cut: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

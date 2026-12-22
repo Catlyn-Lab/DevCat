@@ -18,10 +18,8 @@ interface ComputersStore {
   loaded: boolean;
   /** "Add a computer" dialog; `again`: the computer being paired again (its name is shown). */
   adding: { again?: Computer } | null;
-  /** "New terminal…" dialog: the computer. */
-  newTerminal: Computer | null;
-  /** "Running terminals" dialog: the computer. */
-  running: Computer | null;
+  /** "Browse folders…" dialog: the computer. */
+  browsing: Computer | null;
   /** How each computer's connection travels (direct / relay, round-trip time), for the badge on its tabs. */
   paths: Record<string, ConnPath | null>;
   /** Pairing progress: waiting for the other side's user to click Allow. */
@@ -35,8 +33,7 @@ export const useComputers = create<ComputersStore>((set) => ({
   conn: {},
   loaded: false,
   adding: null,
-  newTerminal: null,
-  running: null,
+  browsing: null,
   paths: {},
   pairStage: null,
   load: async () => {

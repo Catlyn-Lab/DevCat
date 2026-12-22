@@ -3,7 +3,7 @@
 //! their results go back to the model, until it answers without a tool call.
 use crate::approval::{Always, ApprovalRequest, Approver, Decision, DenyAll, Kind, LivePolicy, Mode, PlanAnswer, PlanRequest, Policy, Question};
 use crate::hooks::{self, Hooks, Outcome};
-use crate::llm::{Delta, Llm, Reply, Request, UNPARSED, is_overflow};
+use crate::llm::{Delta, Llm, Reply, Request, UNPARSED, image_key, is_overflow};
 use crate::message::{Block, Message, Role, ToolSpec, Usage};
 use crate::rules::{self, LiveRules, Verdict};
 use crate::session::{Session, SessionEvent};
@@ -439,12 +439,14 @@ impl Model for Llm {
     }
 }
 
-/// The tool calls that brought images since the model's last step: it hasn't had those yet.
-/// (Images of earlier ones it may well have seen, or an earlier model of the chat.)
-fn calls_with_new_images(events: &[SessionEvent]) -> Vec<String> {
+/// The tool calls that brought one of the images `left` out (all, for a model that takes none) since
+/// the model's last step: it hasn't had those yet. (Images of earlier ones it may well have seen, or
+/// an earlier model of the chat.)
+fn calls_left_out(events: &[SessionEvent], blind: bool, left: &[u64]) -> Vec<String> {
     let since = events.iter().rposition(|e| matches!(e, SessionEvent::Assistant { .. })).map_or(0, |i| i + 1);
-    let of = events[since..].iter().filter_map(|e| if let SessionEvent::ToolResults { image_of, .. } = e { Some(image_of) } else { None });
-    let mut calls: Vec<String> = of.flatten().cloned().collect();
+    let of = events[since..].iter().filter_map(|e| if let SessionEvent::ToolResults { results, image_of, .. } = e { Some((results, image_of)) } else { None });
+    let brought = of.flat_map(|(results, image_of)| results.iter().filter(|b| matches!(b, Block::Image { .. })).zip(image_of));
+    let mut calls: Vec<String> = brought.filter(|(b, _)| blind || left.contains(&image_key(b))).map(|(_, call)| call.clone()).collect();
     calls.dedup();
     calls
 }
@@ -1087,8 +1089,6 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
             }
             let messages = session.messages();
             let req = Request { system: &system, messages: &messages, tools: &specs, cache_key: Some(&session.id) };
-            // the calls whose images go to a model for the first time with this step
-            let new_calls = calls_with_new_images(session.events());
             let mut unseen = None;
             let mut forward = |d: Delta| {
                 on(match d {
@@ -1097,9 +1097,11 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                     Delta::ToolStart { id, name } => AgentEvent::ToolStart { id, name },
                     Delta::ToolInput { id, input, bytes, preview } => AgentEvent::ToolInput { id, input, bytes, preview },
                     Delta::Retry { attempt, of, reason } => AgentEvent::Retry { attempt, of, reason },
-                    Delta::ImagesRefused { blind } => {
-                        unseen = Some(blind);
-                        AgentEvent::ImagesRefused { calls: new_calls.clone(), blind }
+                    Delta::ImagesRefused { blind, left } => {
+                        // the calls whose images went to a model for the first time with this step
+                        let calls = calls_left_out(session.events(), blind, &left);
+                        unseen = Some((calls.clone(), blind));
+                        AgentEvent::ImagesRefused { calls, blind }
                     }
                 })
             };
@@ -1159,8 +1161,8 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 }
             }
             // noted, so a chat opened again doesn't show them as seen
-            if let Some(blind) = unseen {
-                session.append(SessionEvent::ImagesUnseen { calls: new_calls, blind }).await?;
+            if let Some((calls, blind)) = unseen {
+                session.append(SessionEvent::ImagesUnseen { calls, blind }).await?;
             }
             session.append(SessionEvent::Assistant { content: reply.content.clone(), model: self.model.name(), usage: reply.usage }).await?;
             on(AgentEvent::Step { content: reply.content.clone(), usage: reply.usage });

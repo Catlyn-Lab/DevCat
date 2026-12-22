@@ -610,6 +610,7 @@ mod tests {
             options: HashMap::new(),
             read_only: false,
             mcp_access: None,
+            mcp_confirm: None,
         }
     }
 

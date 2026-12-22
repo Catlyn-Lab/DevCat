@@ -77,7 +77,7 @@ function textOf(n: ReactNode): string {
   return "";
 }
 
-function makeComponents(cwd: string): Components {
+function makeComponents(cwd: string | null): Components {
   return {
     img: ({ src, alt }) => <OutsideImage src={typeof src === "string" ? src : undefined} alt={alt} />,
     pre: ({ children }) => {
@@ -89,7 +89,7 @@ function makeComponents(cwd: string): Components {
     code: ({ children, className }) => {
       const text = textOf(children);
       if (className) return <code className={className}>{children}</code>;
-      if (looksLikePath(text)) {
+      if (cwd !== null && looksLikePath(text)) {
         return (
           <code
             className="cursor-pointer rounded bg-hover px-1 py-px font-mono text-[0.88em] text-info hover:underline"
@@ -110,7 +110,7 @@ function makeComponents(cwd: string): Components {
           e.preventDefault();
           if (!href) return;
           if (/^https?:|^mailto:/.test(href)) void openUrl(href).catch(() => {});
-          else openFile(cwd, href.replace(/^file:\/\//, "").replace(/#.*$/, ""));
+          else if (cwd !== null) openFile(cwd, href.replace(/^file:\/\//, "").replace(/#.*$/, ""));
         }}
       >
         {children}
@@ -138,14 +138,15 @@ function makeComponents(cwd: string): Components {
 }
 
 const PLUGINS = [remarkGfm];
-const cache = new Map<string, Components>();
-function componentsFor(cwd: string) {
+const cache = new Map<string | null, Components>();
+function componentsFor(cwd: string | null) {
   let c = cache.get(cwd);
   if (!c) cache.set(cwd, (c = makeComponents(cwd)));
   return c;
 }
 
-export const Markdown = memo(function Markdown({ text, cwd, className }: { text: string; cwd: string; className?: string }) {
+/** `cwd`: the folder its paths open from; null when they are another computer's, so they open nothing. */
+export const Markdown = memo(function Markdown({ text, cwd, className }: { text: string; cwd: string | null; className?: string }) {
   return (
     <div className={clsx("selectable min-w-0 break-words text-[13px] text-fg", className)}>
       <ReactMarkdown remarkPlugins={PLUGINS} components={componentsFor(cwd)}>{text}</ReactMarkdown>

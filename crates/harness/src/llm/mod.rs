@@ -116,8 +116,8 @@ pub enum Delta {
     /// (`reason`). Whatever was streamed for this step so far is void and comes again.
     Retry { attempt: u32, of: u32, reason: String },
     /// The provider didn't take images: the model got a note in place of the new ones. `blind`:
-    /// its model takes none at all.
-    ImagesRefused { blind: bool },
+    /// its model takes none at all. `left`: the ones left out, by [`image_key`].
+    ImagesRefused { blind: bool, left: Vec<u64> },
 }
 
 /// The finished assistant message of one step.
@@ -144,6 +144,9 @@ pub struct Llm {
     /// Images the provider turned down for themselves (too large, say), by [`image_key`]: they
     /// go as a note, and the others still go.
     refused: Mutex<HashSet<u64>>,
+    /// Images left out together when the provider turned down one of them and didn't say which: the
+    /// next steps put half of them back until only the bad one is out.
+    doubted: Mutex<Vec<u64>>,
 }
 
 /// Retries of one step: for an overloaded, rate-limited or unreachable provider, and for a stream
@@ -190,7 +193,7 @@ impl Llm {
             .tcp_keepalive(Duration::from_secs(30))
             .build()
             .unwrap_or_default();
-        Llm { config, http, backoff: Duration::from_secs(2), quiet_end: AtomicBool::new(false), says_done: AtomicBool::new(false), blind: AtomicBool::new(false), refused: Mutex::default() }
+        Llm { config, http, backoff: Duration::from_secs(2), quiet_end: AtomicBool::new(false), says_done: AtomicBool::new(false), blind: AtomicBool::new(false), refused: Mutex::default(), doubted: Mutex::default() }
     }
 
     /// The same, waiting `first` before the first retry (tests don't wait seconds).
@@ -203,7 +206,9 @@ impl Llm {
     /// images that the provider refuses is sent again with notes in their place, so the turn
     /// goes on. A provider that says its model takes none is remembered, and isn't asked again.
     /// One that dislikes an image (too large, say) only loses that one: the newest images are
-    /// left out first, then the older ones, then all.
+    /// left out one by one first, then the new ones, the older ones, then all. What went out as a
+    /// group comes back by halves in the next steps ([`Llm::doubted`]). A refusal that doesn't
+    /// mention images costs two more requests at most: without the newest one, and without any.
     pub async fn step(&self, req: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> Result<Reply> {
         let image = |b: &Block| matches!(b, Block::Image { .. });
         let images = |m: &[Message]| m.iter().any(|m| m.content.iter().any(image));
@@ -213,16 +218,49 @@ impl Llm {
         // the ones the model hasn't had yet come after its last step
         let fresh = req.messages.iter().rposition(|m| m.role == Role::Assistant).map_or(0, |i| i + 1);
         let blind = self.blind.load(Ordering::Relaxed);
-        let refused = self.refused.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let known = |b: &Block| blind || (!refused.is_empty() && refused.contains(&image_key(b)));
-        // whether some of the new ones are already known not to go: the user hears of it
-        let unseen = req.messages[fresh..].iter().any(|m| m.content.iter().any(|b| image(b) && known(b)));
+        let refused = locked(&self.refused).clone();
+        // the images in `m`, each once, the newest first
+        let of = |m: &[Message]| {
+            let mut keys: Vec<u64> = Vec::new();
+            for k in m.iter().rev().flat_map(|m| m.content.iter().rev()).filter(|b| image(b)).map(image_key) {
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
+            }
+            keys
+        };
+        let (here, new_here) = (of(req.messages), of(&req.messages[fresh..]));
+        let doubted: Vec<u64> = if blind { vec![] } else { locked(&self.doubted).iter().copied().filter(|k| here.contains(k) && !refused.contains(k)).collect() };
+        let known = |k: u64, out: &[u64]| blind || refused.contains(&k) || out.contains(&k);
         let note = if blind { UNSEEN } else { REFUSED };
-        let sent = without_images(req.messages, note, |_, b| known(b));
+        let sent_without = |out: &[u64]| without_images(req.messages, note, |b| known(image_key(b), out));
+        // whether some of the new ones are already known not to go: the user hears of it
+        let unseen = |out: &[u64]| -> Vec<u64> { new_here.iter().copied().filter(|k| known(*k, out)).collect() };
+
+        // of the ones that went out together, half goes back; then the other half; then none
+        let (one, other) = doubted.split_at(doubted.len().div_ceil(2));
+        for out in [one, other].into_iter().filter(|h| !h.is_empty()) {
+            match self.attempts(&Request { messages: &sent_without(out), ..*req }, on).await {
+                Ok(reply) => {
+                    self.leave_out(out, &doubted);
+                    let left = unseen(out);
+                    if !left.is_empty() {
+                        on(Delta::ImagesRefused { blind, left });
+                    }
+                    return Ok(reply);
+                }
+                Err(e) if refuses_input(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let sent = sent_without(&doubted);
         let error = match self.attempts(&Request { messages: &sent, ..*req }, on).await {
             Ok(reply) => {
-                if unseen {
-                    on(Delta::ImagesRefused { blind });
+                // (a bad one in each half)
+                locked(&self.refused).extend(&doubted);
+                let left = unseen(&doubted);
+                if !left.is_empty() {
+                    on(Delta::ImagesRefused { blind, left });
                 }
                 return Ok(reply);
             }
@@ -230,35 +268,59 @@ impl Llm {
             Err(e) => return Err(e),
         };
         let takes_none = names_unsupported(&error);
-        let (new, old) = (images(&sent[fresh..]), images(&sent[..fresh]));
-        type Left = fn(usize, usize) -> bool;
-        let new_ones: Left = |i, fresh| i >= fresh;
-        let old_ones: Left = |i, fresh| i < fresh;
-        let all: Left = |_, _| true;
-        let tries = if !takes_none && new && old { vec![new_ones, old_ones, all] } else { vec![all] };
+        // which one it dislikes isn't said: first each of the newest alone, so a good picture beside
+        // a bad one stays, then the new ones, the older ones, all
+        let (all, new, old) = (of(&sent), of(&sent[fresh..]), of(&sent[..fresh]));
+        let mut tries: Vec<Vec<u64>> = Vec::new();
+        if !takes_none {
+            let about_images = mentions_images(&error);
+            tries.extend(all.iter().take(if about_images { ONE_BY_ONE } else { 1 }).map(|k| vec![*k]));
+            if about_images {
+                tries.extend([new.clone(), old]);
+            }
+        }
+        tries.push(all);
+        let mut tried: Vec<Vec<u64>> = vec![vec![]];
         for left in tries {
+            if tried.contains(&left) {
+                continue;
+            }
             let note = if takes_none { UNSEEN } else { REFUSED };
-            let messages = without_images(req.messages, note, |i, b| known(b) || left(i, fresh));
+            let messages = without_images(req.messages, note, |b| known(image_key(b), &doubted) || left.contains(&image_key(b)));
             match self.attempts(&Request { messages: &messages, ..*req }, on).await {
                 Ok(reply) => {
                     if takes_none {
                         self.blind.store(true, Ordering::Relaxed);
                     } else {
-                        let dropped = req.messages.iter().enumerate().filter(|(i, _)| left(*i, fresh));
-                        let keys: Vec<u64> = dropped.flat_map(|(_, m)| &m.content).filter(|b| image(b)).map(image_key).collect();
-                        self.refused.lock().unwrap_or_else(|e| e.into_inner()).extend(keys);
+                        self.leave_out(&left, &left);
                     }
-                    if takes_none || unseen || (new && left(fresh, fresh)) {
-                        on(Delta::ImagesRefused { blind: takes_none });
+                    let unseen = unseen(&doubted);
+                    // (one older image alone is a bad one, which the user heard of when it was new;
+                    // several may have good ones among them)
+                    if takes_none || !unseen.is_empty() || left.len() > 1 || left.iter().any(|k| new.contains(k)) {
+                        on(Delta::ImagesRefused { blind: takes_none, left: unseen.into_iter().chain(left).collect() });
                     }
                     return Ok(reply);
                 }
-                Err(e) if refuses_input(&e) => {}
+                Err(e) if refuses_input(&e) => tried.push(left),
                 Err(_) => break,
             }
         }
         // it wasn't the images
         Err(error)
+    }
+
+    /// A request went through without `out`, so a bad image is among them (and none is among the
+    /// others of `group`): one alone is refused, several stay in doubt.
+    fn leave_out(&self, out: &[u64], group: &[u64]) {
+        let mut doubted = locked(&self.doubted);
+        doubted.retain(|k| !group.contains(k));
+        match out {
+            [one] => {
+                locked(&self.refused).insert(*one);
+            }
+            several => doubted.extend(several),
+        }
     }
 
     /// Run one model step, calling `on` for every streamed piece. A step that fails in a way
@@ -326,21 +388,29 @@ impl Llm {
     }
 }
 
+/// Images left out one at a time, to find the one a provider dislikes: each is a request.
+const ONE_BY_ONE: usize = 4;
+
 /// What stands for an image in a request to a model that can't see it.
 const UNSEEN: &str = "[an image was here: this model can't see images]";
 
 /// What stands for an image the provider turned down.
 const REFUSED: &str = "[an image was here: the provider refused it]";
 
-fn without_images(messages: &[Message], note: &str, left: impl Fn(usize, &Block) -> bool) -> Vec<Message> {
-    let one = |i: usize, b: &Block| match b {
-        Block::Image { .. } if left(i, b) => Block::Text { text: note.into() },
-        other => other.clone(),
-    };
-    messages.iter().enumerate().map(|(i, m)| Message { role: m.role, content: m.content.iter().map(|b| one(i, b)).collect() }).collect()
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn image_key(b: &Block) -> u64 {
+fn without_images(messages: &[Message], note: &str, left: impl Fn(&Block) -> bool) -> Vec<Message> {
+    let one = |b: &Block| match b {
+        Block::Image { .. } if left(b) => Block::Text { text: note.into() },
+        other => other.clone(),
+    };
+    messages.iter().map(|m| Message { role: m.role, content: m.content.iter().map(one).collect() }).collect()
+}
+
+/// Which image a block is, by its content.
+pub fn image_key(b: &Block) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     if let Block::Image { media_type, data } = b {
         (media_type, data).hash(&mut h);
@@ -353,6 +423,12 @@ fn image_key(b: &Block) -> u64 {
 fn refuses_input(e: &Error) -> bool {
     let Error::Provider(m) = e else { return false };
     ["400 ", "404 ", "415 ", "422 "].iter().any(|s| m.starts_with(s)) && !is_overflow(e)
+}
+
+/// Whether a refusal is about an image, as far as its words say.
+fn mentions_images(e: &Error) -> bool {
+    let m = e.to_string().to_lowercase();
+    ["image", "picture", "photo", "pixel", "media", "base64", "vision", "png", "jpeg", "webp", "gif"].iter().any(|w| m.contains(w))
 }
 
 /// Whether it says the model takes no images at all (`unknown variant image_url`, "does not

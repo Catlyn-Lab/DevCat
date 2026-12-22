@@ -31,6 +31,8 @@ import { Tour } from "../../features/onboarding/Tour";
 import { firstRun } from "../../features/onboarding/store";
 import { RoomJoinPrompt, RoomsDialog, RoomsPanel } from "../../features/rooms/RoomsDialog";
 import { GithubImageDialog, GithubImagePrompt } from "../../features/github/ImageDialogs";
+import { CloneApprovalPrompt } from "../../features/connections/mcp/CloneApproval";
+import { McpApprovalPrompt } from "../../features/connections/mcp/McpApprovalPrompt";
 import { GithubConfirmPrompt } from "../../features/rooms/GithubDialogs";
 import { ShareToRoomDialog } from "../../features/rooms/Exchange";
 import { startRooms, useRooms } from "../../features/rooms/store";
@@ -46,10 +48,8 @@ import { zoomUi } from "../../features/appearance/fonts";
 import { PairPrompt } from "../../features/mobile/PairPrompt";
 import { startMobileStatus } from "../../features/mobile/store";
 import ComputersPanel, { AddComputerDialog } from "../../features/computers/ComputersPanel";
-import NewTerminalDialog from "../../features/computers/NewTerminalDialog";
-import RunningTerminalsDialog from "../../features/computers/RunningTerminalsDialog";
+import FolderDialog from "../../features/computers/FolderDialog";
 import { startComputers, useComputers } from "../../features/computers/store";
-import { closeRemoteTerminals } from "../../features/terminal/ptyBackend";
 import { startUpdateChecks, useUpdate } from "../../features/update/store";
 import { IS_MAC, IS_MAIN_WINDOW, NEW_WINDOW_SHORTCUT, openNewWindow, takeLaunchTab } from "../../lib/windows";
 import "../../store/projectFolders";
@@ -96,11 +96,6 @@ export default function AppShell() {
 
   useEffect(() => startMobileStatus(), []);
   useEffect(() => startComputers(), []);
-  // closing the window ends its terminals on other computers (best effort; the tab menu's Detach stays)
-  useEffect(() => {
-    window.addEventListener("pagehide", closeRemoteTerminals);
-    return () => window.removeEventListener("pagehide", closeRemoteTerminals);
-  }, []);
   useEffect(() => {
     startRooms();
     void useRooms.getState().refresh(false).catch(() => {});
@@ -212,6 +207,8 @@ export default function AppShell() {
       <GithubConfirmPrompt />
       <GithubImageDialog />
       <GithubImagePrompt />
+      <McpApprovalPrompt />
+      <CloneApprovalPrompt />
       <ShareToRoomDialog />
       <AppearanceDialog />
       <SetupTransferDialog />
@@ -221,8 +218,7 @@ export default function AppShell() {
       <MemoryPairPrompt />
       <PairPrompt />
       <AddComputerDialog />
-      <NewTerminalDialog />
-      <RunningTerminalsDialog />
+      <FolderDialog />
       <QuickOpen />
       <Setup />
       <Tour />

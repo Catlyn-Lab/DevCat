@@ -32,6 +32,8 @@ mod github_images;
 mod integrations;
 mod keep_awake;
 mod mcp_audit;
+mod mcp_cli;
+mod mcp_gate;
 mod mcp_server;
 mod mcp_sync;
 mod memory;
@@ -44,6 +46,7 @@ mod notify;
 mod focus_folders;
 #[cfg(feature = "gui")]
 mod opened;
+mod project_clones;
 mod projects;
 mod remote;
 mod review;
@@ -118,6 +121,8 @@ fn init_backend(dir: std::path::PathBuf) {
     setup_transfer::init(dir.clone());
     mcp_sync::init(dir.clone());
     mcp_audit::init(dir.clone());
+    mcp_gate::init(dir.clone());
+    project_clones::init(dir.clone());
     memory::init(dir.clone());
     network::start();
     notify::init(dir.clone());
@@ -132,6 +137,8 @@ fn init_backend(dir: std::path::PathBuf) {
     integrations::init(dir.clone());
     // `devcat mcp` hands its tool calls to this DevCat while it's open
     agent_bridge::start(dir.clone());
+    // agents' MCP configs point at this program: right again if DevCat moved, and kept so
+    mcp_sync::watch();
     rooms::init(dir);
 }
 
@@ -203,8 +210,6 @@ pub fn run() {
             keep_awake::start_default();
             // scheduled DevCat Agent jobs run in the app (where they're managed), not in `devcat serve`
             agent_jobs::init(dir);
-            // agents' MCP configs point at this program: right again if DevCat moved
-            std::thread::spawn(mcp_sync::auto);
             // Claude's memories changed while DevCat was closed: copy them (when kept in sync)
             std::thread::spawn(|| {
                 memory::claude::auto();
@@ -296,7 +301,14 @@ pub fn run() {
             mcp_sync::mcp_sync_preview,
             mcp_sync::mcp_sync_apply,
             mcp_sync::mcp_sync_remove,
+            mcp_sync::mcp_sync_config,
+            mcp_gate::mcp_paused,
+            mcp_gate::mcp_set_paused,
+            mcp_gate::mcp_approval_pending,
+            mcp_gate::mcp_approval_answer,
             mcp_sync::mcp_sync_dismiss,
+            project_clones::project_clones,
+            project_clones::project_clone_answer,
             mcp_audit::mcp_audit,
             mcp_audit::mcp_audit_clear,
             // Memory shared by the coding agents
@@ -592,6 +604,8 @@ pub fn run() {
             agent_jobs::agent_job_run,
             ai::ai_providers_list,
             ai::usage::ai_usage,
+            ai::history::ai_sessions,
+            ai::history::ai_conversation,
             ai::ai_agent_models,
             ai::ai_provider_save,
             ai::ai_provider_delete,

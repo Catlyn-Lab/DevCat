@@ -29,8 +29,9 @@ const FILE: &str = "agent-bridge.json";
 /// talk (the call runs in `devcat mcp` instead). 2: calls carry `unattended`, which a DevCat
 /// speaking 1 would drop (and run a ticket's call with the full tool set). 3: calls carry `room`
 /// (a room's agent run by a CLI), which a DevCat speaking 2 would drop. 4: answers carry `images`,
-/// which a `devcat mcp` speaking 3 would drop.
-const VERSION: u32 = 4;
+/// which a `devcat mcp` speaking 3 would drop. 5: a DevCat speaking 4 knows neither the pause,
+/// projects only some agents reach, nor asking before a change.
+const VERSION: u32 = 5;
 /// Longest call or answer line (a tool's input; answers are truncated before this).
 const MAX_LINE: u64 = 16 * 1024 * 1024;
 /// An answer may also carry images, each within `devcat_harness::images`' limits.
@@ -139,6 +140,11 @@ pub fn start(data_dir: PathBuf) {
     });
 }
 
+/// Whether this DevCat is the one `devcat mcp` calls now.
+pub fn serving() -> bool {
+    SERVING.get().is_some_and(|(path, token)| read(path).is_some_and(|i| same(&i.token, token)))
+}
+
 /// Remove the file when this DevCat quits (unless another one has written it since).
 pub fn stop() {
     let Some((path, token)) = SERVING.get() else { return };
@@ -190,11 +196,14 @@ async fn run(call: Call) -> Reply {
     // a room run is unattended too, whatever the call says
     // `devcat mcp` for an agent on this computer: its SSH and page review tools too, unless it's unattended
     let unattended = call.unattended || call.room.is_some();
-    let scope = Scope { project: call.project, folder: call.folder, mcp: true, unattended, room: call.room, ssh: !unattended, review: !unattended };
+    if crate::mcp_gate::paused() {
+        return Reply::of(ToolOutput::err(crate::mcp_gate::PAUSED));
+    }
+    let scope = Scope { project: call.project, folder: call.folder, mcp: true, unattended, room: call.room, ssh: !unattended, review: !unattended, agent: Some(call.client.clone()) };
     let tool = crate::mcp_server::tools_for(&scope, &call.client, true).into_iter().find(|t| t.spec().name == call.tool);
     let Some(tool) = tool else { return Reply::unknown() };
     let ctx = ToolCtx::at(call.cwd);
-    let limit = tool.timeout(&call.input);
+    let limit = crate::mcp_gate::limit(tool.as_ref(), &call.input);
     let out = match tokio::time::timeout(limit, tool.run(call.input, &ctx)).await {
         Ok(o) => o,
         Err(_) => ToolOutput::err(format!("Timed out after {} s.", limit.as_secs())),

@@ -2,7 +2,7 @@
 //   node --experimental-strip-types --test scripts/remote-running.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { baseName, defaultProfile, pathText, profileName, profileProgram, programLabel, remoteTabKey, remoteTitle, sortRunning, startedBy, terminalProfiles } from "../src/features/computers/running.ts";
+import { agentsMark, notSupported, parentOf, runningSessions, shortPath, baseName, defaultProfile, pathText, profileName, profileProgram, programLabel, remoteTabKey, remoteTitle, sortRunning, startedBy, terminalProfiles } from "../src/features/computers/running.ts";
 
 const kinds = {
   claude: { label: "Claude Code", program: "claude" },
@@ -68,4 +68,54 @@ test("titles, keys and the path badge", () => {
   assert.equal(pathText({ direct: false, rttMs: 140, relay: "https://aps1-1.relay.example.com/" }), "relay aps1-1 · 140 ms");
   assert.equal(pathText({ direct: false, rttMs: 90 }), "relay · 90 ms");
   assert.equal(pathText(null), "");
+});
+
+const running = (id, extra = {}) => ({ id, cwd: "/w", program: "claude", agent: true, origin: "desktop", startedAt: 1, cols: 80, rows: 24, ...extra });
+
+test("a session that runs there is found, where Claude Code is now or where it started", () => {
+  const a = {
+    terminals: [running("t1", { session: "s1" }), running("t2", { session: "s2" }), running("t3"), running("t4", { session: "s4", startedAt: 5 }), running("t5", { session: "s4", startedAt: 2 })],
+    // t2 moved on to another session (/clear); t3 was a new chat
+    agents: [{ ptyId: "t2", sessionId: "s9", status: "working", since: 1 }, { ptyId: "t3", sessionId: "s3", status: "idle", since: 1 }, { ptyId: "gone", sessionId: "s7", status: "idle", since: 1 }],
+  };
+  const m = runningSessions(a);
+  assert.deepEqual([...m].map(([s, t]) => [s, t.id]).sort(), [["s1", "t1"], ["s3", "t3"], ["s4", "t4"], ["s9", "t2"]]);
+  assert.equal(runningSessions({}).size, 0);
+});
+
+test("a resumed session of any agent runs in its terminal, in the demo as on a real computer", async () => {
+  const { demoComputers } = await import("../src/dev/demoComputers.ts");
+  const call = (cmd, args) => demoComputers("computers_call", { id: "mac", cmd, args }, () => {});
+  const { sessions } = await call("ai_sessions", { cwd: "/Users/ava/acme/storefront" });
+  for (const [kind, providerId] of [["codex", "p-codex"], ["antigravity", "p-agy"]]) {
+    const s = sessions.find((x) => x.kind === kind);
+    const t = await call("pty_open", { cwd: "/Users/ava/acme/storefront", args: s.resume, providerId });
+    const a = await call("agents", {});
+    assert.ok(!a.agents.some((x) => x.ptyId === t.id), "only Claude Code reports its state");
+    assert.equal(runningSessions(a).get(s.id)?.id, t.id, kind);
+  }
+});
+
+test("the session list is read again when an agent there starts, ends or finishes a turn", () => {
+  const a = { terminals: [running("t1")], agents: [{ ptyId: "t1", sessionId: "s1", status: "working", since: 1 }] };
+  assert.equal(agentsMark(a), agentsMark(structuredClone(a)));
+  assert.notEqual(agentsMark(a), agentsMark({ ...a, agents: [{ ...a.agents[0], status: "idle", since: 2 }] }));
+  assert.notEqual(agentsMark(a), agentsMark({ ...a, terminals: [] }));
+});
+
+test("paths of the other computer, macOS or Windows", () => {
+  assert.equal(shortPath("/Users/me/app", "/Users/me"), "~/app");
+  assert.equal(shortPath("/Users/me", "/Users/me/"), "~");
+  assert.equal(shortPath("/Users/menno/app", "/Users/me"), "/Users/menno/app");
+  assert.equal(shortPath("C:\\Users\\me\\app", "C:\\Users\\me"), "~\\app");
+  assert.equal(shortPath("/srv", null), "/srv");
+  assert.equal(parentOf("/Users/me"), "/Users");
+  assert.equal(parentOf("/Users"), "/");
+  assert.equal(parentOf("/"), null);
+  assert.equal(parentOf("C:\\Users"), "C:\\");
+});
+
+test("an older DevCat that doesn't know a call is told apart from other errors", () => {
+  assert.ok(notSupported("'claude_sessions' isn't available from a paired device"));
+  assert.ok(!notSupported("This device has read-only access."));
 });

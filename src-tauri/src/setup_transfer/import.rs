@@ -460,7 +460,7 @@ pub fn apply(s: &Stores, b: &Bundle, mode: ImportMode, cats: Cats) -> AppResult<
                 }
             }
             let name = local.map_or(p.name.clone(), |l| if l.id == p.id { p.name.clone() } else { l.name.clone() });
-            let put = Project { id: target, name, color: p.color.clone(), description: p.description.clone(), order: p.order, folders, mcp_writes: p.mcp_writes };
+            let put = Project { id: target, name, color: p.color.clone(), description: p.description.clone(), order: p.order, folders, mcp_writes: p.mcp_writes, remotes: p.remotes.clone(), agents: p.agents.clone(), closed: false };
             match s.projects.put(put) {
                 Ok(()) => r.out.saved.projects += 1,
                 Err(e) => r.out.skipped.push(format!("Project \"{}\": {e}", p.name)),
