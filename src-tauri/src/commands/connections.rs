@@ -122,8 +122,12 @@ pub async fn test_connection(config: ConnectionConfig) -> AppResult<String> {
         _ => {
             let d = crate::db::connect(&config).await?;
             let v = d.server_version().await;
+            let via = d.through().map(|t| t.label());
             d.close().await;
-            v
+            Ok(match via {
+                Some(via) => format!("{} ({via})", v?),
+                None => v?,
+            })
         }
     }
 }

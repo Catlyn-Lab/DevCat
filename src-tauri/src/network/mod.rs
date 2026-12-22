@@ -268,6 +268,83 @@ pub(crate) async fn ensure_for(cfg: &ConnectionConfig) -> AppResult<()> {
     ensure(id).await
 }
 
+/// The local port of a tunnel profile that a connection goes through instead of its own host and port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Through {
+    network: String,
+    pub local_port: u16,
+    /// The connection of the tunnel it belongs to: a reconnect drops what went through it, and may
+    /// listen on another port.
+    generation: u64,
+}
+
+impl Through {
+    /// Whether the tunnel is still up as it was: a session through an earlier one is dead.
+    pub fn alive(&self) -> bool {
+        registry::forwards(&self.network).is_some_and(|(generation, _)| generation == self.generation)
+    }
+
+    /// For the result of a connection test.
+    pub fn label(&self) -> String {
+        let name = profile(&self.network).map(|p| p.name).unwrap_or_else(|| self.network.clone());
+        format!("via tunnel {name} → 127.0.0.1:{}", self.local_port)
+    }
+}
+
+/// How a connection to `host:port` goes through its network profile (`options.networkId`), when
+/// that's a connected SSH tunnel or Kubernetes port-forward with a forward to exactly that host and
+/// port (equal as text: no name lookups). None for VPNs, SOCKS forwards, a connection with its own SSH
+/// settings, and one that points at the tunnel's local port already.
+pub(crate) fn forward_for(cfg: &ConnectionConfig, host: &str, port: u16) -> Option<Through> {
+    let id = cfg.options.get("networkId").map(|s| s.trim()).filter(|s| !s.is_empty())?;
+    if cfg.ssh.as_ref().is_some_and(|s| s.enabled) {
+        return None;
+    }
+    let (generation, forwards) = registry::forwards(id)?;
+    if at_local_port(host, port, &forwards) {
+        return None;
+    }
+    let mut to = forwards.iter().filter(|(f, _)| f.kind != "dynamic" && f.remote_port == port && f.remote_host.trim().eq_ignore_ascii_case(host.trim()));
+    let (first, local_port) = to.next()?;
+    // the same service name in two namespaces: which one is meant isn't ours to guess
+    if to.any(|(f, _)| f.kind != first.kind || f.namespace != first.namespace) {
+        return None;
+    }
+    Some(Through { network: id.to_string(), local_port: *local_port, generation })
+}
+
+/// Whether `host:port` is one of the tunnel's own local ports.
+fn at_local_port(host: &str, port: u16, forwards: &[(PortForward, u16)]) -> bool {
+    matches!(host.trim().to_ascii_lowercase().as_str(), "127.0.0.1" | "localhost" | "::1") && forwards.iter().any(|(_, p)| *p == port)
+}
+
+/// [`forward_for`] when a session is opened: a tunnel that has no forward to there says so in its log.
+pub(crate) fn route(cfg: &ConnectionConfig, host: &str, port: u16) -> Option<Through> {
+    let through = forward_for(cfg, host, port);
+    if through.is_none()
+        && !cfg.ssh.as_ref().is_some_and(|s| s.enabled)
+        && let Some(id) = cfg.options.get("networkId").map(|s| s.trim())
+        && let Some((_, forwards)) = registry::forwards(id)
+        && !at_local_port(host, port, &forwards)
+    {
+        registry::log(id, &format!("No single forward to {host}:{port} here, so the connection \"{}\" goes there directly, not through this tunnel", cfg.name));
+    }
+    through
+}
+
+/// A connected tunnel `id` with these forwards: (remote host, remote port, local port).
+#[cfg(test)]
+pub(crate) fn test_tunnel(id: &str, forwards: &[(&str, u16, u16)]) {
+    if let Some((generation, _)) = registry::begin_disconnect(id) {
+        registry::set_disconnected(id, generation);
+    }
+    let generation = registry::begin_connect(id).unwrap();
+    let list: Vec<PortForward> = forwards.iter().map(|(h, p, _)| PortForward { kind: "local".into(), bind_port: 0, remote_host: h.to_string(), remote_port: *p, namespace: String::new() }).collect();
+    let ports: Vec<u16> = forwards.iter().map(|f| f.2).collect();
+    registry::set_forwards(id, generation, &list, &ports);
+    registry::set_connected(id, generation, None, ports);
+}
+
 /// Connect a VPN / tunnel profile (if it isn't yet) and wait for it.
 pub(crate) async fn ensure(id: &str) -> AppResult<()> {
     check_id(id)?;

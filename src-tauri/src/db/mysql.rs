@@ -91,6 +91,7 @@ pub struct MysqlDriver {
     next_run: AtomicU64,
     cancel_gen: AtomicU64,
     _tunnel: Option<SshTunnel>,
+    through: Option<crate::network::Through>,
 }
 
 fn non_empty(s: &Option<String>) -> Option<&str> {
@@ -158,6 +159,7 @@ impl MysqlDriver {
         if let Some(mode) = non_empty(&cfg.ssl_mode) {
             opts = opts.ssl_mode(ssl_mode(mode).ok_or_else(|| AppError::msg(format!("Unknown SSL mode \"{mode}\"")))?);
         }
+        let hint = ep.name_hint(matches!(opts.get_ssl_mode(), MySqlSslMode::VerifyIdentity)).map(|h| format!("{h}; verify-ca checks it without the name"));
         let default_db = opts.get_database().map(str::to_string);
         let read_only = cfg.read_only;
         let fut = MySqlPoolOptions::new()
@@ -176,7 +178,8 @@ impl MysqlDriver {
             .connect_with(opts);
         let pool = tokio::time::timeout(CONNECT_TIMEOUT + Duration::from_secs(1), fut)
             .await
-            .map_err(|_| AppError::msg("Timed out connecting to the MySQL server"))??;
+            .map_err(|_| AppError::msg("Timed out connecting to the MySQL server"))?
+            .map_err(|e| super::hinted(e.into(), hint.as_deref()))?;
         let version = sqlx::raw_sql("SELECT VERSION()").fetch_one(&pool).await?;
         let mariadb = text_at(&version, 0).unwrap_or_default().to_ascii_lowercase().contains("mariadb");
         Ok(MysqlDriver {
@@ -189,6 +192,7 @@ impl MysqlDriver {
             next_run: AtomicU64::new(1),
             cancel_gen: AtomicU64::new(0),
             _tunnel: ep.tunnel,
+            through: ep.through,
         })
     }
 
@@ -668,6 +672,10 @@ fn tref(db: &str, name: &str) -> TableRef {
 impl Driver for MysqlDriver {
     fn kind(&self) -> ConnectionKind {
         ConnectionKind::Mysql
+    }
+
+    fn through(&self) -> Option<&crate::network::Through> {
+        self.through.as_ref()
     }
     fn dialect(&self) -> Dialect {
         Dialect::Mysql

@@ -1,6 +1,7 @@
 //! Thin client over the RabbitMQ management HTTP API, plus a per-connection cache.
 use crate::error::{AppError, AppResult};
 use crate::models::ConnectionConfig;
+use crate::network::Through;
 use crate::state::AppState;
 use parking_lot::Mutex;
 use reqwest::{Method, StatusCode};
@@ -17,6 +18,8 @@ pub struct Rmq {
     password: Option<String>,
     /// Cache key to evict on authentication failures (so a changed password is re-read).
     cache_key: Option<String>,
+    /// The network profile's tunnel it goes through.
+    pub through: Option<Through>,
 }
 
 /// conn_id -> (profile fingerprint, client)
@@ -34,7 +37,9 @@ pub async fn client(state: &AppState, conn_id: &str) -> AppResult<Arc<Rmq>> {
         .ok_or_else(|| AppError::msg(format!("Connection {conn_id} not found")))?;
     // Reconnects the VPN / tunnel this profile depends on (cheap no-op when connected).
     crate::network::ensure_for(&stored).await?;
-    let fp = serde_json::to_string(&stored)?;
+    // (with the tunnel it goes through now: after a reconnect that listens on another port)
+    let through = server_of(&base_url(&stored)).and_then(|(host, port)| crate::network::forward_for(&stored, &host, port));
+    let fp = format!("{}\n{through:?}", serde_json::to_string(&stored)?);
     if let Some((f, c)) = CLIENTS.lock().get(conn_id) {
         if *f == fp {
             return Ok(c.clone());
@@ -99,18 +104,50 @@ pub fn base_url(cfg: &ConnectionConfig) -> String {
     base
 }
 
+/// The host and port in a base URL.
+fn server_of(base: &str) -> Option<(String, u16)> {
+    let url = reqwest::Url::parse(base).ok()?;
+    Some((url.host_str()?.trim_matches(['[', ']']).to_string(), url.port_or_known_default()?))
+}
+
+/// `base` at the tunnel's local port, and the server's name when the URL can keep it (then the name
+/// has to lead to 127.0.0.1): the server and its certificate are asked for by that name. An address
+/// can't be kept: it would be connected to as it is.
+fn tunnelled(base: &str, local_port: u16) -> AppResult<(String, Option<String>)> {
+    let bad = || AppError::msg(format!("Can't use {base} through a tunnel"));
+    let mut url = reqwest::Url::parse(base).map_err(|_| bad())?;
+    url.set_port(Some(local_port)).map_err(|_| bad())?;
+    let host = url.host_str().ok_or_else(bad)?.to_string();
+    let name = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_err().then_some(host);
+    if name.is_none() {
+        url.set_host(Some("127.0.0.1")).map_err(|_| bad())?;
+    }
+    Ok((url.to_string().trim_end_matches('/').to_string(), name))
+}
+
 impl Rmq {
     pub fn from_config(cfg: &ConnectionConfig) -> AppResult<Self> {
+        let mut base = base_url(cfg);
+        let through = server_of(&base).and_then(|(host, port)| crate::network::route(cfg, &host, port));
         // Self-signed management certs are common on dev brokers.
         let insecure = cfg.options.get("insecureTls").is_some_and(|s| s == "true");
-        let http = reqwest::Client::builder()
+        let mut http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60))
-            .tls_danger_accept_invalid_certs(insecure)
-            .build()?;
+            .tls_danger_accept_invalid_certs(insecure);
+        if let Some(t) = &through {
+            let (at, name) = tunnelled(&base, t.local_port)?;
+            base = at;
+            // (a proxy doesn't know this computer's port)
+            http = http.no_proxy();
+            if let Some(name) = name {
+                http = http.resolve(&name, (std::net::Ipv4Addr::LOCALHOST, t.local_port).into());
+            }
+        }
+        let http = http.build()?;
         let user = if cfg.user.is_empty() { "guest".to_string() } else { cfg.user.clone() };
         let password = cfg.password.clone().or_else(|| (user == "guest").then(|| "guest".to_string()));
-        Ok(Self { http, base: base_url(cfg), user, password, cache_key: None })
+        Ok(Self { http, base, user, password, cache_key: None, through })
     }
 
     /// Perform a request against `{base}{path}`; `path` starts with `/`.
@@ -297,6 +334,43 @@ mod tests {
         assert_eq!(enc("/"), "%2F");
         assert_eq!(enc("my vhost/a"), "my%20vhost%2Fa");
         assert_eq!(enc("q.name-1_x~"), "q.name-1_x~");
+    }
+
+    #[test]
+    fn a_tunnel_changes_the_port_and_keeps_the_name() {
+        assert_eq!(tunnelled("https://mq.example.com/mgmt/api", 40001).unwrap(), ("https://mq.example.com:40001/mgmt/api".into(), Some("mq.example.com".into())));
+        // an address is connected to as it is: it can't stand for the tunnel's end
+        assert_eq!(tunnelled("http://10.0.0.7:15672/api", 40001).unwrap(), ("http://127.0.0.1:40001/api".into(), None));
+        assert_eq!(server_of("http://10.0.0.7:15672/api"), Some(("10.0.0.7".into(), 15672)));
+        assert_eq!(server_of("https://mq.example.com/api"), Some(("mq.example.com".into(), 443)));
+    }
+
+    #[tokio::test]
+    async fn requests_go_through_the_tunnel_profiles_forward() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0; 4096];
+            let n = s.read(&mut buf).await.unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}").await.unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_lowercase()
+        });
+        let id = "rmq-tunnel-test";
+        crate::network::test_tunnel(id, &[("mq.devcat-test.invalid", 15672, port)]);
+        let cfg: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "t", "name": "t", "kind": "rabbitmq", "host": "mq.devcat-test.invalid", "port": null, "user": "guest", "options": { "networkId": id }
+        }))
+        .unwrap();
+        let c = Rmq::from_config(&cfg).unwrap();
+        c.get("/overview", &[]).await.unwrap();
+        // asked for by its own name, so a proxy in front of it (or its certificate) still fits
+        let request = server.await.unwrap();
+        assert!(request.starts_with("get /api/overview ") && request.contains(&format!("host: mq.devcat-test.invalid:{port}")), "{request}");
+        assert_eq!(c.through.as_ref().map(|t| t.local_port), Some(port));
+        crate::network::forget(id);
     }
 
     #[test]

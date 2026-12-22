@@ -105,6 +105,7 @@ pub struct PostgresDriver {
     /// Types sqlx does not know (extensions, enums, domains...) by OID.
     type_names: parking_lot::RwLock<HashMap<u32, (String, ValueKind)>>,
     _tunnel: Option<SshTunnel>,
+    through: Option<crate::network::Through>,
 }
 
 fn non_empty(s: &Option<String>) -> Option<&str> {
@@ -144,6 +145,7 @@ impl PostgresDriver {
         if let Some(mode) = non_empty(&cfg.ssl_mode) {
             opts = opts.ssl_mode(ssl_mode(mode).ok_or_else(|| AppError::msg(format!("Unknown SSL mode \"{mode}\"")))?);
         }
+        let hint = ep.name_hint(matches!(opts.get_ssl_mode(), PgSslMode::VerifyFull)).map(|h| format!("{h}; verify-ca checks it without the name"));
         if cfg.read_only {
             opts = opts.options([("default_transaction_read_only", "on")]);
         }
@@ -164,8 +166,9 @@ impl PostgresDriver {
             cancel_gen: AtomicU64::new(0),
             type_names: parking_lot::RwLock::new(HashMap::new()),
             _tunnel: ep.tunnel,
+            through: ep.through,
         };
-        let pool = drv.pool(&default_db).await?;
+        let pool = drv.pool(&default_db).await.map_err(|e| super::hinted(e, hint.as_deref()))?;
         let num: String = sqlx::query_scalar("SHOW server_version_num").fetch_one(&pool).await?;
         drv.version_num = num.trim().parse().unwrap_or(0);
         Ok(drv)
@@ -1031,6 +1034,10 @@ fn format_count(n: f64) -> String {
 impl Driver for PostgresDriver {
     fn kind(&self) -> ConnectionKind {
         ConnectionKind::Postgres
+    }
+
+    fn through(&self) -> Option<&crate::network::Through> {
+        self.through.as_ref()
     }
     fn dialect(&self) -> Dialect {
         Dialect::Postgres

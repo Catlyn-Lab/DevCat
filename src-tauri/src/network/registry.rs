@@ -3,7 +3,7 @@
 //! Every connect/disconnect gets a new generation number. Background tasks pass the
 //! generation they were started with; updates from a stale generation are ignored, so a
 //! task that finishes after the user already disconnected cannot resurrect the state.
-use super::NetStatus;
+use super::{NetStatus, PortForward};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
@@ -30,11 +30,14 @@ struct Entry {
     logs: VecDeque<String>,
     generation: u64,
     run: Option<Run>,
+    /// A tunnel's forwards as they run now, each with its bound local port (the saved profile may
+    /// have been edited since). None for a VPN.
+    forwards: Option<Vec<(PortForward, u16)>>,
 }
 
 impl Entry {
     fn new(id: &str) -> Self {
-        Self { status: idle(id), logs: VecDeque::new(), generation: 0, run: None }
+        Self { status: idle(id), logs: VecDeque::new(), generation: 0, run: None, forwards: None }
     }
 }
 
@@ -82,6 +85,7 @@ pub fn begin_connect(id: &str) -> Option<u64> {
         e.status.detail = None;
         e.status.error = None;
         e.status.local_ports.clear();
+        e.forwards = None;
         // A handle left over from a failed session (e.g. an exited daemon) is dropped.
         (e.status.clone(), e.generation, e.run.take())
     };
@@ -138,6 +142,21 @@ pub fn set_connected(id: &str, generation: u64, detail: Option<String>, ports: V
         s.error = None;
         s.local_ports = ports;
     })
+}
+
+/// What a tunnel forwards, before it's set connected.
+pub fn set_forwards(id: &str, generation: u64, forwards: &[PortForward], ports: &[u16]) {
+    if let Some(e) = REG.lock().get_mut(id).filter(|e| e.generation == generation) {
+        e.forwards = Some(forwards.iter().cloned().zip(ports.iter().copied()).collect());
+    }
+}
+
+/// A connected tunnel's forwards with their local ports, and the generation of that connection
+/// (another one after each reconnect). None for a VPN, or while it isn't connected.
+pub fn forwards(id: &str) -> Option<(u64, Vec<(PortForward, u16)>)> {
+    let reg = REG.lock();
+    let e = reg.get(id).filter(|e| e.status.state == CONNECTED)?;
+    Some((e.generation, e.forwards.clone()?))
 }
 
 pub fn set_connecting(id: &str, generation: u64, detail: Option<String>) -> bool {
