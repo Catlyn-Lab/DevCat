@@ -387,6 +387,10 @@ export const api = {
   ptyAttach: (id: string, redraw = false) => invoke<{ info: { id: string; cwd: string; program: string; agent: boolean; origin: string; cols: number; rows: number }; data: string; end: number }>("pty_attach", { id, redraw }),
   /** This window's tab has the terminal's output up to `end` (null: it stopped showing it). */
   ptyAck: (id: string, end: number | null) => invoke<void>("pty_ack", { id, end }),
+  /** The page that shows the terminal was hidden or shown. */
+  ptyHidden: (id: string, hidden: boolean) => invoke<void>("pty_hidden", { id, hidden }),
+  /** The window for what belongs to none in particular: see `isFallbackWindow`. */
+  fallbackWindow: () => invoke<string | null>("fallback_window"),
   /** Asked once as the page starts: did the window's last page crash, and which of its terminals still run? */
   pageRecover: () => invoke<{ crashed: boolean; terminals: { id: string; cwd: string; program: string; agent: boolean }[] }>("page_recover"),
   /** End the process a "memory-guard" event was about. */

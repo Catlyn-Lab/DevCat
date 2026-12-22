@@ -180,10 +180,40 @@ pub fn name(pid: u32) -> Option<String> {
     table().into_iter().find(|r| r.0 == pid).map(|r| r.2)
 }
 
-/// End one process and what it started.
+/// End one process and what it started, as `tree` finds it. Not `taskkill /T`: that also ends a process
+/// that only has the pid of a gone parent.
 #[cfg(windows)]
 pub fn end_one(pid: u32) {
-    kill_tree(pid);
+    let rows: Vec<(u32, u32)> = table().into_iter().map(|r| (r.0, r.1)).collect();
+    let seen = std::cell::RefCell::new(std::collections::HashMap::new());
+    let found = tree(pid, std::process::id(), &rows, |p| {
+        let s = memory(p).map(|m| m.1);
+        seen.borrow_mut().extend(s.map(|s| (p, s)));
+        s
+    });
+    let seen = seen.into_inner();
+    // parents first, so they start nothing new
+    for p in found {
+        terminate(p, seen[&p]);
+    }
+}
+
+/// End `pid` if it's still the process created at `started`.
+#[cfg(windows)]
+fn terminate(pid: u32, started: u64) {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess};
+    let (mut created, mut other) = (FILETIME::default(), [FILETIME::default(); 3]);
+    let [exited, kernel, user] = &mut other;
+    // SAFETY: the handle is ours until it's closed below (and keeps the pid from being given away
+    // meanwhile); every pointer is to a local.
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
+        if GetProcessTimes(h, &mut created, exited, kernel, user).is_ok() && (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime) == started {
+            let _ = TerminateProcess(h, 1);
+        }
+        let _ = CloseHandle(h);
+    }
 }
 
 /// `of_session` over a process table, with `sid` telling each process's session.

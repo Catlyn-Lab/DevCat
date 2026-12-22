@@ -37,6 +37,8 @@ export interface PtyBackend {
   /** The tab has the output up to `end` (null: it stopped showing the terminal): see `outputAcks.ts`.
    *  Not for another computer's: that connection drops output by itself when it falls behind. */
   ack?(id: string, end: number | null): Promise<void>;
+  /** The page was hidden or shown (only with `ack`): see `followHidden`. */
+  hidden?(id: string, hidden: boolean): Promise<void>;
   write(id: string, data: string): Promise<void>;
   resize(id: string, cols: number, rows: number): Promise<void>;
   /** Ends the program (closing a tab that started it). */
@@ -55,6 +57,7 @@ export const localPty: PtyBackend = {
   open: (cwd, program, args, cols, rows, providerId) => api.ptyOpen(cwd, program, args, cols, rows, providerId),
   attach: (id, opts) => api.ptyAttach(id, opts?.redraw),
   ack: (id, end) => api.ptyAck(id, end),
+  hidden: (id, hidden) => api.ptyHidden(id, hidden),
   write: (id, data) => api.ptyWrite(id, data),
   resize: (id, cols, rows) => api.ptyResize(id, cols, rows),
   close: (id) => api.ptyClose(id),

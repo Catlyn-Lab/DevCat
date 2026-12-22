@@ -41,7 +41,7 @@ fn due(next: &mut HashMap<Who, u64>, now: &[(Who, u64)], limit: u64) -> Vec<(Who
 #[serde(rename_all = "camelCase")]
 struct Warning {
     pty_id: String,
-    /// The window whose terminal it is ("main" for a phone's).
+    /// The window whose terminal it is ("main" for a phone's: the fallback window shows it then).
     window: String,
     pid: u32,
     /// (text: past what a JavaScript number holds)

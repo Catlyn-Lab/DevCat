@@ -166,6 +166,7 @@ async fn call(cmd: &str, args: &Value) -> Result<Value, Value> {
             out(crate::claude::pty::open(crate::events::sink(), &cwd, program, a, vec![], cols, rows, "desktop").await)
         }
         "pty_ack" => out(c!(crate::claude::pty::pty_ack, "id", "end")),
+        "pty_hidden" => out(c!(crate::claude::pty::pty_hidden, "id", "hidden")),
         "pty_write" => out(c!(crate::claude::pty::pty_write, "id", "data")),
         "pty_resize" => out(c!(crate::claude::pty::pty_resize, "id", "cols", "rows")),
         "pty_close" => out(c!(crate::claude::pty::pty_close, "id")),

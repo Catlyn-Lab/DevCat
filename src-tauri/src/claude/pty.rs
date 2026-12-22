@@ -569,6 +569,16 @@ pub async fn pty_ack(id: String, end: Option<u64>) -> AppResult<()> {
     Ok(())
 }
 
+/// The window's page, which shows the terminal, was hidden or shown. See `flow.rs`.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn pty_hidden(id: String, hidden: bool) -> AppResult<()> {
+    let Ok(pty) = get(&id) else { return Ok(()) };
+    if pty.flow.set_hidden(hidden) {
+        redraw_soon(&id);
+    }
+    Ok(())
+}
+
 /// The terminals a window started that still run, oldest first (`page_crash.rs`).
 pub(crate) fn owned_by(label: &str) -> Vec<PtyInfo> {
     let mut v: Vec<PtyInfo> = PTYS.lock().values().filter(|p| p.owner.lock().as_deref() == Some(label)).map(|p| p.info.lock().clone()).collect();

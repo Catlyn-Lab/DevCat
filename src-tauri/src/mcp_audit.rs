@@ -76,7 +76,8 @@ fn old(path: &Path) -> PathBuf {
 
 fn append_to(path: &Path) -> std::io::Result<File> {
     let mut opts = std::fs::OpenOptions::new();
-    opts.append(true).create(true);
+    // read too: Windows refuses to lock a file opened only to append (the lock file, `lock`)
+    opts.read(true).append(true).create(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -219,6 +220,18 @@ pub(crate) mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(d.join(f)).unwrap().permissions().mode() & 0o777, 0o600, "{f}");
         }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn the_lock_file_can_be_locked_both_ways() {
+        let d = std::env::temp_dir().join(format!("devcat-mcp-lock-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&d).unwrap();
+        let path = d.join("mcp-audit.jsonl");
+        assert!(lock(&path, true).is_some());
+        let shared = (lock(&path, false), lock(&path, false));
+        assert!(shared.0.is_some() && shared.1.is_some());
+        drop(shared);
         std::fs::remove_dir_all(d).unwrap();
     }
 

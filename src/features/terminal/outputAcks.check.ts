@@ -1,7 +1,7 @@
 // `pnpm check:freeze`: what a terminal tab tells the backend about its output (./outputAcks.ts), and
 // which file tabs stay loaded (../files/keepLoaded.ts). Runs under plain Node (type stripping).
 import { toUnload, MAX_FILES, MAX_HTML, type FileTab } from "../files/keepLoaded.ts";
-import { ACK_STEP, MAX_UNDRAWN, OutputAcks } from "./outputAcks.ts";
+import { ACK_STEP, followHidden, MAX_UNDRAWN, OutputAcks } from "./outputAcks.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
   const a = JSON.stringify(actual);
@@ -34,6 +34,24 @@ function eq(actual: unknown, expected: unknown, what: string) {
   eq(said[said.length - 1], MAX_UNDRAWN, "stops at what xterm may hold");
   for (let left = end; left > MAX_UNDRAWN; left -= chunk) a.drawn(chunk);
   eq(said[said.length - 1], end, "goes on once it's drawn, with no further output");
+}
+
+// --- a hidden page
+{
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  const told: boolean[] = [];
+  const stop = followHidden(doc, async (h) => void told.push(h));
+  const change = async (hidden: boolean) => {
+    doc.hidden = hidden;
+    doc.dispatchEvent(new Event("visibilitychange"));
+    await new Promise((r) => setTimeout(r));
+  };
+  await change(true);
+  await change(false);
+  eq(told, [false, true, false], "told at once and on every change, in order");
+  stop();
+  await change(true);
+  eq(told.length, 3, "not after it stopped");
 }
 
 // --- file tabs

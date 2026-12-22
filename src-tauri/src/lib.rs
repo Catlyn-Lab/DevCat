@@ -267,6 +267,7 @@ pub fn run() {
             updater::update_install,
             // windows
             windows::open_window,
+            windows::fallback_window,
             opened::take_opened_files,
             opened::take_opened_queries,
             // connections
@@ -397,6 +398,7 @@ pub fn run() {
             claude::pty::pty_open,
             claude::pty::pty_attach,
             claude::pty::pty_ack,
+            claude::pty::pty_hidden,
             page_crash::page_recover,
             memory_guard::memory_guard_end,
             claude::pty::pty_write,

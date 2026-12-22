@@ -231,16 +231,19 @@ fn agent_folder() -> Option<PathBuf> {
         .or_else(|| std::env::current_dir().ok())
 }
 
-/// Requests worked on at the same time; the agent's next ones wait in its pipe. Each holds its answer
+/// Tool runs worked on at the same time; the agent's next ones wait in its pipe. Each holds its answer
 /// (with images, megabytes) until the agent has read it, so an agent that stops reading can't fill
 /// the memory: a bounded reply channel alone would leave the answers in their tasks.
 const MAX_IN_FLIGHT: usize = 32;
 
 /// Reads JSON-RPC lines from `input` until it closes; each request is answered on `output` (tool
 /// calls run side by side, `MAX_IN_FLIGHT` at most).
-async fn serve(server: Server, input: impl AsyncRead + Unpin, mut output: impl AsyncWrite + Unpin + Send + 'static) {
+async fn serve(server: Server, input: impl AsyncRead + Unpin, output: impl AsyncWrite + Unpin + Send + 'static) {
+    serve_with(server, Arc::new(Semaphore::new(MAX_IN_FLIGHT)), input, output).await
+}
+
+async fn serve_with(server: Server, slots: Arc<Semaphore>, input: impl AsyncRead + Unpin, mut output: impl AsyncWrite + Unpin + Send + 'static) {
     let server = Arc::new(server);
-    let slots = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
     let (tx, mut rx) = mpsc::channel::<Value>(1);
     let writer = tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -266,6 +269,14 @@ async fn serve(server: Server, input: impl AsyncRead + Unpin, mut output: impl A
         };
         // batches (older protocol versions) are answered one by one
         for m in msg.as_array().cloned().unwrap_or_else(|| vec![msg]) {
+            // only what runs a tool takes a slot: the rest is quick and answered here, so long calls
+            // don't hold up `ping` or `tools/list`
+            if !matches!(m.get("method").and_then(Value::as_str), Some("tools/call" | "resources/read")) {
+                if let Some(reply) = handle(&server, m).await {
+                    let _ = tx.send(reply).await;
+                }
+                continue;
+            }
             let Ok(slot) = slots.clone().acquire_owned().await else { return };
             let (server, tx) = (server.clone(), tx.clone());
             tokio::spawn(async move {
@@ -585,6 +596,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ping_and_tools_list_are_answered_while_every_slot_is_taken() {
+        crate::memory::tests::data();
+        let server = Server::new(Scope { mcp: true, ..Scope::default() }, None);
+        let (mut to_server, input) = tokio::io::duplex(1024);
+        let (output, from_server) = tokio::io::duplex(1 << 20);
+        let running = tokio::spawn(serve_with(server, Arc::new(Semaphore::new(0)), input, output));
+        for m in [json!({ "method": "notifications/cancelled" }), json!({ "id": 1, "method": "ping" }), json!({ "id": 2, "method": "tools/list" })] {
+            let mut m = m;
+            m["jsonrpc"] = "2.0".into();
+            to_server.write_all(format!("{m}\n").as_bytes()).await.unwrap();
+        }
+        let mut lines = BufReader::new(from_server).lines();
+        for id in [1, 2] {
+            let l = tokio::time::timeout(std::time::Duration::from_secs(20), lines.next_line()).await.expect("stuck").unwrap().unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&l).unwrap()["id"], id);
+        }
+        running.abort();
+    }
+
+    #[tokio::test]
     async fn an_agent_that_stops_reading_holds_up_its_own_calls_and_loses_no_answer() {
         crate::memory::tests::data();
         let server = Server::new(Scope { mcp: true, ..Scope::default() }, None);
@@ -597,7 +628,7 @@ mod tests {
         const ALL: usize = 500;
         let asking = tokio::spawn(async move {
             for id in 0..ALL {
-                let line = json!({ "jsonrpc": "2.0", "id": id, "method": "nope" }).to_string() + "\n";
+                let line = json!({ "jsonrpc": "2.0", "id": id, "method": "resources/read", "params": { "uri": "devcat://nope" } }).to_string() + "\n";
                 to_server.write_all(line.as_bytes()).await.unwrap();
                 n.store(id + 1, std::sync::atomic::Ordering::SeqCst);
             }

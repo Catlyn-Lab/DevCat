@@ -12,7 +12,7 @@ import { ActivityDetector } from "./activity";
 import { api, errMsg } from "../../lib/api";
 import { b64ToBytes } from "./pty";
 import { FORGOTTEN, localPty, remotePty } from "../terminal/ptyBackend";
-import { OutputAcks } from "../terminal/outputAcks";
+import { followHidden, OutputAcks } from "../terminal/outputAcks";
 import { missedTail } from "../terminal/remoteQueue";
 import { bytesSource, localPathSource, uploadToComputer, type Source } from "../terminal/remoteUpload";
 import { callError, computersApi } from "../computers/api";
@@ -444,6 +444,9 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     exitedRef.current = false;
     // what this tab has of the output, told to the backend (another computer's: not needed)
     const acksFor = (id: string) => (b.ack ? new OutputAcks((end) => void b.ack!(id, end).catch(() => {})) : null);
+    // and whether the page is hidden
+    const followPage = (id: string) => (b.hidden ? followHidden(document, (h) => b.hidden!(id, h)) : null);
+    let unfollow: (() => void) | null = null;
     const write = (acks: OutputAcks | null, bytes: Uint8Array, end?: number) => {
       t.term.write(bytes, () => acks?.drawn(bytes.length));
       acks?.received(bytes.length, end);
@@ -451,6 +454,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     if (attachId) {
       if (own) ownShown.add(attachId);
       const acks = acksFor(attachId);
+      unfollow = followPage(attachId);
       // Show a running terminal: subscribe first (output is held), then take its screen so far and
       // play what came after it, so nothing is lost or doubled.
       (async () => {
@@ -568,6 +572,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         cancelled = true;
         off?.();
         offSize?.();
+        unfollow?.();
         if (b.remote) void b.detach?.(attachId);
         else if (own) {
           // (React's development mode unmounts and mounts again at once: that isn't closing it)
@@ -604,6 +609,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         let lost = false;
         const acks = acksFor(id);
         acks?.start(0);
+        unfollow = followPage(id);
         const show = (bytes: Uint8Array, end?: number) => {
           write(acks, bytes, end);
           activity.current?.output(bytes.length);
@@ -685,6 +691,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       cancelled = true;
       off?.();
       offSize?.();
+      unfollow?.();
       if (myId) {
         void b.close(myId).catch(() => {});
         if (ptyRef.current === myId) {

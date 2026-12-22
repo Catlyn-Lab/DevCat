@@ -12,6 +12,9 @@
 //!   missed in one piece; what the scrollback no longer has is named on the screen, never dropped
 //!   silently.
 //!
+//! While the window's page is hidden (`pty_hidden`) it draws slowly, so the program never waits for it:
+//! it falls behind as soon as `HIGH` bytes are on their way, and catches up once it's shown again.
+//!
 //! A terminal no tab answers for (`devcat serve`, an older page) is sent as it comes.
 use crate::events::Sink;
 use base64::Engine;
@@ -47,6 +50,8 @@ struct State {
     acked: Option<u64>,
     /// The window stopped answering: it's given nothing until it does.
     behind: bool,
+    /// The window's page is hidden.
+    hidden: bool,
     /// The program ended or is being closed: nothing waits any more.
     draining: bool,
 }
@@ -61,7 +66,7 @@ pub struct Flow {
 
 impl Flow {
     pub fn new(id: String, out: Outlet) -> Flow {
-        Flow { id, out, stall: STALL, st: Mutex::new(State { scrollback: Vec::new(), sent: 0, given: 0, acked: None, behind: false, draining: false }), moved: Condvar::new() }
+        Flow { id, out, stall: STALL, st: Mutex::new(State { scrollback: Vec::new(), sent: 0, given: 0, acked: None, behind: false, hidden: false, draining: false }), moved: Condvar::new() }
     }
 
     fn event(&self, data: &[u8], end: u64) -> serde_json::Value {
@@ -77,7 +82,7 @@ impl Flow {
             if st.acked != last {
                 (last, since) = (st.acked, Instant::now());
             }
-            let left = self.stall.saturating_sub(since.elapsed());
+            let left = if st.hidden { Duration::ZERO } else { self.stall.saturating_sub(since.elapsed()) };
             if left.is_zero() {
                 st.behind = true;
                 break;
@@ -108,15 +113,29 @@ impl Flow {
         let end = end.min(st.sent).max(st.acked.unwrap_or(0));
         st.acked = Some(end);
         st.given = st.given.max(end);
-        let lost = st.behind && st.given - end <= LOW && self.catch_up(&mut st);
+        let lost = self.catch_up_if_near(&mut st);
         self.moved.notify_all();
         lost
+    }
+
+    /// The window's page was hidden or shown. True as for `ack`.
+    pub fn set_hidden(&self, hidden: bool) -> bool {
+        let mut st = self.st.lock();
+        st.hidden = hidden;
+        let lost = self.catch_up_if_near(&mut st);
+        self.moved.notify_all();
+        lost
+    }
+
+    /// `catch_up` for a window that fell behind, is shown and has little left to go through.
+    fn catch_up_if_near(&self, st: &mut State) -> bool {
+        st.behind && !st.hidden && st.acked.is_some_and(|a| st.given.saturating_sub(a) <= LOW) && self.catch_up(st)
     }
 
     /// No tab shows the terminal any more: nobody to wait for.
     pub fn detach(&self) {
         let mut st = self.st.lock();
-        (st.acked, st.behind, st.given) = (None, false, st.sent);
+        (st.acked, st.behind, st.hidden, st.given) = (None, false, false, st.sent);
         self.moved.notify_all();
     }
 
@@ -150,7 +169,7 @@ impl Flow {
             return false;
         }
         // RIS first: the screen no longer fits what follows
-        let mut data = format!("\x1bc\x1b[2m[DevCat: this window did not answer for a while. {} KB of earlier output is not shown.]\x1b[0m\r\n", (missed - have).div_ceil(1024)).into_bytes();
+        let mut data = format!("\x1bc\x1b[2m[DevCat: this window was hidden or did not answer. {} KB of earlier output is not shown.]\x1b[0m\r\n", (missed - have).div_ceil(1024)).into_bytes();
         data.extend_from_slice(&st.scrollback);
         let ev = self.event(&data, st.sent);
         (self.out.window)("pty-output", ev);
@@ -263,6 +282,36 @@ mod tests {
         f.ack(end);
         f.push(b"next");
         assert!(win.lock().ends_with(b"next") && tap.lock().ends_with(b"next"));
+    }
+
+    #[test]
+    fn a_hidden_window_holds_nothing_up_and_catches_up_when_shown() {
+        let (f, win, tap) = flow(Duration::from_secs(60));
+        f.ack(0);
+        // one that waits already goes on when the page is hidden
+        let total = HIGH as usize + 20 * CHUNK;
+        let p = program(&f, total - CHUNK);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!p.is_finished(), "the program waits");
+        let t = Instant::now();
+        assert!(!f.set_hidden(true));
+        while tap.lock().len() < total - CHUNK {
+            assert!(t.elapsed() < Duration::from_secs(20), "still waiting");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        p.join().unwrap(); // (`finish` gives the window the rest)
+        assert!(*win.lock() == bytes(0, total - CHUNK));
+        // hidden and behind again: draining its queue brings nothing new until it's shown
+        f.ack(f.snapshot().1);
+        for at in (total - CHUNK..2 * total).step_by(CHUNK) {
+            f.push(&bytes(at, CHUNK));
+        }
+        let given = f.st.lock().given;
+        let had = win.lock().len();
+        assert!(!f.ack(given));
+        assert_eq!(win.lock().len(), had);
+        assert!(!f.set_hidden(false), "the scrollback still has all of it");
+        assert!(*win.lock() == *tap.lock(), "without a gap");
     }
 
     #[test]

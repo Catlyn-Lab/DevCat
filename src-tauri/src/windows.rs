@@ -3,6 +3,9 @@
 //! Terminals, Claude runs and Kubernetes log / watch / exec streams belong to the window
 //! that started them and are stopped when it closes.
 use crate::error::{AppError, AppResult};
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 
@@ -10,6 +13,21 @@ use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindowBuilder};
 const CASCADE: f64 = 28.0;
 
 static NEXT: AtomicUsize = AtomicUsize::new(1);
+/// Windows opened for a ghost chat: they show only that (no tabs, no warnings).
+static GHOSTS: Lazy<Mutex<HashSet<String>>> = Lazy::new(Default::default);
+
+/// `main` while it's open, else one of the others (never a ghost chat's).
+fn pick_fallback<'a>(labels: impl Iterator<Item = &'a str>, ghosts: &HashSet<String>) -> Option<&'a str> {
+    labels.filter(|l| !ghosts.contains(*l)).min_by_key(|l| (*l != "main", *l))
+}
+
+/// The window that takes what belongs to none in particular (a phone's terminal or chat, the memory
+/// warning for one). `main` may be gone: closed, or replaced after its web view died.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn fallback_window(app: AppHandle) -> AppResult<Option<String>> {
+    let windows = app.webview_windows();
+    Ok(pick_fallback(windows.keys().map(String::as_str), &GHOSTS.lock()).map(str::to_string))
+}
 
 /// Frontend URL for a new window: `focus` = project to focus, `tab` = tab spec to open.
 fn window_url(project_id: Option<&str>, tab: Option<&serde_json::Value>) -> String {
@@ -69,6 +87,9 @@ pub(crate) fn create_labelled<R: Runtime>(
     project_id: Option<&str>,
     tab: Option<&serde_json::Value>,
 ) -> AppResult<()> {
+    if tab.and_then(|t| t.get("ghost")).and_then(serde_json::Value::as_bool) == Some(true) {
+        GHOSTS.lock().insert(label.to_string());
+    }
     let url = WebviewUrl::App(window_url(project_id, tab).into());
     let mut b = WebviewWindowBuilder::new(app, label, url)
         .title("DevCat")
@@ -154,6 +175,15 @@ const CHECK_UPDATES_MENU_ID: &str = "devcat-check-updates";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fallback_window_is_main_or_another_one() {
+        let ghosts = HashSet::from(["win-1".to_string()]);
+        let pick = |l: &[&'static str]| pick_fallback(l.iter().copied(), &ghosts);
+        assert_eq!(pick(&["win-2", "main", "win-3"]), Some("main"));
+        assert_eq!(pick(&["win-3", "win-1", "win-2"]), Some("win-2"));
+        assert_eq!(pick(&["win-1"]), None);
+    }
 
     #[test]
     fn url_query() {
