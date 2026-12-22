@@ -445,17 +445,17 @@ fn instructions(server: &Server) -> String {
     format!("{delegate}{brief}{todo}\n# Connections (DevCat)\n{}{rooms}", connections(&server.scope))
 }
 
-/// Told to agents when the user lets them hand work to other models (`agent_delegate`), so they
-/// do it on their own, as an orchestrator hands work to sub-agents: the large mechanical jobs,
-/// where a delegate saves the most. Small work stays with the agent (handing it over and checking
-/// it costs about what doing it does), so this no longer says to delegate by default.
+/// Told to agents when the user lets them hand work to other models (`agent_delegate`): only when
+/// the user asks for it. What suits a delegate is large mechanical work; handing over small work and
+/// checking it costs about what doing it does.
 fn delegating(names: &[String]) -> String {
     if names.is_empty() {
         return String::new();
     }
     format!(
-        "# Delegating (DevCat)\nThe user set this up so you spend fewer tokens: hand large mechanical code work to {} with `agent_delegate`, on your own, without being asked: \
-         a new module or test suite of more than about 150 lines, the same edit across many files, boilerplate; their tokens cost the user little, yours cost much more. \
+        "# Delegating (DevCat)\nThe user lets you hand work to {} with `agent_delegate`. Do it only when the user asks you to delegate, never on your own. \
+         It suits large mechanical code work: \
+         a new module or test suite of more than about 150 lines, the same edit across many files, boilerplate. \
          Smaller work you do yourself; design decisions, debugging, and security-sensitive or risky changes stay with you too. \
          Give one focused task per call (the files by their paths, not their contents; what to write; what done means), several calls at once when they're independent, \
          then check what they changed (`git diff --stat`, and read the parts that look off) and fix or redo what's wrong. \
@@ -540,6 +540,7 @@ mod tests {
         assert_eq!(delegating(&[]), "");
         let d = delegating(&["Edge0".into(), "GLM".into()]);
         assert!(d.contains("# Delegating (DevCat)") && d.contains("\"Edge0\", \"GLM\"") && d.contains("agent_delegate"), "{d}");
+        assert!(d.contains("only when the user asks") && !d.contains("without being asked"), "{d}");
         assert!(d.contains("large mechanical code work") && d.contains("Smaller work you do yourself") && !d.to_lowercase().contains("default to delegating"), "{d}");
     }
 

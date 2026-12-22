@@ -409,7 +409,7 @@ impl Tool for Connections {
         let v = view(&self.0);
         let ssh = ssh::lines(&self.0);
         if v.connections.is_empty() && ssh.is_empty() {
-            return ToolOutput::ok("The user has no DevCat connections for this folder (`devcat_connection_save` adds one).");
+            return ToolOutput::ok("The user has no DevCat connections for this folder (`devcat_connection_add` adds one).");
         }
         let mut lines: Vec<String> = v.connections.iter().map(|c| v.line(c, self.0.mcp)).collect();
         if let Some(p) = &v.project {
@@ -1326,6 +1326,19 @@ impl Tool for K8sLogs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text that sends an agent to a tool that doesn't exist stops it there.
+    #[test]
+    fn tool_texts_name_only_devcat_tools_that_exist() {
+        let source = [include_str!("mod.rs"), include_str!("db.rs"), include_str!("docker.rs"), include_str!("k8s.rs"), include_str!("network.rs"), include_str!("rabbitmq.rs"), include_str!("ssh.rs"), include_str!("workspace.rs")].concat();
+        let named = regex::Regex::new("`(devcat_[a-z_]+)`").unwrap();
+        let mut seen = 0;
+        for c in named.captures_iter(&source) {
+            assert!(source.contains(&format!("name: \"{}\".into()", &c[1])), "there's no tool {}", &c[1]);
+            seen += 1;
+        }
+        assert!(seen > 5, "{seen}");
+    }
 
     #[test]
     fn long_answers_say_what_they_left_out() {

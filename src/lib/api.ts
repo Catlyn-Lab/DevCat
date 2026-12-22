@@ -242,6 +242,8 @@ export const api = {
   agentAnswer: (sessionId: string, toolUseId: string, answer: string) => invoke<void>("agent_answer", { sessionId, toolUseId, answer }),
   /** Save a dropped / pasted file (base64) for the chat; returns its path. */
   agentAttach: (sessionId: string, name: string, data: string) => invoke<string>("agent_attach", { sessionId, name, data }),
+  /** Switch the permission mode while the agent works: it counts from its next tool call on. */
+  agentPolicy: (sessionId: string, policy: AgentPolicy) => invoke<void>("agent_policy", { sessionId, policy }),
   agentStop: (sessionId: string) => invoke<void>("agent_stop", { sessionId }),
   agentApprove: (sessionId: string, toolUseId: string, decision: AgentDecision) => invoke<void>("agent_approve", { sessionId, toolUseId, decision }),
   agentClose: (sessionId: string) => invoke<void>("agent_close", { sessionId }),

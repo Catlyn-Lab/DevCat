@@ -179,6 +179,8 @@ struct Run {
     turn: tokio::sync::Mutex<(Agent, Session)>,
     /// Messages sent while it works (the agent's own inbox): read before its next step.
     inbox: devcat_harness::Inbox,
+    /// The agent's own permission mode: a change while it works counts from its next tool call on.
+    policy: devcat_harness::LivePolicy,
     cancel: Mutex<Cancel>,
     approver: Arc<UiApprover>,
     busy: AtomicBool,
@@ -765,6 +767,7 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
     }
     let log = Snapshot::of(&agent, &session);
     let inbox = agent.inbox.clone();
+    let policy = agent.policy.clone();
     let run = Arc::new(Run {
         id,
         cwd: cwd.to_string(),
@@ -778,6 +781,7 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
         cfg,
         turn: tokio::sync::Mutex::new((agent, session)),
         inbox,
+        policy,
         cancel: Mutex::new(Cancel::default()),
         approver,
         busy: AtomicBool::new(false),
@@ -1314,12 +1318,17 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
             if compact.is_some() {
                 return Err(AppError::msg("The agent is working: send /compact when it's done."));
             }
+            // The user's own switch comes by `agent_policy`. A message (which may come from a phone
+            // or a chat app, with the mode chosen there) only makes a running turn stricter.
+            run.policy.tighten(policy);
             run.inbox.push_with(message, images, command);
             run.approver.send_with(&mut live, json!({ "type": "queued", "text": text, "attachments": attachments }));
             drop(live);
             chat_changed(&run.id);
             return Ok(None);
         }
+        // (here, not in the turn's task: a switch right after this message must not be undone by it)
+        run.policy.set(policy);
         run.busy.store(true, Ordering::SeqCst);
     }
     let cancel = Cancel::default();
@@ -1337,7 +1346,6 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
         let work = async {
         let mut g = run.turn.lock().await;
         let (agent, session) = &mut *g;
-        agent.policy = policy;
         // a new model or effort from this message on (the same connection and key)
         let chosen = run.model.lock().clone();
         let want = model.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| chosen.clone());
@@ -1500,6 +1508,15 @@ async fn crashed(run: &Arc<Run>, started: std::time::Instant, why: String) -> (V
     run.since.store(now_ms(), Ordering::SeqCst);
     run.busy.store(false, Ordering::SeqCst);
     (json!("error"), Some(error))
+}
+
+/// Switch the chat's permission mode now: while the agent works it counts from its next tool call
+/// on (a call already waiting for the user's yes keeps waiting; plan mode refuses it even then).
+/// The next message brings its own mode.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn agent_policy(session_id: String, policy: Policy) -> AppResult<()> {
+    run_of(&session_id)?.policy.set(policy);
+    Ok(())
 }
 
 /// Stop the running turn (pending approvals count as a no).
@@ -1667,6 +1684,71 @@ mod tests {
         assert!(note.contains("\"rea\" adds 263 tools, about 92k tokens, to every request"), "{note}");
         // unless they're looked up when needed
         assert!(heavy_tools_notice("rea", 263, 368_913, true).unwrap().contains("looks up the ones it needs"));
+    }
+
+    /// Never answers.
+    struct Busy;
+
+    #[async_trait::async_trait]
+    impl devcat_harness::Model for Busy {
+        fn name(&self) -> String {
+            "busy".into()
+        }
+        async fn step(&self, _: &devcat_harness::llm::Request<'_>, _: &mut (dyn FnMut(devcat_harness::llm::Delta) + Send)) -> devcat_harness::Result<devcat_harness::llm::Reply> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn the_mode_of_a_working_chat_changes_at_once() {
+        let dir = std::env::temp_dir().join(format!("devcat-agent-mode-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let session = Session::create(&dir, dir.to_str().unwrap()).await.unwrap();
+        let id = session.id.clone();
+        let approver = Arc::new(UiApprover { session_id: id.clone(), pending: Mutex::default(), questions: Mutex::default(), live: Mutex::default() });
+        let agent = Agent::new(Arc::new(Busy), Default::default(), Policy::Ask, approver.clone(), String::new());
+        let (inbox, policy) = (agent.inbox.clone(), agent.policy.clone());
+        let run = Arc::new(Run {
+            id: id.clone(),
+            cwd: dir.to_string_lossy().into_owned(),
+            provider_id: "p".into(),
+            provider_name: "P".into(),
+            origin: "desktop".into(),
+            owner: "desktop".into(),
+            viewed: AtomicBool::new(true),
+            log: Mutex::default(),
+            since: AtomicU64::new(0),
+            cfg: devcat_harness::LlmConfig { protocol: devcat_harness::Protocol::Anthropic, base_url: String::new(), api_key: None, model: "busy".into(), max_tokens: 0, effort: None },
+            turn: tokio::sync::Mutex::new((agent, session)),
+            inbox,
+            policy: policy.clone(),
+            cancel: Mutex::new(Cancel::default()),
+            approver,
+            busy: AtomicBool::new(true),
+            context: Mutex::default(),
+            mcp: Mutex::default(),
+            ghost: None,
+            effort: Mutex::new(None),
+            remote: None,
+            ssh_tools: false,
+            restored: Mutex::default(),
+            since_review: AtomicU32::new(0),
+            review: Mutex::default(),
+            model: Mutex::new("busy".into()),
+        });
+        RUNS.lock().insert(id.clone(), run);
+        let queue = async |policy| start_turn(&id, "and this".into(), policy, None, vec![], None, None, None, true).await.unwrap().is_none();
+        agent_policy(id.clone(), Policy::AutoEdit).await.unwrap();
+        assert_eq!(policy.get(), Policy::AutoEdit);
+        // a queued message with a stricter mode brings it; one with a looser mode (sent from a phone or a
+        // chat app, say) doesn't open up the turn that's running
+        assert!(queue(Policy::Plan).await);
+        assert_eq!(policy.get(), Policy::Plan);
+        assert!(queue(Policy::Bypass).await);
+        assert_eq!(policy.get(), Policy::Plan);
+        RUNS.lock().remove(&id);
+        assert!(agent_policy(id, Policy::Ask).await.is_err(), "the chat is closed");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

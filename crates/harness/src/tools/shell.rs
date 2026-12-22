@@ -7,10 +7,14 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Bytes kept of the start and of the end of each of a command's streams. The model gets far less
+/// ([`super::MAX_OUTPUT`]); the rest is for the saved copy of a long output.
+const KEEP: usize = 1024 * 1024;
 
 /// How long the command may run: `timeout_secs`, at most [`MAX_TIMEOUT`]. Models often write
 /// `timeout` instead (other agents' shell tools call it that, some in milliseconds); ignoring it
@@ -85,8 +89,75 @@ impl Tool for Shell {
     }
 }
 
-/// Run `cmd` in the project folder with no stdin: stdout and stderr together (the pipeline cuts long
-/// output), and the exit code. `what` names the program in errors.
+/// A stream's output, cut as it's read: its first and last [`KEEP`] bytes, so a command that prints
+/// gigabytes doesn't take them in memory.
+#[derive(Default)]
+struct Capped {
+    head: Vec<u8>,
+    /// At most twice [`KEEP`] between two cuts.
+    tail: Vec<u8>,
+    dropped: u64,
+}
+
+impl Capped {
+    fn push(&mut self, mut bytes: &[u8]) {
+        let room = KEEP - self.head.len();
+        if room > 0 {
+            let (first, rest) = bytes.split_at(room.min(bytes.len()));
+            self.head.extend_from_slice(first);
+            bytes = rest;
+        }
+        self.tail.extend_from_slice(bytes);
+        if self.tail.len() > 2 * KEEP {
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        let over = self.tail.len().saturating_sub(KEEP);
+        self.tail.drain(..over);
+        self.dropped += over as u64;
+    }
+
+    /// Read `from` to its end. What came before a stop is in here already.
+    async fn fill(&mut self, mut from: impl AsyncRead + Unpin) {
+        let mut buf = vec![0; 64 * 1024];
+        while let Ok(n @ 1..) = from.read(&mut buf).await {
+            self.push(&buf[..n]);
+        }
+    }
+
+    fn text(mut self) -> String {
+        self.trim();
+        if self.dropped == 0 {
+            self.head.append(&mut self.tail);
+            return String::from_utf8_lossy(&self.head).into_owned();
+        }
+        // a character cut in two isn't shown as a broken one
+        let head = match std::str::from_utf8(&self.head) {
+            Err(e) if e.error_len().is_none() => &self.head[..e.valid_up_to()],
+            _ => &self.head[..],
+        };
+        let skip = self.tail.iter().take(3).take_while(|b| **b & 0xC0 == 0x80).count();
+        format!("{}\n\n[… {} bytes of output not kept …]\n\n{}", String::from_utf8_lossy(head), self.dropped, String::from_utf8_lossy(&self.tail[skip..]))
+    }
+}
+
+/// stdout, then stderr when it says something.
+fn joined(out: Capped, err: Capped) -> String {
+    let (mut text, err) = (out.text(), err.text());
+    if !err.trim().is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&err);
+    }
+    text.trim_end().to_string()
+}
+
+/// Run `cmd` in the project folder with no stdin: stdout and stderr together (at most [`KEEP`] from
+/// the start and end of each; the pipeline cuts what the model gets), and the exit code. One that
+/// takes too long is an error with what it printed until then. `what` names the program in errors.
 pub(super) async fn run_process(mut cmd: tokio::process::Command, ctx: &ToolCtx, limit: Duration, what: &str) -> Result<(String, Option<i32>), ToolOutput> {
     cmd.current_dir(&ctx.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
@@ -105,25 +176,19 @@ pub(super) async fn run_process(mut cmd: tokio::process::Command, ctx: &ToolCtx,
     // Killing only the shell would leave a build or an install running: it keeps its locks, and
     // the next command waits on them until it times out too.
     let tree = crate::hooks::Tree::of(&child);
-    let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let (mut out, mut err) = (Capped::default(), Capped::default());
     let read = async {
-        let (mut o, mut e) = (Vec::new(), Vec::new());
-        let _ = tokio::join!(out.read_to_end(&mut o), err.read_to_end(&mut e));
-        let status = child.wait().await;
-        (o, e, status)
+        tokio::join!(out.fill(stdout), err.fill(stderr));
+        child.wait().await
     };
-    let (o, e, status) = tokio::time::timeout(limit, read).await.map_err(|_| ToolOutput::err(format!("Timed out after {} s and was stopped, with everything it started.", limit.as_secs())))?;
+    let Ok(status) = tokio::time::timeout(limit, read).await else {
+        let text = joined(out, err);
+        return Err(ToolOutput::err(format!("{text}\nTimed out after {} s and was stopped, with everything it started.", limit.as_secs()).trim_start().to_string()));
+    };
     // it ended by itself: what it left running on purpose stays
     tree.done();
-    let mut text = String::from_utf8_lossy(&o).into_owned();
-    let e = String::from_utf8_lossy(&e);
-    if !e.trim().is_empty() {
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&e);
-    }
-    Ok((text.trim_end().to_string(), status.ok().and_then(|s| s.code())))
+    Ok((joined(out, err), status.ok().and_then(|s| s.code())))
 }
 
 /// The output of a finished process for the model: an error unless it exited with 0.
@@ -189,6 +254,53 @@ mod tests {
         assert_eq!(secs(json!({ "command": "x", "timeout_secs": 9_000 })), 600);
         assert_eq!(secs(json!({ "command": "x", "timeout": 0 })), 120);
         assert_eq!(secs(json!({ "command": "x", "timeout": "soon" })), 120);
+    }
+
+    #[tokio::test]
+    async fn a_timeout_keeps_what_the_command_printed() {
+        let ctx = ToolCtx::at(std::env::temp_dir());
+        // (PowerShell itself takes a second or more to start)
+        let (command, secs) = if cfg!(windows) { ("'test one ok'; [Console]::Error.WriteLine('a warning'); Start-Sleep -Seconds 60", 10) } else { ("echo 'test one ok'; echo 'a warning' >&2; sleep 60", 2) };
+        let slow = Shell.run(json!({ "command": command, "timeout_secs": secs }), &ctx).await;
+        assert!(slow.is_error, "{}", slow.content);
+        assert!(slow.content.starts_with("test one ok") && slow.content.contains("a warning"), "{}", slow.content);
+        assert!(slow.content.ends_with(&format!("Timed out after {secs} s and was stopped, with everything it started.")), "{}", slow.content);
+    }
+
+    #[test]
+    fn output_is_cut_as_it_is_read() {
+        // little output: all of it, whatever the pieces
+        let mut c = Capped::default();
+        "a small é output".as_bytes().iter().for_each(|b| c.push(&[*b]));
+        assert_eq!(c.text(), "a small é output");
+        // up to the start and the end that are kept, nothing is lost
+        let mut c = Capped::default();
+        c.push(&vec![b'x'; 2 * KEEP]);
+        assert_eq!(c.text(), "x".repeat(2 * KEEP));
+
+        // 50 MB: never more than the start and twice the end in memory
+        let mut c = Capped::default();
+        c.push(b"START");
+        let chunk = "é".repeat(32 * 1024);
+        for _ in 0..800 {
+            c.push(chunk.as_bytes());
+            assert!(c.head.len() + c.tail.len() <= 3 * KEEP + chunk.len());
+        }
+        c.push(b"END");
+        let text = c.text();
+        assert!(text.starts_with("STARTé") && text.ends_with("éEND") && text.contains("bytes of output not kept"));
+        assert!(text.len() < 2 * KEEP + 200, "{}", text.len());
+        // both cuts fall inside an é here: neither shows as a broken character
+        assert!(!text.contains('\u{FFFD}'));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_prints_too_much_keeps_its_start_end_and_exit_code() {
+        let ctx = ToolCtx::at(std::env::temp_dir());
+        let big = Shell.run(json!({ "command": "echo first; yes | head -c 20000000; echo last; exit 3" }), &ctx).await;
+        assert!(big.is_error && big.content.starts_with("first\n") && big.content.ends_with("last\n(exit code 3)"));
+        assert!(big.content.len() < 2 * KEEP + 200, "{}", big.content.len());
     }
 
     /// A command that times out takes what it started with it: a build left running would keep

@@ -409,7 +409,7 @@ async fn plan_mode_reads_asks_for_fetches_and_refuses_changes() {
     assert_eq!(*approver.1.lock().unwrap(), vec!["web_fetch: https://example.invalid/"]);
     assert!(model.systems.lock().unwrap().iter().all(|s| s.starts_with("base prompt") && s.contains("# Plan mode")));
 
-    agent.policy = Policy::Ask;
+    agent.policy.set(Policy::Ask);
     agent.turn(&mut session, "go ahead", &Cancel::default(), &mut |_| {}).await.unwrap();
     assert!(dir.join("proj/new.txt").exists());
     assert!(!model.systems.lock().unwrap().last().unwrap().contains("# Plan mode"));
@@ -1451,8 +1451,92 @@ async fn an_answer_cut_off_at_the_output_limit_goes_on() {
     // a model that never gets to the end is stopped asking after three times
     let (dir, mut session) = project().await;
     let model = Script::new((0..4).map(|_| Say { truncated: true, ..say(vec![text("more")]) }).collect());
-    let end = agent_with(model.clone()).turn(&mut session, "explain it", &Cancel::default(), &mut |_| {}).await.unwrap();
-    assert_eq!((end, model.asked()), (TurnEnd::Answered, 4));
+    let end = agent_with(model.clone()).turn(&mut session, "explain it", &Cancel::default(), &mut |_| {}).await;
+    // that isn't an answer, and the turn says so (it knows no max_tokens here)
+    assert!(matches!(&end, Err(Error::OutputLimit(0))), "{end:?}");
+    assert_eq!(model.asked(), 4);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_reply_that_was_all_thinking_when_cut_off_goes_on_and_ends_saying_so() {
+    let thought = || Say { truncated: true, ..say(vec![Block::Thinking { text: "first I would write the parser".into(), signature: None }]) };
+    // told to act, it does
+    let (dir, mut session) = project().await;
+    let model = Script::new(vec![thought(), thought(), read_notes("t1"), say(vec![text("The version is 1.")])]);
+    let end = agent_with(model.clone()).turn(&mut session, "what's the version?", &Cancel::default(), &mut |_| {}).await.unwrap();
+    assert_eq!((end, model.left()), (TurnEnd::Answered, 0));
+    assert!(model.last_text(1).contains("still thinking") && model.last_text(2).contains("still thinking"), "{}", model.last_text(1));
+    assert_eq!(devcat_harness::answer_of(session.events()), "The version is 1.");
+    let _ = std::fs::remove_dir_all(dir);
+
+    // it never does: the turn doesn't pass for answered, and the log says why it ended
+    let (dir, mut session) = project().await;
+    let model = Script::new((0..4).map(|_| thought()).collect());
+    let end = agent_with(model.clone()).turn(&mut session, "write the parser", &Cancel::default(), &mut |_| {}).await;
+    let why = end.unwrap_err().to_string();
+    assert!(why.contains("stopped at the output limit"), "{why}");
+    assert_eq!(model.left(), 0);
+    assert!(matches!(session.events().last(), Some(SessionEvent::Interrupted { reason }) if *reason == why));
+    let _ = std::fs::remove_dir_all(dir);
+
+    // thinking in the middle of an answer that goes on doesn't lose the part before it
+    let (dir, mut session) = project().await;
+    let model = Script::new(vec![Say { truncated: true, ..say(vec![text("The first half")]) }, thought(), say(vec![text(" and the second.")])]);
+    agent_with(model).turn(&mut session, "explain it", &Cancel::default(), &mut |_| {}).await.unwrap();
+    assert_eq!(devcat_harness::answer_of(session.events()), "The first half and the second.");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Switches the mode while the user is asked, then allows the call.
+struct Switches(devcat_harness::LivePolicy, Policy);
+
+#[async_trait]
+impl Approver for Switches {
+    async fn decide(&self, _: &ApprovalRequest) -> (Decision, String) {
+        self.0.set(self.1);
+        (Decision::Allow, "test".into())
+    }
+}
+
+#[tokio::test]
+async fn a_mode_switched_while_the_agent_works_counts_from_its_next_call() {
+    let write = |id: &str, path: &str| tool(id, "write", json!({ "path": path, "content": "x" }));
+    // Auto-edit, and the user switches while the first file is written: the second call of that same
+    // step is held to the new mode already
+    for (to, refused) in [(Policy::Plan, "plan mode is on"), (Policy::Ask, "declined")] {
+        let (dir, mut session) = project().await;
+        let model = Scripted::new(vec![vec![write("w1", "one.txt"), write("w2", "two.txt")], vec![write("w3", "three.txt")], vec![text("Stopped there.")]]);
+        let mut agent = Agent::new(model.clone(), Registry::standard(), Policy::AutoEdit, Arc::new(DenyAll), "system".into());
+        let mode = agent.policy.clone();
+        let mut results = Vec::new();
+        agent
+            .turn(&mut session, "write them", &Cancel::default(), &mut |e| {
+                if let AgentEvent::ToolResult { content, is_error, .. } = e {
+                    mode.set(to);
+                    results.push((content, is_error));
+                }
+            })
+            .await
+            .unwrap();
+        assert!(dir.join("proj/one.txt").exists() && !results[0].1, "{to:?}: {results:?}");
+        for (n, file) in [(1, "two.txt"), (2, "three.txt")] {
+            assert!(results[n].1 && results[n].0.contains(refused), "{to:?}: {:?}", results[n]);
+            assert!(!dir.join("proj").join(file).exists());
+        }
+        // the model hears of plan mode from its next step on
+        let planning: Vec<bool> = model.systems.lock().unwrap().iter().map(|s| s.contains("# Plan mode")).collect();
+        assert_eq!(planning, [false, to == Policy::Plan, to == Policy::Plan]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // switched to plan mode while an edit waited for the user: it doesn't run anymore
+    let (dir, mut session) = project().await;
+    let model = Scripted::new(vec![vec![write("w1", "one.txt")], vec![text("Here's the plan.")]]);
+    let mut agent = Agent::new(model, Registry::standard(), Policy::Ask, Arc::new(DenyAll), "system".into());
+    agent.approver = Arc::new(Switches(agent.policy.clone(), Policy::Plan));
+    agent.turn(&mut session, "write it", &Cancel::default(), &mut |_| {}).await.unwrap();
+    assert!(!dir.join("proj/one.txt").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1462,7 +1546,7 @@ async fn a_call_cut_off_at_the_output_limit_isnt_run_and_its_text_isnt_kept() {
     let raw = format!("{{\"path\": \"big.txt\", \"content\": \"{}", "x".repeat(20_000));
     let model = Script::new(vec![Say { truncated: true, ..say(vec![tool("w1", "write", json!({ "_unparsed_arguments": raw }))]) }, say(vec![text("I'll write it in parts.")])]);
     let mut agent = agent_with(model.clone());
-    agent.policy = Policy::Bypass;
+    agent.policy.set(Policy::Bypass);
     let mut results = Vec::new();
     agent.turn(&mut session, "write big.txt", &Cancel::default(), &mut |e| {
         if let AgentEvent::ToolResult { content, is_error, .. } = e {

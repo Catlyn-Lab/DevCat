@@ -139,6 +139,7 @@ pub const WRITES: &[&str] = &[
     "agent_send",
     "agent_attach",
     "agent_stop",
+    "agent_policy",
     "agent_approve",
     "agent_answer",
     "agent_close",
@@ -379,7 +380,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             client.detach(&arg::<String>(args, "sessionId")?);
             Ok(Value::Null)
         }
-        "agent_send" | "agent_attach" | "agent_approve" | "agent_answer" if arg::<String>(args, "sessionId").is_ok_and(|id| crate::agent::on_ssh_host(&id)) => Err(json!(SSH_CHAT)),
+        "agent_send" | "agent_attach" | "agent_approve" | "agent_answer" | "agent_policy" if arg::<String>(args, "sessionId").is_ok_and(|id| crate::agent::on_ssh_host(&id)) => Err(json!(SSH_CHAT)),
         "agent_send" => {
             let session_id: String = a!("sessionId");
             let attachments: Vec<String> = arg(args, "attachments").unwrap_or_default();
@@ -405,6 +406,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             out(sent)
         }
         "agent_attach" => out(crate::agent::agent_attach(a!("sessionId"), a!("name"), a!("data")).await),
+        "agent_policy" => out(crate::agent::agent_policy(a!("sessionId"), a!("policy")).await),
         "agent_stop" => out(crate::agent::agent_stop(a!("sessionId")).await),
         "agent_approve" => {
             // What can't be undone (dropping a database) is confirmed on the computer, not a phone.
