@@ -350,7 +350,7 @@ async fn send_file(t: &Arc<dyn Transport>, l: &Link, path: &str) {
 /// questions and finished turns go to the chats linked to its folder, and "finished" / "needs you"
 /// to the notification channels.
 pub fn agent_event(session_id: &str, event: &Value) {
-    if !matches!(event["type"].as_str(), Some("approval" | "question" | "turnEnd")) {
+    if !matches!(event["type"].as_str(), Some("approval" | "question" | "plan" | "turnEnd")) {
         return;
     }
     let (session, event) = (session_id.to_string(), event.clone());
@@ -410,6 +410,21 @@ async fn on_agent(session: &str, event: &Value) {
                     needs_you: true,
                     cwd: Some(m.cwd.clone()),
                     skip_links: askers.iter().map(|l| l.id.clone()).collect(),
+                    url,
+                    open: open.clone(),
+                })
+                .await;
+            }
+        }
+        // read and started in the chat itself (DevCat, or a phone through the link)
+        Some("plan") => {
+            if own.is_none() && away {
+                super::deliver(Note {
+                    title: format!("{name}: has a plan"),
+                    body: text::clip(event["plan"]["plan"].as_str().unwrap_or(""), 500),
+                    needs_you: true,
+                    cwd: Some(m.cwd.clone()),
+                    skip_links: vec![],
                     url,
                     open: open.clone(),
                 })

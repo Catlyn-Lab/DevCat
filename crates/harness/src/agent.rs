@@ -1,12 +1,12 @@
 //! The agent loop. One user message is a *turn*: the model takes steps, each step may ask for
 //! tool calls, the calls go through the pipeline (approval → timeout → truncation → event) and
 //! their results go back to the model, until it answers without a tool call.
-use crate::approval::{ApprovalRequest, Approver, Decision, DenyAll, Kind, LivePolicy, Policy, Question};
+use crate::approval::{ApprovalRequest, Approver, Decision, DenyAll, Kind, LivePolicy, PlanAnswer, PlanRequest, Policy, Question};
 use crate::hooks::{self, Hooks, Outcome};
 use crate::llm::{Delta, Llm, Reply, Request, UNPARSED, is_overflow};
 use crate::message::{Block, Message, Role, ToolSpec, Usage};
 use crate::session::{Session, SessionEvent};
-use crate::tools::{ASK_USER, FOUND, MAX_OUTPUT, Registry, SUBAGENT, TODO_WRITE, TOOL_SEARCH, ToolCtx, ToolOutput, truncate};
+use crate::tools::{ASK_USER, FOUND, MAX_OUTPUT, PLAN_READY, PlanReady, Registry, SUBAGENT, TODO_WRITE, TOOL_SEARCH, Tool, ToolCtx, ToolOutput, truncate};
 use crate::{Error, Result};
 use async_trait::async_trait;
 use futures::future::BoxFuture;
@@ -107,15 +107,29 @@ const EMPTY_SUMMARY: &str = "\n\nYour last reply had no text. Write the summary 
 const MID_TURN: &str = "\n\nThe conversation was summarized while you were working. Nothing else changed: go on now with what is still open (the user's latest message, if you hadn't finished with it), without starting over and without asking the user to repeat anything.";
 
 /// The result of a call plan mode doesn't run.
-const PLANNING: &str = "Not run: plan mode is on, so nothing is changed or run yet. Look around as much as you need, then answer with your plan; the user starts it.";
+const PLANNING: &str = "Not run: plan mode is on, so nothing is changed or run yet. Look around as much as you need, then come back with your plan; the user starts it.";
+
+/// How the results of `plan_ready` start. The chat reads them to show what became of a plan
+/// (src/features/agent/model.ts `planOutcome`): change both.
+pub const PLAN_STARTED: &str = "The user started the plan.";
+pub const PLAN_KEPT: &str = "The user wants to keep planning.";
+pub const PLAN_COMMENT: &str = "What they said: ";
 
 /// Added to the system prompt while the user plans (see [`Policy::Plan`]).
 const PLAN_MODE: &str = "\
 # Plan mode
 The user switched on plan mode: look around first and come back with a plan; don't change anything yet. \
 Reading, searching, read-only git and helpers run as usual, web pages and queries ask, and edits and commands are \
-refused until the user starts the plan. When you know enough, answer with the plan: the steps, the files \
-you'd change and how, and anything the user should decide. Keep it short.";
+refused until the user starts the plan. ";
+
+/// How a plan gets to the user: with `plan_ready` where someone can answer it, else as the answer.
+const PLAN_CARD: &str = "\
+When you know enough, call `plan_ready` with the plan: the steps, the files you'd change and how, and anything the \
+user should decide. Keep it short. The user starts it, and you go on with it in this same turn, or tells you what to \
+change. A question that needs no change to the project is simply answered.";
+const PLAN_ANSWER: &str = "\
+When you know enough, answer with the plan: the steps, the files you'd change and how, and anything the user should \
+decide. Keep it short.";
 
 /// The same call (tool and arguments) this many times in a row runs; the next one is refused, so a
 /// model stuck in a loop hears it instead of spending the turn (see [`crate::guard`]).
@@ -434,7 +448,7 @@ pub enum AgentEvent {
 /// Messages the user sends while a turn runs. The agent reads them before its next step (also
 /// when it was about to answer), so the user doesn't have to stop it to say something.
 #[derive(Clone, Default)]
-pub struct Inbox(Arc<std::sync::Mutex<Vec<Queued>>>);
+pub struct Inbox(Arc<(std::sync::Mutex<Vec<Queued>>, tokio::sync::Notify)>);
 
 /// A queued message: its text, any images, and context for the model only (what a slash command
 /// asks for, see [`Agent::turn_with`]).
@@ -447,14 +461,27 @@ impl Inbox {
     }
     /// [`Inbox::push`] with context for the model only (the log keeps `text` as it is).
     pub fn push_with(&self, text: String, images: Vec<Block>, context: Vec<String>) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).push((text, images, context));
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner()).push((text, images, context));
+        self.0.1.notify_waiters();
     }
     /// Everything queued, oldest first; the inbox is empty afterwards.
     pub fn take(&self) -> Vec<Queued> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+        std::mem::take(&mut *self.0.0.lock().unwrap_or_else(|e| e.into_inner()))
     }
     pub fn is_empty(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        self.0.0.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+    /// Wait until there's a message in it.
+    async fn arrived(&self) {
+        loop {
+            let mut next = std::pin::pin!(self.0.1.notified());
+            // (listening before looking: a message in between isn't missed)
+            next.as_mut().enable();
+            if !self.is_empty() {
+                return;
+            }
+            next.await;
+        }
     }
 }
 
@@ -604,7 +631,7 @@ impl Agent {
         }
         let tokens_before = session.context_tokens();
         on(AgentEvent::Compacting { tokens_before });
-        let specs = self.tools.declared(&active_tools(session));
+        let specs = self.specs_now(session);
         let (mut summary, usage) = match self.summarize(&session.id, &messages, &specs, focus, session.last_summary().is_some(), cancel).await {
             Ok(s) => s,
             Err(e) => {
@@ -884,7 +911,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         loop {
             // the tools this step declares: with many MCP tools, the ones found so far (see
             // `Registry::declared`)
-            let specs = self.tools.declared(&active_tools(session));
+            let specs = self.specs_now(session);
             // (each step: the user may have switched plan mode on or off since the last one)
             let system = self.system_now();
             let overhead = system.len() + specs_chars(&specs);
@@ -1210,7 +1237,68 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
 
     /// The system prompt right now: plan mode adds what it means.
     fn system_now(&self) -> String {
-        if self.policy_now() == Policy::Plan { format!("{}\n\n{PLAN_MODE}", self.system) } else { self.system.clone() }
+        if self.policy_now() != Policy::Plan {
+            return self.system.clone();
+        }
+        format!("{}\n\n{PLAN_MODE}{}", self.system, if self.plans() { PLAN_CARD } else { PLAN_ANSWER })
+    }
+
+    /// Whether the model can put a plan to the user now (`plan_ready`): in plan mode, with someone
+    /// there to answer.
+    fn plans(&self) -> bool {
+        self.policy_now() == Policy::Plan && self.helper.is_none() && self.only.is_none() && self.approver.takes_plans()
+    }
+
+    /// The tools the next request declares: the registry's (see [`Registry::declared`]), and
+    /// `plan_ready` while there's a plan to make.
+    fn specs_now(&self, session: &Session) -> Vec<ToolSpec> {
+        let mut specs = self.tools.declared(&active_tools(session));
+        if self.plans() {
+            specs.push(PlanReady.spec());
+        }
+        specs
+    }
+
+    /// The model's plan (`plan_ready`) goes to the user, and what they say back to the model. A
+    /// start switches the mode, so the turn goes on with the plan it already has. Two things
+    /// answer it as well as the card does: switching plan mode off, and sending a message.
+    async fn put_plan(&self, id: &str, input: &Value, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> ToolOutput {
+        if !self.plans() {
+            return ToolOutput::err(if self.policy_now() == Policy::Plan { "Nobody can start a plan here: answer with it instead." } else { "Plan mode is off, so there's nothing to approve: go ahead with the work." });
+        }
+        let plan = input.get("plan").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if plan.is_empty() {
+            return ToolOutput::err("Missing `plan`: the whole plan, in Markdown.");
+        }
+        on(AgentEvent::ToolCall { id: id.to_string(), name: PLAN_READY.to_string(), summary: PlanReady.summary(input), input: input.clone() });
+        let req = PlanRequest { tool_use_id: id.to_string(), plan };
+        let answer = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return ToolOutput::err("Not answered: stopped by the user."),
+            a = self.approver.plan(&req) => a,
+            policy = self.policy.until(|p| p != Policy::Plan) => Some(PlanAnswer::Start { policy }),
+            _ = self.inbox.arrived() => return ToolOutput::ok(format!("{PLAN_KEPT} They sent a message about it, which comes next: revise the plan with it and call `plan_ready` again, or answer it if it's a question.")),
+        };
+        match answer {
+            Some(PlanAnswer::Start { policy }) => {
+                // (a plan is started in a mode that asks for commands; full access only from the
+                // mode menu, which is the switch above)
+                if self.policy.get() == Policy::Plan {
+                    self.policy.set(if policy == Policy::AutoEdit { policy } else { Policy::Ask });
+                }
+                let how = match self.policy.get() {
+                    Policy::AutoEdit => "Edits in the project run without asking; commands still ask.",
+                    Policy::Bypass => "Nothing asks.",
+                    _ => "The user is asked before each edit and command.",
+                };
+                ToolOutput::ok(format!("{PLAN_STARTED} Plan mode is off. {how} Carry the plan out now, from its first step, without repeating it."))
+            }
+            Some(PlanAnswer::Keep { comment }) => match comment.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()) {
+                Some(c) => ToolOutput::ok(format!("{PLAN_KEPT} {PLAN_COMMENT}{c}\n\nRevise the plan with that and call `plan_ready` again.")),
+                None => ToolOutput::ok(format!("{PLAN_KEPT} They didn't say what to change: ask them in one short sentence, and end your turn there.")),
+            },
+            None => ToolOutput::err("Nobody can start a plan right now: answer with it instead."),
+        }
     }
 
     /// Run `subagent` calls (id, input), up to [`MAX_HELPERS`] at a time, each in its own session
@@ -1427,6 +1515,9 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 ToolOutput::ok(format!("{FOUND}{}\n\nThey're in your tools from your next message on:\n{}", names.join(", "), list.join("\n")))
             }));
         }
+        if name == PLAN_READY && input.get(UNPARSED).is_none() {
+            return Ok(Prepared::Done(self.put_plan(id, &input, cancel, on).await));
+        }
         let Some(tool) = self.tools.get(name) else {
             return Ok(Prepared::Done(ToolOutput::err(format!("There is no tool named `{name}`."))));
         };
@@ -1512,9 +1603,19 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
                 return Ok(Prepared::Done(ToolOutput::err("Not run: this needs the user's OK, and a helper can't ask. If you need it, say so in your answer.")));
             }
             let req = ApprovalRequest { tool_use_id: id.to_string(), tool: name.to_string(), kind, summary: summary.clone(), input: input.clone(), confirm: confirm.clone(), warning: warning.map(|w| format!("This command {w}.")) };
+            // The user may answer with the mode instead: one that lets this call run (or, plan mode,
+            // refuses it) settles it, unless it must be a person's yes to this very call.
+            let must = pre.ask || confirm.is_some() || warning.is_some();
             let (decision, by) = tokio::select! {
-                d = self.approver.decide(&req) => d,
+                biased;
                 _ = cancel.cancelled() => return Ok(Prepared::Done(ToolOutput::err("Not run: stopped by the user."))),
+                d = self.approver.decide(&req) => d,
+                p = self.policy.until(|p| p.refuses(kind) || (!must && !p.needs_approval(kind))) => {
+                    if p.refuses(kind) {
+                        return Ok(Prepared::Done(ToolOutput::err(PLANNING)));
+                    }
+                    (Decision::Allow, "mode".into())
+                }
             };
             let allowed = decision.allows(confirm.as_deref());
             let nobody = by == "policy";

@@ -388,6 +388,12 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 - **The permission mode is live** (`LivePolicy`, `agent_policy`): the harness reads it before every step and call, never
   once a turn. The user's switch sets it; a message queued for a running turn may only make it stricter
   (`tighten`), since it can come from a phone or a chat app.
+  A switch also settles what waits: an approval the new mode doesn't ask for goes through (never one with a warning,
+  a confirm or a hook's "ask"), and a waiting plan starts.
+- **A plan is a tool call, not a guess** (`plan_ready`, `Agent::put_plan`): declared only in plan mode with someone there
+  to answer (`Approver::takes_plans`: not helpers, jobs, delegates or chat apps, which answer with the plan). Starting it
+  switches the mode and goes on in the same turn; a card starts Ask first or Auto-edit only, never Full access. The chat
+  reads what became of it from the result's text (`PLAN_STARTED`…, `planOutcome` in model.ts): change both.
 - **Effort is only sent when the user chose it** (`LlmConfig::effort`): Auto sends nothing, because servers that don't
   reason may refuse the field. `None` in `agent_send` keeps the chat's choice (phone, jobs, chat apps).
 

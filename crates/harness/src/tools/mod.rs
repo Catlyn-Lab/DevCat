@@ -64,6 +64,41 @@ impl Tool for AskUser {
     }
 }
 
+/// Name of the tool that puts a plan to the user; the agent handles it itself (see
+/// [`crate::approval::PlanAnswer`]).
+pub const PLAN_READY: &str = "plan_ready";
+
+/// `plan_ready`: in plan mode, the model shows its plan and the user starts it or asks for changes.
+/// Not in a [`Registry`]: the agent declares it only while plan mode is on.
+pub struct PlanReady;
+
+#[async_trait]
+impl Tool for PlanReady {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: PLAN_READY.into(),
+            description: "Show the user your finished plan and wait for their go-ahead. Call it once you know enough, as the only call in that message, with the whole plan: the user sees `plan` as a card, so don't repeat it in your text. The result says whether they start it (plan mode is off then: carry the plan out in this same turn) or what they want changed (revise it and call this again). Don't use it for a question about the code that needs no change: answer that.".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "plan": { "type": "string", "description": "The plan in Markdown: the steps, the files you'd change and how, how you'd check it, and anything the user should decide." }
+                },
+                "required": ["plan"]
+            }),
+        }
+    }
+    fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
+        Kind::Read
+    }
+    fn summary(&self, input: &Value) -> String {
+        let plan = input.get("plan").and_then(Value::as_str).unwrap_or("");
+        plan.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("A plan").to_string()
+    }
+    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOutput {
+        ToolOutput::err("plan_ready is answered by the agent, not run.")
+    }
+}
+
 /// Name of the tool that starts helpers; the agent runs it itself (see [`crate::agent`]).
 pub const SUBAGENT: &str = "subagent";
 

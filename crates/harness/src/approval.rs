@@ -4,7 +4,8 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -63,27 +64,43 @@ impl Policy {
 }
 
 /// The policy a running agent goes by. Shared: the app keeps a clone, so a mode the user switches to
-/// while the agent works counts from its next tool call on, not from the next message.
-#[derive(Debug, Clone, Default)]
-pub struct LivePolicy(Arc<Mutex<Policy>>);
+/// while the agent works counts from its next tool call on, not from the next message. Whoever waits
+/// for the user hears of the switch too ([`LivePolicy::until`]).
+#[derive(Debug, Clone)]
+pub struct LivePolicy(Arc<watch::Sender<Policy>>);
+
+impl Default for LivePolicy {
+    fn default() -> Self {
+        LivePolicy::new(Policy::default())
+    }
+}
 
 impl LivePolicy {
     pub fn new(policy: Policy) -> LivePolicy {
-        LivePolicy(Arc::new(Mutex::new(policy)))
+        LivePolicy(Arc::new(watch::channel(policy).0))
     }
     pub fn get(&self) -> Policy {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+        *self.0.borrow()
     }
     pub fn set(&self, policy: Policy) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = policy;
+        self.0.send_replace(policy);
     }
     /// Switch to `policy` only if it allows less than the one now: what a message sent while the
     /// agent works may do (it can come from a phone or a chat app, with that place's own mode).
     pub fn tighten(&self, policy: Policy) {
-        let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if policy.freedom() < now.freedom() {
-            *now = policy;
-        }
+        self.0.send_if_modified(|now| {
+            let stricter = policy.freedom() < now.freedom();
+            if stricter {
+                *now = policy;
+            }
+            stricter
+        });
+    }
+    /// Wait until the policy is one `is` says yes to, and return it (at once when it already is).
+    pub(crate) async fn until(&self, is: impl Fn(Policy) -> bool + Send) -> Policy {
+        let mut rx = self.0.subscribe();
+        // (the sender lives as long as `self`, so waiting can't fail)
+        rx.wait_for(|p| is(*p)).await.map(|p| *p).unwrap_or_default()
     }
 }
 
@@ -139,12 +156,40 @@ pub struct Question {
     pub options: Vec<String>,
 }
 
+/// The plan the model puts to the user (the `plan_ready` tool, plan mode only).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanRequest {
+    pub tool_use_id: String,
+    /// The plan, in Markdown.
+    pub plan: String,
+}
+
+/// What the user says to a plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "choice", rename_all = "kebab-case")]
+pub enum PlanAnswer {
+    /// Start on it, in this mode from now on (`ask` or `auto-edit`).
+    Start { policy: Policy },
+    /// Not yet: go on planning, with what to change.
+    Keep { comment: Option<String> },
+}
+
 #[async_trait]
 pub trait Approver: Send + Sync {
     /// Ask the user. `by` in the returned pair names who answered (for the audit log).
     async fn decide(&self, req: &ApprovalRequest) -> (Decision, String);
     /// Put a question to the user and wait for the answer (None = nobody can answer).
     async fn ask(&self, _q: &Question) -> Option<String> {
+        None
+    }
+    /// Whether someone is there to look at a plan ([`Approver::plan`]): only then does the model
+    /// get the `plan_ready` tool; without it, it answers with the plan.
+    fn takes_plans(&self) -> bool {
+        false
+    }
+    /// Show the user a plan and wait for what they say (None = nobody can answer).
+    async fn plan(&self, _p: &PlanRequest) -> Option<PlanAnswer> {
         None
     }
 }

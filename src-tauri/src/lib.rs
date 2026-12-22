@@ -541,6 +541,7 @@ pub fn run() {
             agent::agent_approve,
             agent::agent_close,
             agent::agent_answer,
+            agent::agent_plan,
             agent::agent_attach,
             agent::agent_sessions,
             agent::agent_rename,

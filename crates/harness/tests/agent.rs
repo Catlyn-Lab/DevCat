@@ -1,6 +1,6 @@
 //! The agent loop end to end with a scripted model: tool calls, approvals, cancellation, resume.
 use async_trait::async_trait;
-use devcat_harness::approval::{ApprovalRequest, DenyAll, Kind};
+use devcat_harness::approval::{ApprovalRequest, DenyAll, Kind, PlanAnswer, PlanRequest};
 use devcat_harness::llm::{Delta, Reply, Request};
 use devcat_harness::message::ToolSpec;
 use devcat_harness::tools::{Registry, Tool, ToolCtx, ToolOutput};
@@ -16,11 +16,12 @@ struct Scripted {
     steps: Mutex<Vec<Vec<Block>>>,
     seen: Mutex<Vec<usize>>, // messages per request
     systems: Mutex<Vec<String>>, // system prompt per request
+    tools: Mutex<Vec<Vec<String>>>, // the tools offered, per request
 }
 
 impl Scripted {
     fn new(steps: Vec<Vec<Block>>) -> Arc<Scripted> {
-        Arc::new(Scripted { steps: Mutex::new(steps.into_iter().rev().collect()), seen: Mutex::default(), systems: Mutex::default() })
+        Arc::new(Scripted { steps: Mutex::new(steps.into_iter().rev().collect()), seen: Mutex::default(), systems: Mutex::default(), tools: Mutex::default() })
     }
 }
 
@@ -32,6 +33,7 @@ impl Model for Scripted {
     async fn step(&self, req: &Request<'_>, on: &mut (dyn FnMut(Delta) + Send)) -> devcat_harness::Result<Reply> {
         self.seen.lock().unwrap().push(req.messages.len());
         self.systems.lock().unwrap().push(req.system.to_string());
+        self.tools.lock().unwrap().push(req.tools.iter().map(|t| t.name.clone()).collect());
         let content = self.steps.lock().unwrap().pop().expect("the model was asked more steps than scripted");
         for b in &content {
             if let Block::Text { text } = b {
@@ -1537,6 +1539,159 @@ async fn a_mode_switched_while_the_agent_works_counts_from_its_next_call() {
     agent.approver = Arc::new(Switches(agent.policy.clone(), Policy::Plan));
     agent.turn(&mut session, "write it", &Cancel::default(), &mut |_| {}).await.unwrap();
     assert!(!dir.join("proj/one.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Someone who looks at plans: answers each with the next of `answers` (none left: never), and says
+/// no to everything else.
+struct Planner {
+    answers: Mutex<Vec<PlanAnswer>>,
+    plans: Mutex<Vec<String>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Planner {
+    fn new(answers: Vec<PlanAnswer>) -> Arc<Planner> {
+        Arc::new(Planner { answers: Mutex::new(answers), plans: Mutex::default(), asked: Mutex::default() })
+    }
+}
+
+#[async_trait]
+impl Approver for Planner {
+    async fn decide(&self, r: &ApprovalRequest) -> (Decision, String) {
+        self.asked.lock().unwrap().push(r.tool.clone());
+        (Decision::Deny { reason: None }, "test".into())
+    }
+    fn takes_plans(&self) -> bool {
+        true
+    }
+    async fn plan(&self, p: &PlanRequest) -> Option<PlanAnswer> {
+        self.plans.lock().unwrap().push(p.plan.clone());
+        let next = {
+            let mut a = self.answers.lock().unwrap();
+            if a.is_empty() { None } else { Some(a.remove(0)) }
+        };
+        match next {
+            Some(a) => Some(a),
+            None => std::future::pending().await,
+        }
+    }
+}
+
+fn a_plan(id: &str, plan: &str) -> Block {
+    tool(id, "plan_ready", json!({ "plan": plan }))
+}
+
+#[tokio::test]
+async fn a_started_plan_is_carried_out_in_the_same_turn() {
+    let write = || tool("w1", "write", json!({ "path": "one.txt", "content": "x" }));
+    let run = || tool("s1", "shell", json!({ "command": "echo hi" }));
+    for (policy, written) in [(Policy::AutoEdit, true), (Policy::Ask, false), (Policy::Bypass, false)] {
+        let (dir, mut session) = project().await;
+        let model = Scripted::new(vec![vec![a_plan("p1", "# First\n1. write")], vec![a_plan("p2", "# Better")], vec![write(), run()], vec![text("Done.")]]);
+        let user = Planner::new(vec![PlanAnswer::Keep { comment: Some("also the tests".into()) }, PlanAnswer::Start { policy }]);
+        let mut agent = Agent::new(model.clone(), Registry::standard(), Policy::Plan, user.clone(), "system".into());
+        let mut results = Vec::new();
+        agent
+            .turn(&mut session, "plan it", &Cancel::default(), &mut |e| {
+                if let AgentEvent::ToolResult { content, .. } = e {
+                    results.push(content);
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(*user.plans.lock().unwrap(), ["# First\n1. write", "# Better"]);
+        // the comment went back to the model, and only then the plan was started
+        assert!(results[0].contains("keep planning") && results[0].contains("also the tests"), "{results:?}");
+        assert!(results[1].contains("started the plan"), "{results:?}");
+        // edits run as the card's choice says; a card never opens full access
+        assert_eq!(dir.join("proj/one.txt").exists(), written, "{policy:?}");
+        assert_eq!(*user.asked.lock().unwrap(), if written { vec!["shell"] } else { vec!["write", "shell"] }, "{policy:?}");
+        assert_eq!(agent.policy.get(), if written { Policy::AutoEdit } else { Policy::Ask });
+        // one user message, and the tool was there only while planning
+        let users = session.messages().iter().filter(|m| m.role == Role::User && m.content.iter().any(|b| matches!(b, Block::Text { .. }))).count();
+        assert_eq!(users, 1);
+        let offered: Vec<bool> = model.tools.lock().unwrap().iter().map(|t| t.contains(&"plan_ready".to_string())).collect();
+        assert_eq!(offered, [true, true, false, false]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_plan_is_answered_by_the_mode_a_message_or_a_stop() {
+    for how in ["mode", "message", "stop"] {
+        let (dir, mut session) = project().await;
+        let model = Scripted::new(vec![vec![a_plan("p1", "the plan")], vec![text("Right.")]]);
+        let mut agent = Agent::new(model, Registry::standard(), Policy::Plan, Planner::new(vec![]), "system".into());
+        let (mode, inbox, cancel) = (agent.policy.clone(), agent.inbox.clone(), Cancel::default());
+        let stop = cancel.clone();
+        let mut result = String::new();
+        let mut on = |e| match e {
+            AgentEvent::ToolCall { name, .. } if name == "plan_ready" => match how {
+                "mode" => mode.set(Policy::AutoEdit),
+                "message" => inbox.push("smaller, please".into(), vec![]),
+                _ => stop.cancel(),
+            },
+            AgentEvent::ToolResult { content, .. } => result = content,
+            _ => {}
+        };
+        let turn = agent.turn(&mut session, "plan it", &cancel, &mut on);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), turn).await.expect("the plan kept waiting");
+        let says = match how {
+            "mode" => "started the plan",
+            "message" => "keep planning",
+            _ => "stopped by the user",
+        };
+        assert!(result.contains(says), "{how}: {result}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // nobody there to look at a plan: the model isn't offered the card
+    let (dir, mut session) = project().await;
+    let model = Scripted::new(vec![vec![a_plan("p1", "the plan")], vec![text("The plan.")]]);
+    let mut agent = Agent::new(model.clone(), Registry::standard(), Policy::Plan, Arc::new(DenyAll), "system".into());
+    agent.turn(&mut session, "plan it", &Cancel::default(), &mut |_| {}).await.unwrap();
+    assert!(!model.tools.lock().unwrap()[0].contains(&"plan_ready".to_string()));
+    assert!(!model.systems.lock().unwrap()[0].contains("plan_ready"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Switches the mode while the user is asked, and never answers.
+struct OnlySwitches(devcat_harness::LivePolicy, Policy, Mutex<usize>);
+
+#[async_trait]
+impl Approver for OnlySwitches {
+    async fn decide(&self, _: &ApprovalRequest) -> (Decision, String) {
+        *self.2.lock().unwrap() += 1;
+        self.0.set(self.1);
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn a_mode_that_needs_no_answer_settles_the_approval_that_waits() {
+    for (to, written) in [(Policy::AutoEdit, true), (Policy::Plan, false)] {
+        let (dir, mut session) = project().await;
+        let model = Scripted::new(vec![vec![tool("w1", "write", json!({ "path": "one.txt", "content": "x" }))], vec![text("Done.")]]);
+        let mut agent = Agent::new(model, Registry::standard(), Policy::Ask, Arc::new(DenyAll), "system".into());
+        let user = Arc::new(OnlySwitches(agent.policy.clone(), to, Mutex::default()));
+        agent.approver = user.clone();
+        let cancel = Cancel::default();
+        let mut on = |_| {};
+        let turn = agent.turn(&mut session, "write it", &cancel, &mut on);
+        tokio::time::timeout(std::time::Duration::from_secs(10), turn).await.expect("the approval kept waiting").unwrap();
+        assert_eq!(dir.join("proj/one.txt").exists(), written, "{to:?}");
+        assert_eq!(*user.2.lock().unwrap(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // a command that could wreck the computer waits for the user in any mode
+    let (dir, mut session) = project().await;
+    let model = Scripted::new(vec![vec![tool("s1", "shell", json!({ "command": "rm -rf /" }))], vec![text("Done.")]]);
+    let mut agent = Agent::new(model, Registry::standard(), Policy::Ask, Arc::new(DenyAll), "system".into());
+    agent.approver = Arc::new(OnlySwitches(agent.policy.clone(), Policy::Bypass, Mutex::default()));
+    let cancel = Cancel::default();
+    let mut on = |_| {};
+    let turn = agent.turn(&mut session, "wipe it", &cancel, &mut on);
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(400), turn).await.is_err());
     let _ = std::fs::remove_dir_all(dir);
 }
 
