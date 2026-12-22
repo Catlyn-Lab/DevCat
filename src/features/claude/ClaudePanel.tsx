@@ -1,24 +1,25 @@
-// Sidebar for the AI workspace activity: workspace folder, past sessions (Claude Code), file tree.
+// Sidebar for the AI workspace activity: workspace folder, past sessions (every agent's), file tree.
 // The AI connection new chats use is picked in the sidebar header (ProviderPicker).
 import clsx from "clsx";
 import {
-  ChevronDown, ChevronRight, Copy, FolderGit2, FolderOpen, FolderSearch, GitBranch, History, MessageSquare, Pencil, Plus, RefreshCw, Sparkles, Terminal, X, Server, SquareTerminal,
+  Copy, FolderGit2, FolderOpen, FolderSearch, GitBranch, History, Plus, RefreshCw, Sparkles, Terminal, X, Server, SquareTerminal,
 } from "lucide-react";
 import { AiTerminalIcon } from "../../components/ui/AppIcons";
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
 import { toast } from "sonner";
-import { Button, IconButton, Spinner, Spin } from "../../components/ui";
+import { Button, IconButton, Spin } from "../../components/ui";
 import { api } from "../../lib/api";
-import type { ClaudeInfo, GitStatus, SessionMeta } from "../../lib/types";
+import type { AiSession, AiSessions, ClaudeInfo, GitStatus } from "../../lib/types";
 import { useContextMenu, type MenuItem } from "../connections/ContextMenu";
 import { basename, copyText, relTime, revealPath, REVEAL_LABEL } from "../files/format";
 import { openGitRepo } from "../git/open";
 import { openClaudeWorkspace } from "./open";
 import { useSelectedProvider } from "./providers";
-import { renameChat, useAgent } from "../agent/store";
+import { useAgent } from "../agent/store";
 import { AgentJobs } from "../agent/Jobs";
 import FileTree, { type FileTreeHandle } from "./sidebar/FileTree";
+import { FolderButton, SectionHeader, under, useVisibleInterval } from "./sidebar/parts";
 import { SessionsList } from "./sidebar/SessionsList";
 import { pickFolder, useWorkspace } from "./sidebar/workspace";
 import { RemoteFolderDialog, openRemoteFolderDialog } from "./sidebar/RemoteFolderDialog";
@@ -29,18 +30,6 @@ import { folderKey, inProjectFolder, useFolderProjects } from "../../store/folde
 
 const REFRESH_MS = 15_000;
 const INSTALL_CMD = "curl -fsSL https://claude.ai/install.sh | bash";
-
-/** Runs `fn` every `ms` while the window is visible (and once when it becomes visible again). */
-function useVisibleInterval(fn: () => void, ms: number) {
-  const ref = useRef(fn);
-  ref.current = fn;
-  useEffect(() => {
-    const t = setInterval(() => { if (!document.hidden) ref.current(); }, ms);
-    const vis = () => { if (!document.hidden) ref.current(); };
-    document.addEventListener("visibilitychange", vis);
-    return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); };
-  }, [ms]);
-}
 
 /** Shorten a path for display: /Users/me/x → ~/x, ssh://devbox/home/me/x → devbox: ~/x */
 const tildify = displayPath;
@@ -87,7 +76,7 @@ function NoFolder() {
       <AiTerminalIcon className="size-8 text-accent/70" />
       <div className="font-medium text-fg/85">No folder open</div>
       <div className="max-w-56 text-xs text-muted">
-        Pick a project folder to chat with {provider.name} about it{provider.kind === "claude" ? ", browse its files and resume past sessions" : " and browse its files"}.
+        Pick a project folder to chat with {provider.name} about it{provider.kind === "claude" ? ", browse its files and resume past sessions" : ", browse its files and resume past sessions"}.
       </div>
       <Button data-tour="new-chat" variant="primary" onClick={() => void pickFolder()}><FolderOpen className="size-3.5" /> Open folder…</Button>
       <Button variant="ghost" onClick={openRemoteFolderDialog}><Server className="size-3.5" /> Folder on SSH host…</Button>
@@ -108,8 +97,7 @@ function WorkspaceHeader() {
   const menu = useContextMenu();
 
   const showMenu = async (e: MouseEvent) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const at = { clientX: r.left, clientY: r.bottom + 2 };
+    const at = under(e);
     let projects: MenuItem[] = [];
     try {
       const list = await api.claudeProjects();
@@ -162,23 +150,19 @@ function WorkspaceHeader() {
 
   return (
     <div className="shrink-0 border-b border-line px-2 py-1.5">
-      <button
-        className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left hover:bg-hover"
+      <FolderButton
+        icon={isRemote(cwd) ? <Server className="size-4 shrink-0 text-accent" /> : <FolderOpen className={clsx("size-4 shrink-0", cwd ? "text-accent" : "text-faint")} />}
+        name={cwd ? basename(cwd) : null}
+        path={cwd && tildify(cwd)}
         title={cwd ?? "Open a folder"}
         onClick={(e) => void showMenu(e)}
       >
-        {isRemote(cwd) ? <Server className="size-4 shrink-0 text-accent" /> : <FolderOpen className={clsx("size-4 shrink-0", cwd ? "text-accent" : "text-faint")} />}
-        <div className="min-w-0 flex-1">
-          <div className={clsx("truncate text-[13px] font-medium", !cwd && "text-muted")}>{cwd ? basename(cwd) : "Open folder…"}</div>
-          {cwd && <div className="truncate text-[11px] text-faint">{tildify(cwd)}</div>}
-        </div>
         {branch && (
           <span className="inline-flex max-w-[45%] shrink-0 items-center gap-0.5 rounded bg-hover px-1.5 py-px font-mono text-[11px] text-muted" title={`Branch ${branch}`}>
             <GitBranch className="size-3 shrink-0" /><span className="truncate">{branch}</span>
           </span>
         )}
-        <ChevronDown className="size-3.5 shrink-0 text-faint" />
-      </button>
+      </FolderButton>
       {cwd && (
         <div className="mt-1.5 flex gap-1.5">
           <Button data-tour="new-chat" variant="primary" className="min-w-0 flex-1 justify-center" onClick={() => openClaudeWorkspace(cwd)}>
@@ -226,94 +210,16 @@ function useSharedGit(cwd: string | null): GitStatus | null {
   return cwd && gitCache?.cwd === cwd ? gitCache.status : null;
 }
 
-function SectionHeader({ title, open, onToggle, count, children }: {
-  title: string; open: boolean; onToggle: () => void; count?: number; children?: ReactNode;
-}) {
-  return (
-    <div className="group flex h-7 shrink-0 items-center gap-1 pr-1.5 pl-1">
-      <button className="flex min-w-0 flex-1 items-center gap-1 text-[11px] font-semibold tracking-wider text-muted uppercase hover:text-fg" onClick={onToggle}>
-        <ChevronRight className={clsx("size-3 transition-transform duration-100", open && "rotate-90")} />
-        <span className="truncate">{title}</span>
-        {count != null && <span className="font-normal text-faint normal-case">{count}</span>}
-      </button>
-      {children}
-    </div>
-  );
-}
-
-/** DevCat Agent chats saved for the folder (newest first); click to continue one. */
-function AgentSessions({ cwd, providerId, now }: { cwd: string; providerId: string; now: number }) {
-  const [list, setList] = useState<{ id: string; title: string; updatedMs: number; messages: number }[] | null>(null);
-  const [tick, setTick] = useState(0);
-  const busy = useAgent((s) => Object.values(s.chats).some((c) => c.busy));
-  // reload when a chat finishes a turn (new or retitled sessions)
-  useEffect(() => {
-    let live = true;
-    api.agentSessions(cwd).then((l) => live && setList(l), () => live && setList([]));
-    return () => { live = false; };
-  }, [cwd, tick, busy]);
-  useEffect(() => { const t = setInterval(() => setTick((n) => n + 1), 30_000); return () => clearInterval(t); }, []);
-  // right-click → Rename…: the name turns into a field (Enter / click away saves, Esc cancels)
-  const menu = useContextMenu();
-  const [editing, setEditing] = useState<string | null>(null);
-  const cancelled = useRef(false);
-  const rename = async (id: string, value: string, old: string) => {
-    setEditing(null);
-    const name = value.trim();
-    if (cancelled.current || !name || name === old) return;
-    try {
-      await renameChat(id, name);
-      setList((l) => l && l.map((x) => (x.id === id ? { ...x, title: name.split(/\s+/).join(" ") } : x)));
-    } catch (e) {
-      toast.error(String(e));
-    }
-  };
-  if (!list) return <div className="flex justify-center py-4"><Spinner className="size-4" /></div>;
-  if (!list.length) return <div className="px-3 py-2 text-[12px] text-faint">No DevCat Agent chats in this folder yet. Start one with New chat.</div>;
-  const open = (s: { id: string; title: string }) => openClaudeWorkspace(cwd, { providerId, sessionId: s.id, title: s.title });
-  return (
-    <div className="h-full overflow-y-auto pb-2">
-      {list.map((s) => editing === s.id ? (
-        <div key={s.id} className="px-2 py-1">
-          <input
-            autoFocus
-            defaultValue={s.title}
-            aria-label="Chat name"
-            spellCheck={false}
-            onFocus={(e) => e.currentTarget.select()}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-              else if (e.key === "Escape") { cancelled.current = true; e.currentTarget.blur(); }
-            }}
-            onBlur={(e) => void rename(s.id, e.currentTarget.value, s.title)}
-            className="h-6.5 w-full rounded border border-accent bg-app px-1.5 text-[13px] text-fg focus:outline-none"
-          />
-        </div>
-      ) : (
-        <button key={s.id} className="flex w-full flex-col items-start gap-0.5 px-3 py-1.5 text-left hover:bg-hover"
-          onClick={() => open(s)}
-          onContextMenu={(e) => menu.show(e, [
-            { label: "Open", icon: <MessageSquare className="size-3.5" />, onClick: () => open(s) },
-            { label: "Rename…", icon: <Pencil className="size-3.5" />, onClick: () => { cancelled.current = false; setEditing(s.id); } },
-          ])}>
-          <span className="w-full truncate text-[13px] text-fg">{s.title}</span>
-          <span className="text-[11px] text-faint">{relTime(new Date(s.updatedMs).toISOString(), now)} · {s.messages} message{s.messages === 1 ? "" : "s"}</span>
-        </button>
-      ))}
-      {menu.element}
-    </div>
-  );
-}
-
 function Workspace({ cwd }: { cwd: string }) {
   const sessionsOpen = useWorkspace((s) => s.sessionsOpen);
   const setSessionsOpen = useWorkspace((s) => s.setSessionsOpen);
   const git = useSharedGit(cwd);
-  // Sessions come from ~/.claude/projects: only shown while Claude Code is the selected AI connection.
   const selected = useSelectedProvider();
-  const isClaude = selected.kind === "claude";
   const isAgent = selected.kind === "agent";
-  const [sessions, setSessions] = useState<SessionMeta[] | null>(null);
+  const [sessions, setSessions] = useState<AiSession[] | null>(null);
+  const [notes, setNotes] = useState<AiSessions["notes"]>([]);
+  const sessionKind = useWorkspace((s) => s.sessionKind);
+  const setSessionKind = useWorkspace((s) => s.setSessionKind);
   const [sessErr, setSessErr] = useState<string | null>(null);
   const [sessLoading, setSessLoading] = useState(false);
   const [query, setQuery] = useState("");
@@ -324,10 +230,11 @@ function Workspace({ cwd }: { cwd: string }) {
   const filesPanel = usePanelRef();
 
   const loadSessions = useCallback(async (manual = false) => {
-    if (!isClaude) return;
     setSessLoading(true);
     try {
-      setSessions(await api.claudeSessions(cwd));
+      const l = await api.aiSessions(cwd);
+      setSessions(l.sessions);
+      setNotes(l.notes);
       setSessErr(null);
     } catch (e) {
       setSessErr(String(e));
@@ -336,9 +243,11 @@ function Workspace({ cwd }: { cwd: string }) {
       setSessLoading(false);
       setNow(Date.now());
     }
-  }, [cwd, isClaude]);
+  }, [cwd]);
 
-  useEffect(() => { void loadSessions(); }, [loadSessions]);
+  // again when a DevCat Agent chat finishes a turn (a new or renamed one)
+  const agentBusy = useAgent((s) => Object.values(s.chats).some((c) => c.busy));
+  useEffect(() => { void loadSessions(); }, [loadSessions, agentBusy]);
   useVisibleInterval(() => {
     void loadSessions();
     void refreshGit(cwd);
@@ -376,20 +285,16 @@ function Workspace({ cwd }: { cwd: string }) {
         }}
       >
         <div className="flex h-full flex-col">
-          <SectionHeader title="Sessions" open={sessionsOpen} onToggle={toggleSessions} count={isClaude ? sessions?.length : undefined}>
+          <SectionHeader title="Sessions" open={sessionsOpen} onToggle={toggleSessions} count={sessions?.length}>
             <IconButton title="Refresh sessions" className="size-5.5" onClick={() => { void loadSessions(true); void refreshGit(cwd); }}>
               <Spin icon={RefreshCw} spinning={sessLoading} className="size-3.5" />
             </IconButton>
           </SectionHeader>
           {sessionsOpen && isAgent && <AgentJobs cwd={cwd} providerId={selected.id} />}
-          {sessionsOpen && isAgent && <div className="min-h-0 flex-1"><AgentSessions cwd={cwd} providerId={selected.id} now={now} /></div>}
-          {sessionsOpen && !isClaude && !isAgent && (
-            <div className="px-3 py-2 text-[12px] text-faint">Sessions are available for Claude Code and DevCat Agent. Pick one in the header above to browse and resume them.</div>
-          )}
-          {sessionsOpen && isClaude && (
+          {sessionsOpen && (
             <div className="min-h-0 flex-1">
-              <SessionsList cwd={cwd} sessions={sessions} error={sessErr} loading={sessLoading} query={query} setQuery={setQuery} now={now}
-                onRenamed={(id, title) => setSessions((l) => l && l.map((x) => (x.id === id ? { ...x, title } : x)))} />
+              <SessionsList cwd={cwd} sessions={sessions} notes={notes} error={sessErr} loading={sessLoading} query={query} setQuery={setQuery} kind={sessionKind} setKind={setSessionKind} now={now}
+                onRenamed={(r, title) => setSessions((l) => l && l.map((x) => (x.id === r.id && x.kind === r.kind ? { ...x, title } : x)))} />
             </div>
           )}
         </div>

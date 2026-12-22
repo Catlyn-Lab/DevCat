@@ -6,7 +6,7 @@
 // its own tab.
 import clsx from "clsx";
 import {
-  AlertOctagon, AlertTriangle, ArrowDown, ArrowUp, Bot, CheckCircle2, ChevronDown, Ghost, GitBranch, MessageSquarePlus, RotateCcw, ScanSearch, SquareTerminal,
+  AlertOctagon, AlertTriangle, ArrowDown, ArrowUp, Bot, CheckCircle2, ChevronDown, ClipboardCopy, Ghost, GitBranch, MessageSquarePlus, RotateCcw, ScanSearch, SquareTerminal,
   Terminal,
   Sparkle, MousePointerClick,
 } from "lucide-react";
@@ -32,6 +32,7 @@ import {
   setTabAgent, startReview, useClaude, type CursorMode, type Finding,
 } from "./store";
 import { setTabVisible, useTabActivity } from "./activity";
+import { copyTabConversation } from "./conversation";
 import { TerminalPane } from "./TerminalPane";
 import { basename, contextHint, fmtTokens, LARGE_CONTEXT, modelOptions, PERMISSION_MODES } from "./util";
 import { api } from "../../lib/api";
@@ -136,7 +137,7 @@ function AgentChip({ tabId, cwd, provider }: { tabId: string; cwd: string; provi
     useTabs.getState().update(tabId, {
       providerId: isClaude ? null : p.id,
       // from one Claude account to another: the chat goes on (they share the transcripts)
-      ...(p.kind === "claude" && provider.kind === "claude" ? {} : { sessionId: null }),
+      ...(p.kind === "claude" && provider.kind === "claude" ? {} : { sessionId: null, resume: null }),
       title: isClaude ? basename(cwd) : `${basename(cwd)} · ${p.name}`,
     } as never);
   };
@@ -316,7 +317,7 @@ function ChatPane({ tabId, cwd, visible, focus, provider }: { tabId: string; cwd
 export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
   const tabId = tab.id;
   const ready = useClaude((s) => !!s.tabs[tabId]);
-  useLayoutEffect(() => ensureTab(tabId, tab.cwd, tab.sessionId), [tabId, tab.cwd, tab.sessionId]);
+  useLayoutEffect(() => ensureTab(tabId, tab.cwd, tab.sessionId, tab.resume), [tabId, tab.cwd, tab.sessionId, tab.resume]);
   const provider = useProvider(tab.providerId);
   const isClaude = provider?.kind === "claude";
   const isCursor = provider?.kind === "cursor";
@@ -483,10 +484,13 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
           if (!working && isAgent && !(await mayEndShells(tabId, "Start a new session?", "Stop & start new"))) return;
           setView("chat");
           if (isAgent) void closeChat(tabId).then(() => useTabs.getState().update(tabId, { sessionId: null } as never));
-          else newSession(tabId);
+          else { newSession(tabId); if (tab.resume) useTabs.getState().update(tabId, { sessionId: null, resume: null } as never); }
         }}>
           <MessageSquarePlus className="size-3.5" /><span className="@max-7xl:hidden">New session</span>
         </Button>
+        {!tab.ghost && !isCursor && provider?.kind !== "custom" && (
+          <IconButton title="Copy conversation (as Markdown)" onClick={() => void copyTabConversation(tab)}><ClipboardCopy className="size-3.5" /></IconButton>
+        )}
         {!tab.ghost && (
           <Button size="sm" variant="ghost" className="shrink-0" title="New ghost chat (DevCat Agent), in a window of its own: no history or memory is kept once you close it"
             onClick={() => void openGhostChat(provider?.id)}>

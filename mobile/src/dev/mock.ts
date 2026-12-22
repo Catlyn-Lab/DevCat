@@ -66,6 +66,15 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
       { id: "s1", title: "Fix the failing checkout tests", messageCount: 38, updatedAt: new Date(NOW - 40 * 60_000).toISOString(), gitBranch: "fix/checkout", costUsd: 1.42 },
       { id: "s2", title: "Add Apple Pay to the payment sheet", messageCount: 112, updatedAt: new Date(NOW - 26 * 3_600_000).toISOString(), gitBranch: "feat/apple-pay", costUsd: 4.1 },
     ];
+    case "ai_sessions": return {
+      sessions: [
+        { id: "x1", kind: "codex", title: "Speed up the product search", messageCount: 14, updatedAt: new Date(NOW - 3 * 3_600_000).toISOString(), gitBranch: "main", resume: ["resume", "x1"] },
+        { id: "a1", kind: "antigravity", title: "Dark mode for the cart", messageCount: 23, updatedAt: new Date(NOW - 30 * 3_600_000).toISOString(), resume: ["--conversation", "a1"] },
+        { id: "2026-12-20-10-11-12", kind: "aider", title: "Rename getOrder to findOrder", messageCount: 4, updatedAt: new Date(NOW - 50 * 3_600_000).toISOString(), resume: [] },
+      ],
+      notes: [{ kind: "cursor", why: "Cursor doesn't document how its CLI keeps chats, so DevCat can't list them.", failed: false }],
+    };
+    case "ai_conversation": return { markdown: "# Speed up the product search\n\nCodex in `~/Projects/storefront`\n\n## User\n\nWhy is the search slow? The key is token=[hidden]\n\n## Codex\n\nThe query has no index on `products.name`. I added one: 840 ms to 12 ms.\n", messages: 2, hidden: true };
     case "claude_transcript": return [
       ...Array.from({ length: 6 }, (_, i) => [
         { type: "user", message: { role: "user", content: `Step ${i + 1}: look at the checkout flow and tell me what's slow` } },

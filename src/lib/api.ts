@@ -7,7 +7,7 @@ import type {
   UpdateInfo,
   GitRepo, GitLogQuery, GitCommit, GitCommitDetail, GitBlame, GitRefs, GitStash, CommitAction, RemoteOpts,
   AiDetect, AiProvider, AiUsage,
-  ClaudeInfo, ClaudeProject, ClaudeStartOptions, FileEntry, FilePreview, FileVersions, GitStatus, SessionMeta,
+  ClaudeInfo, ClaudeProject, ClaudeStartOptions, FileEntry, FilePreview, FileVersions, GitStatus, SessionMeta, AiSession, AiSessions, AiConversation,
   TodoChange, TodoList, TodoSummary,
   Note, ConnectionConfig, ExecOptions, NetKind, NetProfile, NetProfileFull, NetHelperStatus, NetStatus, NetTools, Project, McpSyncPlan, McpApproval, McpAuditEntry, Memory, MemoryKind, MemoryPlace, PlaceMemories, ClaudeImportPlan, MemorySyncReport, MemoryPeer, MemoryPeersStatus, MemoryTicket, MemoryPeerReport, MemorySyncActivity, SshConfigHost, ForwardStatus, TrafficSample, HistoryEntry, NodeKind, QueryResult, RowChange,
   SavedQuery, SchemaSnapshot, TableDataPage, TableDataRequest, TableRef, TableStructure, TreeNode, Bookmark,
@@ -209,6 +209,9 @@ export const api = {
     invoke<string>("claude_review", { cwd, scope, base: base ?? null, model: model ?? null }),
   claudeProjects: () => invoke<ClaudeProject[]>("claude_projects"),
   claudeSessions: (cwd: string) => invoke<SessionMeta[]>("claude_sessions", { cwd }),
+  /** Every coding agent's past sessions of a folder, newest first. */
+  aiSessions: (cwd: string) => invoke<AiSessions>("ai_sessions", { cwd }),
+  aiConversation: (cwd: string, s: Pick<AiSession, "id" | "kind" | "providerId">) => invoke<AiConversation>("ai_conversation", { kind: s.kind, cwd, sessionId: s.id, providerId: s.providerId ?? null }),
   claudeTranscript: (cwd: string, sessionId: string) => invoke<unknown[]>("claude_transcript", { cwd, sessionId }),
   /** Tokens the context of a tab's session holds now (null: not known). `sinceMs` and `exclude` find the session
    *  its Claude moved on to (/clear, /resume): the folder's newest since the launch that no other tab is on. */

@@ -20,9 +20,10 @@ export type TabSpec =
   /** Network profile (VPN / SSH tunnel) details; profileId "" = new (kind preselected). */
   | { type: "network"; profileId: string; kind?: "ssh" | "openvpn" | "wireguard" | "k8s"; importPath?: string }
   /** AI workspace for a folder: Chat / Diff / Code Review. providerId = AI connection the chat runs
-   *  (absent = Claude Code); sessionId resumes a past Claude session. connId: a DevCat Agent chat
+   *  (absent = Claude Code); sessionId resumes a past session, for another agent than Claude Code and
+   *  DevCat Agent with its CLI's own arguments (`resume`). connId: a DevCat Agent chat
    *  opened from that connection, which it is about (see features/agent/connection.ts). */
-  | { type: "claude"; cwd: string; sessionId?: string | null; view?: "chat" | "diff" | "review" | "trace"; providerId?: string | null; connId?: string | null;
+  | { type: "claude"; cwd: string; sessionId?: string | null; resume?: string[] | null; view?: "chat" | "diff" | "review" | "trace"; providerId?: string | null; connId?: string | null;
       /** A ghost chat (DevCat Agent, in a window of its own): nothing of it is kept once it closes. */
       ghost?: boolean }
   /** Preview of a file (code, markdown, pdf, image, spreadsheet, …). blame = show git blame instead. */
@@ -36,15 +37,21 @@ export type TabSpec =
   /** `program` / `args`: run that instead of a shell (a container's shell: `docker exec -it`). */
   | { type: "terminal"; cwd: string; connId?: string; program?: string; args?: string[];
       /** Shows a terminal that is already running (one a phone started) instead of starting one:
-       *  its pty id. Closing the tab only stops showing it; the program keeps running. */
+       *  its pty id. Closing the tab only stops showing it; the program keeps running (on another
+       *  computer: see `computer`). */
       attach?: string;
       /** With `attach`: the terminal is this window's own (its page was loaded again after a crash,
        *  features/terminal/recover.ts), so the tab sizes it and closing the tab ends it. */
       own?: boolean;
       /** A terminal on another computer (Computers): its id. `cwd` is then a path there, `attach` a pty
        *  id there and `providerId` one of its AI connections that run in a terminal (any kind but DevCat Agent). Closing the
-       *  tab ends the program there, unless it is detached first (tab menu: Detach). */
+       *  tab ends the program there, after a question when it works or isn't this computer's own
+       *  (features/computers/closing.ts); Detach, moving it to a window, or closing the window leaves it running. */
       computer?: string;
+      /** With `computer` and `attach`: this computer started that terminal, and who did ("desktop",
+       *  "phone:…", "computer:…"). Undefined: an older DevCat there didn't say. */
+      mine?: boolean;
+      origin?: string;
       /** The computer's name, for the tab's title and badge. */
       computerName?: string;
       providerId?: string | null;

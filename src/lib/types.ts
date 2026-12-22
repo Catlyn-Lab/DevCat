@@ -627,6 +627,18 @@ export interface SessionMeta {
   /** Tokens the session's context holds: what each further step reads again. */
   contextTokens?: number | null;
 }
+/** A past session of any coding agent (ai/history.rs). */
+export interface AiSession extends SessionMeta {
+  kind: AiKind;
+  /** The connection whose own login it belongs to (Antigravity accounts); absent: any of its kind. */
+  providerId?: string | null;
+  /** The CLI's arguments that go on with it; empty: it can't resume one session. */
+  resume: string[];
+}
+/** `notes`: agents whose history can't be read, and why (`failed`: it is there, but reading it failed). */
+export interface AiSessions { sessions: AiSession[]; notes: { kind: AiKind; why: string; failed: boolean }[] }
+/** A conversation as Markdown; `hidden`: values that looked like secrets were left out. */
+export interface AiConversation { markdown: string; messages: number; hidden: boolean }
 /** Raw stream-json object from the CLI (system / assistant / user / stream_event / result / control_*). */
 export type ClaudeMsg = { type: string; subtype?: string; [k: string]: unknown };
 

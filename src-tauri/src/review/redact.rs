@@ -42,6 +42,18 @@ fn says_little(name: &str) -> bool {
     matches!(name.to_ascii_lowercase().as_str(), "code" | "state" | "key" | "pass" | "session" | "auth" | "signature" | "pin")
 }
 
+/// Nothing but brackets: an empty list or object, whatever it is called.
+fn blank(s: &str) -> bool {
+    s.chars().all(|c| c.is_whitespace() || "[]{}(),;".contains(c))
+}
+
+/// Lists and objects that only sound like credentials: `sessions` (of a class, a user, an agent) and
+/// `prompt_tokens_details`. What is in them is still looked at.
+fn harmless_list(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n == "sessions" || n.ends_with("_details")
+}
+
 /// Where the list or object that starts before `s` ends (all of `s` when it's cut off).
 fn closes(s: &str) -> usize {
     let (mut depth, mut quoted, mut escaped) = (1, false, false);
@@ -71,11 +83,9 @@ fn lists(s: &str) -> String {
         let start = c.get(0).map_or(s.len(), |m| m.end());
         out.push_str(&s[at..start]);
         at = start;
-        if secret_name(&c["name"]) && !says_little(&c["name"]) {
+        if secret_name(&c["name"]) && !says_little(&c["name"]) && !harmless_list(&c["name"]) {
             let end = start + closes(&s[start..]);
-            if !s[start..end].trim().is_empty() {
-                out.push_str(HIDDEN);
-            }
+            out.push_str(if blank(&s[start..end]) { &s[start..end] } else { HIDDEN });
             at = end;
         }
     }
@@ -105,7 +115,10 @@ fn tag(c: &regex::Captures) -> String {
 pub fn text(s: &str) -> String {
     // (its own `token=…` pattern takes the rest of an address with it: rather too much than too little)
     let s = crate::memory::scrub(s);
-    let s = HEADER.replace_all(&s, |c: &regex::Captures| format!("{}: {HIDDEN}", &c["name"]));
+    let s = HEADER.replace_all(&s, |c: &regex::Captures| {
+        // (`cookie: []` in logged data)
+        if c[0].split_once(':').is_some_and(|(_, v)| blank(v)) { c[0].to_string() } else { format!("{}: {HIDDEN}", &c["name"]) }
+    });
     let s = TAG.replace_all(&s, tag);
     let s = lists(&s);
     let s = BEARER.replace_all(&s, |c: &regex::Captures| format!("{} {HIDDEN}", &c["how"]));
@@ -152,6 +165,13 @@ mod tests {
             (r#"{\"tokens\":[\"abc\"],\"n\":1}"#, r#"{\"tokens\":[<hidden>],\"n\":1}"#),
             (r#"{"a":1,"tokens":["abc","de"#, r#"{"a":1,"tokens":[<hidden>"#),
             (r#"{"tokens":[],"session":{"user":"ann"}}"#, r#"{"tokens":[],"session":{"user":"ann"}}"#),
+            // lists that only sound like credentials: read on, so what is one in them still goes
+            (r#"{"sessions":[{"id":7,"title":"Checkout","token":"abc"}]}"#, r#"{"sessions":[{"id":7,"title":"Checkout","token":"<hidden>"}]}"#),
+            (r#"{"session_details":{"started":"9:00"},"token_details":[{"n":1,"secret":"abc"}]}"#, r#"{"session_details":{"started":"9:00"},"token_details":[{"n":1,"secret":"<hidden>"}]}"#),
+            (r#"{"cookies":[],"cookie":[],"credentials":{},"n":1}"#, r#"{"cookies":[],"cookie":[],"credentials":{},"n":1}"#),
+            ("{ cookies:[], tokens: [ {}, [] ] }\n  cookie: [],", "{ cookies:[], tokens: [ {}, [] ] }\n  cookie: [],"),
+            ("cookie: [], sid=1", "cookie: <hidden>"),
+            (r#"{"cookies":["abc"]}"#, r#"{"cookies":[<hidden>]}"#),
             (r#"<meta name="csrf-token" content="abc"><p>"#, r#"<meta name="csrf-token" content="<hidden>"><p>"#),
             (r#"<META content='abc>d' name='csrf-token' />"#, r#"<META content='<hidden>' name='csrf-token' />"#),
             (r#"<meta name=csrf-token content=abc>"#, r#"<meta name=csrf-token content=<hidden>>"#),

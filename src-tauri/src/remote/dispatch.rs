@@ -33,6 +33,40 @@ async fn restore_size(pty: &str, device: &str) {
     }
 }
 
+/// One terminal of the `agents` answer, with what a device needs to know before it ends it
+/// (Computers asks before it ends a terminal that isn't its own): `mine`, whether this device started
+/// it, and `viewers`, the other devices that show it now. Hosts before 0.40 send neither.
+fn terminal_for(info: &crate::claude::pty::PtyInfo, device: &str, opened_by: Option<&str>, viewers: Vec<String>) -> Value {
+    let mut v = json!(info);
+    v["mine"] = json!(opened_by == Some(device));
+    v["viewers"] = json!(viewers);
+    v
+}
+
+/// The names of the other devices among `clients` (device id, name, shows it) that show a terminal.
+fn other_viewers(clients: impl Iterator<Item = (String, String, bool)>, device: &str) -> Vec<String> {
+    let mut seen = std::collections::BTreeMap::new();
+    for (id, name, shows) in clients {
+        if shows && id != device {
+            seen.insert(id, name);
+        }
+    }
+    seen.into_values().collect()
+}
+
+/// This computer's terminals, as `client` sees them.
+fn terminals_for(client: &Client) -> Vec<Value> {
+    let clients = super::connected_clients();
+    let opened = OPENED_BY.lock().clone();
+    crate::claude::pty::list()
+        .iter()
+        .map(|t| {
+            let viewers = other_viewers(clients.iter().map(|c| (c.device.id.clone(), c.device.name.clone(), c.is_attached(&t.id))), &client.device.id);
+            terminal_for(t, &client.device.id, opened.get(&t.id).map(String::as_str), viewers)
+        })
+        .collect()
+}
+
 type SizedMap = std::collections::HashMap<String, (String, u16, u16)>;
 
 /// `device` resizes `pty` to `want`; `own`: the size to put back later (`own_size_to_keep`).
@@ -152,6 +186,15 @@ pub const WRITES: &[&str] = &[
     "claude_stop",
 ];
 
+/// Reads that a read-only device is refused too: every coding agent's past conversations of a folder
+/// (`ai/history.rs`). Full access only is the owner's rule for these two (AGENTS.md, "Remote computers").
+pub const FULL_ONLY: &[&str] = &["ai_sessions", "ai_conversation"];
+
+/// Whether a device with this access may make the call at all.
+fn may_call(readonly: bool, cmd: &str) -> bool {
+    !readonly || !(WRITES.contains(&cmd) || FULL_ONLY.contains(&cmd))
+}
+
 /// Images / PDFs bigger than this aren't sent to phones (base64 over a phone connection).
 const PHONE_MEDIA_CAP: usize = 12 * 1024 * 1024;
 
@@ -169,7 +212,7 @@ pub fn audit_skip(cmd: &str, args: &Value) -> bool {
 }
 
 pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
-    if client.readonly() && WRITES.contains(&cmd) {
+    if !may_call(client.readonly(), cmd) {
         return Err(json!(if crate::events::headless() {
             "This device has read-only access. Change it on the computer: type `devices`, then `access <n> full` where `devcat serve` runs."
         } else {
@@ -202,7 +245,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         // what was notified lately, for a phone that was offline (DevCat Mobile watch.rs)
         "notify_recent" => Ok(crate::notify::recent()),
         "agents" => Ok(json!({
-            "terminals": crate::claude::pty::list(),
+            "terminals": terminals_for(client),
             "agents": crate::notify::hooks::all(),
             "chats": crate::agent::list(),
         })),
@@ -342,6 +385,10 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 }
             }
         }
+        // Past chats of every coding agent, and one as text with its secrets hidden (here, before it
+        // is sent). Full access only (FULL_ONLY); never a folder on an SSH host.
+        "ai_sessions" => out(crate::ai::history::list_for_device(local_folder(a!("cwd"))?).await),
+        "ai_conversation" => out(crate::ai::history::for_device(a!("kind"), local_folder(a!("cwd"))?, a!("sessionId"), arg(args, "providerId").unwrap_or(None)).await),
         // Claude Code as a chat (the stream-json runner): who may do what is in claude_chat.rs
         c if super::claude_chat::COMMANDS.contains(&c) => super::claude_chat::call(client, cmd, args).await,
         "ai_providers_list" => out(crate::ai::ai_providers_list().await),
@@ -637,6 +684,47 @@ mod tests {
         assert_eq!(local_folder("/Users/me/app".into()).unwrap(), "/Users/me/app");
     }
 
+    /// The owner's rule: every coding agent's history goes to paired devices with full access, phones
+    /// included; a read-only device gets none of it, whatever kind it is.
+    #[tokio::test]
+    async fn past_conversations_need_full_access() {
+        let folder = std::env::temp_dir().join(format!("devcat-history-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join(".git")).unwrap();
+        std::fs::write(folder.join(".aider.chat.history.md"), "\n# aider chat started at 2026-12-20 10:11:12\n\n#### deploy with password=hunter2hunter2  \n\nDone.\n\n").unwrap();
+        let cwd = folder.to_string_lossy().into_owned();
+        let list = json!({ "cwd": cwd });
+        let one = json!({ "cwd": cwd, "kind": "aider", "sessionId": "2026-12-20-10-11-12" });
+
+        for (platform, kind) in [("macos", "app"), ("windows", "app"), ("android", "app"), ("ios", "web"), ("ios", "browser")] {
+            // anything that isn't "full" is read-only
+            for access in ["readonly", ""] {
+                let c = Client::for_test(access, platform, kind);
+                for (cmd, args) in [("ai_sessions", &list), ("ai_conversation", &one)] {
+                    let e = call(&c, cmd, args).await.unwrap_err();
+                    assert!(e.as_str().unwrap().contains("read-only access"), "{platform} {cmd}: {e}");
+                }
+            }
+            let c = Client::for_test("full", platform, kind);
+            let l = call(&c, "ai_sessions", &list).await.unwrap();
+            let s = l["sessions"].as_array().unwrap().iter().find(|s| s["kind"] == "aider").unwrap();
+            assert_eq!((s["id"].as_str(), s["title"].as_str()), (Some("2026-12-20-10-11-12"), Some("deploy with password=[hidden]")));
+            let t = call(&c, "ai_conversation", &one).await.unwrap();
+            let md = t["markdown"].as_str().unwrap();
+            assert!(md.contains("Done.") && md.contains("password=[hidden]") && !md.contains("hunter2"), "{md}");
+            assert_eq!(t["hidden"], json!(true));
+
+            // a folder on an SSH host: never, also with full access
+            for (cmd, kind) in [("ai_sessions", ""), ("ai_conversation", "claude"), ("ai_conversation", "agent")] {
+                let e = call(&c, cmd, &json!({ "cwd": "ssh://devbox/srv/app", "kind": kind, "sessionId": "s1" })).await.unwrap_err();
+                assert!(e.as_str().unwrap().contains("SSH hosts"), "{cmd}: {e}");
+            }
+            // an id is a name, not a path
+            let e = call(&c, "ai_conversation", &json!({ "cwd": cwd, "kind": "agent", "sessionId": "../../secret" })).await.unwrap_err();
+            assert!(e.as_str().unwrap().contains("Invalid session id"), "{e}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn audit_lines() {
         let a = json!({ "connId": "c1", "script": "SELECT  *\n  FROM orders" });
@@ -652,6 +740,32 @@ mod tests {
     fn terminals_a_computer_starts_are_not_a_phones() {
         assert_eq!(device_origin(true, "Akbar's PC"), "computer:Akbar's PC");
         assert_eq!(device_origin(false, "Pixel"), "phone:Pixel");
+    }
+
+    #[test]
+    fn a_device_learns_which_terminals_are_its_own_and_who_else_shows_them() {
+        let info = crate::claude::pty::PtyInfo {
+            id: "t".into(),
+            cwd: "/w".into(),
+            program: "claude".into(),
+            agent: true,
+            origin: "computer:PC".into(),
+            started_at: 1,
+            cols: 80,
+            rows: 24,
+            session: None,
+        };
+        let v = terminal_for(&info, "pc", Some("pc"), vec!["Pixel".into()]);
+        assert_eq!((v["id"].as_str(), v["origin"].as_str(), v["mine"].as_bool(), &v["viewers"]), (Some("t"), Some("computer:PC"), Some(true), &json!(["Pixel"])));
+        assert!(v.get("session").is_none());
+        // another device of the same name, or the window: not this device's
+        assert_eq!(terminal_for(&info, "pc2", Some("pc"), vec![])["mine"], json!(false));
+        assert_eq!(terminal_for(&info, "pc", None, vec![])["mine"], json!(false));
+
+        let c = |id: &str, name: &str, shows| (id.to_string(), name.to_string(), shows);
+        // not itself (nor its older connection), not one that is only connected, each device once
+        let all = vec![c("pc", "PC", true), c("pc", "PC", true), c("ph", "Pixel", true), c("ph", "Pixel", true), c("tab", "iPad", false)];
+        assert_eq!(other_viewers(all.into_iter(), "pc"), vec!["Pixel".to_string()]);
     }
 
     #[test]

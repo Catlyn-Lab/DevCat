@@ -3,7 +3,7 @@
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import clsx from "clsx";
 import { Bot, Check, ChevronDown, Copy, Eye, EyeOff, KeyRound, Plus, Settings2, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Checkbox, Dialog, Field, IconButton, Input, Select, Spinner } from "../../components/ui";
 import { api, errMsg } from "../../lib/api";
@@ -16,6 +16,7 @@ import {
   openManageProviders, providerLabel, saveProvider, selectProvider, splitArgs, useProviders, useSelectedProvider, type InstallState,
   AGENT_PRESETS,
 } from "./providers";
+import { under } from "./sidebar/parts";
 import { ConnectionUsage, usageTone, useUsage, watchUsage } from "./usage";
 
 /** "· 58%" after a connection in the list: its most used plan limit. */
@@ -72,25 +73,25 @@ export function ProviderPicker() {
     void loadProviders();
     void detectProviders();
   }, []);
-  const show = (e: MouseEvent) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    menu.show({ clientX: r.left, clientY: r.bottom + 2 }, providerMenu(selected.id, (p) => selectProvider(p.id)));
-  };
+  const show = (e: MouseEvent) => menu.show(under(e), providerMenu(selected.id, (p) => selectProvider(p.id)));
   const st = installState(selected, detect);
   return (
     <>
-      <button
-        onClick={show}
-        title={`AI connection for new chats: ${selected.name}${st === "missing" ? " (not installed)" : ""}`}
-        className="flex h-6 min-w-0 max-w-40 items-center gap-1.5 rounded px-1.5 text-[11px] text-muted hover:bg-hover hover:text-fg"
-      >
-        <Bot className="size-3.5 shrink-0" />
-        <span className="truncate">{selected.name}</span>
-        <StatusDot state={st} />
-        <ChevronDown className="size-3 shrink-0" />
-      </button>
+      <ProviderButton name={selected.name} title={`AI connection for new chats: ${selected.name}${st === "missing" ? " (not installed)" : ""}`} onClick={show}><StatusDot state={st} /></ProviderButton>
       {menu.element}
     </>
+  );
+}
+
+/** The picker's button (Computers has one for the other computer's connections). */
+export function ProviderButton({ name, title, onClick, className, children }: { name: string; title: string; onClick: (e: MouseEvent) => void; className?: string; children?: ReactNode }) {
+  return (
+    <button onClick={onClick} title={title} className={clsx("flex h-6 min-w-0 items-center gap-1.5 rounded px-1.5 text-[11px] text-muted hover:bg-hover hover:text-fg", className ?? "max-w-40")}>
+      <Bot className="size-3.5 shrink-0" />
+      <span className="truncate">{name}</span>
+      {children}
+      <ChevronDown className="size-3 shrink-0" />
+    </button>
   );
 }
 

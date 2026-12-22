@@ -28,13 +28,17 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// What this computer may ask another one to run. Terminals, the folder picker's lists and the
 /// Claude Code connections to pick from: a bug or a bad page in this window can't drive anything
-/// else the other computer would allow a phone.
+/// else the other computer would allow a phone. `ai_sessions` lists a folder's past chats of every
+/// coding agent there, `ai_conversation` is one as text with its secrets hidden there (that computer
+/// gives both to full-access devices only); `claude_sessions` is the list of a DevCat there that has
+/// no `ai_sessions` yet. The raw transcripts (`claude_transcript`) stay out.
 pub const CALLS: &[&str] = &[
-    "pty_open", "pty_attach", "pty_detach", "pty_write", "pty_resize", "pty_close", "agents", "home_dir", "list_projects", "claude_projects", "fs_list", "ai_providers_list",
+    "pty_open", "pty_attach", "pty_detach", "pty_write", "pty_resize", "pty_close", "agents", "home_dir", "list_projects", "claude_projects", "claude_sessions", "ai_sessions", "ai_conversation", "fs_list", "ai_providers_list",
     // a file pasted or dropped into a terminal there: copied into its paste folder, in pieces
     "paste_dir", "fs_upload", "fs_upload_cancel",
 ];
@@ -44,9 +48,52 @@ static PASTE_DIRS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 static DIR: OnceCell<PathBuf> = OnceCell::new();
 static CLIENT: Mutex<Option<Arc<Client>>> = Mutex::new(None);
-/// Terminals this app started on other computers and hasn't closed or detached: (computer, pty id).
-/// Closed when the app quits, so a program doesn't outlive the window that showed it.
-static OPEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// The app quits: nothing more goes to the windows.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// The tabs of this app that show a terminal of another computer: (computer, pty id, view), where a
+/// view is `<window label>/<tab id>`. The other computer sees one device however many windows show the
+/// terminal, so it is told to stop sending (`pty_detach`) only when the last tab left it. Ending the
+/// program is always a `pty_close` of its own, which only a tab the user closed asks for: nothing
+/// here ends one (not a closed window, not the app that quits).
+#[derive(Default)]
+struct Views(Vec<(String, String, String)>);
+
+impl Views {
+    fn add(&mut self, computer: &str, pty: &str, view: &str) {
+        let v = (computer.to_string(), pty.to_string(), view.to_string());
+        if !self.0.contains(&v) {
+            self.0.push(v);
+        }
+    }
+    fn count(&self, computer: &str, pty: &str) -> usize {
+        self.0.iter().filter(|(c, p, _)| c == computer && p == pty).count()
+    }
+    /// `view` stopped showing the terminal. True when no other tab here shows it.
+    fn leave(&mut self, computer: &str, pty: &str, view: &str) -> bool {
+        self.0.retain(|(c, p, v)| !(c == computer && p == pty && v == view));
+        self.count(computer, pty) == 0
+    }
+    /// The program ended: nothing shows it.
+    fn ended(&mut self, computer: &str, pty: &str) {
+        self.0.retain(|(c, p, _)| !(c == computer && p == pty));
+    }
+    fn forget(&mut self, computer: &str) {
+        self.0.retain(|(c, ..)| c != computer);
+    }
+    /// A window closed: the terminals nothing here shows any more.
+    fn window_closed(&mut self, label: &str) -> Vec<(String, String)> {
+        let of = format!("{label}/");
+        let mut gone: Vec<(String, String)> = self.0.iter().filter(|(.., v)| v.starts_with(&of)).map(|(c, p, _)| (c.clone(), p.clone())).collect();
+        self.0.retain(|(.., v)| !v.starts_with(&of));
+        gone.sort();
+        gone.dedup();
+        gone.retain(|(c, p)| self.count(c, p) == 0);
+        gone
+    }
+}
+
+static VIEWS: Mutex<Views> = Mutex::new(Views(Vec::new()));
 
 pub fn init(data_dir: PathBuf) {
     let _ = DIR.set(data_dir.join("computers"));
@@ -71,6 +118,9 @@ pub(crate) fn translate(kind: &str, v: Value) -> Option<(&'static str, Value)> {
 
 fn window_sink() -> Sink {
     Arc::new(|kind, v| {
+        if QUITTING.load(Ordering::Relaxed) {
+            return;
+        }
         if kind == "m-event" {
             let computer = v["id"].as_str().unwrap_or_default();
             match v["event"].as_str().unwrap_or_default() {
@@ -147,40 +197,31 @@ fn any_paired() -> AppResult<bool> {
     Ok(!Store::with_key_file(dir, "key").machines().is_empty())
 }
 
-/// Closes (best effort, two seconds at most) the terminals this app left open on other computers.
-/// Called when the app quits; what a crash or a lost network leaves there keeps running.
+/// The app quits: the connections close, so each computer gives its terminals their own size back at
+/// once. The programs keep running there: only a tab the user closes ends one.
 pub async fn shutdown() {
-    let open: Vec<(String, String)> = std::mem::take(&mut *OPEN.lock());
+    QUITTING.store(true, Ordering::Relaxed);
     let Some(c) = CLIENT.lock().clone() else { return };
-    let close = async {
-        let mut set = tokio::task::JoinSet::new();
-        for (computer, id) in open {
-            let c = c.clone();
-            set.spawn(async move {
-                let _ = c.call(&computer, "pty_close", json!({ "id": id })).await;
-            });
-        }
-        while set.join_next().await.is_some() {}
-    };
-    let _ = tokio::time::timeout(Duration::from_secs(2), close).await;
+    let online = c.online();
+    for id in &online {
+        c.disconnect(id);
+    }
+    if !online.is_empty() {
+        // the goodbyes leave before the process does
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
-fn track(computer: &str, cmd: &str, args: &Value, result: &Value) {
-    let mut open = OPEN.lock();
-    match cmd {
-        "paste_dir" => remember_paste_dir(computer, result),
-        "pty_open" => {
-            if let Some(id) = result["id"].as_str() {
-                open.push((computer.to_string(), id.to_string()));
-            }
+/// A window closed: stop showing the terminals only it showed (they keep running there).
+#[cfg(feature = "gui")]
+pub fn on_window_destroyed(label: &str) {
+    let gone = VIEWS.lock().window_closed(label);
+    let Some(c) = CLIENT.lock().clone().filter(|_| !gone.is_empty()) else { return };
+    crate::rt::spawn(async move {
+        for (computer, pty) in gone {
+            let _ = run(&c, &VIEWS, &computer, "pty_detach", json!({ "id": pty }), None).await;
         }
-        "pty_close" | "pty_detach" => {
-            if let Some(id) = args["id"].as_str() {
-                open.retain(|(c, i)| !(c == computer && i == id));
-            }
-        }
-        _ => {}
-    }
+    });
 }
 
 /// Connect every paired computer in the background (app start), so the status dots are right
@@ -233,7 +274,7 @@ pub async fn computers_rename(id: String, name: String) -> AppResult<Vec<Compute
 pub async fn computers_forget(id: String) -> AppResult<Vec<ComputerInfo>> {
     let c = client()?;
     c.forget(&id).map_err(AppError::msg)?;
-    OPEN.lock().retain(|(computer, _)| computer != &id);
+    VIEWS.lock().forget(&id);
     PASTE_DIRS.lock().retain(|(computer, _)| computer != &id);
     forget_copies(&id);
     ANNOUNCED.lock().retain(|(computer, _)| computer != &id);
@@ -247,17 +288,60 @@ pub async fn computers_connect(id: String) -> AppResult<()> {
 }
 
 /// Run an allowed call on a computer (`CALLS`). The error is what the computer said, or why it
-/// couldn't be reached.
+/// couldn't be reached. `view`: the tab that opens, attaches to or leaves a terminal (`Views`).
 #[cfg_attr(feature = "gui", tauri::command)]
-pub async fn computers_call(id: String, cmd: String, args: Option<Value>) -> Result<Value, Value> {
+pub async fn computers_call(id: String, cmd: String, args: Option<Value>, view: Option<String>) -> Result<Value, Value> {
     if !CALLS.contains(&cmd.as_str()) {
         return Err(json!(format!("'{cmd}' isn't something a computer can be asked to do from here")));
     }
     let args = args.unwrap_or(Value::Null);
     check_upload(&id, &cmd, &args).map_err(|e| json!(e))?;
     let c = client().map_err(|e| json!(e.to_string()))?;
-    let r = c.call(&id, &cmd, args.clone()).await?;
-    track(&id, &cmd, &args, &r);
+    run(&c, &VIEWS, &id, &cmd, args, view.as_deref()).await
+}
+
+/// An allowed call, with the tabs that show a terminal kept in `views`.
+async fn run(c: &Arc<Client>, views: &Mutex<Views>, id: &str, cmd: &str, args: Value, view: Option<&str>) -> Result<Value, Value> {
+    let pty = args["id"].as_str().unwrap_or_default().to_string();
+    if cmd == "pty_detach" {
+        let last = view.is_none_or(|v| views.lock().leave(id, &pty, v));
+        // another tab here still shows it; or there is no connection, and with it went the attach
+        // (connecting again only to say goodbye would be wrong)
+        if !last || !c.online().iter().any(|m| m == id) {
+            return Ok(Value::Null);
+        }
+    }
+    if let (true, Some(v)) = (cmd == "pty_attach", view) {
+        // before the answer: another tab that leaves meanwhile must not detach this one
+        views.lock().add(id, &pty, v);
+    }
+    let mut r = match c.call(id, cmd, args).await {
+        Ok(r) => r,
+        Err(e) => {
+            if let (true, Some(v)) = (cmd == "pty_attach", view) {
+                views.lock().leave(id, &pty, v);
+            }
+            return Err(e);
+        }
+    };
+    match cmd {
+        "paste_dir" => remember_paste_dir(id, &r),
+        "pty_open" => {
+            if let (Some(pty), Some(v)) = (r["id"].as_str(), view) {
+                views.lock().add(id, pty, v);
+            }
+        }
+        "pty_close" => views.lock().ended(id, &pty),
+        // how many tabs here show each terminal (`tabsHere`): closing one of two asks first
+        "agents" => {
+            let views = views.lock();
+            for t in r["terminals"].as_array_mut().into_iter().flatten() {
+                let n = views.count(id, t["id"].as_str().unwrap_or_default());
+                t["tabsHere"] = json!(n);
+            }
+        }
+        _ => {}
+    }
     Ok(r)
 }
 
@@ -691,11 +775,11 @@ mod tests {
 
     #[test]
     fn allowlist_and_events() {
-        for c in ["pty_open", "pty_write", "pty_attach", "pty_detach", "agents", "fs_list", "paste_dir", "fs_upload", "fs_upload_cancel"] {
+        for c in ["pty_open", "pty_write", "pty_attach", "pty_detach", "agents", "fs_list", "claude_sessions", "ai_sessions", "ai_conversation", "paste_dir", "fs_upload", "fs_upload_cancel"] {
             assert!(CALLS.contains(&c), "{c}");
         }
         // nothing that reaches past a terminal and the pickers
-        for c in ["fs_download", "fs_read", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "net_connect"] {
+        for c in ["fs_download", "fs_read", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "claude_transcript", "agent_open", "agent_send", "net_connect"] {
             assert!(!CALLS.contains(&c), "{c} must stay refused");
         }
         let (name, p) = translate("m-event", json!({ "id": "abc", "event": "pty-output", "payload": { "id": "T1" } })).unwrap();
@@ -914,6 +998,30 @@ mod tests {
         assert!(note_rate_ok("flood", now + Duration::from_secs(61)));
     }
 
+    #[test]
+    fn a_terminal_is_left_when_its_last_tab_leaves_it() {
+        let mut v = Views::default();
+        v.add("mac", "t1", "main/a");
+        v.add("mac", "t1", "main/a"); // attached again after a reconnect: one tab
+        assert_eq!(v.count("mac", "t1"), 1);
+        // moved to a new window: that one shows it before the old tab leaves, or after
+        v.add("mac", "t1", "win-1/b");
+        assert!(!v.leave("mac", "t1", "main/a"), "the new window still shows it");
+        assert!(v.leave("mac", "t1", "win-1/b"));
+        assert!(v.leave("mac", "t1", "win-1/b"), "leaving twice");
+        // a window closes: only what no other window shows, once each; never another window's
+        v.add("mac", "t1", "win-1/a");
+        v.add("mac", "t1", "win-1/b");
+        v.add("mac", "t2", "win-1/c");
+        v.add("mac", "t2", "main/d");
+        v.add("pc", "t3", "win-10/e");
+        assert_eq!(v.window_closed("win-1"), vec![("mac".to_string(), "t1".to_string())]);
+        assert_eq!((v.count("mac", "t2"), v.count("pc", "t3")), (1, 1));
+        v.ended("mac", "t2");
+        v.forget("pc");
+        assert!(v.0.is_empty());
+    }
+
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
     fn test_client() -> (Arc<Client>, Seen, PathBuf) {
@@ -982,6 +1090,26 @@ mod tests {
         let ev = seen.lock().iter().find(|(k, v)| k == "m-event" && v["event"] == "pty-output").cloned().unwrap();
         let (name, p) = translate(&ev.0, ev.1).unwrap();
         assert_eq!((name, p["computer"].as_str(), p["payload"]["end"].as_u64()), ("computer-event", Some(m.id.as_str()), Some(2)));
+
+        // tabs: the computer hears of a detach only when the last tab left the terminal, of an end
+        // only from `pty_close`, and nothing is sent (nor connected) for a window that closes offline
+        let views = Mutex::new(Views::default());
+        let sent = || backend.events.lock().iter().filter(|e| e.starts_with("call pty_")).cloned().collect::<Vec<_>>();
+        let before = sent().len();
+        for view in ["main/a", "win-1/b"] {
+            run(&c, &views, &m.id, "pty_attach", json!({ "id": "T1" }), Some(view)).await.unwrap();
+        }
+        let r = run(&c, &views, &m.id, "agents", Value::Null, None).await.unwrap();
+        assert_eq!(r["terminals"][0], json!({ "id": "T1", "tabsHere": 2 }));
+        run(&c, &views, &m.id, "pty_detach", json!({ "id": "T1" }), Some("main/a")).await.unwrap();
+        assert_eq!(sent()[before..], ["call pty_attach", "call pty_attach"]);
+        run(&c, &views, &m.id, "pty_detach", json!({ "id": "T1" }), Some("win-1/b")).await.unwrap();
+        assert_eq!(sent()[before..], ["call pty_attach", "call pty_attach", "call pty_detach"]);
+        c.disconnect(&m.id);
+        run(&c, &views, &m.id, "pty_detach", json!({ "id": "T1" }), None).await.unwrap();
+        assert!(c.online().is_empty(), "leaving a terminal doesn't connect");
+        assert_eq!(sent().len(), before + 3);
+        c.session(&m.id).await.unwrap();
 
         // revoke: the connection drops; the next connect is refused as "denied" (not just offline)
         assert!(host.revoke(&c.device_id()));

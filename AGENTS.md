@@ -159,10 +159,16 @@ Full, and a Read-only pairing can only watch.
 
 - **Same dispatcher, nothing new on the host.** Pairing, approval, Full / Read-only, revoke and every
   refusal live in `remote/dispatch.rs`. Don't add a command or relax a check there for the desktop
-  client. Host wording says "device", not "phone".
+  client. Host wording says "device", not "phone". **One exception**, at the owner's request (22 Dec 2026):
+  `ai_sessions` and `ai_conversation` (`ai/history.rs`), the past sessions of every coding agent in a folder and one
+  of them as Markdown. Any paired device with **Full** access may call them, a computer or a phone. A Read-only
+  device is refused (`dispatch::FULL_ONLY`, `may_call`), SSH folders are refused, and secrets in titles, prompts
+  and text are hidden on the host before they are sent (`chat_search::redact`). The host does all of this; never
+  move a check to the client. The exception covers these two commands only. The test
+  `past_conversations_need_full_access` guards it.
 - **`computers_call` has its own allowlist** (`computers::CALLS`: `pty_*`, `agents`, `home_dir`,
-  `list_projects`, `claude_projects`, `fs_list`, `ai_providers_list`, and for a pasted file `paste_dir`,
-  `fs_upload`, `fs_upload_cancel`). Adding to it is a security change: say why in the PR, and keep the
+  `list_projects`, `claude_projects`, `claude_sessions`, `ai_sessions`, `ai_conversation`, `fs_list`,
+  `ai_providers_list`, and for a pasted file `paste_dir`, `fs_upload`, `fs_upload_cancel`). Adding to it is a security change: say why in the PR, and keep the
   test that lists what must stay out. `fs_upload` writes a file on the other computer, so
   `computers_call` accepts it only with `dir` equal to the `paste_dir` that computer last returned and
   never with `overwrite: true` (`check_upload`); without that, a bad page in the window could write any file there.
@@ -203,14 +209,18 @@ Full, and a Read-only pairing can only watch.
   `notify-rust` elsewhere, never `tauri-plugin-notification`, whose page script would reach the review webview),
   by this computer's own notify settings, once per (computer, `boot`, `seq`). While a computer drives a host (typed there in
   the last hour) and the host's window is focused, the host sends the note to the computers only (`notify::audience`). DevCat never overrides Focus Assist / Do not disturb.
-- Closing a remote tab ends its program there; the tab menu's **Detach** leaves it running. Closing the window
-  (`pagehide` → `closeRemoteTerminals`) and quitting (`computers::shutdown`, from `OPEN`: the ptys this app opened)
-  close them too, best effort. After a crash or a network that never comes back the program keeps running there
-  and can't be re-attached from this computer yet. Every `online` event makes the tabs attach again (re-pairing
+- **Only the user's own close of a tab ends its program there** (`features/computers/closeTab.ts`, the tab's close
+  guard, sends `pty_close`). It asks first when the program works or waits, when another device or the host's window
+  started it, when another device or tab shows it, or when the host doesn't say (`closing.ts`, `closePlan`). The host
+  tells it with `mine` and `viewers` in `agents`; this app counts its own tabs (`computers::Views`, `tabsHere`).
+  Everything else only detaches: the tab menu's **Detach**, "Move to new window", a window close, a quit
+  (`computers::shutdown`), a lost network, a crash. Never add a `pty_close` to an unmount, `pagehide` or a shutdown.
+  What keeps running is under **Running** in the sidebar. Every `online` event makes the tabs attach again (re-pairing
   replaces the session without an `offline`); a failed retry that is "not paired" or Forget marks the tabs removed.
   `machines.json` has one writer: the client's `Store` (rename goes through it, not a second `Store`).
   `cargo test --no-default-features --lib computers` pairs, calls, gets events and is revoked against the host's
-  `TestBackend`; `node --experimental-strip-types --test scripts/remote-queue.test.mjs` checks the write queue.
+  `TestBackend`; `node --experimental-strip-types --test scripts/remote-*.test.mjs scripts/ai-history.test.mjs`
+  checks the write queue, what a closed tab asks and ends, and the session lists.
 
 ## Several Claude Code and Antigravity accounts
 

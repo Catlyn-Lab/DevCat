@@ -102,14 +102,17 @@ export interface TerminalPaneProps {
   focus?: boolean;
   /** Process name used in the exit line. */
   name: string;
+  /** The terminal it shows; null: it ended, or couldn't be started. */
   onPty?: (id: string | null) => void;
+  /** It starts a program (the first time, and again after Enter): `onPty` says how that went. */
+  onStart?: () => void;
   /** The program set the terminal's title ("" when it exits). */
   onTitle?: (title: string) => void;
   /** Called before restarting after an exit (e.g. to pick the session to resume). */
   beforeRestart?: () => Promise<void> | void;
   /** Map Shift+Enter to ESC CR (newline in claude's prompt). */
   shiftEnterNewline?: boolean;
-  /** Track whether the program is working (AI agent tabs): key in the activity store. */
+  /** Track whether the program is working (AI agent tabs): key in the activity store. The tab's id. */
   activityId?: string;
   /** Only track it: no "finished" dot, badge or Dock bounce (a plain terminal tab). */
   activityQuiet?: boolean;
@@ -135,7 +138,7 @@ export function isTerminalReport(d: string): boolean {
   return /^\x1b\[(?:[IO]|[?>]?[\d;]*[cRn]|[\d;?]*\$y)$/.test(d) || /^\x1b[\]P]/.test(d);
 }
 
-export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onTitle, beforeRestart, shiftEnterNewline, activityId, activityQuiet, attachId, own, computer, computerName }: TerminalPaneProps) {
+export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, visible, focus = visible, name, onPty, onStart, onTitle, beforeRestart, shiftEnterNewline, activityId, activityQuiet, attachId, own, computer, computerName }: TerminalPaneProps) {
   const host = useRef<HTMLDivElement>(null);
   const termRef = useRef<{ term: Terminal; fit: FitAddon } | null>(null);
   const ptyRef = useRef<string | null>(null);
@@ -154,7 +157,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
   const canRestart = useRef(!attachId);
   canRestart.current = !attachId;
   // this computer's terminals, or another computer's (docs/remote-computers.md)
-  const backend = useMemo(() => (computer ? remotePty(computer, computerName) : localPty), [computer, computerName]);
+  const backend = useMemo(() => (computer ? remotePty(computer, computerName, activityId) : localPty), [computer, computerName, activityId]);
   const backendRef = useRef(backend);
   backendRef.current = backend;
   const remoteTab = !!computer;
@@ -203,8 +206,8 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
     });
   };
   // Latest callbacks without re-running effects.
-  const cb = useRef({ getArgs, onPty, onTitle, beforeRestart, cwd });
-  cb.current = { getArgs, onPty, onTitle, beforeRestart, cwd };
+  const cb = useRef({ getArgs, onPty, onStart, onTitle, beforeRestart, cwd });
+  cb.current = { getArgs, onPty, onStart, onTitle, beforeRestart, cwd };
 
   // Colors follow the Appearance theme.
   useEffect(() => followTerminalTheme(() => termRef.current?.term), []);
@@ -583,8 +586,9 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
           t.term.write(`\r\n\x1b[2m[${name} already ended: ${errMsg(e).replace(/\n/g, "\r\n")}]\x1b[0m\r\n`);
         }
       })();
-      // Leaving only stops showing it: the program belongs to the phone's session (or the other
-      // computer's own window). On another computer it is detached there too: it gets its size back.
+      // Leaving only stops showing it: the program belongs to the phone's session. On another
+      // computer it is detached there too (it gets its size back), or ended if the user closed the
+      // tab and said so (`endOnClose`).
       return () => {
         cancelled = true;
         off?.();
@@ -602,6 +606,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         }
       };
     }
+    cb.current.onStart?.();
     (async () => {
       if (isRestart) await cb.current.beforeRestart?.();
       await b.ready();
@@ -612,6 +617,7 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
         if (cancelled) return;
         const id = await b.open(cb.current.cwd, program, args, t.term.cols || 80, t.term.rows || 24, providerId);
         if (cancelled) {
+          // (on another computer: ended if the user closed the tab, else it keeps running there)
           void b.close(id).catch(() => {});
           return;
         }
@@ -701,6 +707,8 @@ export function TerminalPane({ cwd, program, providerId, getArgs, startKey = 0, 
       } catch (e) {
         if (cancelled) return;
         exitedRef.current = true;
+        // (else its tab counts as "still starting" for good)
+        cb.current.onPty?.(null);
         t.term.write(`\r\n\x1b[31mCould not start ${name}: ${errMsg(e).replace(/\n/g, "\r\n")}\x1b[0m\r\n\x1b[2m[press Enter to retry]\x1b[0m\r\n`);
       }
     })();
