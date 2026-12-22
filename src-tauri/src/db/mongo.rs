@@ -36,6 +36,7 @@ pub struct MongoDriver {
     default_db: Option<String>,
     read_only: bool,
     _tunnel: Option<SshTunnel>,
+    through: Option<crate::network::Through>,
 }
 
 fn is_tls(cfg: &ConnectionConfig) -> bool {
@@ -46,7 +47,7 @@ impl MongoDriver {
     pub async fn connect(cfg: &ConnectionConfig) -> AppResult<Self> {
         let ssh_on = cfg.ssh.as_ref().map(|s| s.enabled).unwrap_or(false);
         let trust = cfg.options.get("trustCert").map(|v| v == "true").unwrap_or(false);
-        let mut tunnel = None;
+        let mut via = None;
         let url = cfg.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
 
         let mut opts = match url {
@@ -66,7 +67,22 @@ impl MongoDriver {
                     let ep = open_endpoint(&c, 27017).await?;
                     o.hosts = vec![ServerAddress::Tcp { host: ep.host.clone(), port: Some(ep.port) }];
                     o.direct_connection = Some(true);
-                    tunnel = ep.tunnel;
+                    via = Some(ep);
+                } else if !url.starts_with("mongodb+srv://") {
+                    // the first of its hosts that its network profile's tunnel forwards to
+                    for h in o.hosts.clone() {
+                        let ServerAddress::Tcp { host, port } = h else { continue };
+                        let mut c = cfg.clone();
+                        c.host = host;
+                        c.port = Some(port.unwrap_or(27017));
+                        let ep = open_endpoint(&c, 27017).await?;
+                        if ep.through.is_some() {
+                            o.hosts = vec![ServerAddress::Tcp { host: ep.host.clone(), port: Some(ep.port) }];
+                            o.direct_connection = Some(true);
+                            via = Some(ep);
+                            break;
+                        }
+                    }
                 }
                 o
             }
@@ -90,7 +106,7 @@ impl MongoDriver {
                     }
                     o.tls = Some(Tls::Enabled(t));
                 }
-                tunnel = ep.tunnel;
+                via = Some(ep);
                 o
             }
         };
@@ -103,9 +119,12 @@ impl MongoDriver {
             .filter(|d| !d.is_empty())
             .or_else(|| opts.default_database.clone());
 
+        let checks_name = matches!(&opts.tls, Some(Tls::Enabled(t)) if t.allow_invalid_certificates != Some(true));
         let client = Client::with_options(opts)?;
-        client.database("admin").run_command(doc! { "ping": 1 }).await?;
-        Ok(MongoDriver { client, default_db, read_only: cfg.read_only, _tunnel: tunnel })
+        let hint = via.as_ref().and_then(|e| e.name_hint(checks_name));
+        client.database("admin").run_command(doc! { "ping": 1 }).await.map_err(|e| super::hinted(e.into(), hint.as_deref()))?;
+        let (tunnel, through) = via.map_or((None, None), |e| (e.tunnel, e.through));
+        Ok(MongoDriver { client, default_db, read_only: cfg.read_only, _tunnel: tunnel, through })
     }
 
     fn db_name(&self, db: Option<&str>) -> String {
@@ -1338,6 +1357,10 @@ impl MongoDriver {
 impl Driver for MongoDriver {
     fn kind(&self) -> ConnectionKind {
         ConnectionKind::Mongodb
+    }
+
+    fn through(&self) -> Option<&crate::network::Through> {
+        self.through.as_ref()
     }
 
     fn dialect(&self) -> Dialect {

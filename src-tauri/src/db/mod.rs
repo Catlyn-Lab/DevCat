@@ -220,6 +220,12 @@ pub trait Driver: Send + Sync {
     fn kind(&self) -> ConnectionKind;
     fn dialect(&self) -> Dialect;
 
+    /// The network profile's tunnel this session goes through, if any: once that's gone or
+    /// reconnected, the session is dead (see `state::cached`).
+    fn through(&self) -> Option<&crate::network::Through> {
+        None
+    }
+
     /// Verify the connection is alive and return a server version string.
     async fn server_version(&self) -> AppResult<String>;
 
@@ -268,6 +274,14 @@ pub trait Driver: Send + Sync {
 }
 
 pub type DynDriver = Arc<dyn Driver>;
+
+/// `e`, with what may be behind it ([`ssh::Endpoint::name_hint`]).
+fn hinted(e: AppError, hint: Option<&str>) -> AppError {
+    match hint {
+        Some(h) => AppError::msg(format!("{e} ({h})")),
+        None => e,
+    }
+}
 
 /// Create and connect a driver for a database connection profile.
 pub async fn connect(cfg: &ConnectionConfig) -> AppResult<DynDriver> {

@@ -9,6 +9,7 @@
 //! local connection to `cfg.host:cfg.port`, piping bytes both ways.
 use crate::error::{AppError, AppResult};
 use crate::models::{ConnectionConfig, SshConfig};
+use crate::network::Through;
 use russh::client;
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use std::path::PathBuf;
@@ -40,23 +41,46 @@ impl Drop for SshTunnel {
 }
 
 pub struct Endpoint {
+    /// Where to connect.
     pub host: String,
     pub port: u16,
     pub tunnel: Option<SshTunnel>,
+    /// The server's own name: what its certificate is checked against, wherever the driver can
+    /// tell the two apart.
+    pub server: String,
+    /// The network profile's forward it goes through. The driver keeps it (`Driver::through`), so a
+    /// session made before the tunnel reconnected isn't used again.
+    pub through: Option<Through>,
 }
 
-/// Resolve the endpoint to connect to. Without SSH this is just `cfg.host:cfg.port`
-/// (falling back to `default_port`). With SSH enabled it opens a tunnel and returns
-/// `127.0.0.1:<local port>`.
+impl Endpoint {
+    /// The local end of the tunnel, when it goes through one.
+    pub fn dial(&self) -> Option<std::net::SocketAddr> {
+        (self.tunnel.is_some() || self.through.is_some()).then(|| (std::net::Ipv4Addr::LOCALHOST, self.port).into())
+    }
+
+    /// For drivers that check the certificate against the name they connect to: what to add to the
+    /// error when that's the tunnel's local end.
+    pub fn name_hint(&self, checks_name: bool) -> Option<String> {
+        self.dial().filter(|_| checks_name).map(|_| format!("Through the tunnel DevCat connects to 127.0.0.1, so the server's certificate is checked against that, not against {}", self.server))
+    }
+}
+
+/// Resolve the endpoint to connect to: `cfg.host:cfg.port` (falling back to `default_port`), or
+/// `127.0.0.1:<local port>` with SSH enabled (it opens a tunnel) or when the connection's network
+/// profile is a tunnel with a forward to there (`network::route`).
 pub async fn open_endpoint(cfg: &ConnectionConfig, default_port: u16) -> AppResult<Endpoint> {
     let host = if cfg.host.is_empty() { "localhost".to_string() } else { cfg.host.clone() };
     let port = cfg.port.unwrap_or(default_port);
     match &cfg.ssh {
         Some(ssh) if ssh.enabled => {
             let tunnel = open_tunnel(ssh, &host, port).await?;
-            Ok(Endpoint { host: "127.0.0.1".into(), port: tunnel.local_port, tunnel: Some(tunnel) })
+            Ok(Endpoint { host: "127.0.0.1".into(), port: tunnel.local_port, tunnel: Some(tunnel), server: host, through: None })
         }
-        _ => Ok(Endpoint { host, port, tunnel: None }),
+        _ => Ok(match crate::network::route(cfg, &host, port) {
+            Some(t) => Endpoint { host: "127.0.0.1".into(), port: t.local_port, tunnel: None, server: host, through: Some(t) },
+            None => Endpoint { server: host.clone(), host, port, tunnel: None, through: None },
+        }),
     }
 }
 
@@ -288,6 +312,43 @@ mod tests {
         cfg.ssh = Some(SshConfig { enabled: false, host: "bastion".into(), ..Default::default() });
         let ep = open_endpoint(&cfg, 5432).await.unwrap();
         assert_eq!((ep.host.as_str(), ep.port), ("db.example", 6000));
+    }
+
+    #[tokio::test]
+    async fn a_connection_goes_through_its_tunnel_profiles_forward() {
+        let id = "ssh-endpoint-test";
+        crate::network::test_tunnel(id, &[("192.168.3.77", 5432, 40001), ("Cache", 6379, 40002), ("127.0.0.1", 40001, 40003)]);
+        let mut cfg = base_cfg();
+        cfg.options.insert("networkId".into(), id.into());
+        let at = async |cfg: &ConnectionConfig| {
+            let ep = open_endpoint(cfg, 5432).await.unwrap();
+            (ep.host.clone(), ep.port, ep.through.is_some(), ep.server)
+        };
+        cfg.host = "192.168.3.77".into();
+        assert_eq!(at(&cfg).await, ("127.0.0.1".into(), 40001, true, "192.168.3.77".into()), "the default port counts");
+        (cfg.host, cfg.port) = ("cache".into(), Some(6379));
+        assert_eq!(at(&cfg).await, ("127.0.0.1".into(), 40002, true, "cache".into()));
+        // no forward to there: as before, and the tunnel's log says so
+        cfg.port = Some(6380);
+        assert_eq!(at(&cfg).await, ("cache".into(), 6380, false, "cache".into()));
+        assert!(crate::network::net_logs(id.into()).await.unwrap().iter().any(|l| l.contains("No single forward to cache:6380")));
+        // pointed at the tunnel's local port by hand: it stays there, whatever else is forwarded
+        (cfg.host, cfg.port) = ("127.0.0.1".into(), Some(40001));
+        assert_eq!(at(&cfg).await, ("127.0.0.1".into(), 40001, false, "127.0.0.1".into()));
+
+        // the port of the connection that's up now, not of an earlier one
+        (cfg.host, cfg.port) = ("192.168.3.77".into(), None);
+        let before = crate::network::forward_for(&cfg, "192.168.3.77", 5432).unwrap();
+        assert!(before.alive());
+        crate::network::test_tunnel(id, &[("192.168.3.77", 5432, 40009)]);
+        assert!(!before.alive());
+        assert_eq!(at(&cfg).await.1, 40009);
+        // even on the same port, a reconnected tunnel is another one
+        let before = crate::network::forward_for(&cfg, "192.168.3.77", 5432).unwrap();
+        crate::network::test_tunnel(id, &[("192.168.3.77", 5432, 40009)]);
+        assert!(!before.alive());
+        crate::network::forget(id);
+        assert_eq!(at(&cfg).await, ("192.168.3.77".into(), 5432, false, "192.168.3.77".into()), "not connected");
     }
 
     #[test]

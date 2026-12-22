@@ -37,6 +37,9 @@ pub struct RedisDriver {
     /// The lock also serializes scripts so transactions never interleave.
     exec_conns: Mutex<HashMap<i64, MultiplexedConnection>>,
     _tunnel: Option<SshTunnel>,
+    through: Option<crate::network::Through>,
+    /// The tunnel's local end, when it goes through one.
+    dial: Option<std::net::SocketAddr>,
 }
 
 fn parse_db(s: &str) -> Option<i64> {
@@ -100,35 +103,47 @@ fn glob_escape(s: &str) -> String {
     out
 }
 
+/// Every name is at the tunnel's local end.
+struct Always(std::net::SocketAddr);
+
+impl ::redis::io::AsyncDNSResolver for Always {
+    fn resolve<'a, 'b: 'a>(&'a self, _host: &'b str, _port: u16) -> ::redis::RedisFuture<'a, Box<dyn Iterator<Item = std::net::SocketAddr> + Send + 'a>> {
+        Box::pin(async move { Ok(Box::new(std::iter::once(self.0)) as Box<dyn Iterator<Item = std::net::SocketAddr> + Send>) })
+    }
+}
+
 impl RedisDriver {
     pub async fn connect(cfg: &ConnectionConfig) -> AppResult<Self> {
         let trust = cfg.options.get("trustCert").map(|v| v == "true").unwrap_or(false);
         let tls_wanted = matches!(cfg.ssl_mode.as_deref(), Some("require") | Some("verify-full") | Some("verify-ca"));
         let ssh_on = cfg.ssh.as_ref().map(|s| s.enabled).unwrap_or(false);
 
-        let (mut info, tunnel) = match cfg.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        // (the address keeps the server's own name also through a tunnel, for its certificate:
+        // `open` connects to the tunnel's local end instead)
+        let (mut info, ep) = match cfg.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
             Some(url) => {
                 let info = url.into_connection_info()?;
-                if ssh_on {
-                    // Tunnel to the host named in the URL, keep its TLS settings.
-                    let (host, port, tls) = match info.addr() {
-                        ConnectionAddr::Tcp(h, p) => (h.clone(), *p, None),
-                        ConnectionAddr::TcpTls { host, port, insecure, .. } => (host.clone(), *port, Some(*insecure)),
-                        _ => return Err(AppError::msg("SSH tunnelling is only supported for TCP Redis URLs")),
-                    };
-                    let mut c = cfg.clone();
-                    c.host = host;
-                    c.port = Some(port);
-                    let ep = open_endpoint(&c, 6379).await?;
-                    let addr = tunnel_addr(ep.host.clone(), ep.port, tls);
-                    (info.set_addr(addr), ep.tunnel)
-                } else {
-                    (info, None)
-                }
+                // Tunnel to the host named in the URL.
+                let named = match info.addr() {
+                    ConnectionAddr::Tcp(h, p) => Some((h.clone(), *p)),
+                    ConnectionAddr::TcpTls { host, port, .. } => Some((host.clone(), *port)),
+                    _ if ssh_on => return Err(AppError::msg("SSH tunnelling is only supported for TCP Redis URLs")),
+                    _ => None,
+                };
+                let ep = match named {
+                    Some((host, port)) => {
+                        let mut c = cfg.clone();
+                        c.host = host;
+                        c.port = Some(port);
+                        Some(open_endpoint(&c, 6379).await?)
+                    }
+                    None => None,
+                };
+                (info, ep)
             }
             None => {
                 let ep = open_endpoint(cfg, 6379).await?;
-                let addr = tunnel_addr(ep.host.clone(), ep.port, if tls_wanted { Some(trust) } else { None });
+                let addr = server_addr(ep.server.clone(), cfg.port.unwrap_or(6379), if tls_wanted { Some(trust) } else { None });
                 let mut rs = ::redis::RedisConnectionInfo::default();
                 if !cfg.user.is_empty() {
                     rs = rs.set_username(&cfg.user);
@@ -136,7 +151,7 @@ impl RedisDriver {
                 if let Some(p) = cfg.password.as_deref().filter(|p| !p.is_empty()) {
                     rs = rs.set_password(p);
                 }
-                (addr.into_connection_info()?.set_redis_settings(rs), ep.tunnel)
+                (addr.into_connection_info()?.set_redis_settings(rs), Some(ep))
             }
         };
 
@@ -147,13 +162,17 @@ impl RedisDriver {
             .unwrap_or(info.redis_settings().db());
         info = info.clone().set_redis_settings(info.redis_settings().clone().set_db(0));
 
+        let dial = ep.as_ref().and_then(|e| e.dial());
+        let (tunnel, through) = ep.map_or((None, None), |e| (e.tunnel, e.through));
         let d = RedisDriver {
             info,
+            dial,
             default_db,
             read_only: cfg.read_only,
             conns: Mutex::new(HashMap::new()),
             exec_conns: Mutex::new(HashMap::new()),
             _tunnel: tunnel,
+            through,
         };
         let mut c = d.conn(default_db).await?;
         ::redis::cmd("PING").query_async::<RValue>(&mut c).await?;
@@ -163,9 +182,12 @@ impl RedisDriver {
     async fn open(&self, db: i64, response_timeout: Duration) -> AppResult<MultiplexedConnection> {
         let info = self.info.clone().set_redis_settings(self.info.redis_settings().clone().set_db(db));
         let client = ::redis::Client::open(info)?;
-        let cfg = AsyncConnectionConfig::new()
+        let mut cfg = AsyncConnectionConfig::new()
             .set_connection_timeout(Some(Duration::from_secs(15)))
             .set_response_timeout(Some(response_timeout));
+        if let Some(at) = self.dial {
+            cfg = cfg.set_dns_resolver(Always(at));
+        }
         Ok(client.get_multiplexed_async_connection_with_config(&cfg).await?)
     }
 
@@ -342,7 +364,7 @@ impl RedisDriver {
     }
 }
 
-fn tunnel_addr(host: String, port: u16, tls_insecure: Option<bool>) -> ConnectionAddr {
+fn server_addr(host: String, port: u16, tls_insecure: Option<bool>) -> ConnectionAddr {
     match tls_insecure {
         Some(insecure) => ConnectionAddr::TcpTls { host, port, insecure, tls_params: None },
         None => ConnectionAddr::Tcp(host, port),
@@ -915,6 +937,10 @@ impl Driver for RedisDriver {
         ConnectionKind::Redis
     }
 
+    fn through(&self) -> Option<&crate::network::Through> {
+        self.through.as_ref()
+    }
+
     fn dialect(&self) -> Dialect {
         Dialect::None
     }
@@ -1066,6 +1092,70 @@ impl Driver for RedisDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that says OK to every command, and counts the connections it gets.
+    async fn fake_redis() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut s = BufReader::new(s);
+                    let mut line = String::new();
+                    // `*<n>`, then n times `$<length>` and that many bytes
+                    while s.read_line(&mut line).await.is_ok_and(|n| n > 0) {
+                        let args: usize = line.trim().trim_start_matches('*').parse().unwrap();
+                        for _ in 0..args {
+                            line.clear();
+                            s.read_line(&mut line).await.unwrap();
+                            let len: usize = line.trim().trim_start_matches('$').parse().unwrap();
+                            s.read_exact(&mut vec![0; len + 2]).await.unwrap();
+                        }
+                        line.clear();
+                        s.write_all(b"+OK\r\n").await.unwrap();
+                    }
+                });
+            }
+        });
+        (port, count)
+    }
+
+    #[tokio::test]
+    async fn a_session_follows_its_tunnel_to_a_new_port() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let id = "redis-tunnel-test";
+        let ((one, at_one), (two, at_two)) = (fake_redis().await, fake_redis().await);
+        // (the name can't be looked up: only the forward leads there)
+        let host = "cache.devcat-test.invalid";
+        let cfg = |more: Value| {
+            let mut v = json!({ "id": "t", "name": "t", "kind": "redis", "host": host, "port": null, "user": "", "options": { "networkId": id } });
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value::<ConnectionConfig>(v).unwrap()
+        };
+        crate::network::test_tunnel(id, &[(host, 6379, one)]);
+        let d = RedisDriver::connect(&cfg(json!({}))).await.unwrap();
+        assert_eq!((at_one.load(SeqCst), at_two.load(SeqCst)), (1, 0));
+        assert_eq!(d.through.as_ref().map(|t| t.local_port), Some(one));
+        // the server keeps its name (its certificate is checked against it), from a URL too
+        assert!(matches!(d.info.addr(), ConnectionAddr::Tcp(h, 6379) if h == host));
+        let tls = RedisDriver::connect(&cfg(json!({ "url": format!("rediss://{host}:6379") }))).await;
+        assert!(tls.is_err() && at_one.load(SeqCst) == 2, "a URL's host goes through the tunnel too");
+
+        let open = tokio::sync::RwLock::new(HashMap::from([("t".to_string(), std::sync::Arc::new(d) as crate::db::DynDriver)]));
+        assert!(crate::state::cached(&open, "t").await.is_some(), "while the tunnel is up, the session stays");
+        // the tunnel reconnected on another port: that session isn't used again
+        crate::network::test_tunnel(id, &[(host, 6379, two)]);
+        assert!(crate::state::cached(&open, "t").await.is_none());
+        assert!(open.read().await.is_empty());
+        RedisDriver::connect(&cfg(json!({}))).await.unwrap();
+        assert_eq!(at_two.load(SeqCst), 1);
+        crate::network::forget(id);
+    }
 
     #[test]
     fn tokenizes_like_redis_cli() {

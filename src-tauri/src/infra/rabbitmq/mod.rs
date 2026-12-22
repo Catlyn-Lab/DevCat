@@ -339,7 +339,10 @@ fn clean_properties(v: Value) -> Value {
 pub async fn test(cfg: &ConnectionConfig) -> AppResult<String> {
     let c = Rmq::from_config(cfg)?;
     let o = c.get("/overview", &[]).await?;
-    Ok(version_string(&o))
+    Ok(match &c.through {
+        Some(t) => format!("{} ({})", version_string(&o), t.label()),
+        None => version_string(&o),
+    })
 }
 
 fn version_string(o: &Value) -> String {

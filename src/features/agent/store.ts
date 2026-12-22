@@ -231,6 +231,9 @@ export function setEffort(tabId: string, effort: Effort) {
 export function setPolicy(tabId: string, policy: AgentPolicy) {
   try { localStorage.setItem(KEY_POLICY, policy); } catch { /* private mode */ }
   patch(tabId, () => ({ policy }));
+  // a running turn follows at once; otherwise the next message brings it
+  const c = useAgent.getState().chats[tabId];
+  if (c?.sessionId && c.busy) void api.agentPolicy(c.sessionId, policy).catch((e) => patch(tabId, () => ({ error: errMsg(e) })));
 }
 
 /** Answer the model's question (ask_user). */

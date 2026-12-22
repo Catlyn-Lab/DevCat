@@ -118,6 +118,12 @@ the repository's hooks unless the board allows commands, and no git at all in a 
 (config, attributes, hooks) changed while the agent worked (`tickets::worker::git_setup`), nor in a worktree
 board's clone whose shared settings changed since its job started (`shared_setup`: another run's agent).
 
+A connection behind a tunnel profile (SSH or Kubernetes port-forward) connects to the matching forward's live local
+port (`network::route`, used by `db::ssh::open_endpoint` and RabbitMQ's client). A driver that uses it keeps
+`Endpoint::through` and returns it from `Driver::through`, so `state::cached` drops the session once the tunnel
+reconnected. Check certificates against `Endpoint::server`, never less strictly because of the tunnel; where the
+library can't tell the two names apart (Postgres and MySQL `verify-full`, MongoDB) the check fails and the error says why.
+
 One exception to "both get it": what can't be undone is for the DevCat Agent only (`db_drop_database`,
 `db_restore`, `k8s_delete`, `docker_remove`, `rmq_delete`, `net_profile_delete`, `db_import` emptying the table
 first), because the user confirms it by typing its name (`Tool::confirm`, which the harness asks for whatever the
@@ -353,6 +359,8 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 - **`Session::messages` is what providers accept**: roles alternate, every tool call has its result, no message is
   empty (a step that said nothing is left out), and a turn that didn't finish is told to the model with the next
   message (`interrupted_note`), so "continue" continues.
+- **A turn that ends at the output limit isn't answered**: after `MAX_CUT_OFF` tries it ends with `Error::OutputLimit`,
+  so whoever waits for it (a delegate's caller, a job, a ticket) hears why.
 - **What the harness tells the model itself** (an empty or cut-off answer, a helper out of steps) is a `User` event
   with `hook: NOTE` ("DevCat"): not the user's message (titles, counts, `user_words` skip it), and shown in the
   chat as "DevCat told the agent". A helper's stay in the helper's log.
@@ -377,6 +385,9 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
   typed. Ghost chats have none.
 - **Editing a message forks the chat** (`agent_fork`, `Session::fork`): the original stays as it was. Not for ghost
   chats (a copy would outlive them), not while the agent works, and not from the phone dispatcher.
+- **The permission mode is live** (`LivePolicy`, `agent_policy`): the harness reads it before every step and call, never
+  once a turn. The user's switch sets it; a message queued for a running turn may only make it stricter
+  (`tighten`), since it can come from a phone or a chat app.
 - **Effort is only sent when the user chose it** (`LlmConfig::effort`): Auto sends nothing, because servers that don't
   reason may refuse the field. `None` in `agent_send` keeps the chat's choice (phone, jobs, chat apps).
 

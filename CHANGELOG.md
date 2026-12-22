@@ -12,6 +12,20 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **DevCat Agent: a mode change counts at once** (#245): switching the permission mode while the agent works applies
+  from its next tool call on, also inside the step it's on, instead of from the next message.
+- **DevCat Agent: a command that times out keeps its output** (#238): the agent gets what the command printed until
+  then, and a command that prints a lot no longer takes all of it in memory (the first and last 1 MB of each stream
+  are kept).
+- **DevCat Agent: a reply cut off at the output limit says so** (#179): one that was all thinking is told to go on, and
+  a turn that is still cut off after three more tries ends with "stopped at the output limit" instead of looking
+  answered. `agent_delegate` reports it.
+- **Delegating only when asked** (#273): agents connected to DevCat are told to use `agent_delegate` only when the user
+  asks, and a delegate that changed no file and gave no answer is reported as a failure.
+- **Connections use their tunnel's local port** (#235): a Postgres, MySQL, SQL Server, MongoDB, Redis or RabbitMQ
+  connection whose network profile is an SSH tunnel or Kubernetes port-forward with a forward to its host and port
+  goes through that forward, also after the tunnel reconnects on another port. The connection test shows it.
+
 ## 0.39.0 - 2026-12-21
 
 - **Antigravity: multiple accounts with their own logins and cloning** (#284): an Antigravity (OAuth) AI connection

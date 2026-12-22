@@ -140,6 +140,8 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
   const setPolicy = (p: AgentPolicy) => {
     try { localStorage.setItem(KEY_POLICY, p); } catch { /* private mode */ }
     setPolicyState(p);
+    // a running turn follows at once; otherwise the next message brings it
+    if (chat?.busy) void host("agent_policy", { sessionId: chat.sessionId, policy: p }).catch((e) => setError(errMsg(e)));
   };
 
   /** `files`: paths to attach instead of the composer's (the first message's images). */
