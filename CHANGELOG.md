@@ -57,7 +57,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   too. The agent also follows the allow, ask and deny rules you have for Claude Code, and `/permissions` lists them and
   removes them. Allow rules that come with a project count only after you accept them there. "Always allow" on the
   phone covers the same command, for that chat.
-  While a rule keeps files from the agent (`Read(.env)`), its git tool asks before it shows file contents. A settings
+  While a rule keeps files from the agent (`Read(.env)`), its git tool asks before it shows contents that could be
+  theirs; a diff, blame, search or file it names by its own path runs as before. A settings
   file with a mistake in it keeps the rules it had, and the chat says what's wrong.
 - **DevCat Agent: keyboard** (#240): **Esc** denies the call that waits for your OK, else it stops the agent, and twice with an empty chat box it lists your earlier
   messages to edit or to restore the files from. **Shift+Tab** goes through Plan, Ask first and Auto-edit. **1 to 9**

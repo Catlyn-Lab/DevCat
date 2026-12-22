@@ -187,9 +187,9 @@ const REVS: &[&str] = &[
 ];
 
 /// shortlog's own (it takes the revision options too).
-const SHORTLOG: &[&str] = &["-n", "-s", "-e", "-c", "-w?", "--numbered", "--summary", "--email", "--committer", "--group=", "--format="];
+pub(crate) const SHORTLOG: &[&str] = &["-n", "-s", "-e", "-c", "-w?", "--numbered", "--summary", "--email", "--committer", "--group=", "--format="];
 
-const STATUS: &[&str] = &[
+pub(crate) const STATUS: &[&str] = &[
     "-s", "-b", "-z", "-u?", "--short", "--branch", "--show-stash", "--porcelain?", "--long", "--untracked-files?",
     "--ignored?", "--column?", "--no-column", "--ahead-behind", "--no-ahead-behind", "--renames", "--no-renames",
     "--find-renames?", "--null",
@@ -212,14 +212,14 @@ const GREP: &[&str] = &[
     "--before-context=", "--threads=", "--max-depth=", "--max-count=", "--and", "--or", "--not", "--all-match", "--quiet",
 ];
 
-const LS_FILES: &[&str] = &[
+pub(crate) const LS_FILES: &[&str] = &[
     "-c", "-d", "-m", "-o", "-i", "-s", "-u", "-k", "-z", "-t", "-v", "-f", "-x=", "-X=", "--cached", "--deleted",
     "--modified", "--others", "--ignored", "--stage", "--directory", "--no-empty-directory", "--unmerged", "--killed",
     "--resolve-undo", "--eol", "--exclude=", "--exclude-from=", "--exclude-per-directory=", "--exclude-standard",
     "--error-unmatch", "--with-tree=", "--full-name", "--abbrev?", "--debug", "--deduplicate", "--sparse", "--format=",
 ];
 
-const REV_PARSE: &[&str] = &[
+pub(crate) const REV_PARSE: &[&str] = &[
     "-q", "--quiet", "--verify", "--short?", "--abbrev-ref?", "--symbolic", "--symbolic-full-name", "--all",
     "--branches?", "--tags?", "--remotes?", "--glob=", "--exclude=", "--disambiguate=", "--since=", "--after=",
     "--until=", "--before=", "--default=", "--revs-only", "--no-revs", "--flags", "--no-flags", "--not", "--sq",
@@ -229,23 +229,23 @@ const REV_PARSE: &[&str] = &[
     "--show-object-format?", "--show-ref-format",
 ];
 
-const DESCRIBE: &[&str] = &[
+pub(crate) const DESCRIBE: &[&str] = &[
     "--tags", "--all", "--long", "--abbrev?", "--always", "--contains", "--exact-match", "--first-parent", "--match=",
     "--exclude=", "--candidates=", "--debug",
 ];
 
-const BRANCH: &[&str] = &[
+pub(crate) const BRANCH: &[&str] = &[
     "-a", "-r", "-v", "-l", "-i", "--all", "--remotes", "--verbose", "--list", "--ignore-case", "--show-current",
     "--contains=", "--no-contains=", "--merged=", "--no-merged=", "--points-at=", "--sort=", "--format=", "--column?",
     "--no-column", "--abbrev?", "--no-abbrev", "--omit-empty",
 ];
 
-const TAG: &[&str] = &[
+pub(crate) const TAG: &[&str] = &[
     "-l", "-i", "-n?", "--list", "--ignore-case", "--contains=", "--no-contains=", "--merged=", "--no-merged=",
     "--points-at=", "--sort=", "--format=", "--column?", "--no-column", "--omit-empty",
 ];
 
-const CONFIG: &[&str] = &[
+pub(crate) const CONFIG: &[&str] = &[
     "-z", "--null", "--show-origin", "--show-scope", "--name-only", "--type=", "--bool", "--int", "--bool-or-int",
     "--path", "--expiry-date", "--local", "--global", "--system", "--worktree", "--default=", "--includes",
     "--no-includes", "--all", "--regexp", "--value=", "--fixed-value",
@@ -259,6 +259,11 @@ const CONFIG: &[&str] = &[
 /// value from the next argument can't start with `-`: where git reads that as an option after all,
 /// it's checked as one here too.
 fn options(args: &[String], lists: &[&[&str]]) -> Option<Vec<String>> {
+    parsed(args, lists).map(|(_, rest)| rest)
+}
+
+/// [`options`], with the options there are (without their values, short ones apart) in front.
+pub(crate) fn parsed(args: &[String], lists: &[&[&str]]) -> Option<(Vec<String>, Vec<String>)> {
     let kind = |opt: &str| {
         lists.iter().flat_map(|l| l.iter()).find_map(|e| match e.strip_suffix('=').or_else(|| e.strip_suffix('?')) {
             Some(name) if name == opt => Some(e.as_bytes()[e.len() - 1]),
@@ -266,7 +271,7 @@ fn options(args: &[String], lists: &[&[&str]]) -> Option<Vec<String>> {
             _ => None,
         })
     };
-    let mut rest = Vec::new();
+    let (mut seen, mut rest) = (Vec::new(), Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--" {
@@ -282,6 +287,7 @@ fn options(args: &[String], lists: &[&[&str]]) -> Option<Vec<String>> {
                 Some((n, v)) => (n, Some(v)),
                 None => (long, None),
             };
+            seen.push(format!("--{name}"));
             match kind(&format!("--{name}"))? {
                 b' ' if value.is_some() => return None,
                 b'=' if value.is_none() => {
@@ -297,6 +303,7 @@ fn options(args: &[String], lists: &[&[&str]]) -> Option<Vec<String>> {
             continue;
         }
         for (i, c) in bunch.char_indices() {
+            seen.push(format!("-{c}"));
             match kind(&format!("-{c}"))? {
                 b' ' => continue,
                 // a value: the rest of the bunch, or the next argument
@@ -308,7 +315,7 @@ fn options(args: &[String], lists: &[&[&str]]) -> Option<Vec<String>> {
             break;
         }
     }
-    Some(rest)
+    Some((seen, rest))
 }
 
 /// What the gpg settings point at for a reading command: no such program, so a signature shows as

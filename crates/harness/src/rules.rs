@@ -14,7 +14,7 @@
 //!   It's still not a wall: a script the agent writes can do what a rule refuses by name.
 //!   A `Read` deny also holds for the `git` tool, which can print any file of the repository.
 use crate::danger::{self, Arg};
-use crate::tools::{ToolCtx, resolve};
+use crate::tools::{ToolCtx, git, resolve};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -505,49 +505,253 @@ fn git_args(input: &Value) -> Vec<&str> {
     input["args"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
 }
 
-/// Whether `git <args>` can print what's in files: every command but those known to print only names,
+// What a `git` call prints, read strictly: an option counts only when it's in one of these lists (as
+// `tools::git::parsed` reads them: `=` takes a value, `?` only an attached one), spelled out and before
+// `--`. Everything else can print what's in files.
+
+/// Options with which `git diff` prints names and numbers instead of lines.
+const DIFF_NAMES: &[&str] = &["--stat?", "--numstat", "--shortstat", "--dirstat?", "--name-only", "--name-status", "--summary", "--compact-summary", "--raw", "--no-patch", "-s", "--quiet"];
+const DIFF_MORE: &[&str] = &[
+    "--cached", "--staged", "--exit-code", "--diff-filter=", "--find-renames?", "--no-renames", "--abbrev?", "--no-color", "--color?", "--no-ext-diff", "--no-textconv", "--ignore-all-space",
+    "--ignore-space-change", "--ignore-blank-lines", "-M?", "-R", "-w", "-b", "-z",
+];
+/// `git diff` with lines (nothing here takes the next argument, which could be a revision).
+const DIFF_LINES: &[&str] = &["--patch", "--unified?", "--function-context", "--minimal", "--patience", "--histogram", "--diff-algorithm=", "--word-diff?", "--color-words?", "--text", "--full-index", "--no-prefix", "-p", "-u", "-U?", "-W", "-a"];
+const LOG: &[&str] = &[
+    "-#", "-n=", "-i", "-E", "-F", "-g", "-M?", "-z", "--oneline", "--max-count=", "--skip=", "--since=", "--until=", "--after=", "--before=", "--author=", "--committer=", "--grep=", "--all-match", "--invert-grep",
+    "--format=", "--pretty?", "--date=", "--merges", "--no-merges", "--first-parent", "--reverse", "--graph", "--all", "--branches?", "--tags?", "--remotes?", "--decorate?", "--no-decorate", "--abbrev-commit",
+    "--no-abbrev-commit", "--topo-order", "--date-order", "--author-date-order", "--left-right", "--left-only", "--right-only", "--cherry", "--cherry-pick", "--cherry-mark", "--boundary", "--count", "--follow",
+    "--full-history", "--simplify-merges", "--parents", "--children", "--walk-reflogs", "--no-walk?", "--not",
+];
+const COMMIT: &[&str] = &[
+    "-a", "-m=", "-F=", "-C=", "-s", "-q", "-n", "-o", "-i", "--all", "--message=", "--file=", "--signoff", "--quiet", "--no-verify", "--amend", "--no-edit", "--allow-empty", "--author=", "--date=", "--fixup=", "--squash=",
+    "--trailer=", "--reset-author", "--only", "--include", "--reuse-message=",
+];
+const STASH: &[&str] = &["-m=", "-u", "-a", "-k", "-q", "-S", "--message=", "--include-untracked", "--all", "--keep-index", "--no-keep-index", "--quiet", "--staged", "--index"];
+const ADD: &[&str] = &["-A", "-u", "-f", "-n", "-v", "-N", "--all", "--update", "--force", "--dry-run", "--verbose", "--intent-to-add", "--renormalize", "--refresh", "--ignore-errors", "--chmod="];
+const CHECKOUT: &[&str] = &[
+    "-b=", "-B=", "-c=", "-C=", "-f", "-q", "-d", "-t?", "-s=", "-S", "-W", "--create=", "--force-create=", "--orphan=", "--detach", "--track?", "--no-track", "--guess", "--no-guess", "--force", "--discard-changes", "--quiet",
+    "--ours", "--theirs", "--source=", "--staged", "--worktree", "--overlay", "--no-overlay",
+];
+const RESET: &[&str] = &["-q", "-N", "--quiet", "--soft", "--mixed", "--hard", "--merge", "--keep", "--intent-to-add"];
+/// merge, rebase, cherry-pick, revert and am.
+const MERGE: &[&str] = &[
+    "-m=", "-s=", "-X=", "-q", "-n", "-x", "--abort", "--continue", "--skip", "--quit", "--ff", "--ff-only", "--no-ff", "--commit", "--no-commit", "--squash", "--no-edit", "--no-verify", "--signoff", "--stat",
+    "--no-stat", "--quiet", "--strategy=", "--strategy-option=", "--allow-unrelated-histories", "--autostash", "--no-autostash", "--onto=", "--root", "--autosquash", "--no-autosquash", "--rebase-merges?",
+    "--update-refs", "--keep-empty", "--fork-point", "--no-fork-point", "--mainline=", "--allow-empty", "--3way",
+];
+const REMOTE: &[&str] = &[
+    "-a", "-d", "-f", "-n", "-o=", "-p", "-q", "-r?", "-t", "-u", "-v", "-h", "-j=", "--all", "--append", "--atomic", "--branches", "--delete", "--depth=", "--deepen=", "--unshallow", "--dry-run", "--exit-code",
+    "--follow-tags", "--force", "--force-if-includes", "--force-with-lease?", "--get-url", "--heads", "--jobs=", "--mirror", "--no-tags", "--no-verify", "--no-rebase", "--porcelain", "--progress", "--no-progress",
+    "--prune", "--prune-tags", "--push", "--push-option=", "--quiet", "--rebase?", "--recurse-submodules?", "--no-recurse-submodules", "--refs", "--set-upstream", "--symref", "--tags", "--verbose",
+];
+const CLONE: &[&str] = &["-b=", "-n", "-o=", "-q", "--bare", "--branch=", "--depth=", "--filter=", "--initial-branch=", "--mirror", "--no-checkout", "--no-single-branch", "--no-tags", "--origin=", "--progress", "--quiet", "--single-branch"];
+const FILES: &[&str] = &["-d", "-e=", "-f", "-k", "-n", "-q", "-r", "-v", "-x", "-X", "--cached", "--dry-run", "--exclude=", "--force", "--ignore-unmatch", "--quiet", "--verbose"];
+const WORKTREE: &[&str] = &["-b=", "-B=", "-d", "-f", "-n", "-q", "-v", "-z", "--checkout", "--detach", "--dry-run", "--expire=", "--force", "--lock", "--no-checkout", "--no-track", "--porcelain", "--quiet", "--reason=", "--track", "--verbose"];
+const REFS: &[&str] = &[
+    "-d", "-q", "-s", "--abbrev?", "--branches", "--contains?", "--count=", "--dereference", "--exclude=", "--exists", "--format=", "--hash?", "--head", "--heads", "--ignore-case", "--merged?", "--no-contains?", "--no-merged?",
+    "--omit-empty", "--points-at?", "--quiet", "--sort=", "--tags", "--verify",
+];
+const BRANCH_MORE: &[&str] = &["-d", "-D", "-m", "-M", "-c", "-C", "-f", "-q", "-t?", "-u=", "--copy", "--delete", "--force", "--move", "--no-track", "--quiet", "--set-upstream-to=", "--track?", "--unset-upstream"];
+const TAG_MORE: &[&str] = &["-a", "-d", "-f", "-F=", "-m=", "--annotate", "--delete", "--file=", "--force", "--message="];
+const LS_TREE: &[&str] = &["-d", "-l", "-r", "-t", "-z", "--abbrev?", "--format=", "--full-name", "--full-tree", "--long", "--name-only", "--name-status", "--object-only"];
+const CONFIG_MORE: &[&str] = &["-l", "--add", "--append", "--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "--remove-section", "--rename-section", "--replace-all", "--unset", "--unset-all"];
+const BLAME: &[&str] = &[
+    "-b", "-c", "-e", "-f", "-l", "-n", "-p", "-s", "-t", "-w", "-L=", "-M?", "-C?", "--abbrev?", "--date=", "--first-parent", "--incremental", "--line-porcelain", "--no-textconv", "--porcelain", "--reverse", "--root",
+    "--show-email", "--show-name", "--show-number", "--since=",
+];
+const GREP: &[&str] = &[
+    "-#", "-a", "-c", "-e=", "-h", "-i", "-l", "-n", "-o", "-p", "-q", "-v", "-w", "-z", "-A=", "-B=", "-C=", "-E", "-F", "-G", "-H", "-I", "-L", "-P", "-W", "--after-context=", "--basic-regexp", "--before-context=", "--break",
+    "--cached", "--color?", "--column", "--context=", "--count", "--extended-regexp", "--files-with-matches", "--files-without-match", "--fixed-strings", "--full-name", "--function-context", "--heading", "--ignore-case",
+    "--invert-match", "--line-number", "--max-count=", "--name-only", "--no-color", "--no-textconv", "--null", "--only-matching", "--perl-regexp", "--quiet", "--show-function", "--text", "--untracked", "--word-regexp",
+];
+
+/// Whether `git <args>` can print what's in files: every call but those known to print only names,
 /// numbers and messages.
-fn git_prints(args: &[&str]) -> bool {
-    /// Options of `log` and `diff` with which they still print no file's lines.
-    const NAMES: &[&str] = &[
-        "--oneline", "--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--summary", "--compact-summary", "--no-patch", "--quiet", "--exit-code", "--cached", "--staged",
-        "--merge-base", "--graph", "--all", "--decorate", "--no-decorate", "--max-count", "--skip", "--since", "--until", "--after", "--before", "--author", "--committer", "--grep", "--format",
-        "--pretty", "--date", "--merges", "--no-merges", "--first-parent", "--reverse", "--follow", "--abbrev-commit", "--no-abbrev-commit", "--branches", "--tags", "--remotes", "--topo-order",
-        "--date-order", "--left-right", "--cherry-pick", "--cherry-mark", "--boundary", "--count", "--diff-filter", "--find-renames", "--no-renames", "--email", "--numbered", "--group", "--no-color",
-    ];
+fn git_prints(args: &[&str], ctx: &ToolCtx) -> bool {
     let [sub, rest @ ..] = args else { return false };
-    // (`--` doesn't end them here: it can be an option's value)
-    let only_names = |rest: &[&str]| {
-        rest.iter().filter(|a| a.starts_with('-')).all(|a| {
-            NAMES.contains(&a.split('=').next().unwrap_or(a)) || matches!(*a, "-s" | "-n" | "-i" | "-e" | "-z" | "-") || a.trim_start_matches("-n").trim_start_matches('-').chars().all(|c| c.is_ascii_digit())
-        })
-    };
-    // `-p`, `-v` and what they're short for, for a command that prints a diff only with them
-    let shows = |rest: &[&str]| {
-        rest.iter().any(|a| match a.strip_prefix("--") {
-            Some(l) => (l.len() > 1 && ("patch".starts_with(l) || "verbose".starts_with(l))) || l.starts_with("show"),
-            None => a.starts_with('-') && a.contains(['p', 'v']),
-        })
-    };
-    match *sub {
-        "log" | "shortlog" | "reflog" => !only_names(rest),
-        "diff" => !only_names(rest) || !rest.iter().any(|a| ["--stat", "--numstat", "--shortstat", "--name-only", "--name-status", "--summary", "--compact-summary", "--no-patch", "-s", "--quiet"].contains(&a.split('=').next().unwrap_or(a))),
-        "stash" => match rest {
-            ["list", rest @ ..] => !only_names(rest),
-            ["show", ..] => true,
-            rest => shows(rest),
+    let rest: Vec<String> = rest.iter().map(|a| a.to_string()).collect();
+    let known = |lists: &[&[&str]]| git::parsed(&rest, lists).is_some();
+    // the objects themselves, which can be a file's
+    let raw = || rest.iter().any(|a| a.contains("(raw") || a.contains("(*raw"));
+    // `commit.verbose=2` shows changes when there's nothing to commit
+    let quiet = || !git_reads(ctx, &["config", "--type=bool-or-int", "--get", "commit.verbose"]).is_some_and(|v| v.trim().parse::<i64>().is_ok_and(|n| n > 1));
+    let only_names = match *sub {
+        "log" | "reflog" | "rev-list" => known(&[LOG, DIFF_NAMES]),
+        "shortlog" => known(&[git::SHORTLOG, LOG]),
+        "diff" => git::parsed(&rest, &[DIFF_NAMES, DIFF_MORE]).is_some_and(|(seen, _)| seen.iter().any(|o| DIFF_NAMES.iter().any(|n| n.trim_end_matches('?') == o))),
+        "stash" => match rest.split_first() {
+            Some((list, rest)) if list == "list" => git::parsed(rest, &[LOG, DIFF_NAMES]).is_some(),
+            _ => git::parsed(&rest, &[STASH]).is_some_and(|(_, words)| words.first().is_none_or(|w| w != "show")),
         },
-        "status" | "add" | "commit" | "checkout" | "switch" | "restore" | "reset" | "rebase" | "merge" | "am" | "cherry-pick" | "revert" => shows(rest),
-        "branch" | "tag" | "remote" | "rev-parse" | "describe" | "merge-base" | "ls-files" | "ls-tree" | "ls-remote" | "rev-list" | "for-each-ref" | "show-ref" | "check-ignore" | "config" | "fetch" | "pull" | "push" | "init" | "clone" | "mv" | "rm" | "clean" | "worktree" | "version" | "help" => false,
-        _ => true,
+        "status" => known(&[git::STATUS]),
+        "add" => known(&[ADD]),
+        "commit" => known(&[COMMIT]) && quiet(),
+        "merge" | "rebase" | "cherry-pick" | "revert" | "am" => known(&[MERGE]) && quiet(),
+        "checkout" | "switch" | "restore" => known(&[CHECKOUT]),
+        "reset" => known(&[RESET]),
+        "branch" => known(&[REFS, git::BRANCH, BRANCH_MORE]) && !raw(),
+        "tag" => known(&[TAG_MORE, REFS, git::TAG]) && !raw(),
+        "for-each-ref" | "show-ref" => known(&[REFS]) && !raw(),
+        "fetch" | "push" | "remote" | "ls-remote" => known(&[REMOTE]),
+        "pull" => known(&[REMOTE, MERGE]) && quiet(),
+        "clone" | "init" => known(&[CLONE]),
+        "mv" | "rm" | "clean" => known(&[FILES]),
+        "worktree" => known(&[WORKTREE]),
+        "config" => known(&[git::CONFIG, CONFIG_MORE]),
+        "rev-parse" => known(&[git::REV_PARSE]),
+        "describe" => known(&[git::DESCRIBE]),
+        "merge-base" => known(&[&["-a", "--all", "--octopus", "--independent", "--is-ancestor", "--fork-point"]]),
+        "ls-files" => known(&[git::LS_FILES]),
+        "ls-tree" => known(&[LS_TREE]),
+        "check-ignore" => known(&[&["-n", "-q", "--no-index", "--non-matching", "--quiet"]]),
+        "version" | "help" => known(&[]),
+        _ => false,
+    };
+    !only_names
+}
+
+/// Whether `git <args>`, which prints lines, can only print those of the files it names, one by one: a
+/// `diff`, `grep`, `blame` or `show` with only options listed here, plain paths of files, and
+/// revisions that are commits. A folder can hold a file that's kept from the agent, and the id of a
+/// blob or a folder says nothing of what's in it, so git itself is asked what a path and a revision
+/// are. (What the paths name is for [`git_names`].)
+fn git_only_named(args: &[&str], ctx: &ToolCtx) -> bool {
+    named_files(args, ctx).unwrap_or(false)
+}
+
+fn named_files(args: &[&str], ctx: &ToolCtx) -> Option<bool> {
+    let [sub, rest @ ..] = args else { return None };
+    let lists: &[&[&str]] = match *sub {
+        "diff" => &[DIFF_NAMES, DIFF_MORE, DIFF_LINES],
+        "grep" => &[GREP],
+        "blame" => &[BLAME],
+        "show" => &[&["-s", "--no-patch", "--no-color", "--no-ext-diff", "--no-textconv"]],
+        _ => return None,
+    };
+    // (no option of these takes `--` as its value: `parsed` refuses that)
+    let dashes = rest.iter().position(|a| *a == "--");
+    let (before, after) = rest.split_at(dashes.unwrap_or(rest.len()));
+    let after = after.get(1..).unwrap_or_default();
+    let before: Vec<String> = before.iter().map(|a| a.to_string()).collect();
+    let (seen, words) = git::parsed(&before, lists)?;
+    let mut words = words.iter().map(String::as_str).collect::<Vec<_>>();
+    let has = |o: &str| seen.iter().any(|s| s == o);
+    // the paths below start where git's do
+    let top = git_reads(ctx, &["rev-parse", "--show-toplevel"])?;
+    if canonical(Path::new(top.trim_end_matches(['\n', '\r']))) != canonical(repository(ctx)?) {
+        return None;
     }
+    if *sub == "blame" {
+        // (exactly one file, whatever the order; git dies on a revision that's no commit)
+        return Some(words.len() + after.len() > 0 && words.iter().all(|w| is_rev(w) || plain_path(w, ctx).is_some()) && after.iter().all(|w| plain_path(w, ctx).is_some()));
+    }
+    if *sub == "grep" && !has("-e") {
+        if words.is_empty() {
+            return None;
+        }
+        words.remove(0);
+    }
+    let on_disk = |p: &str| std::fs::symlink_metadata(resolve(ctx, p)).ok();
+    let (mut paths, mut trees, mut blobs) = (Vec::new(), Vec::new(), 0);
+    for a in after {
+        paths.push(plain_path(a, ctx)?);
+    }
+    for w in words {
+        // without `--`, git takes a word that's a file for one, or fails when it's a revision too
+        if dashes.is_none() && *sub != "show" && on_disk(w).is_some() {
+            paths.push(plain_path(w, ctx)?);
+        } else if let Some((rev, path)) = w.split_once(':') {
+            let kind = kind_at(ctx, &commit(ctx, rev)?, path.strip_prefix("./").unwrap_or(path), !path.starts_with("./"))?;
+            if kind != "blob" && !(*sub == "show" && kind == "tree") {
+                return None;
+            }
+            blobs += 1;
+        } else {
+            let (from, to) = w.split_once("..").filter(|_| *sub == "diff").unwrap_or((w, w));
+            for r in [from, to] {
+                trees.push(commit(ctx, if r.is_empty() { "HEAD" } else { r })?);
+            }
+        }
+    }
+    if *sub == "show" {
+        // (a commit is shown with all it changed)
+        return Some(blobs > 0 && trees.is_empty() && dashes.is_none());
+    }
+    if paths.is_empty() {
+        return Some(blobs > 0 && trees.is_empty() && dashes.is_none());
+    }
+    if has("--cached") || has("--staged") {
+        trees.push(commit(ctx, "HEAD")?);
+    }
+    // a file everywhere the call looks: a path that's a folder stands for all that's in it
+    for p in &paths {
+        if on_disk(p).is_some_and(|m| m.is_dir()) || !git_reads(ctx, &["ls-files", "-s", "-z", "--", p])?.split_terminator('\0').all(|e| !e.starts_with("160000") && e.split_once('\t').is_some_and(|(_, at)| at == p)) {
+            return None;
+        }
+        for t in &trees {
+            if !matches!(kind_at(ctx, t, p, false)?.as_str(), "" | "blob") {
+                return None;
+            }
+        }
+    }
+    Some(true)
+}
+
+/// The folder of the repository `ctx` is in.
+fn repository(ctx: &ToolCtx) -> Option<&Path> {
+    ctx.cwd.ancestors().find(|d| d.join(".git").exists())
+}
+
+/// `path` from `ctx`'s folder, when it names one thing there and nothing else to git: no pattern, no
+/// `:(…)`, no `..`, no letters that can be written in more than one way.
+fn plain_path(path: &str, ctx: &ToolCtx) -> Option<String> {
+    let inside = if Path::new(path).is_absolute() { slashes(Path::new(path).strip_prefix(&ctx.cwd).ok()?) } else { path.to_string() };
+    let p = inside.strip_prefix("./").unwrap_or(&inside);
+    let good = p.trim() == p && !p.starts_with('-') && p.chars().all(|c| (c.is_ascii_alphanumeric() || c.is_ascii_punctuation() || c == ' ') && !"*?[]\\:\"<>|".contains(c));
+    (good && p.split('/').all(|part| !matches!(part, "" | "." | ".."))).then(|| p.to_string())
+}
+
+/// Whether `r` is a revision by a name, an id or a place in the history (`HEAD~2`, `stash@{0}`).
+fn is_rev(r: &str) -> bool {
+    static REV: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^(@|[A-Za-z0-9_][A-Za-z0-9._/-]*)(@\{[0-9]+\})?([~^][0-9]*)*$").unwrap());
+    REV.is_match(r) && !r.contains("..")
+}
+
+/// The id of the commit `rev` is; None when it's something else, such as a file's or a folder's id.
+fn commit(ctx: &ToolCtx, rev: &str) -> Option<String> {
+    let id = git_reads(ctx, &["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", Some(rev).filter(|r| is_rev(r))?)])?.trim().to_string();
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit())).then_some(id)
+}
+
+/// What `path` is in a commit: `blob`, `tree`, `commit` (a submodule), or nothing when it isn't there.
+/// It starts at the repository's top folder (`top`) or at `ctx`'s.
+fn kind_at(ctx: &ToolCtx, commit: &str, path: &str, top: bool) -> Option<String> {
+    let path = plain_path(path, ctx).filter(|p| p == path)?;
+    let from: &[&str] = if top { &["ls-tree", "-z", "--full-tree"] } else { &["ls-tree", "-z"] };
+    let out = git_reads(ctx, &[from, &[commit, "--", &path]].concat())?;
+    let Some(entry) = out.strip_suffix('\0') else { return out.is_empty().then(String::new) };
+    let (about, at) = entry.split_once('\t')?;
+    (at == path).then(|| about.split(' ').nth(1).map(String::from))?
+}
+
+/// What git says to a question about names, which starts no program and reaches no remote; None when
+/// it fails.
+fn git_reads(ctx: &ToolCtx, args: &[&str]) -> Option<String> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["--no-pager", "-c", "core.fsmonitor=false"]).args(args).current_dir(&ctx.cwd);
+    cmd.envs(git::ENV.iter().copied()).envs([("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "none"), ("GIT_LITERAL_PATHSPECS", "1")]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+    let out = cmd.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8(out.stdout).ok())?
 }
 
 /// Whether `git <args>` names one of the files: as a path, in a revision (`HEAD:.env`), in a pathspec
 /// (`:(top).env`) or as an option's value.
 fn git_names(globs: &[globset::GlobMatcher], args: &[&str], ctx: &ToolCtx) -> bool {
     // (paths in a revision start at the repository's top folder)
-    let top = ctx.cwd.ancestors().find(|d| d.join(".git").exists()).filter(|d| *d != ctx.cwd).map(ToolCtx::at);
+    let top = repository(ctx).filter(|d| *d != ctx.cwd).map(ToolCtx::at);
     let message = matches!(args.first(), Some(&("commit" | "tag")));
     args.iter().enumerate().skip(1).any(|(i, a)| {
         if (message && matches!(args[i - 1], "-m" | "-am" | "--message")) || a.starts_with(":!") || a.starts_with(":^") || (a.starts_with(":(") && a.contains("exclude")) {
@@ -668,7 +872,8 @@ impl Rules {
                 return Verdict::Ask("it can't be checked against your deny rules".into());
             }
         }
-        if name == "git" && git_prints(&git_args(input)) && self.deny.iter().any(|r| matches!(r.about, About::Read(_))) {
+        // (one that names a file kept from the agent was refused above)
+        if name == "git" && self.deny.iter().any(|r| matches!(r.about, About::Read(_))) && git_prints(&git_args(input), ctx) && !git_only_named(&git_args(input), ctx) {
             return Verdict::Ask("it can show files that a deny rule keeps from the agent".into());
         }
         let allow = || self.allow.iter().chain(chat);
@@ -731,7 +936,7 @@ impl Rule {
             About::Command(c) => matches!(name, "shell" | "git") && (matches!(c, Command::Any) || ran(name, input).0.iter().any(|w| c.names(w) == Fit::Yes) || self.same_text(name, input)),
             About::Read(g) if name == "git" => match g {
                 Some(g) => git_names(g, &git_args(input), ctx),
-                None => git_prints(&git_args(input)),
+                None => git_prints(&git_args(input), ctx),
             },
             About::Read(g) => matches!(name, "read" | "glob" | "grep") && files(g, path(".")),
             About::Edit(g) => matches!(name, "write" | "edit") && files(g, path(".")),
@@ -838,6 +1043,8 @@ const NOT_VERBS: &[&str] = &[
     "patch", "scale", "drain", "cordon", "taint", "untaint", "edit", "rollout", "attach", "debug", "proxy", "port-forward", "upgrade", "rollback", "state", "import", "workspace",
     // gh, aws, packages
     "api", "auth", "close", "rename", "transfer", "alias", "extension", "mv", "sync", "unpublish", "yank", "owner", "token", "access", "services",
+    // on another machine
+    "ssh", "scp", "connect", "call", "invoke", "execute", "run-command", "execute-command", "send-command", "start-session",
 ];
 /// The same, however the word goes on (`delete-stack`, `clean:all`).
 const DESTROYS: &[&str] = &["delete", "destroy", "remove", "terminate", "purge", "prune", "uninstall", "reset", "clean", "drop", "wipe", "force"];
@@ -874,6 +1081,8 @@ fn more_options(prog: &str, verb: &str) -> Vec<&'static str> {
         "pip" | "pip3" => &["-i", "-t", "--index-url", "--extra-index-url", "--target", "--prefix", "--root", "--log"],
         "kubectl" | "helm" => &["--kubeconfig", "--post-renderer", "--output-dir", "--cache-dir"],
         "terraform" => &["-chdir", "-out", "-state-out", "-generate-config-out", "-destroy"],
+        "gcloud" => &["--command", "--ssh-flag", "--flags-file"],
+        "az" => &["--command", "--command-id", "--scripts"],
         "docker" => &["-H", "-o", "--host", "--context", "--config", "--output", "--iidfile"],
         "git" => &["--output", "--output-directory", "--ext-diff", "--open-files-in-pager", "--upload-pack", "--receive-pack", "--exec"],
         _ => &[],
@@ -898,11 +1107,12 @@ fn does_more(words: &[String], covered: usize) -> bool {
         return false;
     }
     let options = more_options(prog, words.get(1).map_or("", String::as_str));
-    // `--outputFile` and `--output-file` are one; git takes any clear start of a name
+    // `--outputFile` and `--output-file` are one; these take any clear start of a name
     let name = |o: &str| o.trim_start_matches('-').split('=').next().unwrap_or("").replace('-', "").to_lowercase();
-    let short_names = matches!(prog, "git" | "mypy" | "rspec");
+    let packages = matches!(prog, "npm" | "pnpm" | "yarn" | "bun");
+    let short_names = packages || matches!(prog, "git" | "mypy" | "rspec" | "pip" | "pip3" | "make" | "file" | "mvn" | "phpunit" | "gcloud");
     // these write long options with one dash too
-    let one_dash = matches!(prog, "go" | "terraform" | "tsc");
+    let one_dash = packages || matches!(prog, "go" | "terraform" | "tsc");
     words[covered..].iter().any(|w| {
         if prog == "make" && w.contains('=') {
             return true;
@@ -913,7 +1123,7 @@ fn does_more(words: &[String], covered: usize) -> bool {
         options.iter().any(|o| {
             if long && (one_dash || o.starts_with("--")) {
                 match o.strip_suffix('*') {
-                    Some(start) => said.starts_with(&name(start)),
+                    Some(start) => said.starts_with(&name(start)) || (short_names && said.len() > 1 && name(start).starts_with(&said)),
                     None => said == name(o) || (short_names && said.len() > 1 && name(o).starts_with(&said)),
                 }
             } else {
@@ -1058,7 +1268,7 @@ mod tests {
     #[test]
     fn escapes_and_variables_dont_get_an_argument_past_a_rule() {
         let push = "Bash(git push:*)";
-        for c in [r"git p\ush", "git 'pu'sh", r#"git p"us"h"#, r"git -C x p\ush -f", r"git $'pu\x73h'", r"bash -c 'git p\ush'", "git {push,-f}"] {
+        for c in [r"git p\ush", "git 'pu'sh", r#"git p"us"h"#, r"git -C x p\ush -f", r"git $'pu\x73h'", r"git $'push\0x'", r"git pu$'\0'sh", r"git pu$'\x00abc'sh", r"git pu$'\u0000'sh", r"git $'push\c@x'", r"git $'pu\563h'", r"bash -c 'git p\ush'", "git {push,-f}"] {
             assert!(denied(push, c), "{c}");
         }
         assert!(denied("Bash(* --force)", r"git push --fo\rce") && denied("Bash(git push * main)", r"git p\ush origin main"));
@@ -1086,13 +1296,17 @@ mod tests {
             "trap 'rm x' EXIT", "trap \"rm x\" INT TERM", "f() { rm x; }; f", "f(){ rm x; }", "f () { rm x; }", "function f { rm x; }", "function f() { rm x; }", "f() ( rm x )", "f()\n{\nrm x\n}",
             "nohup -- rm x", "setsid rm x", "setsid -w rm x", "npx rm", "npx -y -p a rm", "npx -c 'rm x'", "npx --call='rm x'", "parallel rm ::: a b", "parallel -j 4 rm {} ::: a", "parallel ::: 'rm x' ls", "watch rm x",
             "watch -n 5 'rm x'", "flock /tmp/l rm x", "flock -w 5 /tmp/l -c 'rm x'", "caffeinate -t 5 rm x", "caffeinate -i rm x", "gtimeout 5 rm x", "script -q /dev/null rm x", "script -qc 'rm x' /dev/null",
-            "script /dev/null -c 'rm x'", "coproc rm x", "coproc NAME { rm x; }", "bash <<'E'\nrm x\nE",
+            "npx -w a rm x", "npx --workspace a rm", "pnpm exec rm x", "pnpm -r --filter a exec rm x", "pnpm -w exec rm x", "pnpm -c exec 'rm x'", "pnpm exec -c 'rm x'", "pnpm dlx rm", "yarn dlx rm x", "yarn exec rm x", "npm exec rm x",
+            "npm exec -- rm x", "npm x -w a -- rm x", "npm -w a exec rm x", "npm exec -c 'rm x'", "bun x rm x", "arch -arm64 rm x", "arch -arch arm64 -e A=1 rm x", "eval -- 'rm x'", "eval -- rm x", "bash -c -- 'rm x'",
+            "bash -c - 'rm x'", "bash -c -o pipefail 'rm x'", "bash -co pipefail 'rm x'", "bash -c +x 'rm x'", "case a in (a) rm x;; esac", "case a in(a) rm x;; esac", "case {a,b} in (x|a) rm x;; esac", "case a in (b) ls;; (a) rm x;; esac",
+            "case a in a) rm x;; esac", "case a in\n(a) rm x;; esac", "script /dev/null -c 'rm x'", "coproc rm x", "coproc NAME { rm x; }", "bash <<'E'\nrm x\nE",
         ] {
             assert!(denied(rule, c), "{c:?}: {:?}", shell(&[(Effect::Deny, rule)], c));
         }
         for c in [
             r"find . -exec grep rm {} \; -exec ls {} +", "fd -e x rm", "fd rm", "trap - EXIT", "f() { ls; }; f", "npx eslint .", "parallel echo ::: a", "watch ls", "flock l ls", "caffeinate -i ls", "script -q /dev/null ls",
-            "bash x.sh", "bash -euo pipefail x.sh", "bash --version", "python3 - <<'E'\nprint(1)\nE",
+            "bash x.sh", "bash -euo pipefail x.sh", "bash - x.sh", "bash --version", "[ -f x ] && ls", "[[ -d x ]]", "if [ -f x ]; then ls; fi", "[[ -d x && -f y ]] || ls", "pnpm exec eslint .", "npm rm x", "yarn add x", "arch",
+            "case a in (a) ls;; esac", "ls | xargs -0 bash -c 'ls \"$@\"' _", "python3 - <<'E'\nprint(1)\nE",
         ] {
             assert_eq!(shell(&[(Effect::Deny, rule)], c), Verdict::None, "{c:?}");
         }
@@ -1102,7 +1316,7 @@ mod tests {
     fn a_script_that_isnt_in_the_command_cant_be_checked() {
         for c in [
             "echo cm0geA== | base64 -d | sh", "cat x | bash", "cat x | sudo bash -s -- a", "cat x | bash -euo pipefail", "bash < x.sh", "sh /dev/stdin < x", "bash -s a <<E\n$X x\nE", "bash <<E\nr${X}m x\nE", "cat x | (sh)", "cat x | tee >(sh)", "bash <(cat x)",
-            "sh -c \"$(cat x)\"", "eval \"$(cat x)\"", "source <(cat x)", "cat x | sudo -s", "cat x | su", "cat x | parallel", "script /dev/null < x", "echo x | xargs -I{} sh -c '{}'", "echo x | xargs sh", "r$()m x",
+            "sh -c \"$(cat x)\"", "eval \"$(cat x)\"", "source <(cat x)", "cat x | sudo -s", "cat x | su", "cat x | parallel", "script /dev/null < x", "echo x | xargs -I{} sh -c '{}'", "echo x | xargs sh", "echo x | xargs bash -c", "find . -print0 | xargs -0 sh -c", "echo x | xargs -0 bash -ec --", "echo x | xargs env bash -o pipefail -c", ". -- /dev/stdin", "[$X y", "r$()m x",
         ] {
             assert!(matches!(shell(&[(Effect::Deny, "Bash(rm:*)"), (Effect::Allow, "Bash")], c), Verdict::Ask(_)), "{c:?}");
         }
@@ -1140,11 +1354,85 @@ mod tests {
     }
 
     #[test]
+    fn git_prints_only_files_it_is_sure_of() {
+        let dir = std::env::temp_dir().join(format!("devcat-rules-{}", uuid::Uuid::new_v4()));
+        for d in ["src", "secrets", "was"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let put = |f: &str, v: &str| std::fs::write(dir.join(f), v).unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).current_dir(&dir).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        run(&["init", "-q"]);
+        for f in [".env", "secrets/k", "was/.env", "src/a.rs", "src/b c.rs"] {
+            put(f, "one\n");
+        }
+        run(&["add", "-A"]);
+        run(&["commit", "-qm", "one"]);
+        // a folder that is a file now
+        std::fs::remove_dir_all(dir.join("was")).unwrap();
+        for f in [".env", "secrets/k", "src/a.rs", "was"] {
+            put(f, "two\n");
+        }
+        run(&["add", "-A"]);
+        run(&["commit", "-qm", "two"]);
+        let (blob, tree) = (run(&["rev-parse", "HEAD:.env"]), run(&["rev-parse", "HEAD:secrets"]));
+        let at = |cwd: &Path, args: &[&str]| live(&dir, None, &[(Effect::Deny, "Read(.env)"), (Effect::Deny, "Read(secrets/**)")]).check("git", &json!({ "args": args }), &ToolCtx::at(cwd));
+        let git = |args: &[&str]| at(&dir, args);
+        let (of_blob, of_tree, absolute) = (format!("{blob}:x"), format!("{tree}:k"), dir.join("src/a.rs"));
+        for a in [
+            // what looks like a safe option is a path, or another option's value
+            &["diff", "--", "--stat", "."][..],
+            // an option that takes the next argument: what follows its value is the pattern, not a file
+            &["grep", "-v", "--context", "1", "src/a.rs"], &["grep", "-v", "--after-context", "1", "src/a.rs"], &["grep", "-v", "--before-context", "1", "src/a.rs"], &["grep", "-v", "--max-count", "1", "src/a.rs"],
+            &["grep", "--untracked", "-v", "--context", "1", "src/a.rs"], &["diff", "--diff-filter", "src/a.rs"], &["diff", "--diff-algorithm", "src/a.rs"], &["diff", "--author", "--stat"], &["diff", "--grep", "--stat"], &["diff", "--since", "--stat"], &["diff", "--committer", "--stat"], &["diff", "--author=x", "--stat"], &["diff", "--author", "--", "--stat"],
+            &["diff", "--stat", "--author", "--", "-p"], &["diff", "--stat", "-U3"], &["diff", "--stat", "--patch-with-stat"], &["diff", "--stat", "--pat"], &["diff", "--exit-code"], &["log", "--cc"], &["log", "--author", "-p", "-p"], &["log", "-Gx"],
+            &["status", "--verb"], &["commit", "--dry-run"], &["stash", "list", "-p"], &["rebase", "--show-current-patch"], &["fetch", "--upload-pack=cat .env"], &["tag", "-l", "--format=%(raw)"], &["for-each-ref", "--format", "%(*raw)"], &["config", "--blob", "HEAD:x", "-l"], &["diffx"],
+            // a folder, a pattern, or nothing at all
+            &["diff", "--", "src"], &["diff", "--", "."], &["diff", "src"], &["diff", "--", "src/*.rs"], &["diff", "--", ":(top)src/a.rs"], &["diff", "--", "src/a.rs", "src"], &["diff", "--", "src/../src/a.rs"], &["diff", "--", "src/"], &["grep", "x"], &["grep", "x", "--", "src"], &["grep", "--", "x", "src/a.rs"],
+            &["grep", "-e", "x"], &["grep", "x", "HEAD"], &["grep", "-Ocat", "x", "--", "src/a.rs"], &["grep", "--no-index", "x", "--", "src/a.rs"], &["show", "HEAD"], &["show", "HEAD", "--", "src/a.rs"], &["show", ":/two:src/a.rs"], &["show", "HEAD^{/two}:src/a.rs"], &["show", "HEAD:src/a.rs", "HEAD"], &["diff", "HEAD~1"], &["diff", "HEAD~1", "HEAD"],
+            &["log", "-p", "--follow", "--", "src/a.rs"], &["diff", "--no-index", "src/a.rs", "was"], &["diff", "--ext-diff", "--", "src/a.rs"],
+            // a folder in the revision
+            &["diff", "HEAD~1", "--", "was"], &["diff", "HEAD~1..HEAD", "--", "was"], &["grep", "x", "HEAD~1", "--", "was"],
+            // an id doesn't say which file it is
+            &["diff", &blob, "--", "src/a.rs"], &["diff", &blob, "src/a.rs"], &["grep", "x", &blob, "--", "src/a.rs"], &["grep", "-e", "x", &blob, "--", "src/a.rs"], &["show", &blob], &["show", &of_blob], &["show", &of_tree], &["show", "--stat", &blob], &["diff", &tree, "HEAD", "--", "k"], &["cat-file", "-p", &blob],
+        ] {
+            assert!(matches!(git(a), Verdict::Ask(_)), "{a:?}: {:?}", git(a));
+        }
+        for a in [
+            &["diff", "--", "src/a.rs"][..], &["diff", "src/a.rs"], &["diff", "--", "./src/a.rs", "src/b c.rs"], &["diff", "HEAD~1", "--", "src/a.rs"], &["diff", "HEAD~1..HEAD", "--", "src/a.rs"], &["diff", "--cached", "-U5", "--", "src/a.rs"], &["diff", "HEAD~1:src/a.rs", "HEAD:src/a.rs"], &["diff", "--", "was"], &["diff", "--", absolute.to_str().unwrap()],
+            &["blame", "src/a.rs"], &["blame", "-L", "1,2", "HEAD~1", "--", "src/a.rs"], &["show", "HEAD:src/a.rs"], &["show", "HEAD~1:src/a.rs", "HEAD:./src/a.rs"], &["show", "HEAD:src"], &["grep", "-n", "x", "--", "src/a.rs"], &["grep", "-n", "x", "src/a.rs"], &["grep", "-n", "-e", "x", "HEAD~1", "--", "src/a.rs"],
+            &["diff", "--stat"], &["diff", "--stat", "--", "src"], &["log", "--author", "me", "--stat"], &["log", "--oneline", "--grep=x", "-5"], &["shortlog", "-sn"], &["commit", "-am", "x"], &["branch", "--merged"], &["pull", "--rebase"], &["checkout", "-b", "x"], &["rebase", "--continue"],
+        ] {
+            assert_eq!(git(a), Verdict::None, "{a:?}");
+        }
+        for a in [&["diff", "--", ".env"][..], &["show", "HEAD:secrets/k"], &["blame", ".env"], &["grep", "x", "--", "secrets/k"], &["diff", "src/a.rs", ".env"], &["show", "HEAD:src/a.rs", "HEAD:.env"]] {
+            assert!(matches!(git(a), Verdict::Deny(_)), "{a:?}: {:?}", git(a));
+        }
+        // from a folder below: paths start there, those of a revision at the top
+        let src = dir.join("src");
+        assert_eq!(at(&src, &["diff", "HEAD~1", "--", "a.rs"]), Verdict::None);
+        assert_eq!(at(&src, &["show", "HEAD:src/a.rs"]), Verdict::None);
+        assert!(matches!(at(&src, &["show", "HEAD:secrets/k"]), Verdict::Deny(_)) && matches!(at(&src, &["diff", "--", "../secrets/k"]), Verdict::Deny(_)));
+        // settings that make a call print more, or its paths start elsewhere
+        run(&["config", "commit.verbose", "2"]);
+        assert!(matches!(git(&["commit", "-m", "x"]), Verdict::Ask(_)));
+        run(&["config", "commit.verbose", "true"]);
+        assert_eq!(git(&["commit", "-m", "x"]), Verdict::None);
+        run(&["config", "core.worktree", dir.join("secrets").to_str().unwrap()]);
+        assert!(matches!(git(&["diff", "--", "k"]), Verdict::Ask(_)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_prefix_doesnt_cover_options_that_write_or_run_something() {
         for (rule, c) in [
             ("Bash(rg:*)", "rg --pre ./x.sh a"), ("Bash(rg:*)", "rg a --pre=./x.sh"), ("Bash(rg *)", "rg -e -- --pre=./x a"), ("Bash(tree:*)", "tree -o f"), ("Bash(tree:*)", "tree -ao f"), ("Bash(git diff:*)", "git diff --output=f"), ("Bash(git diff:*)", "git diff --output f"),
             ("Bash(git log:*)", "git log --ext-d"), ("Bash(git grep:*)", "git grep -Osh x"), ("Bash(git grep:*)", "git grep --open-files=sh x"), ("Bash(git branch:*)", "git branch -D x"), ("Bash(eslint:*)", "eslint --fix ."), ("Bash(eslint:*)", "eslint -o f ."),
-            ("Bash(jest:*)", "jest --output-file=f"), ("Bash(tsc:*)", "tsc --outdir /x"), ("Bash(tsc:*)", "tsc -outDir /x"), ("Bash(go test:*)", "go test -exec ./x ./..."), ("Bash(go test:*)", "go test --toolexec=./x"), ("Bash(npm test:*)", "npm test --script-shell=./x"),
+            ("Bash(jest:*)", "jest --output-file=f"), ("Bash(tsc:*)", "tsc --outdir /x"), ("Bash(tsc:*)", "tsc -outDir /x"), ("Bash(go test:*)", "go test -exec ./x ./..."), ("Bash(go test:*)", "go test --toolexec=./x"), ("Bash(npm test:*)", "npm test --script-shell=./x"), ("Bash(npm test:*)", "npm test --script-sh=./x.sh"), ("Bash(npm test:*)", "npm test -script-shell ./x"), ("Bash(pip list:*)", "pip list --lo=f"), ("Bash(make test:*)", "make test --eva=x"),
+            ("Bash(gcloud compute ssh vm:*)", "gcloud compute ssh vm --command=x"), ("Bash(gcloud compute ssh vm:*)", "gcloud compute ssh vm --comm x"),
             ("Bash(make test:*)", "make test SHELL=./x"), ("Bash(cargo check:*)", "cargo check --config x"), ("Bash(pytest:*)", "pytest --basetemp=/x"), ("Bash(git diff * --stat)", "git diff --output=f --stat"),
         ] {
             assert!(!allowed(rule, c), "{rule} {c}");
@@ -1235,7 +1523,8 @@ mod tests {
         assert_eq!(one("gcloud compute instances list --limit=5"), "Bash(gcloud compute instances list:*)");
         // only as it is: these words don't say what it does
         for c in ["rm -rf x", "python x.py", "node -e 1", "sudo ls", "bash x.sh", "git push origin main", "git -C x status", "docker run a", "npx tsc", "./x.sh a", "npm exec x", "terraform -chdir=x plan", "FOO=1 npm test",
-            "git stash clear", "git stash", "git checkout .", "docker system prune", "docker system df", "docker volume rm x", "docker image prune", "kubectl delete pod x", "gh pr close 1", "gh api user", "aws ec2 terminate-instances x", "gcloud compute instances delete x", "make clean-all", "npm uninstall x"] {
+            "git stash clear", "git stash", "git checkout .", "docker system prune", "docker system df", "docker volume rm x", "docker image prune", "kubectl delete pod x", "gh pr close 1", "gh api user", "aws ec2 terminate-instances x", "gcloud compute instances delete x", "make clean-all", "npm uninstall x",
+            "gcloud compute ssh vm", "gcloud beta compute ssh vm --zone=a", "gcloud compute scp a vm:b", "gcloud sql connect db", "az ssh vm", "aws ecs execute-command --cluster x", "gh codespace ssh", "gcloud compute ssh vm --command=ls"] {
             assert_eq!(one(c), format!("Bash({c})"), "{c}");
         }
         assert_eq!(one("python -c 'print(1)'"), "Bash(python -c 'print(1)')");
