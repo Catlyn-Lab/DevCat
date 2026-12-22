@@ -60,6 +60,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   short result (lines read, matches, exit code and last line, rows returned), and an edit shows its diff: only the lines
   that change are marked, and a long one opens with **Show more**. A finished turn folds into one line as before, but its
   failed steps stay in view. **Settings → Appearance → DevCat Agent steps** folds the running turn too.
+- **DevCat Agent: more slash commands** (#242): **/clear** starts a new chat in the tab, **/resume** goes on with an
+  earlier one, **/model** picks the model (`/model opus` switches directly), and **/rewind**, **/context**, **/cost**,
+  **/permissions**, **/memory** and **/help** open what they say. None of these is sent to the model. **/init** has the agent write or
+  update `AGENTS.md`, and **/review** has it review your uncommitted changes. A command or skill of your own with the same
+  name runs instead, also for `/compact`, and the list says so.
 - **DevCat Agent: a reply cut off at the output limit says so** (#179): one that was all thinking is told to go on, and
   a turn that is still cut off after three more tries ends with "stopped at the output limit" instead of looking
   answered. `agent_delegate` reports it.

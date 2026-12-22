@@ -283,6 +283,7 @@ pub fn run() {
             mcp_audit::mcp_audit_clear,
             // Memory shared by the coding agents
             memory::memory_list,
+            memory::memory_place,
             memory::memory_save,
             memory::memory_delete,
             memory::claude::memory_claude_preview,

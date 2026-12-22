@@ -4,6 +4,7 @@
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
 import { escape, nextPolicy, numberKey, tooSoon } from "./keys.ts";
 import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, diffRows, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, resultLine, retryLabel, toBlocks, turnStart, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
+import { allCommands, findModel, whatToDo } from "./slash.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -218,6 +219,26 @@ eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ bus
   eq([d.plus, d.minus], [2, 2], "what stays isn't counted");
   const big = Array.from({ length: 3000 }, (_, n) => `l${n}`).join("\n");
   eq(diffRows(big, big.replace(/l/g, "m")).length, 6000, "a huge one isn't compared line by line");
+}
+
+// --- slash commands: which there are, what runs here, and what's sent
+{
+  const folder = [{ name: "review", description: "Ours", argumentHint: "<file>", skill: false }, { name: "deploy", description: "Ship it", argumentHint: "", skill: true }];
+  const all = allCommands(folder, false), ghost = allCommands([], true);
+  const idle = { busy: false, ghost: false }, busy = { busy: true, ghost: false };
+  eq(all.slice(0, 3).map((c) => c.name), ["clear", "compact", "model"], "DevCat's own first");
+  eq(all.filter((c) => c.name === "review").map((c) => [c.description, c.replaces ?? false]), [["Ours", true]], "the folder's of the same name wins, once, and says so");
+  eq(all[all.length - 1].name, "deploy", "then the folder's");
+  eq(ghost.map((c) => c.name).filter((n) => ["resume", "memory", "init", "review"].includes(n)), [], "a ghost chat has none of these");
+  eq([whatToDo("/clear", all, idle), whatToDo("/model sonnet 5 ", all, idle), whatToDo("/cost", all, busy)], [{ run: "clear", args: "" }, { run: "model", args: "sonnet 5" }, { run: "cost", args: "" }], "run in the window");
+  for (const t of ["/init", "/review a.ts", "/compact keep the plan", "/deploy", "/etc/hosts is wrong", "/unknown", "what does /clear do?"]) eq(whatToDo(t, all, idle), { send: true }, `${t} is sent`);
+  eq(["/clear", "/resume", "/rewind", "/compact"].map((t) => "refuse" in whatToDo(t, all, busy)), [true, true, true, true], "not while it works");
+  eq(whatToDo("/init", all, busy), { send: true }, "a message can wait for its turn");
+  eq(["/resume", "/memory", "/init", "/review"].map((t) => "refuse" in whatToDo(t, ghost, { busy: false, ghost: true })), [true, true, true, true], "typed in a ghost chat: says so");
+  eq("refuse" in whatToDo("/clear the cache in redis", all, idle), true, "a sentence doesn't clear the chat");
+  eq(whatToDo("/clear", allCommands([{ name: "clear", description: "", argumentHint: "", skill: false }], false), busy), { send: true }, "the user's own /clear is a message");
+  const ids = ["claude-sonnet-5", "claude-opus-5", "claude-opus-5-fast"];
+  eq([findModel("sonnet", ids), findModel("claude-opus-5", ids), findModel("opus", ids), findModel("gpt", ids)], ["claude-sonnet-5", "claude-opus-5", null, null], "a model by a part of its name, when only one has it");
 }
 
 console.log("agent model: ok");

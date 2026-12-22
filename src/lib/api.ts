@@ -83,6 +83,8 @@ export const api = {
   mcpAuditClear: () => invoke<void>("mcp_audit_clear"),
   // Memory every coding agent shares (served by `devcat mcp`)
   memoryList: () => invoke<PlaceMemories[]>("memory_list"),
+  /** Where a folder's memories are kept: its project's, or the folder's own. */
+  memoryPlace: (cwd: string) => invoke<MemoryPlace>("memory_place", { cwd }),
   memorySave: (memory: { place: MemoryPlace; name: string; description: string; kind: MemoryKind; body: string; oldName?: string }) => invoke<Memory>("memory_save", { memory }),
   memoryDelete: (place: MemoryPlace, name: string) => invoke<void>("memory_delete", { place, name }),
   memoryClaudePreview: () => invoke<ClaudeImportPlan>("memory_claude_preview"),

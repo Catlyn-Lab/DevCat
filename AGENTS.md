@@ -414,7 +414,9 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
   the agent: a chat opened again must declare the same tools.
 - **Slash commands are text, never programs** (`commands.rs`): a template from a repository doesn't run its
   `` !`command` `` lines; what it asks for goes to the model as the message's context, and the log keeps what the user
-  typed. Ghost chats have none.
+  typed. Ghost chats have none. DevCat's own are in `features/agent/slash.ts`: `window` ones run in the chat's window and
+  are never sent, `message` ones (`/init`, `/review`, `commands::built_in`) are the user's message. The user's command of
+  the same name wins, in the list and in `start_turn`.
 - **Editing a message forks the chat** (`agent_fork`, `Session::fork`): the original stays as it was. Not for ghost
   chats (a copy would outlive them), not while the agent works, and not from the phone dispatcher.
 - **The permission mode is live** (`LivePolicy`, `agent_policy`): the harness reads it before every step and call, never

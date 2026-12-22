@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errMsg } from "../../lib/api";
 import { useProviders } from "../claude/providers";
-import { chatTabTitle } from "../claude/open";
+import { basename, chatTabTitle } from "../claude/open";
 import { useTabs } from "../../store/tabs";
 import { WINDOW_LABEL } from "../../lib/windows";
 import type { AiProvider, AgentModel, AgentDecision, AgentLiveEvent, AgentPlanAnswer, AgentPolicy } from "../../lib/types";
@@ -363,6 +363,38 @@ export async function editMessage(tabId: string, key: string) {
   } catch (e) {
     patch(tabId, () => ({ error: errMsg(e) }));
   }
+}
+
+/** Show another chat in this tab: a new one (`/clear`), or a saved one (`/resume`). The one it had is
+ *  kept, in Sessions (a ghost chat isn't). */
+async function switchChat(tabId: string, sessionId: string | null, title: string | null) {
+  const c = useAgent.getState().chats[tabId];
+  const tab = useTabs.getState().tabs.find((t) => t.id === tabId);
+  if (!c?.sessionId || c.busy || !tab || tab.type !== "claude") return;
+  const old = c.sessionId;
+  // (no session until the other one is open: a message sent meanwhile mustn't go to the old one)
+  patch(tabId, () => ({ ...emptyChat(), providerId: c.providerId, providerName: c.providerName, attachments: c.attachments, policy: c.policy, sandbox: c.sandbox, effort: c.effort }));
+  lastSeq.delete(old);
+  await api.agentClose(old).catch(() => {});
+  if (sessionId) {
+    useTabs.getState().update(tabId, { sessionId, ...(title && !tab.connId ? { title: chatTabTitle(tab.cwd, title) } : {}) } as never);
+    return;
+  }
+  const id = await openChat(tabId, tab.cwd, c.providerId, null, tab.connId ?? null, !!tab.ghost);
+  if (!id) return;
+  // the model picked for this chat stays, as in Claude Code
+  if (c.model) patch(tabId, () => ({ model: c.model }));
+  useTabs.getState().update(tabId, { sessionId: id, ...(tab.connId || tab.ghost ? {} : { title: `${basename(tab.cwd)} · ${c.providerName}` }) } as never);
+}
+
+/** `/clear`: a new chat in this tab. */
+export const clearChat = (tabId: string) => switchChat(tabId, null, null);
+
+/** `/resume`: go on with a saved chat in this tab, or in the tab that has it open. */
+export async function resumeChat(tabId: string, sessionId: string, title: string) {
+  const open = tabOfSession(sessionId);
+  if (open) return useTabs.getState().activate(open);
+  await switchChat(tabId, sessionId, title);
 }
 
 /** Put the chat folder's files back to how they were before one of the user's messages (`key`: its

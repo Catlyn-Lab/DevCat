@@ -358,6 +358,7 @@ const agentEvents = [
   { event: "title", title: "Refunds in the last 30 days" },
 ];
 
+let chatsOpened = 0, firstOpen = 0;
 const agentContext = (ghost: boolean, focus: boolean) => ({
   rules: ghost ? [] : ["AGENTS.md"], skills: ghost ? [] : ["release-notes"], mcp: [], notices: [], mcpLoading: false,
   connections: ghost ? [] : ["shop-db", "shop-cache", "prod-cluster"], hooks: [],
@@ -485,9 +486,19 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
       (providersList as unknown[]).push(saved);
       return saved;
     }
-    case "ai_agent_models": return [{ id: "claude-sonnet-5", context: 1_000_000, price: { input: 3, output: 15, cacheRead: 0.3 } }];
+    case "ai_agent_models": return [
+      { id: "claude-sonnet-5", context: 1_000_000, price: { input: 3, output: 15, cacheRead: 0.3 } },
+      { id: "claude-opus-5", context: 1_000_000, price: { input: 5, output: 25, cacheRead: 0.5 } },
+      { id: "claude-haiku-5", context: 200_000, price: null },
+    ];
     case "agent_sandbox": return { available: true, reason: null };
     case "agent_jobs": return [];
+    case "agent_commands": return [
+      { name: "review", description: "Review a file the way this team does", argumentHint: "<file>", path: "/tmp/devcat-demo/storefront/.claude/commands/review.md", skill: false },
+      { name: "release-notes", description: "Write the release notes from the merged pull requests", argumentHint: "", path: "/tmp/devcat-demo/storefront/.agents/skills/release-notes/SKILL.md", skill: true },
+    ];
+    case "agent_permissions": return { rules: [], problems: [], note: args.sessionId === "demo-ghost" ? "A ghost chat takes no rules." : null };
+    case "memory_place": return { kind: "project", id: "p-shop" };
     case "agent_sessions": return [
       { id: "demo-chat", title: "Refunds in the last 30 days", updatedMs: NOW - 2 * 60_000, messages: 2 },
       { id: "demo-2", title: "Add a cache to getOrder()", updatedMs: NOW - 3 * 3_600_000, messages: 5 },
@@ -496,6 +507,16 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
     case "agent_open": {
       const ghost = !!args.ghostWindow;
       const focus = !!args.connectionId;
+      // the first chat shows the made-up one (the shots); a new one after it (/clear) is empty
+      const id = args.sessionId as string | null;
+      // (React opens it twice in development)
+      firstOpen ||= Date.now();
+      const first = Date.now() - firstOpen < 2_000;
+      if (!first) chatsOpened++;
+      if (!ghost && !focus && (id ? id !== "demo-chat" : !first)) return {
+        sessionId: id ?? `demo-new-${chatsOpened}`, title: "", model: "claude-sonnet-5", providerName: "DevCat Agent", busy: false,
+        events: id && !id.startsWith("demo-new") ? agentEvents.slice(0, 7) : [], usage: usage(0, 0), context: agentContext(false, false), live: [], seq: 0,
+      };
       return {
         sessionId: ghost ? "demo-ghost" : "demo-chat", title: ghost ? "" : "Refunds in the last 30 days", model: "claude-sonnet-5", providerName: "DevCat Agent",
         busy: false, events: ghost ? [] : agentEvents, usage: ghost ? usage(0, 0) : usage(51700, 1020), context: agentContext(ghost, focus), live: [], seq: 0,

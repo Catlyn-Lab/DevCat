@@ -1415,6 +1415,11 @@ pub async fn run_turn(session_id: &str, text: &str, policy: Policy, context_wind
     Ok((end.as_str().unwrap_or("error").to_string(), error))
 }
 
+/// `/compact [what to keep]`: summarize the conversation now instead of sending a message.
+fn compact_focus(text: &str) -> Option<String> {
+    text.trim().strip_prefix("/compact").filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace)).map(str::to_string)
+}
+
 /// Start a turn in the background; the handle gives how it ended. While one runs, the message is
 /// queued for it instead (`queue`, the chat's messages: no handle then), or refused (a job's).
 #[allow(clippy::too_many_arguments)]
@@ -1431,16 +1436,17 @@ async fn start_turn(session_id: &str, text: String, policy: Policy, model: Optio
     {
         return Err(AppError::msg(format!("The sandbox isn't available here: {why}")));
     }
-    // `/compact [what to keep]`: summarize the conversation now instead of sending a message.
-    let compact = text.trim().strip_prefix("/compact").filter(|rest| attachments.is_empty() && (rest.is_empty() || rest.starts_with(char::is_whitespace))).map(str::to_string);
-    let (message, images) = with_attachments(&text, &attachments, run.remote.as_deref()).await;
-    // `/name args`: one of the user's commands (or skills) from the chat's folder; the model gets
-    // what it says with the message (a ghost chat has none: it starts from nothing, and a chat on
-    // an SSH host has no skills: they belong to this computer)
-    let command = match (&compact, &run.ghost, &run.remote) {
-        (None, None, None) => devcat_harness::commands::expand(&text, std::path::Path::new(&run.cwd), home_dir().as_deref()).map(|(_, ask)| ask),
+    // `/name args`: one of the user's commands (or skills) from the chat's folder, or DevCat's own
+    // `/init` and `/review`; the model gets what it says with the message (a ghost chat has none: it
+    // starts from nothing, and a chat on an SSH host has no commands or skills of the user's: they
+    // belong to this computer)
+    let theirs = match (&run.ghost, &run.remote) {
+        (None, None) => devcat_harness::commands::expand(&text, std::path::Path::new(&run.cwd), home_dir().as_deref()).map(|(_, ask)| ask),
         _ => None,
     };
+    let compact = if theirs.is_none() && attachments.is_empty() { compact_focus(&text) } else { None };
+    let command = theirs.or_else(|| if run.ghost.is_none() { devcat_harness::commands::built_in(&text) } else { None });
+    let (message, images) = with_attachments(&text, &attachments, run.remote.as_deref()).await;
     // the files were put back to a checkpoint since the agent last worked (`agent_restore`)
     let command: Vec<String> = if compact.is_none() { run.restored.lock().take().into_iter().chain(command).collect() } else { command.into_iter().collect() };
     // While it works, a message from the chat goes in before its next step, as in Claude Code: no
@@ -1806,6 +1812,13 @@ pub fn shutdown_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_is_a_command_only_by_its_whole_name() {
+        assert_eq!(compact_focus(" /compact ").as_deref(), Some(""));
+        assert_eq!(compact_focus("/compact keep the plan").as_deref(), Some(" keep the plan"));
+        assert_eq!((compact_focus("/compactor"), compact_focus("what does /compact do?")), (None, None));
+    }
 
     #[test]
     fn a_chat_continued_later_keeps_the_model_it_chose() {

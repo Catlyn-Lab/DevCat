@@ -17,13 +17,16 @@ import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import { GHOST_SUGGESTIONS, HARNESS, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, resultLine, stillChanged, str, summarize, toBlocks, todoList, turnStart, whyAsks, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
-import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
+import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearChat, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
 import { composing, escape, nextPolicy, numberKey, tooSoon } from "./keys";
 import { useClaude } from "../claude/store";
 import { isRemote } from "../../lib/remotePath";
 import { PermissionsDialog } from "./Permissions";
 import { historyFor, remember } from "./history";
 import { useStepsView } from "./prefs";
+import { allCommands, findModel, whatToDo, type SlashCommand } from "./slash";
+import { CostDialog, HelpDialog, ModelDialog, ResumeDialog } from "./SlashDialogs";
+import { openMemory } from "../memory/MemoryDialog";
 
 export default function AgentChat({ tabId, cwd, connId = null, ghost = false, provider, visible, onReview }: { tabId: string; cwd: string; connId?: string | null; ghost?: boolean; provider: AiProvider; visible: boolean; onReview: () => void }) {
   const chat = useAgent((s) => s.chats[tabId]);
@@ -189,7 +192,7 @@ function ChatBody({ tabId, cwd, visible, onReview, provider }: { tabId: string; 
           This project's files allow {chat.context.rulesWaiting} thing{chat.context.rulesWaiting === 1 ? "" : "s"} without asking. They don't count until you accept them. <button onClick={() => setPermissions(true)} className="text-accent hover:underline">Review</button>
         </div>
       )}
-      <Composer tabId={tabId} cwd={cwd} visible={visible} provider={provider} onPermissions={() => setPermissions(true)} />
+      <Composer tabId={tabId} cwd={cwd} visible={visible} provider={provider} onPermissions={() => setPermissions(true)} onRewind={() => setEarlier(true)} />
       {earlier && <EarlierMessages tabId={tabId} onClose={closeEarlier} />}
       {permissions && <PermissionsDialog tabId={tabId} onClose={closePermissions} />}
     </div>
@@ -1038,9 +1041,8 @@ function EditedFiles({ items, tabId, cwd, onReview }: { items: Item[]; tabId: st
 }
 
 /** How full the context window is (ring + %), with the details on click. */
-function ContextMeter({ tabId, models }: { tabId: string; models: AgentModel[] }) {
+function ContextMeter({ tabId, models, open, setOpen }: { tabId: string; models: AgentModel[]; open: boolean; setOpen: (open: boolean) => void }) {
   const chat = useAgent((s) => s.chats[tabId])!;
-  const [open, setOpen] = useState(false);
   const win = contextWindow(chat.model, models);
   const used = chat.contextTokens;
   const pct = Math.min(100, Math.round((used / win.tokens) * 100));
@@ -1102,13 +1104,10 @@ const SHORTCUTS = [
   "Shift+Tab: Plan, Ask first, Auto-edit",
   "↑ / ↓: messages you sent",
   "1 – 9: pick an answer; 1 / 2 / 3: Allow, Always allow, Deny",
-].join("\n");
+];
+const SHORTCUT_TEXT = SHORTCUTS.join("\n");
 
-type SlashCommand = { name: string; description: string; argumentHint: string; skill: boolean };
-const COMPACT: SlashCommand = { name: "compact", description: "Summarize the conversation now, to free the context window", argumentHint: "[what to keep]", skill: false };
-const PERMISSIONS: SlashCommand = { name: "permissions", description: "See and change what runs without asking, always asks or never runs", argumentHint: "", skill: false };
-
-function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: string; cwd: string; visible: boolean; provider: AiProvider; onPermissions: () => void }) {
+function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { tabId: string; cwd: string; visible: boolean; provider: AiProvider; onPermissions: () => void; onRewind: () => void }) {
   const chat = useAgent((s) => s.chats[tabId])!;
   const [text, setText] = useState("");
   // ↑ / ↓: where in the history (null = the message being written), and that message meanwhile
@@ -1128,26 +1127,59 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
   const [running, setRunning] = useState<{ model: string; effort: Effort } | null>(null);
   if (chat.busy !== !!running) setRunning(chat.busy ? { model: chat.model, effort: chat.effort } : null);
   const later = running ? [chat.model !== running.model && "model", chat.effort !== running.effort && "thinking level"].filter(Boolean).join(" and ") : "";
-  // `/…`: the folder's commands and skills to pick from (a ghost chat has none)
+  // `/…`: DevCat's commands, and the folder's commands and skills (a ghost chat has none, nor has a
+  // chat on an SSH host)
   const ghost = !!chat.context?.ghost;
-  const [commands, setCommands] = useState<SlashCommand[]>([]);
+  const [theirs, setTheirs] = useState<SlashCommand[]>([]);
   useEffect(() => {
-    if (ghost) return void setCommands([]);
+    if (ghost || isRemote(cwd)) return void setTheirs([]);
     let live = true;
-    void api.agentCommands(cwd).then((c) => { if (live) setCommands(c); }, () => {});
+    void api.agentCommands(cwd).then((c) => { if (live) setTheirs(c); }, () => {});
     return () => { live = false; };
   }, [cwd, ghost]);
+  const commands = useMemo(() => allCommands(theirs, ghost), [theirs, ghost]);
+  const [dialog, setDialog] = useState<{ kind: "model" | "resume" | "cost" | "help"; typed?: string } | null>(null);
+  const closeDialog = useCallback(() => {
+    setDialog(null);
+    box.current?.focus({ preventScroll: true });
+  }, []);
+  const [meter, setMeter] = useState(false);
+  // why a command didn't run, or what it did: until the next key
+  const [notice, setNotice] = useState<string | null>(null);
+  /** Run a command of the chat's window. */
+  const run = (name: string, args: string) => {
+    switch (name) {
+      case "clear": return void clearChat(tabId);
+      case "resume": return setDialog({ kind: "resume" });
+      case "rewind": return chat.items.some((i) => i.kind === "user" && !i.queued && i.text) ? onRewind() : setNotice("You haven't sent a message in this chat yet.");
+      case "context": return setMeter(true);
+      case "cost": return setDialog({ kind: "cost" });
+      case "permissions": return onPermissions();
+      case "memory": return openMemory("memories", cwd);
+      case "help": return setDialog({ kind: "help" });
+      case "model": {
+        // (a provider that doesn't list its models takes any name)
+        const id = args && (models.length ? findModel(args, models.map((m) => m.id)) : args);
+        if (id) {
+          setModel(tabId, id);
+          return setNotice(`Model: ${id}${chat.busy ? ", after this turn" : ""}`);
+        }
+        if (!models.length) return setNotice("This connection doesn't list its models: write /model and the model's name.");
+        return setDialog({ kind: "model", typed: args });
+      }
+    }
+  };
   const [pick, setPick] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const slash = /^\/(\S*)$/.exec(text);
   // (not while stepping through what was sent: ↑ / ↓ keep doing that)
-  const matches = slash && dismissed !== text && !recall ? [COMPACT, PERMISSIONS, ...commands.filter((c) => c.name !== PERMISSIONS.name)].filter((c) => c.name.startsWith(slash[1])).slice(0, 8) : [];
+  const matches = slash && dismissed !== text && !recall ? commands.filter((c) => c.name.startsWith(slash[1])) : [];
+  const picked = Math.min(pick, matches.length - 1);
+  const listbox = useRef<HTMLDivElement>(null);
+  useEffect(() => { listbox.current?.children[picked]?.scrollIntoView({ block: "nearest" }); }, [picked]);
   const complete = (c: SlashCommand) => {
-    // nothing to add to this one: it opens right away
-    if (c === PERMISSIONS) {
-      setText("");
-      return onPermissions();
-    }
+    // the window's own: right away
+    if (c.own?.kind === "window") return void submit(`/${c.name}`);
     setText(`/${c.name} `);
     setPick(0);
     box.current?.focus();
@@ -1171,13 +1203,15 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
   }, [chat.draft, tabId]);
 
   // while it works too: the message goes in before its next step, as in Claude Code
-  const submit = async () => {
-    if (!text.trim() && !chat.attachments.length) return;
-    const t = text;
+  const submit = async (t = text) => {
+    if (!t.trim() && !chat.attachments.length) return;
+    // DevCat's own commands are never sent to the model
+    const what = whatToDo(t, commands, { busy: chat.busy, ghost });
+    if ("refuse" in what) return setNotice(what.refuse);
+    setNotice(null);
     setText("");
-    // DevCat's own: never sent to the model
-    if (t.trim() === `/${PERMISSIONS.name}`) return onPermissions();
     setRecall(null);
+    if ("run" in what) return run(what.run, what.args);
     // a ghost chat's messages aren't kept for ↑ either
     if (await send(tabId, t)) { if (!chat.context?.ghost) remember(cwd, t); }
     else setText(t);
@@ -1213,7 +1247,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
     }
     // the command list: ↑ / ↓ choose, Tab or Enter take it, Esc closes it
     if (matches.length) {
-      const at = Math.min(pick, matches.length - 1);
+      const at = picked;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
         setPick((at + (e.key === "ArrowDown" ? 1 : matches.length - 1)) % matches.length);
@@ -1277,7 +1311,8 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
           <span className="text-faint">or keep chatting to change it</span>
         </div>
       )}
-      <div role="status" className={clsx("flex flex-wrap justify-center gap-1.5 text-[12px] text-muted", (now || later) && "mb-1.5")}>
+      <div role="status" className={clsx("flex flex-wrap justify-center gap-1.5 text-[12px] text-muted", (now || later || notice) && "mb-1.5")}>
+        {notice && <span className="rounded-full border border-line bg-raised px-3 py-0.5 text-fg">{notice}</span>}
         {now && <span className="rounded-full border border-line bg-raised px-3 py-0.5"><span className="font-medium text-fg">{now.label}</span> · {now.hint}</span>}
         {later && <span className="rounded-full border border-line bg-raised px-3 py-0.5">The new {later} counts after this turn</span>}
       </div>
@@ -1288,13 +1323,15 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
           </div>
         )}
         {matches.length > 0 && (
-          <div role="listbox" aria-label="Commands" className="flex flex-col gap-0.5 border-b border-line px-1.5 py-1.5">
+          <div ref={listbox} role="listbox" aria-label="Commands" className="flex max-h-[min(40vh,380px)] flex-col gap-0.5 overflow-y-auto border-b border-line px-1.5 py-1.5">
             {matches.map((c, n) => (
-              <button key={c.name} role="option" aria-selected={n === Math.min(pick, matches.length - 1)} onMouseDown={(e) => { e.preventDefault(); complete(c); }}
-                className={clsx("flex min-w-0 items-baseline gap-2 rounded-md px-2 py-1 text-left text-[12.5px]", n === Math.min(pick, matches.length - 1) ? "bg-hover text-fg" : "text-muted hover:bg-hover/60")}>
+              <button key={c.name} role="option" aria-selected={n === picked} onMouseDown={(e) => { e.preventDefault(); complete(c); }}
+                className={clsx("flex min-w-0 items-baseline gap-2 rounded-md px-2 py-1 text-left text-[12.5px]", n === picked ? "bg-hover text-fg" : "text-muted hover:bg-hover/60")}>
                 <span className="shrink-0 font-mono text-fg">/{c.name}</span>
                 {c.argumentHint && <span className="shrink-0 font-mono text-[11.5px] text-faint">{c.argumentHint}</span>}
                 <span className="min-w-0 truncate">{c.skill ? `Skill · ${c.description}` : c.description}</span>
+                {c.replaces && <span className="ml-auto shrink-0 text-[11.5px] text-faint" title={`DevCat has a /${c.name} too: yours runs`}>yours, instead of DevCat's</span>}
+                {chat.busy && c.own?.idle && <span className="ml-auto shrink-0 text-[11.5px] text-faint">once it's done</span>}
               </button>
             ))}
           </div>
@@ -1304,7 +1341,7 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
           data-composer
           rows={2}
           value={text}
-          onChange={(e) => { setText(e.target.value); setRecall(null); setPick(0); }}
+          onChange={(e) => { setText(e.target.value); setRecall(null); setPick(0); setNotice(null); }}
           onKeyDown={onKey}
           onPaste={(e) => {
             const files = [...e.clipboardData.files];
@@ -1349,8 +1386,8 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
           </label>
           <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <span className="flex items-center gap-2 text-[11px] whitespace-nowrap text-faint">
-            <button type="button" title={SHORTCUTS} aria-label={`Keyboard shortcuts. ${SHORTCUTS}`} className="flex size-5 items-center justify-center rounded-full hover:bg-hover hover:text-fg"><CircleHelp className="size-3.5" /></button>
-            <ContextMeter tabId={tabId} models={models} />
+            <button type="button" title={`${SHORTCUT_TEXT}\n\nClick for the commands too`} aria-label={`Commands and keyboard shortcuts. ${SHORTCUT_TEXT}`} onClick={() => setDialog({ kind: "help" })} className="flex size-5 items-center justify-center rounded-full hover:bg-hover hover:text-fg"><CircleHelp className="size-3.5" /></button>
+            <ContextMeter tabId={tabId} models={models} open={meter} setOpen={setMeter} />
             {tokens > 0 && cacheRate !== null && cacheRate > 0 && <span title="Share of this chat's input the provider read from its cache">{cacheRate}% cached</span>}
             {cost !== null && price && (
               <span title={`Estimated at ${chat.model}'s list price: $${price.input.toFixed(2)} in, $${price.output.toFixed(2)} out${price.cacheRead !== null ? `, $${price.cacheRead.toFixed(2)} cached` : ""} per million tokens (OpenRouter's catalog when the provider doesn't say)`}>≈{fmtCost(cost)}</span>
@@ -1367,6 +1404,10 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
         </div>
         </div>
       </div>
+      {dialog?.kind === "model" && <ModelDialog tabId={tabId} models={models} typed={dialog.typed ?? ""} onClose={closeDialog} />}
+      {dialog?.kind === "resume" && <ResumeDialog tabId={tabId} cwd={cwd} onClose={closeDialog} />}
+      {dialog?.kind === "cost" && <CostDialog tabId={tabId} models={models} onClose={closeDialog} />}
+      {dialog?.kind === "help" && <HelpDialog commands={commands} shortcuts={SHORTCUTS} onClose={closeDialog} />}
     </div>
   );
 }
