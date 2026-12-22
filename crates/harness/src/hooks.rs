@@ -520,8 +520,9 @@ fn wildcard(pattern: &str, text: &str) -> bool {
 /// leads its own process group (setsid); on Windows it's put in a job object, which what it
 /// starts joins too (Git Bash's processes don't form a tree `taskkill /T` can follow).
 pub(crate) struct Tree {
+    /// The process, negative for its whole group (what `kill` takes).
     #[cfg(unix)]
-    pid: Option<u32>,
+    pid: Option<i32>,
     #[cfg(windows)]
     job: Option<job::Job>,
     armed: bool,
@@ -529,9 +530,16 @@ pub(crate) struct Tree {
 
 impl Tree {
     pub(crate) fn of(child: &tokio::process::Child) -> Tree {
+        Tree::with(child, true)
+    }
+
+    /// `group`: the child leads its own process group (else only the child itself is killed; on
+    /// Windows what it started always goes with it).
+    pub(crate) fn with(child: &tokio::process::Child, group: bool) -> Tree {
+        let _ = group;
         Tree {
             #[cfg(unix)]
-            pid: child.id(),
+            pid: child.id().map(|p| if group { -(p as i32) } else { p as i32 }),
             #[cfg(windows)]
             job: child.raw_handle().and_then(job::Job::with),
             armed: true,
@@ -540,6 +548,36 @@ impl Tree {
 
     pub(crate) fn done(mut self) {
         self.armed = false;
+    }
+
+    /// Ask it to end (SIGTERM), so a server can close what it has open. Windows has no such thing for
+    /// a process without a window: there it's killed.
+    pub(crate) fn ask(&self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            send_signal(pid, 15);
+        }
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.kill();
+        }
+    }
+}
+
+/// Tests: what was signalled.
+#[cfg(all(test, unix))]
+pub(crate) static SIGNALED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(unix)]
+fn send_signal(pid: i32, sig: i32) {
+    #[cfg(test)]
+    SIGNALED.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // SAFETY: a plain system call.
+    unsafe {
+        kill(pid, sig);
     }
 }
 
@@ -550,13 +588,15 @@ impl Drop for Tree {
         }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            unsafe extern "C" {
-                fn kill(pid: i32, sig: i32) -> i32;
-            }
-            // its group id is its pid; 9 = SIGKILL
-            // SAFETY: a plain system call.
-            unsafe {
-                kill(-(pid as i32), 9);
+            // 9 = SIGKILL
+            let kill_group = || send_signal(pid, 9);
+            kill_group();
+            // macOS misses a process that's being forked at that moment, and it would live on: a
+            // stop right as a command starts something hits this most of the time
+            #[cfg(target_os = "macos")]
+            for ms in [2, 5] {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                kill_group();
             }
         }
         #[cfg(windows)]
@@ -787,6 +827,8 @@ pub fn tool_names(name: &str) -> Vec<&str> {
     let mut n = vec![name];
     n.extend_from_slice(match name {
         "shell" | "git" => &["Bash"],
+        "shell_output" => &["BashOutput"],
+        "shell_stop" => &["KillShell", "KillBash"],
         "read" => &["Read"],
         "write" => &["Write", "apply_patch"],
         "edit" => &["Edit", "MultiEdit", "apply_patch"],

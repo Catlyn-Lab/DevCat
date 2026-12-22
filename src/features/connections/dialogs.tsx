@@ -1,9 +1,10 @@
 // Promise-based confirm / prompt dialogs. <DialogHost/> is mounted once by ConnectionDialog
 // (which AppShell mounts globally), so any feature can `await confirmDialog(...)`.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { create } from "zustand";
 import { Button, Dialog, Input } from "../../components/ui";
 import { setCloseGuard } from "../../store/tabs";
+import { leftOver } from "../agent/keys";
 
 interface ConfirmOpts {
   title: string;
@@ -59,6 +60,8 @@ export function DialogHost() {
 }
 
 function ConfirmView({ opts, onDone }: { opts: ConfirmOpts; onDone: (v: boolean) => void }) {
+  // the key that asked for this, held down or pressed again at once, doesn't answer it
+  const since = useMemo(() => performance.now(), [opts]);
   return (
     <Dialog
       open
@@ -68,7 +71,8 @@ function ConfirmView({ opts, onDone }: { opts: ConfirmOpts; onDone: (v: boolean)
       footer={
         <>
           <Button onClick={() => onDone(false)}>Cancel</Button>
-          <Button autoFocus variant={opts.danger ? "danger" : "primary"} onClick={() => onDone(true)}>
+          <Button autoFocus variant={opts.danger ? "danger" : "primary"} onClick={() => onDone(true)}
+            onKeyDown={(e) => { if (leftOver(e.nativeEvent, since, performance.now())) e.preventDefault(); }}>
             {opts.confirmLabel ?? "OK"}
           </Button>
         </>

@@ -392,6 +392,10 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 
 ## DevCat Agent: tools, commands and settings
 
+- **A command's output is shown while it runs, never recorded twice**: a tool says it to `ToolCtx::live`, and
+  `run_live` passes it on as `AgentEvent::ToolProgress` at most every 100 ms and only the end of a burst. It isn't in
+  the session log (the result is), `send_with` keeps one event per call for a chat opened meanwhile, and a call that is
+  cut short keeps what was printed (`Live::cut_short`).
 - **One thing at a time waits for the user**: approvals, `ask_user` and plans all take `Agent::asking`. A card ignores
   the keys that answer it for half a second after it shows up or takes the focus (`tooSoon` in keys.ts), so a second
   press meant for the card before can't answer it; a new kind of card needs both.
@@ -408,9 +412,26 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 - **What the model is sent about tools comes from the log** (`agent::active_tools`, `Registry::declared`): with many
   MCP tools only the ones found with `tool_search` or used go along, in the registry's order. Don't keep that state in
   the agent: a chat opened again must declare the same tools.
+- **`@path` and `!command` are for the computer's chat box** (`features/agent/mentions.ts`, `mentions.rs` and
+  `Agent::user_command` in the harness): the window finds the mentions and passes them to `agent_send`; the phone
+  and chat apps pass none, so there `@` is text, and `agent_run_command` isn't in the phone dispatcher. A mentioned
+  file is read by the chat's own `read`; one that a deny or ask rule names isn't, and the user is told. `!` runs
+  through the chat's own `shell` without asking, except for ask rules and the danger floor; deny rules refuse it. In
+  the log it's a `User` event with the hook `Shell`, so it's never a title or a message to go back to, and it ends
+  with `userCommandEnd`, not `turnEnd`.
+- **Commands in the background** (`jobs.rs` in the harness; `shell` with `background`, `shell_output`, `shell_stop`)
+  belong to one chat (`Run::jobs`) and die with it: `agent::close` and `shutdown_all` kill them, and so does dropping
+  the last `Jobs`. Starting one is a `shell` call, so approvals, rules, the danger floor and the sandbox hold. Only
+  chats of this computer's window get them (`background()` in `agent.rs`), and ticket agents where the board allows
+  commands: a phone's, scheduled, delegated or chat app's chat has nobody to see them run. On an SSH host the script
+  (`BACKGROUND` in `agent_ssh.rs`) stops the process group when the connection's stdin closes: keep it so, or a lost
+  connection leaves the command there. The `shells` event always has the whole list and isn't replayed
+  (`AgentOpened::shells` is). Whatever ends a chat in the window asks first (`mayEndShells`).
 - **Slash commands are text, never programs** (`commands.rs`): a template from a repository doesn't run its
   `` !`command` `` lines; what it asks for goes to the model as the message's context, and the log keeps what the user
-  typed. Ghost chats have none.
+  typed. Ghost chats have none. DevCat's own are in `features/agent/slash.ts`: `window` ones run in the chat's window and
+  are never sent, `message` ones (`/init`, `/review`, `commands::built_in`) are the user's message. The user's command of
+  the same name wins, in the list and in `start_turn`.
 - **Editing a message forks the chat** (`agent_fork`, `Session::fork`): the original stays as it was. Not for ghost
   chats (a copy would outlive them), not while the agent works, and not from the phone dispatcher.
 - **The permission mode is live** (`LivePolicy`, `agent_policy`): the harness reads it before every step and call, never

@@ -585,6 +585,12 @@ pub async fn memory_list() -> AppResult<Vec<PlaceMemories>> {
     tokio::task::spawn_blocking(overview).await.map_err(|e| AppError::msg(e.to_string()))
 }
 
+/// Where the memories of a folder are kept: its project's, or the folder's own.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn memory_place(cwd: String) -> AppResult<Place> {
+    tokio::task::spawn_blocking(move || place_for_folder(Path::new(&cwd), &projects())).await.map_err(|e| AppError::msg(e.to_string()))
+}
+
 /// Remove a memory (from the app).
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn memory_delete(place: Place, name: String) -> AppResult<()> {

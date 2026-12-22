@@ -17,10 +17,12 @@ use crate::error::{AppError, AppResult};
 use async_trait::async_trait;
 use devcat_harness::approval::Kind;
 use devcat_harness::message::ToolSpec;
+use devcat_harness::tools::live::Live;
 use devcat_harness::tools::{fs, git, shell, Tool, ToolCtx, ToolOutput};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 
 /// The harness tools a chat on an SSH host gets from here instead.
 pub const REPLACED: &[&str] = &["read", "write", "edit", "glob", "grep", "shell", "git"];
@@ -116,6 +118,52 @@ impl Host {
             Some(i) => Ok(Out { code: out.code, stdout: out.stdout[i + MARK.len()..].to_vec(), stderr: out.stderr }),
             None if out.code == 255 => Err(ToolOutput::err(remote::connect_error(&t, out.stderr.trim()).to_string())),
             None => Err(ToolOutput::err(format!("{} didn't run the command: {}", self.label, out.stderr.trim()))),
+        }
+    }
+
+    /// [`Host::run`] for a command that may take a while and print a lot: what it prints is said to
+    /// `live` as it comes, and only its start and end are kept. Its output with its exit code, or
+    /// None for the code when it ran out of time.
+    async fn run_live(&self, script: &str, args: &[String], timeout: Duration, live: &Live) -> Result<(String, Option<i32>), ToolOutput> {
+        let t = self.target()?;
+        let script = format!("printf '%s' {}\n{script}", q(MARK));
+        let (mut child, _askpass) = remote::start(&t, &script, args, false).await.map_err(|e| ToolOutput::err(e.to_string()))?;
+        let (mut stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let (mut out, mut err) = (shell::Capped::default(), shell::Capped::default());
+        let mut began = false;
+        let unsaid = Live::default();
+        let read = async {
+            let output = async {
+                // what a login script prints first isn't the command's
+                let mut start = Vec::new();
+                let mut buf = vec![0; 64 * 1024];
+                while let Ok(n @ 1..) = stdout.read(&mut buf).await {
+                    start.extend_from_slice(&buf[..n]);
+                    if let Some(i) = find(&start, MARK.as_bytes()) {
+                        began = true;
+                        let rest = start.split_off(i + MARK.len());
+                        out.fill(rest.as_slice().chain(&mut stdout), live).await;
+                        break;
+                    }
+                    // (the mark may be cut in two)
+                    start.drain(..start.len().saturating_sub(MARK.len()));
+                }
+            };
+            tokio::join!(output, err.fill(stderr, &unsaid));
+            child.wait().await
+        };
+        let status = tokio::time::timeout(timeout, read).await;
+        let text = out.text().trim_end().to_string();
+        let code = match status {
+            Err(_) => return Ok((text, None)),
+            Ok(s) => s.ok().and_then(|s| s.code()).unwrap_or(-1),
+        };
+        let err = err.text();
+        match (began, code) {
+            (true, code) => Ok((text, Some(code))),
+            // an exit code 255 before the script began is ssh's own
+            (false, 255) => Err(ToolOutput::err(remote::connect_error(&t, err.trim()).to_string())),
+            (false, _) => Err(ToolOutput::err(format!("{} didn't run the command: {}", self.label, err.trim()))),
         }
     }
 
@@ -480,7 +528,7 @@ fi
 exit 0"#;
 
 /// Files under `root` on the host (see [`FILES`]), relative, hidden ones left out.
-async fn files(host: &Host, root: &str) -> Result<Vec<String>, ToolOutput> {
+pub async fn files(host: &Host, root: &str) -> Result<Vec<String>, ToolOutput> {
     let out = host.run(FILES, &[p(root), q(if host.rg { "rg" } else { "" })], None, SEARCH_TIMEOUT).await?;
     if out.code != 0 {
         return Err(out.error(&format!("Can't search {root}")));
@@ -694,25 +742,59 @@ impl Tool for Shell {
         // the pipeline's limit: over the host's own and the local one below, so their message wins
         shell::limit_of(input) + Duration::from_secs(20)
     }
-    async fn run(&self, input: Value, _: &ToolCtx) -> ToolOutput {
+    async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
         let Some(command) = input.get("command").and_then(Value::as_str) else { return ToolOutput::err("Missing required string parameter `command`.") };
         let limit = shell::limit_of(&input);
         let secs = if self.0.timeout { limit.as_secs().to_string() } else { String::new() };
         let sh = if self.0.shell == "sh" { "sh" } else { "bash" };
-        let out = match self.0.run(SHELL, &[p(&normalize(&self.0.root)), q(&secs), q(sh), q(command)], None, limit + Duration::from_secs(10)).await {
-            Ok(o) => o,
-            Err(e) if e.content.contains("didn't answer in time") => {
+        let args = [p(&normalize(&self.0.root)), q(&secs), q(sh), q(command)];
+        let (text, code) = match self.0.run_live(SHELL, &args, limit + Duration::from_secs(10), &ctx.live).await {
+            Ok((text, Some(code))) => (text, code),
+            Ok((text, None)) => {
                 let more = if self.0.timeout { String::new() } else { format!(" {} has no `timeout` command, so it may still be running there.", self.0.label) };
-                return ToolOutput::err(format!("Timed out after {} s.{more}", limit.as_secs()));
+                return ToolOutput::err(format!("{text}\nTimed out after {} s.{more}", limit.as_secs()).trim_start().to_string());
             }
             Err(e) => return e,
         };
-        let text = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
         // `timeout` ends with 124 (137 after -k) when it stopped the command
-        if self.0.timeout && matches!(out.code, 124 | 137) {
+        if self.0.timeout && matches!(code, 124 | 137) {
             return ToolOutput::err(format!("{text}\nTimed out after {} s and was stopped, with everything it started.", limit.as_secs()).trim_start().to_string());
         }
-        shell::exit_output(text, Some(out.code).filter(|c| *c >= 0))
+        shell::exit_output(text, Some(code).filter(|c| *c >= 0))
+    }
+}
+
+/// A command in the background: $1 = folder, $2 = shell, $3 = the command. It runs in its own process
+/// group, and the script waits for it. Another one reads the connection (stdin): when that closes (a
+/// stop, the chat closed, DevCat quit, the network gone), the group is stopped.
+const BACKGROUND: &str = r#"exec 2>&1
+cd "$1" || exit 1
+exec 3<&0
+if command -v setsid >/dev/null 2>&1; then setsid "$2" -lc "$3" </dev/null 3<&- &
+else set -m; "$2" -lc "$3" </dev/null 3<&- & set +m; fi
+job=$!
+(cat <&3; kill -TERM -- "-$job"; sleep 2; kill -KILL -- "-$job") >/dev/null 2>&1 &
+watch=$!
+wait "$job"
+code=$?
+# the watchdog first: left there, it would signal the group's number after it's free
+kill -KILL "$watch" 2>/dev/null
+wait "$watch" 2>/dev/null
+kill -KILL -- "-$job" 2>/dev/null
+exit "$code""#;
+
+/// Starts a chat's background commands on its host (`devcat_harness::jobs`).
+pub struct InBackground(pub Arc<Host>);
+
+#[async_trait]
+impl devcat_harness::jobs::Starter for InBackground {
+    async fn start(&self, command: &str, _: &ToolCtx) -> Result<devcat_harness::jobs::Started, ToolOutput> {
+        let h = &self.0;
+        let t = h.target()?;
+        let sh = if h.shell == "sh" { "sh" } else { "bash" };
+        let script = format!("printf '%s' {}\n{BACKGROUND}", q(MARK));
+        let (child, askpass) = remote::start(&t, &script, &[p(&normalize(&h.root)), q(sh), q(command)], true).await.map_err(|e| ToolOutput::err(e.to_string()))?;
+        Ok(devcat_harness::jobs::Started { child, group: false, mark: Some(MARK.into()), keep: Box::new(askpass) })
     }
 }
 
@@ -741,7 +823,7 @@ impl Tool for Git {
     fn timeout(&self, _: &Value) -> Duration {
         GIT_TIMEOUT + FILE_TIMEOUT + Duration::from_secs(10)
     }
-    async fn run(&self, input: Value, _: &ToolCtx) -> ToolOutput {
+    async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
         let a = match git::args(&input) {
             Ok(a) => a,
             Err(e) => return e,
@@ -769,11 +851,11 @@ impl Tool for Git {
         let mut args = vec![p(&root), q(if reading { "1" } else { "0" })];
         args.extend(git::BASE.iter().map(|s| q(s)));
         args.extend(a.iter().map(|s| q(s)));
-        let out = match self.0.run(&script, &args, None, GIT_TIMEOUT).await {
-            Ok(o) => o,
-            Err(e) => return e,
-        };
-        shell::exit_output(String::from_utf8_lossy(&out.stdout).trim_end().to_string(), Some(out.code).filter(|c| *c >= 0))
+        match self.0.run_live(&script, &args, GIT_TIMEOUT, &ctx.live).await {
+            Ok((text, Some(code))) => shell::exit_output(text, Some(code).filter(|c| *c >= 0)),
+            Ok((text, None)) => ToolOutput::err(format!("{text}\nTimed out after {} s.", GIT_TIMEOUT.as_secs()).trim_start().to_string()),
+            Err(e) => e,
+        }
     }
 }
 
@@ -920,6 +1002,17 @@ mod tests {
         let fail = Shell(h.clone()).run(json!({ "command": "echo boom; exit 255" }), &ctx).await;
         assert!(fail.is_error && fail.content.contains("boom") && fail.content.contains("exit code 255"), "{}", fail.content);
 
+        // said as it comes, and what a command printed before its time ran out stays
+        let live = Live::new();
+        let slow = json!({ "command": "echo one; sleep 1; echo two", "timeout_secs": 20 });
+        let watched = ToolCtx { live: live.clone(), ..ctx.clone() };
+        let shell = Shell(h.clone());
+        let first = async { tokio::time::timeout(Duration::from_millis(900), live.piece()).await };
+        let (out, first) = tokio::join!(shell.run(slow, &watched), first);
+        assert_eq!((out.content.as_str(), first.unwrap().trim()), ("one\ntwo", "one"));
+        let (text, code) = h.run_live("exec 2>&1\necho begun\nexec sleep 30", &[], Duration::from_secs(1), &Live::default()).await.unwrap();
+        assert_eq!((text.as_str(), code), ("begun", None));
+
         let plain = |args: &[&str]| std::process::Command::new("git").args(args).current_dir(&dir).output().unwrap();
         plain(&["init", "-q"]);
         let st = Git(h.clone()).run(json!({ "args": ["status", "--short"] }), &ctx).await;
@@ -937,6 +1030,77 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn background_commands_run_on_the_host_and_end_with_the_connection() {
+        use devcat_harness::jobs::{Jobs, SHELL_OUTPUT, SHELL_STOP};
+        let (dir, h) = project();
+        let ctx = ToolCtx::at(&h.uri);
+        let alive = |pid: &str| std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().is_ok_and(|o| !o.stdout.is_empty() && !o.stdout.starts_with(b"Z"));
+        let gone = async |pid: &str| {
+            for _ in 0..150 {
+                if !alive(pid) { return true }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            false
+        };
+        for how in ["stop", "close"] {
+            let jobs = Jobs::default();
+            let mut t = devcat_harness::tools::Registry::default();
+            t.add(Shell(h.clone()));
+            devcat_harness::jobs::add(&mut t, Arc::new(InBackground(h.clone())), &jobs);
+            let out = t.get("shell").unwrap().run(json!({ "command": "sleep 300 & echo $! > child; pwd; echo up; wait", "background": true }), &ctx).await;
+            assert!(!out.is_error && out.content.ends_with("up") && out.content.contains(h.root.rsplit('/').next().unwrap()), "{}", out.content);
+            let child = std::fs::read_to_string(dir.join("child")).unwrap();
+            assert!(alive(&child));
+            if how == "stop" {
+                let out = t.get(SHELL_STOP).unwrap().run(json!({ "id": "job_1" }), &ctx).await;
+                assert!(out.content.starts_with("job_1 was stopped"), "{}", out.content);
+            } else {
+                jobs.close();
+            }
+            assert!(gone(&child).await, "{how}: it runs on at the host");
+        }
+        // its exit code and its last words come over
+        let jobs = Jobs::default();
+        let mut t = devcat_harness::tools::Registry::default();
+        t.add(Shell(h.clone()));
+        devcat_harness::jobs::add(&mut t, Arc::new(InBackground(h.clone())), &jobs);
+        t.get("shell").unwrap().run(json!({ "command": "echo a; sleep 2; echo b >&2; exit 5", "background": true }), &ctx).await;
+        for _ in 0..100 {
+            if jobs.running() == 0 { break }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let end = t.get(SHELL_OUTPUT).unwrap().run(json!({ "id": "job_1" }), &ctx).await;
+        assert!(end.content.starts_with("job_1 has ended with exit code 5") && end.content.ends_with("\nb"), "{}", end.content);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A command that ends by itself leaves no watchdog behind: the connection closing later must
+    /// signal nothing (the group's number may be another program's by then).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_watchdog_is_gone_once_the_command_has_ended() {
+        let (dir, h) = project();
+        let log = dir.join("signals");
+        // (`kill` is a builtin: a function of that name sees what the script and its watchdog signal)
+        let script = format!("kill() {{ echo \"$*\" >> {}; command kill \"$@\" 2>/dev/null; }}\n{BACKGROUND}", sh_quote(&log.to_string_lossy()));
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", &script, "devcat", &h.root, "sh", "exit 3"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+        let mut child = cmd.spawn().unwrap();
+        let connection = child.stdin.take().unwrap();
+        // (waited for by hand: `Child::wait` would close the connection first)
+        let code = loop {
+            if let Some(status) = child.try_wait().unwrap() { break status.code() }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(code, Some(3));
+        std::fs::write(&log, "").unwrap();
+        drop(connection);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "", "signalled after the command was over");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn the_probe_finds_the_folder_and_its_rules() {
         let (dir, h) = project();

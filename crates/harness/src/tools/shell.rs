@@ -1,5 +1,6 @@
 //! Run a command: PowerShell on Windows, bash (or sh) elsewhere. Each call is a fresh process in
 //! the project folder; output is stdout and stderr together, then the exit code.
+use super::live::{Decoder, Live};
 use super::{Tool, ToolCtx, ToolOutput, str_arg};
 use crate::approval::Kind;
 use crate::message::ToolSpec;
@@ -10,7 +11,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
-const MAX_TIMEOUT: Duration = Duration::from_secs(600);
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Bytes kept of the start and of the end of each of a command's streams. The model gets far less
 /// ([`super::MAX_OUTPUT`]); the rest is for the saved copy of a long output.
@@ -92,7 +93,7 @@ impl Tool for Shell {
 /// A stream's output, cut as it's read: its first and last [`KEEP`] bytes, so a command that prints
 /// gigabytes doesn't take them in memory.
 #[derive(Default)]
-struct Capped {
+pub struct Capped {
     head: Vec<u8>,
     /// At most twice [`KEEP`] between two cuts.
     tail: Vec<u8>,
@@ -100,7 +101,7 @@ struct Capped {
 }
 
 impl Capped {
-    fn push(&mut self, mut bytes: &[u8]) {
+    pub fn push(&mut self, mut bytes: &[u8]) {
         let room = KEEP - self.head.len();
         if room > 0 {
             let (first, rest) = bytes.split_at(room.min(bytes.len()));
@@ -119,15 +120,18 @@ impl Capped {
         self.dropped += over as u64;
     }
 
-    /// Read `from` to its end. What came before a stop is in here already.
-    async fn fill(&mut self, mut from: impl AsyncRead + Unpin) {
+    /// Read `from` to its end, and say it to `live` as it comes. What came before a stop is in here
+    /// already.
+    pub async fn fill(&mut self, mut from: impl AsyncRead + Unpin, live: &Live) {
         let mut buf = vec![0; 64 * 1024];
+        let mut decoder = Decoder::default();
         while let Ok(n @ 1..) = from.read(&mut buf).await {
             self.push(&buf[..n]);
+            live.say(&decoder.text(&buf[..n]));
         }
     }
 
-    fn text(mut self) -> String {
+    pub fn text(mut self) -> String {
         self.trim();
         if self.dropped == 0 {
             self.head.append(&mut self.tail);
@@ -160,17 +164,7 @@ fn joined(out: Capped, err: Capped) -> String {
 /// takes too long is an error with what it printed until then. `what` names the program in errors.
 pub(super) async fn run_process(mut cmd: tokio::process::Command, ctx: &ToolCtx, limit: Duration, what: &str) -> Result<(String, Option<i32>), ToolOutput> {
     cmd.current_dir(&ctx.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    #[cfg(unix)]
-    // Its own session: no terminal to take over (see #2), and the whole group can be killed.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc_setsid();
-            Ok(())
-        });
-    }
-    // DevCat has no console of its own: without this, Windows opens one per command and it flashes
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    own_group(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| ToolOutput::err(format!("Couldn't start {what}: {e}")))?;
     // On a timeout or a stop (this future is dropped), what the command started goes with it.
     // Killing only the shell would leave a build or an install running: it keeps its locks, and
@@ -179,7 +173,7 @@ pub(super) async fn run_process(mut cmd: tokio::process::Command, ctx: &ToolCtx,
     let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
     let (mut out, mut err) = (Capped::default(), Capped::default());
     let read = async {
-        tokio::join!(out.fill(stdout), err.fill(stderr));
+        tokio::join!(out.fill(stdout, &ctx.live), err.fill(stderr, &ctx.live));
         child.wait().await
     };
     let Ok(status) = tokio::time::timeout(limit, read).await else {
@@ -189,6 +183,35 @@ pub(super) async fn run_process(mut cmd: tokio::process::Command, ctx: &ToolCtx,
     // it ended by itself: what it left running on purpose stays
     tree.done();
     Ok((joined(out, err), status.ok().and_then(|s| s.code())))
+}
+
+/// Its own session: no terminal to take over (see #2), and the whole group can be killed.
+fn own_group(cmd: &mut tokio::process::Command) {
+    #[cfg(unix)]
+    // SAFETY: only an async-signal-safe call between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc_setsid();
+            Ok(())
+        });
+    }
+    // DevCat has no console of its own: without this, Windows opens one per command and it flashes
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+
+/// Starts a chat's background commands on this computer (`crate::jobs`), as [`Shell`] would.
+pub struct Local;
+
+#[async_trait]
+impl crate::jobs::Starter for Local {
+    async fn start(&self, command: &str, ctx: &ToolCtx) -> Result<crate::jobs::Started, ToolOutput> {
+        let (mut cmd, guard) = command_for(command, ctx).map_err(|e| ToolOutput::err(format!("Not run: the sandbox is on and couldn't be used. {e}")))?;
+        cmd.current_dir(&ctx.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        own_group(&mut cmd);
+        let child = cmd.spawn().map_err(|e| ToolOutput::err(format!("Couldn't start {}: {e}", shell_name())))?;
+        Ok(crate::jobs::Started { child, group: true, mark: None, keep: Box::new(guard) })
+    }
 }
 
 /// The output of a finished process for the model: an error unless it exited with 0.

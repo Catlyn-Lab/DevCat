@@ -15,10 +15,11 @@ import type { ClaudeImportItem, ClaudeImportPlan, Memory, MemoryKind, MemoryPlac
 import { Segmented } from "../connections/dialog/formBits";
 import { OtherComputers, useMemoryChanged } from "./OtherComputers";
 
-const useOpen = create<{ open: boolean; view: View }>(() => ({ open: false, view: "claude" }));
+const useOpen = create<{ open: boolean; view: View; folder: string | null }>(() => ({ open: false, view: "claude", folder: null }));
 type View = "claude" | "memories" | "computers";
 
-export const openMemory = (view: View = "claude") => useOpen.setState({ open: true, view });
+/** `folder`: its memories come first. */
+export const openMemory = (view: View = "claude", folder: string | null = null) => useOpen.setState({ open: true, view, folder });
 
 export function MemoryDialog() {
   const open = useOpen((s) => s.open);
@@ -209,10 +210,14 @@ function Memories() {
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [filter, setFilter] = useState("");
+  const folder = useOpen((s) => s.folder);
+  const [here, setHere] = useState<MemoryPlace | null>(null);
 
   const load = useCallback(() => {
-    api.memoryList().then(setPlaces, (e) => setError(errMsg(e)));
-  }, []);
+    // (the folder's place first: the list is drawn in its order from the start)
+    void (folder ? api.memoryPlace(folder).catch(() => null) : Promise.resolve(null)).then(setHere)
+      .then(() => api.memoryList()).then(setPlaces, (e) => setError(errMsg(e)));
+  }, [folder]);
   // reload when memories arrive from another computer
   const arrived = useMemoryChanged();
   useEffect(load, [load, arrived]);
@@ -235,20 +240,25 @@ function Memories() {
   const q = filter.trim().toLowerCase();
   const matches = (m: Memory) => !q || [m.name, m.description, m.body, m.origin].some((s) => s.toLowerCase().includes(q));
   const total = places.reduce((n, p) => n + p.memories.length, 0);
+  const isHere = (p: PlaceMemories) => !!here && placeKey(p.place) === placeKey(here);
+  const inOrder = [...places.filter(isHere), ...places.filter((p) => !isHere(p))];
 
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center gap-2">
         <Input data-filter className="flex-1" placeholder={`Search ${total} memor${total === 1 ? "y" : "ies"}`} value={filter} onChange={(e) => setFilter(e.target.value)} />
-        <Button onClick={() => setEditing({ place: { kind: "global" } })}><Plus className="size-3.5" />New memory</Button>
+        <Button onClick={() => setEditing({ place: places.some(isHere) ? here! : { kind: "global" } })}><Plus className="size-3.5" />New memory</Button>
       </div>
       {total === 0 && (
         <div className="rounded-md border border-line p-3 text-xs text-muted">
           No memories yet. Agents save them as they work (ask one to "remember" something), or sync Claude Code's memory in.
         </div>
       )}
+      {here && total > 0 && !places.some((p) => isHere(p) && p.memories.length) && (
+        <div className="text-xs text-muted">Nothing is saved for this chat's folder yet. These are the other memories.</div>
+      )}
       <div className="flex max-h-[52vh] flex-col gap-3 overflow-auto">
-        {places.map((p) => {
+        {inOrder.map((p) => {
           const shown = p.memories.filter(matches);
           if (!shown.length && (q || p.place.kind !== "global" || !p.handoffs)) return null;
           return (
@@ -256,6 +266,7 @@ function Memories() {
               <div className="flex items-center gap-2 pb-1 text-xs font-medium">
                 <span className="truncate">{p.label}</span>
                 <span className="text-faint">{shown.length}</span>
+                {isHere(p) && <Badge tone="info">This chat's folder</Badge>}
                 {p.handoffs > 0 && <Badge tone="accent">{p.handoffs} open handoff{p.handoffs === 1 ? "" : "s"}</Badge>}
               </div>
               <div className="rounded-md border border-line">

@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errMsg } from "../../lib/api";
 import { useProviders } from "../claude/providers";
-import { chatTabTitle } from "../claude/open";
+import { basename, chatTabTitle } from "../claude/open";
 import { carryTabColor } from "../claude/tabColorsStore";
 import { useTabs } from "../../store/tabs";
 import { WINDOW_LABEL } from "../../lib/windows";
@@ -150,7 +150,7 @@ export async function openChat(tabId: string, cwd: string, providerId: string, s
     // A turn still running: its events so far come after the log.
     patch(tabId, (c) => applyAll({
       ...c, sessionId: o.sessionId, providerId, title: o.title, model: o.model, providerName: o.providerName, busy: o.busy, opening: false,
-      items: itemsFromLog(o.events), usage: o.usage, context: o.context, contextTokens: lastContext(o.events),
+      items: itemsFromLog(o.events), usage: o.usage, context: o.context, contextTokens: lastContext(o.events), shells: o.shells ?? [],
     }, o.live ?? []));
     // then what was sent while it opened (minus what `live` already had)
     if (early.length) queue(tabId, o.sessionId, early);
@@ -177,7 +177,21 @@ export async function closeChat(tabId: string) {
   }
 }
 
-export async function send(tabId: string, text: string): Promise<boolean> {
+/** Run a command the user typed (`!command`) in the chat's folder. False when it didn't start. */
+export async function runCommand(tabId: string, command: string): Promise<boolean> {
+  const c = useAgent.getState().chats[tabId];
+  if (!c?.sessionId) return false;
+  try {
+    await api.agentRunCommand(c.sessionId, command, c.sandbox && useSandbox.getState().available === true);
+    return true;
+  } catch (e) {
+    patch(tabId, () => ({ error: errMsg(e) }));
+    return false;
+  }
+}
+
+/** `mentions`: the paths the text names with `@`: they go to the model with it. */
+export async function send(tabId: string, text: string, mentions: string[] = []): Promise<boolean> {
   const c = useAgent.getState().chats[tabId];
   // while it works too: the message goes in before its next step
   if (!c?.sessionId || (!text.trim() && !c.attachments.length)) return false;
@@ -188,7 +202,7 @@ export async function send(tabId: string, text: string): Promise<boolean> {
     // where there's no sandbox, a saved "on" doesn't stop the chat
     const sandbox = c.sandbox && useSandbox.getState().available === true;
     // the mode as it is now: it may have been switched while the models were listed
-    const sendIt = () => api.agentSend(c.sessionId!, text.trim(), useAgent.getState().chats[tabId]?.policy ?? c.policy, c.model || null, c.attachments, contextWindow(c.model, models).tokens, sandbox, c.effort);
+    const sendIt = () => api.agentSend(c.sessionId!, text.trim(), useAgent.getState().chats[tabId]?.policy ?? c.policy, c.model || null, c.attachments, contextWindow(c.model, models).tokens, sandbox, c.effort, mentions);
     try {
       await sendIt();
     } catch (e) {
@@ -207,9 +221,10 @@ export async function send(tabId: string, text: string): Promise<boolean> {
   }
 }
 
-export function stop(tabId: string) {
+/** Stop the agent; its background commands go on unless `shells`. */
+export function stop(tabId: string, shells = false) {
   const c = useAgent.getState().chats[tabId];
-  if (c?.sessionId) void api.agentStop(c.sessionId).catch(() => {});
+  if (c?.sessionId) void api.agentStop(c.sessionId, shells).catch(() => {});
 }
 
 export async function answer(tabId: string, toolUseId: string, decision: AgentDecision) {
@@ -322,12 +337,12 @@ export function dismissError(tabId: string) {
 
 /** Put a message back in the chat box to write it again. */
 export function writeAgain(tabId: string, text: string) {
-  patch(tabId, () => ({ draft: text }));
+  patch(tabId, () => ({ draft: text, draftElsewhere: null }));
 }
 
 /** The chat box took the unsent messages back. */
 export function clearDraft(tabId: string) {
-  patch(tabId, () => ({ draft: null }));
+  patch(tabId, () => ({ draft: null, draftElsewhere: null }));
 }
 
 /** Allow the hooks of a chat's folder as the chat shows them (`digest`); the chat's context updates
@@ -352,6 +367,10 @@ export async function editMessage(tabId: string, key: string) {
   const it = c.items[at];
   if (!it || it.kind !== "user") return;
   const nth = c.items.slice(0, at).filter((i) => i.kind === "user" && !i.queued && i.text === it.text).length;
+  if (!(await mayEndShells(tabId, "Edit this message?", "Stop & edit"))) return;
+  // (the chat may have moved on while that was asked: a phone's message, another chat in the tab)
+  const now = useAgent.getState().chats[tabId];
+  if (now?.sessionId !== c.sessionId || now.busy) return;
   try {
     const id = await api.agentFork(c.sessionId, it.text, nth);
     const old = c.sessionId;
@@ -359,13 +378,55 @@ export async function editMessage(tabId: string, key: string) {
     carryTabColor(old, id);
     // the tab's chat changes (AgentChat opens it); what was written comes back to the chat box
     // (no session until the new one is open: a message sent meanwhile mustn't go to the old one)
-    patch(tabId, () => ({ draft: it.text, attachments: it.attachments, sessionId: null, opening: true }));
+    patch(tabId, () => ({ draft: it.text, draftElsewhere: null, attachments: it.attachments, sessionId: null, opening: true }));
     useTabs.getState().update(tabId, { sessionId: id } as never);
     lastSeq.delete(old);
     await api.agentClose(old).catch(() => {});
   } catch (e) {
     patch(tabId, () => ({ error: errMsg(e) }));
   }
+}
+
+/** Show another chat in this tab: a new one (`/clear`), or a saved one (`/resume`). The one it had is
+ *  kept, in Sessions (a ghost chat isn't). */
+async function switchChat(tabId: string, sessionId: string | null, title: string | null) {
+  const c = useAgent.getState().chats[tabId];
+  const tab = useTabs.getState().tabs.find((t) => t.id === tabId);
+  if (!c?.sessionId || c.busy || !tab || tab.type !== "claude") return;
+  if (!(await mayEndShells(tabId, sessionId ? "Go on with another chat?" : "Clear the chat?", "Stop & go on"))) return;
+  const old = c.sessionId;
+  // (no session until the other one is open: a message sent meanwhile mustn't go to the old one)
+  patch(tabId, () => ({ ...emptyChat(), providerId: c.providerId, providerName: c.providerName, attachments: c.attachments, policy: c.policy, sandbox: c.sandbox, effort: c.effort }));
+  lastSeq.delete(old);
+  await api.agentClose(old).catch(() => {});
+  if (sessionId) {
+    // the tab's color comes along (a chat with a color of its own keeps that one)
+    carryTabColor(old, sessionId);
+    useTabs.getState().update(tabId, { sessionId, ...(title && !tab.connId ? { title: chatTabTitle(tab.cwd, title) } : {}) } as never);
+    return;
+  }
+  const id = await openChat(tabId, tab.cwd, c.providerId, null, tab.connId ?? null, !!tab.ghost);
+  if (!id) return;
+  carryTabColor(old, id);
+  // the model picked for this chat stays, as in Claude Code
+  if (c.model) patch(tabId, () => ({ model: c.model }));
+  useTabs.getState().update(tabId, { sessionId: id, ...(tab.connId || tab.ghost ? {} : { title: `${basename(tab.cwd)} · ${c.providerName}` }) } as never);
+}
+
+/** Before a chat ends: its background commands end with it. */
+export async function mayEndShells(tabId: string, title: string, confirmLabel: string): Promise<boolean> {
+  const n = useAgent.getState().chats[tabId]?.shells?.filter((s) => s.state === "running").length ?? 0;
+  return !n || confirmDialog({ title, message: `${n === 1 ? "A command runs" : `${n} commands run`} in the background of this chat. ${n === 1 ? "It stops" : "They stop"} when the chat ends.`, confirmLabel, danger: true });
+}
+
+/** `/clear`: a new chat in this tab. */
+export const clearChat = (tabId: string) => switchChat(tabId, null, null);
+
+/** `/resume`: go on with a saved chat in this tab, or in the tab that has it open. */
+export async function resumeChat(tabId: string, sessionId: string, title: string) {
+  const open = tabOfSession(sessionId);
+  if (open) return useTabs.getState().activate(open);
+  await switchChat(tabId, sessionId, title);
 }
 
 /** Put the chat folder's files back to how they were before one of the user's messages (`key`: its

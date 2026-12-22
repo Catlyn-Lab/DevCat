@@ -38,7 +38,8 @@ import { api } from "../../lib/api";
 import { isRemote } from "../../lib/remotePath";
 import AgentChat from "../agent/AgentChat";
 import TraceView from "../agent/TraceView";
-import { closeChat, send as sendToChat, useAgent } from "../agent/store";
+import { closeChat, mayEndShells, send as sendToChat, useAgent } from "../agent/store";
+import { useRunningShells } from "../agent/Shells";
 import { openTerminal } from "../terminal/open";
 import { QuickBar } from "../terminal/QuickBar";
 
@@ -328,7 +329,10 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
   const focused = useTabs((s) => s.activeId === tabId) && active;
   const activity = useTabActivity(tabId);
   const working = isAgent ? agentBusy : activity.working;
-  useCloseConfirm(tabId, working, { title: "Close while it's working?", message: "Closing the tab stops the agent in the middle of its work.", confirmLabel: "Stop & close", danger: true });
+  const shells = useRunningShells(tabId);
+  useCloseConfirm(tabId, working || shells > 0, working
+    ? { title: "Close while it's working?", message: `Closing the tab stops the agent in the middle of its work${shells ? ", and its background commands" : ""}.`, confirmLabel: "Stop & close", danger: true }
+    : { title: "Close with commands running?", message: `${shells === 1 ? "A command runs" : `${shells} commands run`} in the background of this chat. Closing the tab stops ${shells === 1 ? "it" : "them"}.`, confirmLabel: "Stop & close", danger: true });
   // "Seen" = the tab is shown in a focused window; clears the finished marker / Dock badge.
   useEffect(() => {
     setTabVisible(tabId, active);
@@ -466,6 +470,7 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
         )}
         <Button size="sm" variant="ghost" className="shrink-0" disabled={!provider} title={`Start a new ${agent} session`} onClick={async () => {
           if (working && !(await confirmDialog({ title: "Start a new session?", message: `${agent} is working: a new session stops it.`, confirmLabel: "Stop & start new", danger: true }))) return;
+          if (!working && isAgent && !(await mayEndShells(tabId, "Start a new session?", "Stop & start new"))) return;
           setView("chat");
           if (isAgent) void closeChat(tabId).then(() => useTabs.getState().update(tabId, { sessionId: null } as never));
           else newSession(tabId);

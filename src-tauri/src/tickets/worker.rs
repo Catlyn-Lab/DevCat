@@ -857,6 +857,12 @@ async fn run_devcat_agent(
         tools.add_arc(t);
     }
     crate::agent_tools::add(&mut tools, &scope);
+    // A server to test against, where the board allows commands. They're killed when this returns, or
+    // is stopped: `jobs` and the agent are the only ones that hold them.
+    let jobs = devcat_harness::jobs::Jobs::default();
+    if b.allow_commands {
+        devcat_harness::jobs::add(&mut tools, Arc::new(devcat_harness::tools::shell::Local), &jobs);
+    }
     // Edits inside the project always; commands and web reads only when the board allows them.
     let policy = if b.allow_commands { Policy::Bypass } else { Policy::AutoEdit };
     let mut agent = Agent::new(Arc::new(Llm::new(cfg)), tools, policy, Arc::new(DenyAll), system);

@@ -20,8 +20,45 @@ const MAX_COMMANDS: usize = 200;
 /// A template longer than this is cut: it goes with the message to the model.
 const MAX_TEMPLATE: usize = 40_000;
 
-/// Names the chat handles itself.
-const BUILT_IN: &[&str] = &["compact"];
+/// DevCat's own commands that are prompts, for a folder that has none of that name. (The others,
+/// `/compact` and what the chat's window does by itself, aren't messages.)
+const PROMPTS: &[(&str, &str)] = &[
+    (
+        "init",
+        "Write the notes a coding agent needs to work in this project, in `AGENTS.md` at the root of the folder. \
+         First look around: the README, the build files, the CI setup, the folder structure and rule files of other \
+         agents (`CLAUDE.md`, `.cursorrules`, `.github/copilot-instructions.md`). If `AGENTS.md` is there, improve it: keep what \
+         still holds, fix what's wrong, add what's missing. If there's only a `CLAUDE.md`, put the notes there instead of \
+         starting a second file. What belongs in it: how to build, run, lint and test (one test too); how the code is \
+         organized where that takes reading several files to see; conventions and traps that aren't obvious. Leave out \
+         what any developer knows, lists of files, and anything you didn't find in the project. Keep it short. Say at \
+         the end what you wrote or changed.",
+    ),
+    (
+        "review",
+        "Review the uncommitted changes in this folder. Read them with git (status, the diff, the staged diff, and \
+         files that are new), and the code around them as far as you need it to judge them. Look for bugs, broken edge \
+         cases, security problems, missing error handling, and tests that are missing or don't test the change. Check \
+         each finding in the code before you report it. Answer with the findings, the worst first: the file and line, \
+         what goes wrong and when, and how to fix it. Leave out matters of taste. If there's nothing to fix, say so. \
+         Don't change any file. If nothing is uncommitted, say that and review the last commit instead.",
+    ),
+];
+
+/// What the model gets for `/init` or `/review`, DevCat's own (see [`PROMPTS`]).
+pub fn built_in(text: &str) -> Option<String> {
+    let (name, args) = split(text)?;
+    let (_, ask) = PROMPTS.iter().find(|(n, _)| *n == name)?;
+    let more = if args.is_empty() { String::new() } else { format!("\n\nWhat the user asks for in particular: {args}") };
+    Some(format!("The user ran DevCat's command /{name}. Do what it says:\n\n{ask}{more}"))
+}
+
+/// `/name some args` as the name and the arguments.
+fn split(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim_start().strip_prefix('/')?;
+    let (name, args) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(n, a)| (n, a.trim()));
+    (!name.is_empty()).then_some((name, args))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,7 +72,7 @@ pub struct Command {
 }
 
 /// The user's commands: the project's first, then the home folder's, then the skills; the first
-/// of a name wins. Subfolders give `folder:name`.
+/// of a name wins, also over DevCat's own command of that name. Subfolders give `folder:name`.
 pub fn commands(cwd: &Path, home: Option<&Path>) -> Vec<Command> {
     let mut out: Vec<Command> = Vec::new();
     let roots: Vec<PathBuf> = COMMAND_DIRS.iter().map(|d| cwd.join(d)).chain(home.into_iter().flat_map(|h| COMMAND_DIRS.iter().map(move |d| h.join(d)))).collect();
@@ -44,7 +81,7 @@ pub fn commands(cwd: &Path, home: Option<&Path>) -> Vec<Command> {
         collect(&root, &root, 0, &mut files);
         files.sort();
         for (name, path) in files {
-            if out.len() >= MAX_COMMANDS || BUILT_IN.contains(&name.as_str()) || out.iter().any(|c| c.name == name) {
+            if out.len() >= MAX_COMMANDS || out.iter().any(|c| c.name == name) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
@@ -55,7 +92,7 @@ pub fn commands(cwd: &Path, home: Option<&Path>) -> Vec<Command> {
         }
     }
     for s in skills(cwd, home) {
-        if out.len() < MAX_COMMANDS && !BUILT_IN.contains(&s.name.as_str()) && !out.iter().any(|c| c.name == s.name) {
+        if out.len() < MAX_COMMANDS && !out.iter().any(|c| c.name == s.name) {
             out.push(Command { name: s.name, description: s.description, argument_hint: String::new(), path: s.path, skill: true });
         }
     }
@@ -88,14 +125,10 @@ fn first_line(text: &str) -> String {
 }
 
 /// What a message that starts with one of the user's commands asks for: the command and what
-/// the model gets for it (see the module docs). None when the message isn't one (no `/`, an
-/// unknown name, or a built-in like `/compact`).
+/// the model gets for it (see the module docs). None when the message isn't one (no `/`, or a name
+/// that isn't theirs).
 pub fn expand(text: &str, cwd: &Path, home: Option<&Path>) -> Option<(Command, String)> {
-    let rest = text.trim_start().strip_prefix('/')?;
-    let (name, args) = rest.split_once(char::is_whitespace).map_or((rest, ""), |(n, a)| (n, a.trim()));
-    if name.is_empty() || BUILT_IN.contains(&name) {
-        return None;
-    }
+    let (name, args) = split(text)?;
     let c = commands(cwd, home).into_iter().find(|c| c.name == name)?;
     if c.skill {
         let mut ask = format!("The user ran the skill \"{}\": read {} with `read` first (and the files it points to), then follow it.", c.name, c.path.display());
@@ -188,7 +221,6 @@ mod tests {
         std::fs::write(proj.join(".claude/commands/git/pr.md"), "# Open a PR\nWrite the PR for: $ARGUMENTS\n").unwrap();
         std::fs::write(home.join(".claude/commands/review.md"), "the home one, hidden by the project's").unwrap();
         std::fs::write(home.join(".claude/commands/explain.md"), "Explain it simply.").unwrap();
-        std::fs::write(home.join(".claude/commands/compact.md"), "not the built-in").unwrap();
         std::fs::write(proj.join(".claude/skills/deploy/SKILL.md"), "---\nname: deploy\ndescription: Ship it\n---\nsteps").unwrap();
         let list = commands(&proj, Some(&home));
         let names: Vec<(&str, &str)> = list.iter().map(|c| (c.name.as_str(), c.description.as_str())).collect();
@@ -208,7 +240,20 @@ mod tests {
             assert!(expand(t, &proj, Some(&home)).is_none(), "{t}");
         }
         assert!(commands(&proj, None).iter().all(|c| c.name != "explain"));
+        // theirs wins over DevCat's own of that name
+        std::fs::write(home.join(".claude/commands/compact.md"), "Make it compact.").unwrap();
+        assert!(expand("/compact", &proj, Some(&home)).unwrap().1.ends_with("Make it compact."));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn devcats_own_prompts() {
+        assert!(built_in("/init").unwrap().contains("`AGENTS.md`"));
+        let ask = built_in(" /review only the tests\nplease ").unwrap();
+        assert!(ask.contains("uncommitted changes") && ask.ends_with("What the user asks for in particular: only the tests\nplease"), "{ask}");
+        for t in ["/clear", "/reviewer", "review", "/"] {
+            assert!(built_in(t).is_none(), "{t}");
+        }
     }
 
     #[test]

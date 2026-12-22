@@ -84,6 +84,8 @@ export const api = {
   mcpAuditClear: () => invoke<void>("mcp_audit_clear"),
   // Memory every coding agent shares (served by `devcat mcp`)
   memoryList: () => invoke<PlaceMemories[]>("memory_list"),
+  /** Where a folder's memories are kept: its project's, or the folder's own. */
+  memoryPlace: (cwd: string) => invoke<MemoryPlace>("memory_place", { cwd }),
   memorySave: (memory: { place: MemoryPlace; name: string; description: string; kind: MemoryKind; body: string; oldName?: string }) => invoke<Memory>("memory_save", { memory }),
   memoryDelete: (place: MemoryPlace, name: string) => invoke<void>("memory_delete", { place, name }),
   memoryClaudePreview: () => invoke<ClaudeImportPlan>("memory_claude_preview"),
@@ -234,8 +236,12 @@ export const api = {
     invoke<AgentOpened>("agent_open", { cwd, providerId, sessionId, connectionId, ghostWindow }),
   /** `sandbox`: run its commands in the OS sandbox from this message on (null = as the chat was). */
   /** `effort`: how hard the model thinks from this message on (`auto`: the provider's default; null = as the chat was). */
-  agentSend: (sessionId: string, text: string, policy: AgentPolicy, model: string | null, attachments: string[], contextWindow: number | null, sandbox: boolean | null = null, effort: string | null = null) =>
-    invoke<void>("agent_send", { sessionId, text, policy, model, attachments, contextWindow, sandbox, effort }),
+  agentSend: (sessionId: string, text: string, policy: AgentPolicy, model: string | null, attachments: string[], contextWindow: number | null, sandbox: boolean | null = null, effort: string | null = null, mentions: string[] = []) =>
+    invoke<void>("agent_send", { sessionId, text, policy, model, attachments, contextWindow, sandbox, effort, mentions }),
+  /** The files and folders (`src/`) `@` can name in a chat, relative to its folder. */
+  agentFiles: (sessionId: string) => invoke<{ files: string[]; truncated: boolean }>("agent_files", { sessionId }),
+  /** Run a command the user typed (`!command`) in the chat's folder; it reports like a call. */
+  agentRunCommand: (sessionId: string, command: string, sandbox: boolean | null) => invoke<void>("agent_run_command", { sessionId, command, sandbox }),
   /** Whether this computer can run the agent's commands in the OS sandbox (macOS, Linux). */
   /** The slash commands of a chat in `cwd`: the user's command templates and skills. */
   agentCommands: (cwd: string) => invoke<{ name: string; description: string; argumentHint: string; path: string; skill: boolean }[]>("agent_commands", { cwd }),
@@ -247,7 +253,12 @@ export const api = {
   agentAttach: (sessionId: string, name: string, data: string) => invoke<string>("agent_attach", { sessionId, name, data }),
   /** Switch the permission mode while the agent works: it counts from its next tool call on. */
   agentPolicy: (sessionId: string, policy: AgentPolicy) => invoke<void>("agent_policy", { sessionId, policy }),
-  agentStop: (sessionId: string) => invoke<void>("agent_stop", { sessionId }),
+  /** `shells`: also its background commands; else they go on. */
+  agentStop: (sessionId: string, shells = false) => invoke<void>("agent_stop", { sessionId, shells }),
+  /** What a background command printed after its first `since` bytes. */
+  agentShellOutput: (sessionId: string, id: string, since: number) => invoke<{ text: string; next: number; cut: boolean }>("agent_shell_output", { sessionId, id, since }),
+  /** Stop a background command, or take one that has ended off the list. */
+  agentShellStop: (sessionId: string, id: string) => invoke<void>("agent_shell_stop", { sessionId, id }),
   agentApprove: (sessionId: string, toolUseId: string, decision: AgentDecision) => invoke<void>("agent_approve", { sessionId, toolUseId, decision }),
   agentClose: (sessionId: string) => invoke<void>("agent_close", { sessionId }),
   /** Rename a saved DevCat Agent chat. */

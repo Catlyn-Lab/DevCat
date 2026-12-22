@@ -2,8 +2,11 @@
 // (features/agent/model.ts), for the parts a long turn leans on: a step that's tried again, a
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
-import { escape, nextPolicy, numberKey, tooSoon } from "./keys.ts";
-import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, planOutcome, planStart, retryLabel, toBlocks, whyAsks, type ChatView, type Item, type ToolItem, alwaysThinks } from "./model.ts";
+import { escape, leftOver, nextPolicy, numberKey, tooSoon } from "./keys.ts";
+import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, alwaysThinks, diffRows, hookLabel, itemsFromLog, lastLines, planOutcome, planStart, resultLine, retryLabel, shellsLabel, toBlocks, turnStart, whyAsks, type ChatView, type Item, type ToolItem } from "./model.ts";
+import { asText, mention, mentionAt, mentionsIn, namedIn, shellCommand, without } from "./mentions.ts";
+import { fuzzy } from "../files/fuzzy.ts";
+import { allCommands, findModel, whatToDo } from "./slash.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -30,6 +33,20 @@ const play = (events: AgentLiveEvent[]) => applyAll(chat(), events);
   w = applyAll(w, [{ type: "step", content: [{ type: "tool_use", id: "w1", name: "write", input: { path: "src/foo.ts", content: "x" } }], usage }, write(20_000)]);
   eq([tool(w).progress, writing(tool(w))], [null, null], "whole: the row shows the lines, not the size");
   eq([fmtBytes(840), fmtBytes(1_500_000)], ["840 B", "1.4 MB"], "sizes");
+}
+
+// --- a running command: its last lines as they come, gone with the result; kept when it has none
+{
+  const tool = (v: ChatView) => v.items.find((i) => i.kind === "tool") as ToolItem;
+  const call = { type: "tool_use", id: "s1", name: "shell", input: { command: "x" } } as const;
+  const out = (chunk: string): AgentLiveEvent => ({ type: "toolProgress", id: "s1", chunk });
+  let s = play([{ type: "turnStart", text: "run it" }, { type: "step", content: [call], usage }, out("too early\n"), { type: "toolCall", id: "s1", name: "shell", summary: "x", input: call.input }, out("1\n"), out("2\n3")]);
+  eq(tool(s).live, "1\n2\n3", "pieces join up, from when it runs");
+  eq(tool(applyAll(s, [out(Array.from({ length: 50 }, (_, n) => `\nline ${n}`).join(""))])).live?.split("\n").length, 21, "only the last lines are kept");
+  eq([lastLines("a\r\nb"), lastLines("10%\r20%\r30%"), lastLines("done\r"), lastLines("\x1b[32mok\x1b[0m")], ["a\nb", "30%", "done\r", "ok"], "a progress bar as it is now, no color codes");
+  eq([tool(applyAll(s, [{ type: "turnEnd", end: "error", error: "x", usage, title: "", elapsedMs: 1 }])).output, tool(applyAll(s, [{ type: "toolResult", id: "s1", content: "1\n2\nStopped by the user.", is_error: true }])).live ?? null], ["1\n2\n3", null], "what it printed stays when the turn ends without its result");
+  s = applyAll(s, [{ type: "toolResult", id: "s1", content: "1\n2\n3", is_error: false }, out("late")]);
+  eq([tool(s).output, tool(s).live ?? null], ["1\n2\n3", null], "done: the result, nothing live");
 }
 
 // --- a step that's tried again: what it streamed is void, and comes again
@@ -113,6 +130,9 @@ eq([numberKey(key("2"), 3, false), numberKey(key("4"), 3, false), numberKey(key(
 // two quick presses: the second is for the card before, not for the one that came up meanwhile
 eq(["1", "3", "Enter", " ", "Escape"].map((k) => [tooSoon(key(k), 1_000, 1_200), tooSoon(key(k), 1_000, 1_500)]), Array(5).fill([true, false]), "a card that just came up doesn't take an answer");
 eq([tooSoon(key("a"), 1_000, 1_200), tooSoon(key("Tab"), 1_000, 1_200), tooSoon(key("1", { metaKey: true }), 1_000, 1_200), tooSoon(key("Enter", { ctrlKey: true }), 1_000, 1_200)], [false, false, false, true], "typing, moving and shortcuts go on; Enter presses the button with any modifier");
+// nor does the press that opened a confirm or a list answer it, held down or pressed again at once
+eq([leftOver(key("Enter"), 1_000, 1_120), leftOver(key("Enter", { repeat: true }), 1_000, 5_000), leftOver(key(" ", { repeat: true }), 1_000, 5_000), leftOver(key("Enter"), 1_000, 1_500), leftOver(key("Tab", { repeat: true }), 1_000, 5_000)],
+  [true, true, true, false, false], "a second Enter doesn't confirm /clear, /resume or /model");
 const esc = (chat: { busy: boolean; empty: boolean; waiting?: boolean }, last: number, now: number, more: object = {}) => escape(key("Escape", more), chat, last, now);
 eq(esc({ busy: true, empty: false }, 0, 1_000), { act: "stop", last: 0 }, "Esc stops the agent, whatever is written");
 eq([esc({ busy: true, empty: true, waiting: true }, 0, 1).act, esc({ busy: true, empty: false, waiting: true }, 0, 1).act], ["deny", "deny"], "with a card waiting, Esc refuses that call and the turn goes on");
@@ -152,6 +172,141 @@ eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ bus
   ]);
   eq([shape(log), describe("plan_ready", null, "pending").verb], [["user", "tool:plan_ready:done"], "Writing the plan"], "a saved chat shows the settled plan");
   eq(approvalTitle("web_search", "fetch", { query: "q" }), "Search the web?", "a web search isn't a page fetch");
+}
+
+// --- the turn that's running shows each step; a finished one folds; a message sent meanwhile starts no turn
+{
+  const use = (id: string, name = "read") => ({ type: "tool_use" as const, id, name, input: { path: "a.ts" } });
+  const ran = (id: string, is_error = false): AgentLiveEvent[] => [{ type: "toolCall", id, name: "read", summary: "", input: { path: "a.ts" } }, { type: "toolResult", id, content: "     1\tx", is_error }];
+  const turn = [{ type: "turnStart", text: "go" }, { type: "step", content: [use("1"), use("2")], usage }, ...ran("1"), ...ran("2")] as AgentLiveEvent[];
+  let v = play([...turn, { type: "turnEnd", end: "answered", error: null, usage, title: "", elapsedMs: 1 }]);
+  eq(toBlocks(v.items, Infinity).map((b) => b.kind), ["item", "steps", "item"], "a finished turn folds");
+  v = applyAll(v, [{ type: "turnStart", text: "again" }, { type: "step", content: [use("3"), use("4")], usage }, ...ran("3"), { type: "queued", text: "also this" }]);
+  eq(turnStart(v.items), 4, "one that waits isn't the start of the turn");
+  eq(toBlocks(v.items, turnStart(v.items)).map((b) => b.kind), ["item", "steps", "item", "item", "item", "item", "item"], "each step of the running turn on its own, the one before folded");
+  v = applyAll(v, [...ran("4"), { type: "userMessage", text: "also this" }]);
+  eq(turnStart(v.items), 4, "nor is it once it's read");
+  eq(toBlocks(v.items).map((b) => b.kind), ["item", "steps", "item", "item", "steps", "item"], "compact: both fold");
+}
+
+// --- what came of a step
+{
+  const line = (name: string, output: string, input: Record<string, unknown> = {}, status: ToolItem["status"] = "done") => resultLine({ kind: "tool", key: "k", id: "i", name, input, status, output, request: null });
+  const cases: [string, string][] = [
+    [line("read", "     1\ta\n     2\tb"), "2 lines"],
+    [line("read", "    10\ta\n    11\tb\n\n(showing lines 10-11 of 1200: 2 lines asked for; use offset 12 to continue)"), "Lines 10–11 of 1200"],
+    [line("read", "src/\nREADME.md"), "2 entries"],
+    [line("read", "(empty file)"), "Empty file"],
+    [line("glob", "a.ts\nb.ts\n(and 40 more; narrow the pattern)"), "Found 42 files"],
+    [line("grep", "No matches."), "No matches"],
+    [line("grep", "a.ts:1: x\na.ts-2- y\nb.ts:9: x"), "2 matches"],
+    [line("grep", "a.ts:1: x\n(1240 matches in all; showing the first 1)"), "1,240 matches"],
+    [line("grep", "a.ts: 3\nb.ts: 1", { output_mode: "count" }), "4 matches in 2 files"],
+    [line("shell", "building\nDone in 2s"), "Done in 2s"],
+    [line("shell", "(no output)"), "No output"],
+    [line("shell", "x\nerror: no such file\n(exit code 2)", {}, "error"), "Exit 2 · error: no such file"],
+    [line("shell", "(exit code 1)", {}, "error"), "Exit 1"],
+    [line("db_query", "id\n1\n(1 row, 12 ms)"), "1 row, 12 ms"],
+    [line("db_query", "id\n(500 rows, the first 20 shown because the answer was getting long: write (all), 3 ms)"), "500 rows, 3 ms"],
+    [line("edit", "Edited a.ts (1 replacement)."), ""],
+    [line("edit", "`old_string` isn't in the file.", {}, "error"), "`old_string` isn't in the file."],
+    [line("shell", "x", {}, "running"), ""],
+  ];
+  eq(cases.map((c) => c[0]), cases.map((c) => c[1]), "result lines");
+}
+
+// --- a diff: the lines that stay, and what's counted
+{
+  const flat = (a: string, b: string) => diffRows(a, b).map(([s, t]) => s + t);
+  eq(flat("a\nb\nc\nd", "a\nB\nc\nnew\nd"), [" a", "-b", "+B", " c", "+new", " d"], "only what changed is marked");
+  eq([flat("", "x\ny"), flat("x\n", ""), flat("same", "same")], [["+x", "+y"], ["-x"], [" same"]], "all new, all gone, nothing");
+  const d = describe("edit", { path: "a", edits: [{ old_string: "a\nb", new_string: "a\nc\nd" }, { old_string: "x", new_string: "" }] }, "done");
+  eq([d.plus, d.minus], [2, 2], "what stays isn't counted");
+  const big = Array.from({ length: 3000 }, (_, n) => `l${n}`).join("\n");
+  eq(diffRows(big, big.replace(/l/g, "m")).length, 6000, "a huge one isn't compared line by line");
+}
+
+// --- slash commands: which there are, what runs here, and what's sent
+{
+  const folder = [{ name: "review", description: "Ours", argumentHint: "<file>", skill: false }, { name: "deploy", description: "Ship it", argumentHint: "", skill: true }];
+  const all = allCommands(folder, false), ghost = allCommands([], true);
+  const idle = { busy: false, ghost: false }, busy = { busy: true, ghost: false };
+  eq(all.slice(0, 3).map((c) => c.name), ["clear", "compact", "model"], "DevCat's own first");
+  eq(all.filter((c) => c.name === "review").map((c) => [c.description, c.replaces ?? false]), [["Ours", true]], "the folder's of the same name wins, once, and says so");
+  eq(all[all.length - 1].name, "deploy", "then the folder's");
+  eq(ghost.map((c) => c.name).filter((n) => ["resume", "memory", "init", "review"].includes(n)), [], "a ghost chat has none of these");
+  eq([whatToDo("/clear", all, idle), whatToDo("/model sonnet 5 ", all, idle), whatToDo("/cost", all, busy)], [{ run: "clear", args: "" }, { run: "model", args: "sonnet 5" }, { run: "cost", args: "" }], "run in the window");
+  for (const t of ["/init", "/review a.ts", "/compact keep the plan", "/deploy", "/etc/hosts is wrong", "/unknown", "what does /clear do?"]) eq(whatToDo(t, all, idle), { send: true }, `${t} is sent`);
+  eq(["/clear", "/resume", "/rewind", "/compact"].map((t) => "refuse" in whatToDo(t, all, busy)), [true, true, true, true], "not while it works");
+  eq(whatToDo("/init", all, busy), { send: true }, "a message can wait for its turn");
+  eq(["/resume", "/memory", "/init", "/review"].map((t) => "refuse" in whatToDo(t, ghost, { busy: false, ghost: true })), [true, true, true, true], "typed in a ghost chat: says so");
+  eq("refuse" in whatToDo("/clear the cache in redis", all, idle), true, "a sentence doesn't clear the chat");
+  eq(whatToDo("/clear", allCommands([{ name: "clear", description: "", argumentHint: "", skill: false }], false), busy), { send: true }, "the user's own /clear is a message");
+  const ids = ["claude-sonnet-5", "claude-opus-5", "claude-opus-5-fast"];
+  eq([findModel("sonnet", ids), findModel("claude-opus-5", ids), findModel("opus", ids), findModel("gpt", ids)], ["claude-sonnet-5", "claude-opus-5", null, null], "a model by a part of its name, when only one has it");
+}
+
+// --- @path: when the list of files shows, and what a message names
+{
+  const at = (t: string) => mentionAt(t, t.length)?.query ?? null;
+  eq([at("@"), at("look at @REA"), at("(@src/ca"), at("a\n@b"), at('@"release no')], ["", "REA", "src/ca", "b", "release no"], "a mention being written");
+  eq([at("me@example.com"), at("@a.ts then"), at("run `npx @scope"), at("```ts\n@Inject"), at('@"a b"')], [null, null, null, null, null], "not in a word, after it, in code, or when it's done");
+  eq(at("```\n@x\n```\n@REA"), "REA", "after a code block");
+  eq(at("it costs `5` @REA"), "REA", "after inline code");
+  eq(mentionAt("see @src/a.ts now", 8), { start: 4, query: "src" }, "the cursor decides");
+  const known = new Set(["README.md", "src/", "src/a.ts", "docs/release notes.md"]);
+  const named = (t: string) => mentionsIn(t, (p) => known.has(p));
+  eq(named("summarize @README.md, @src and (@src/a.ts). @README.md again"), ["README.md", "src", "src/a.ts"], "files and folders, once each, without what ends the sentence");
+  eq(named("read @\"docs/release notes.md\" and @./src/a.ts"), ["docs/release notes.md", "src/a.ts"], "with a space; with ./");
+  eq(named("write to me@README.md, `@README.md`, @someone\n```\n@README.md\n```"), [], "not in a word or code, nor what isn't there");
+  eq([mention("a/b.ts"), mention("a b.ts")], ["@a/b.ts", '@"a b.ts"'], "how a path is written");
+  eq([fuzzy("rea", "README.md") !== null, fuzzy("rea", "src/a.ts")], [true, null], "@REA finds README.md");
+}
+
+// --- !command: only first, and not a Markdown picture
+{
+  eq(["!git status", "! ls ", "!", "say !ls", " !ls", "![a](b.png)", "![ -f x ] && echo y"].map(shellCommand), ["git status", "ls", "", null, null, null, "[ -f x ] && echo y"], "what's a command");
+  // live and from the log it's the same step, never folded, and shown as the user's
+  const before: Item[] = itemsFromLog([{ event: "user", text: "hi" }, { event: "assistant", content: [{ type: "text", text: "Hello." }], usage: ZERO }] as unknown as AgentSessionEvent[]);
+  const view = { items: before, busy: false, error: null } as unknown as ChatView;
+  const events = [
+    { type: "userCommand", id: "user-1", command: "git status" }, { type: "toolCall", id: "user-1", name: "shell", summary: "git status", input: { command: "git status" } },
+    { type: "toolProgress", id: "user-1", chunk: "clean" },
+  ] as AgentLiveEvent[];
+  const during = { ...view, ...applyAll(view, events) } as ChatView;
+  const run = during.items[during.items.length - 1] as ToolItem;
+  eq([during.busy, run.mine, run.status, run.live], [true, true, "running", "clean"], "it runs");
+  eq(turnStart(during.items) < during.items.length - 1, true, "the step is in progress");
+  const after = applyAll(during, [{ type: "toolResult", id: "user-1", content: "clean", is_error: false }, { type: "userCommandEnd", error: null }] as AgentLiveEvent[]);
+  const done = after.items![after.items!.length - 1] as ToolItem;
+  eq([after.busy, done.status, done.output], [false, "done", "clean"], "it's done");
+  const cut = applyAll(during, [{ type: "userCommandEnd", error: "disk full" }] as AgentLiveEvent[]);
+  eq([(cut.items![cut.items!.length - 1] as ToolItem).status, cut.error], ["error", "disk full"], "an end without a result leaves no spinner");
+  const told = "The user ran this command themselves in the chat's folder (you didn't). What it printed:\n";
+  const log = (out: string) => itemsFromLog([{ event: "user", text: "!git status", hook: "Shell", context: [told + out] }] as AgentSessionEvent[])[0] as ToolItem;
+  eq(["clean", "x\n(exit code 1)", "Not run: the user's permission rule `x` refuses it.", "The user declined this call."].map((o) => [log(o).status, log(o).output === o, log(o).mine]),
+    [["done", true, true], ["error", true, true], ["denied", true, true], ["denied", true, true]], "read back from the log");
+  eq(toBlocks(after.items!).map((b) => b.kind), ["item", "item", "item"], "not folded");
+}
+
+// --- what a stopped turn didn't read, back in the chat box: no command, and no files for a phone's
+{
+  const end = { type: "turnEnd", end: "stopped", error: null, usage, title: "t", elapsedMs: 1, unsent: ["!rm -rf @key", "see @README.md, please", "look at @src/a.ts"] } as AgentLiveEvent;
+  const c = play([{ type: "turnStart", text: "go" }, { type: "queued", text: "!rm -rf @key" }, { type: "queued", text: "see @README.md, please" }, { type: "queued", text: "look at @src/a.ts", here: true }, end]);
+  eq(c.draftElsewhere, "!rm -rf @key\n\nsee @README.md, please", "what came from elsewhere");
+  eq([shellCommand(asText(c.draft!)), asText(c.draft!).trim(), asText("hello")], [null, c.draft, "hello"], "put back as text");
+  eq(mentionsIn(c.draft!, without(namedIn(c.draftElsewhere!), () => true)), ["src/a.ts"], "only what was written here names files");
+  eq(play([{ type: "turnStart", text: "go" }, { type: "queued", text: "mine", here: true }, { ...end, unsent: ["mine"] } as AgentLiveEvent]).draftElsewhere, null, "one's own");
+}
+
+// --- commands in the background
+{
+  const sh = (id: string, state: "running" | "ended" | "stopped", code: number | null = null) => ({ id, command: "pnpm dev", startedMs: 1, endedMs: state === "running" ? null : 2, state, code });
+  const view = { items: [], busy: false, error: null } as unknown as ChatView;
+  eq(applyAll(view, [{ type: "shells", shells: [sh("job_1", "running")] }, { type: "shells", shells: [sh("job_1", "stopped")] }]).shells?.map((s) => s.state), ["stopped"], "the last list counts");
+  eq([[sh("1", "running"), sh("2", "ended", 1)], [sh("1", "running"), sh("2", "running")], [sh("1", "ended", 1)], [sh("1", "stopped")]].map(shellsLabel), ["1 running", "2 running", "Background command ended", "Background command stopped"], "the chip");
+  eq([describe("shell", { command: "pnpm dev", background: true }, "done").verb, describe("shell", { command: "ls" }, "done").verb, describe("shell_stop", { id: "job_1" }, "done").verb], ["Started in the background", "Ran", "Stopped"], "the steps");
+  eq([approvalTitle("shell", "exec", { command: "x", background: true }).startsWith("Run this command in the background?"), approvalTitle("shell", "exec", { command: "x" })], [true, "Run this command?"], "the card says it goes on");
 }
 
 // --- images a call brought: under that call, live and from the saved log

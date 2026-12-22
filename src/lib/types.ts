@@ -668,7 +668,9 @@ export interface AgentContext {
 }
 /** `live`: while a turn runs, its events so far (after `events`); `seq`: the number of the last one
  *  (later `agent-event`s carry higher ones). */
-export interface AgentOpened { sessionId: string; title: string; model: string; providerName: string; busy: boolean; events: AgentSessionEvent[]; usage: AgentUsage; context: AgentContext; live?: AgentLiveEvent[]; seq?: number }
+export interface AgentOpened { sessionId: string; title: string; model: string; providerName: string; busy: boolean; events: AgentSessionEvent[]; usage: AgentUsage; context: AgentContext; live?: AgentLiveEvent[]; seq?: number; shells?: AgentShell[] }
+/** A command the agent keeps running in the background of a chat. `code`: null when it was killed. */
+export interface AgentShell { id: string; command: string; startedMs: number; endedMs: number | null; state: "running" | "ended" | "stopped"; code: number | null }
 /** When a scheduled job runs: every N minutes, or at a time of day on some weekdays (1 = Monday … 7 = Sunday; none = every day). */
 export type AgentJobSchedule = { kind: "every"; minutes: number } | { kind: "daily"; time: string; days: number[] };
 export interface AgentJobRun { startedMs: number; sessionId: string | null; end: "answered" | "stepLimit" | "stopped" | "error" | null; error: string | null; finishedMs: number | null }
@@ -726,9 +728,10 @@ export type AgentLiveEvent =
   | { type: "approval"; request: AgentApprovalRequest }
   | { type: "toolCall"; id: string; name: string; summary: string; input: Record<string, unknown> }
   | { type: "toolResult"; id: string; content: string; is_error: boolean; images?: AgentBlock[] }
-  /** The model's provider doesn't take images: it got a note in their place. */
   /** The model didn't take images. `calls`: the tool calls whose images it never had; `blind`: it takes none. */
   | { type: "imagesRefused"; calls?: string[]; blind?: boolean }
+  /** What a running command printed since the last one of these (the end of a burst). */
+  | { type: "toolProgress"; id: string; chunk: string }
   /** The helper started by `subagent` call `id` made a tool call / finished a step. */
   | { type: "helperTool"; id: string; name: string; input: Record<string, unknown> }
   | { type: "helperStep"; id: string; usage: AgentUsage }
@@ -740,9 +743,14 @@ export type AgentLiveEvent =
   /** The agent looked back over the chat (in the background) and saved these memory entries. */
   | { type: "reviewed"; saved: string[]; usage: AgentUsage }
   /** A message sent while the agent works: shown at once, read before its next step. */
-  | { type: "queued"; text: string; attachments?: string[]; /** It made the running turn's mode stricter. */ policy?: AgentPolicy }
+  | { type: "queued"; text: string; attachments?: string[]; /** It made the running turn's mode stricter. */ policy?: AgentPolicy; /** Sent from this computer's window (not a phone or a chat app). */ here?: boolean }
   /** A queued message is now in the conversation, or (`blocked`) a hook refused it. */
   | { type: "userMessage"; text: string; blocked?: boolean }
+  /** All of the chat's background commands: one started, ended or was taken off the list. */
+  | { type: "shells"; shells: AgentShell[] }
+  /** The user runs a command from the chat box (`!command`): the events of a call with this id follow. */
+  | { type: "userCommand"; id: string; command: string }
+  | { type: "userCommandEnd"; error: string | null }
   | { type: "turnEnd"; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; usage: AgentUsage; title: string; elapsedMs: number; /** Sent while it worked, not read (it stopped or failed). */ unsent?: string[] };
 
 /** To do (agents keep it with `todo_write`; src-tauri/src/todos). */
