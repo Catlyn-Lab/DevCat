@@ -36,7 +36,7 @@ function screen(r: Route) {
     case "conversation": return <Conversation cwd={r.cwd} session={r.session} />;
     case "transcript": return <Transcript cwd={r.cwd} sessionId={r.sessionId} title={r.title} />;
     case "agentchat": return <AgentChat cwd={r.cwd} providerId={r.providerId} sessionId={r.sessionId} first={r.first} firstFiles={r.firstFiles} ghost={r.ghost} />;
-    case "claudechat": return <ClaudeChat cwd={r.cwd} providerId={r.providerId} sessionId={r.sessionId} first={r.first} firstFiles={r.firstFiles} />;
+    case "claudechat": return <ClaudeChat cwd={r.cwd} providerId={r.providerId} sessionId={r.sessionId} runId={r.runId} first={r.first} firstFiles={r.firstFiles} />;
     case "data": return <Data />;
     case "browse": return <Browse key={r.path.join("\u0000")} connId={r.connId} path={r.path} title={r.title} />;
     case "rows": return <Rows connId={r.connId} table={r.table} />;
@@ -125,7 +125,7 @@ async function watchDeepLinks() {
 }
 
 /** What a tapped notification opens (watch.rs in src-tauri): a chat or a terminal, on a computer. */
-interface NotifyOpen { machine?: string; kind?: string; sessionId?: string; cwd?: string; providerId?: string; ptyId?: string }
+interface NotifyOpen { machine?: string; kind?: string; sessionId?: string; cwd?: string; providerId?: string; ptyId?: string; runId?: string }
 /** A tap that came while the app was still starting: opened once it's ready. */
 let pendingOpen: NotifyOpen | null = null;
 let booted = false;
@@ -136,6 +136,9 @@ function openFromNotification(o: NotifyOpen) {
   if (o.machine && o.machine !== current && machines.some((m) => m.id === o.machine)) selectMachine(o.machine);
   if (o.kind === "chat" && o.sessionId && o.cwd && o.providerId) {
     nav.reset([{ s: "computers" }, { s: "agents" }, { s: "agentchat", cwd: o.cwd, providerId: o.providerId, sessionId: o.sessionId }]);
+  } else if (o.kind === "claude" && o.cwd && (o.runId || o.sessionId)) {
+    // a Claude Code chat that waits for an answer
+    nav.reset([{ s: "computers" }, { s: "agents" }, { s: "claudechat", cwd: o.cwd, providerId: o.providerId ?? "", sessionId: o.sessionId ?? null, runId: o.runId }]);
   } else if (o.kind === "terminal" && o.ptyId) {
     nav.reset([{ s: "computers" }, { s: "agents" }, { s: "terminal", id: o.ptyId }]);
   }

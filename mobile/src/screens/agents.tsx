@@ -7,11 +7,11 @@ import clsx from "clsx";
 import { Bot, ChevronDown, ChevronUp, ChevronsDown, Copy, FolderOpen, History, ImagePlus, Keyboard, MoreVertical, Send, Square } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { onEvent } from "../lib/rpc";
-import { host, nav, toast, toastErr, useApp } from "../lib/store";
+import { host, nav, toast, toastErr, top, useApp, useKept } from "../lib/store";
 import { copyText, uploadPasteImage } from "../lib/transfer";
 import { connectionFor, KIND_LABEL } from "../../../src/features/claude/history";
 import type { AgentStatus, AiConversation, AiProvider, AiSession, AiSessions, ClaudeProject, PtyInfo, SessionMeta } from "../lib/types";
-import { Btn, Confirm, Empty, ErrorBox, Field, Input, Item, Loading, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad } from "../ui";
+import { Btn, Confirm, Empty, ErrorBox, Field, Input, Item, Loading, OfflineNote, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad, useResize } from "../ui";
 import { useFocus, useInFocus } from "../lib/focus";
 import { claudeAsTerminal, type AgentChoice } from "./chats";
 import { termTheme, useTheme } from "../lib/theme";
@@ -37,7 +37,8 @@ const MIN_FONT = 5;
 const cwdOf = (t: PtyInfo | undefined, a: AgentStatus | undefined) => a?.cwd || t?.cwd || "";
 // ------------------------------------------------------------------ terminal
 
-const KEYS: [string, string][] = [["1", "1"], ["2", "2"], ["3", "3"], ["Esc", "\x1b"], ["Tab", "\t"], ["⇧Tab", "\x1b[Z"], ["↑", "\x1b[A"], ["↓", "\x1b[B"], ["←", "\x1b[D"], ["→", "\x1b[C"], ["⏎", "\r"], ["^C", "\x03"]];
+// the ones that answer a menu or stop a program first: they're on screen without scrolling the row
+const KEYS: [string, string][] = [["↑", "\x1b[A"], ["↓", "\x1b[B"], ["⏎", "\r"], ["^C", "\x03"], ["Esc", "\x1b"], ["Tab", "\t"], ["⇧Tab", "\x1b[Z"], ["←", "\x1b[D"], ["→", "\x1b[C"], ["1", "1"], ["2", "2"], ["3", "3"]];
 const FONT = "\"JetBrains Mono\", \"SF Mono\", Menlo, monospace";
 /** Width of one character cell per px of font size (monospace). */
 const CELL = 0.602;
@@ -88,6 +89,7 @@ export function Terminal({ id }: { id: string }) {
   const term = useApp((s) => s.terms.find((t) => t.id === id));
   const agent = useApp((s) => s.agents[id]);
   const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
+  const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
   const ownName = useRef<string | undefined>(undefined);
   ownName.current = useApp((s) => s.info?.deviceName);
   const box = useRef<HTMLDivElement>(null);
@@ -95,7 +97,11 @@ export function Terminal({ id }: { id: string }) {
   const [info, setInfo] = useState<PtyInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exited, setExited] = useState(false);
-  const [text, setText] = useState("");
+  const [text, setText] = useKept(`term:${id}`, "");
+  /** The message box has the focus: the choices fold away to leave the terminal room. */
+  const [typing, setTyping] = useState(false);
+  /** Attach again (after a reconnect). */
+  const reattach = useRef<() => void>(() => {});
   const [menu, setMenu] = useState(false);
   const [stop, setStop] = useState(false);
   const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem("devcat.mobile.termFont")) || 11);
@@ -180,6 +186,7 @@ export function Terminal({ id }: { id: string }) {
         t.reset();
         t.write(b64ToBytes(r.data), rescan);
         t.scrollToBottom();
+        setError(null);
         setKeys(t, keyboardRef.current);
         fitView(t);
         const size = box.current ? phoneSize(box.current, fontRef.current) : null;
@@ -203,6 +210,7 @@ export function Terminal({ id }: { id: string }) {
     });
     const offExit = onEvent<{ id: string }>("pty-exit", (p) => { if (p.id === id) setExited(true); });
     void attach();
+    reattach.current = () => void attach();
     const onVis = () => { if (!document.hidden) void attach(); };
     document.addEventListener("visibilitychange", onVis);
     // Touch scrolling: xterm scrolls its history with a wheel only, so a finger dragged up or down
@@ -258,6 +266,16 @@ export function Terminal({ id }: { id: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
+  // the computer forgot this phone followed the terminal while it was away: attach again
+  const wasOffline = useRef(!online);
+  useEffect(() => {
+    if (!online) wasOffline.current = true;
+    else if (wasOffline.current) {
+      wasOffline.current = false;
+      reattach.current();
+    }
+  }, [online]);
+
   // keyboard on/off: xterm types through a hidden textarea; read-only, focusing it shows no keyboard
   const keyboardRef = useRef(keyboard);
   useEffect(() => {
@@ -287,12 +305,42 @@ export function Terminal({ id }: { id: string }) {
     apply();
     localStorage.setItem("devcat.mobile.termFont", String(fontSize));
     window.addEventListener("resize", apply);
+    applyRef.current = apply;
     return () => window.removeEventListener("resize", apply);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fontSize, fitWidth, info]);
 
+  // The terminal's room changed (the keyboard, the choices): a terminal of this phone's takes the
+  // new size, and the newest line stays in view, unless scrolled up to read.
+  const applyRef = useRef(() => {});
+  const toNewest = () => {
+    const t = xt.current;
+    const view = box.current?.parentElement;
+    if (!t?.element || !view || t.buffer.active.viewportY < t.buffer.active.baseY) return;
+    // the last line with something on it, or the cursor's: a fresh shell's screen is mostly empty
+    const b = t.buffer.active;
+    let last = b.cursorY;
+    for (let y = t.rows - 1; y > last; y--) if (b.getLine(b.baseY + y)?.translateToString(true).trim()) { last = y; break; }
+    const screen = t.element.querySelector<HTMLElement>(".xterm-screen");
+    if (screen) view.scrollTop = Math.max(0, ((last + 1) * screen.clientHeight) / t.rows + 8 - view.clientHeight);
+  };
+  const resized = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useResize(box, () => {
+    toNewest();
+    // once the keyboard is done moving: one new size for the program, not one per frame
+    clearTimeout(resized.current);
+    resized.current = setTimeout(() => { applyRef.current(); requestAnimationFrame(toNewest); }, 200);
+  });
+  useEffect(() => () => clearTimeout(resized.current), []);
+
   const send = () => {
-    if (!text) { write("\r"); return; }
+    if (!online) return; // what's typed stays for when it's back
+    // an empty Send presses Enter, which would approve what a permission menu has selected
+    if (!text) {
+      if (choices.length || (xt.current && scanChoices(xt.current).length)) toast("Pick a choice, or press ⏎ in the key row.");
+      else write("\r");
+      return;
+    }
     write(text);
     // A separate Enter, so the program doesn't treat it as part of a paste.
     setTimeout(() => write("\r"), 60);
@@ -341,6 +389,7 @@ export function Terminal({ id }: { id: string }) {
   return (
     <Screen title={folderName(cwdOf(term ?? info ?? undefined, agent)) || "Terminal"} sub={sub} scroll={false} className="flex flex-col gap-2 p-2"
       right={<button aria-label="Terminal menu" className="flex size-9 items-center justify-center text-muted" onClick={() => setMenu(true)}><MoreVertical className="size-5" /></button>}>
+      <OfflineNote />
       {error && <ErrorBox error={error} />}
       {/* one layout for every terminal and agent: the live terminal, keys, and the message box
           (a Claude Code session's history is in the menu: "Open session transcript") */}
@@ -357,7 +406,12 @@ export function Terminal({ id }: { id: string }) {
           </button>
         </div>
       </div>
-      {!readonly && choices.length > 0 && (
+      {!readonly && choices.length > 0 && (typing || keyboard ? (
+        <button onClick={() => { (document.activeElement as HTMLElement | null)?.blur(); if (xt.current) setKeys(xt.current, false); setKeyboard(false); setTyping(false); }}
+          className="flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-accent/50 bg-accent/10 py-1.5 text-[12.5px] font-semibold text-accent">
+          <ChevronUp className="size-4" />{choices.length} choices: tap to show
+        </button>
+      ) : (
         <div className="space-y-1.5">
           {choices.map((c) => (
             <button key={c.n} onClick={() => press(c.n)} className={clsx("flex w-full items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left active:bg-line", c.current ? "border-accent bg-accent/10" : "border-line bg-raised")}>
@@ -366,7 +420,7 @@ export function Terminal({ id }: { id: string }) {
             </button>
           ))}
         </div>
-      )}
+      ))}
       {exited && <div className="rounded-lg bg-hover px-3 py-1.5 text-center text-[12px] text-muted">The program exited.</div>}
       {readonly ? (
         <div className="rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted">Read-only access: you can watch but not type.</div>
@@ -374,21 +428,22 @@ export function Terminal({ id }: { id: string }) {
         <>
           <div className="flex gap-1.5 overflow-x-auto pb-0.5">
             <button aria-label={keyboard ? "Hide keyboard" : "Type in the terminal"} aria-pressed={keyboard} onClick={() => { if (xt.current) setKeys(xt.current, !keyboard); setKeyboard(!keyboard); }}
-              className={clsx("flex h-8 min-w-9 shrink-0 items-center justify-center rounded-lg border px-2", keyboard ? "border-accent bg-accent/15 text-accent" : "border-line bg-hover")}>
+              className={clsx("flex h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border px-2", keyboard ? "border-accent bg-accent/15 text-accent" : "border-line bg-hover")}>
               <Keyboard className="size-4" />
             </button>
             {KEYS.map(([label, seq]) => (
-              <button key={label} onClick={() => press(seq)} className="h-8 min-w-9 shrink-0 rounded-lg border border-line bg-hover px-2 font-mono text-[12px] font-semibold active:bg-line">{label}</button>
+              <button key={label} onClick={() => press(seq)} className="h-11 min-w-11 shrink-0 rounded-lg border border-line bg-hover px-2 font-mono text-[14px] font-semibold active:bg-line">{label}</button>
             ))}
           </div>
-          <div className="flex items-end gap-2" style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
+          <div className="flex items-end gap-2">
             <input ref={picker} type="file" accept="image/*" multiple hidden onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ""; void attach(fs); }} />
             <button aria-label="Add image" disabled={sending > 0} onClick={() => picker.current?.click()} className="flex size-11 shrink-0 items-center justify-center rounded-full border border-line bg-hover text-muted active:bg-line disabled:opacity-60">
               {sending > 0 ? <Spinner /> : <ImagePlus className="size-5" />}
             </button>
             <TextArea onPaste={pastedImages} rows={1} className="max-h-28 min-h-11 flex-1 resize-none" placeholder={term?.agent ? "Message Claude…" : "Type a command…"} value={text}
+              onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}
               onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
-            <button aria-label="Send" onClick={send} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg active:brightness-90"><Send className="size-5" /></button>
+            <button aria-label="Send" onClick={send} disabled={!online} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg active:brightness-90 disabled:opacity-40"><Send className="size-5" /></button>
           </div>
         </>
       )}
@@ -492,26 +547,40 @@ export function NewChat({ cwd: initial }: { cwd?: string }) {
 
 export function Sessions({ cwd: initial }: { cwd?: string }) {
   const projects = useLoad(() => host<ClaudeProject[]>("claude_projects"), []);
+  const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
+  // folders the other agents have sessions in: full access only (an older computer has no list)
+  const theirs = useLoad(() => (readonly ? Promise.resolve([] as AiFolder[]) : host<AiFolder[]>("ai_folders").catch(() => [] as AiFolder[])), [readonly]);
+  const own = useFocus((f) => f.projects);
+  const desktop = useFocus((f) => f.desktop);
+  const focus = useFocus((f) => f.focus);
   const shown = useInFocus();
-  // the focused project's folders (all, if none of them has sessions yet)
+  // Claude Code's and the other agents' folders by their last session, then the folders of the
+  // computer's projects without one; the focused project's only (all, if none of them is listed)
   const sorted = useMemo(() => {
-    const all = [...(projects.data ?? [])].sort((a, b) => (b.lastActive ?? "").localeCompare(a.lastActive ?? ""));
+    const all = historyFolders([...(projects.data ?? []), ...(theirs.data ?? [])], [...own.flatMap((p) => p.folders ?? []), ...Object.keys(desktop)]);
     const mine = all.filter((p) => shown(p.cwd));
     return mine.length ? mine : all;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projects.data, useFocus((f) => f.focus)]);
-  const [cwd, setCwd] = useState(initial ?? "");
-  useEffect(() => { if (!cwd && sorted[0]) setCwd(sorted[0].cwd); }, [sorted, cwd]);
+  }, [projects.data, theirs.data, own, desktop, focus]);
+  const [kept, keep] = useKept("history:cwd", "");
+  const [picked, setPicked] = useState(initial || kept);
+  const cwd = picked || (projects.loading ? "" : sorted[0]?.cwd ?? "");
+  // a picked folder stays on this screen's place in the stack (coming back keeps it) and for next time
+  const route = useRef(top());
+  const setCwd = (c: string) => {
+    if (route.current.s === "sessions") route.current.cwd = c;
+    setPicked(c);
+    keep(c);
+  };
   const sessions = useLoad(() => (cwd ? host<SessionMeta[]>("claude_sessions", { cwd }) : Promise.resolve([] as SessionMeta[])), [cwd]);
   const providers = useLoad(() => host<AiProvider[]>("ai_providers_list"), []);
   const agentProvider = (providers.data ?? []).find((p) => p.kind === "agent");
   // DevCat Agent chats (a computer without agent_sessions has none)
   const chats = useLoad(() => (cwd && agentProvider ? host<AgentSession[]>("agent_sessions", { cwd }).catch(() => []) : Promise.resolve([] as AgentSession[])), [cwd, agentProvider?.id]);
   // the other coding agents' (Codex, Antigravity…): only for a device with full access
-  const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
-  const [kind, setKind] = useState<"claude" | "agent" | "other">("claude");
+  const [kind, setKind] = useKept<"claude" | "agent" | "other">("history:kind", "claude");
   const others = useLoad(() => (cwd && kind === "other" ? host<AiSessions>("ai_sessions", { cwd }).catch((e) => { throw tooOld(e); }) : Promise.resolve(null)), [cwd, kind === "other"]);
-  const [q, setQ] = useState("");
+  const [q, setQ] = useKept("history:q", "");
   const list = (sessions.data ?? []).filter((s) => !q || s.title.toLowerCase().includes(q.toLowerCase()));
   const chatList = (chats.data ?? []).filter((s) => !q || s.title.toLowerCase().includes(q.toLowerCase()));
   const otherList = (others.data?.sessions ?? []).filter((s) => s.kind !== "claude" && s.kind !== "agent" && (!q || s.title.toLowerCase().includes(q.toLowerCase())));
@@ -524,7 +593,7 @@ export function Sessions({ cwd: initial }: { cwd?: string }) {
     <Screen title="Session history" sub={cwd || undefined}>
       {projects.error && <ErrorBox error={projects.error} />}
       <div className="-mx-3 flex gap-1.5 overflow-x-auto px-3 pb-1">
-        {sorted.slice(0, 12).map((p) => (
+        {[...(cwd && !sorted.slice(0, 30).some((p) => p.cwd === cwd) ? [{ cwd }] : []), ...sorted.slice(0, 30)].map((p) => (
           <button key={p.cwd} onClick={() => setCwd(p.cwd)} className={clsx("shrink-0 rounded-full px-3 py-1.5 text-[12.5px]", p.cwd === cwd ? "bg-accent/20 font-semibold text-accent" : "bg-hover text-muted")}>{folderName(p.cwd)}</button>
         ))}
       </div>
@@ -548,6 +617,21 @@ export function Sessions({ cwd: initial }: { cwd?: string }) {
       ))}
     </Screen>
   );
+}
+
+type AiFolder = { cwd: string; lastActive?: string | null };
+
+/** One list of folders: `seen` (with sessions, several agents may name the same one) newest first,
+ *  then `others`. Folders on SSH hosts stay on the computer. */
+function historyFolders(seen: AiFolder[], others: string[]): AiFolder[] {
+  const by = new Map<string, string>();
+  for (const f of [...seen, ...others.map((cwd) => ({ cwd, lastActive: null }))]) {
+    const cwd = f.cwd.replace(/(?<=.)[\\/]+$/, "");
+    if (!cwd || /^[a-z]+:\/\//i.test(cwd)) continue;
+    const at = f.lastActive ? new Date(f.lastActive).toISOString() : "";
+    if (!by.has(cwd) || at > by.get(cwd)!) by.set(cwd, at);
+  }
+  return [...by].map(([cwd, lastActive]) => ({ cwd, lastActive })).sort((a, b) => b.lastActive.localeCompare(a.lastActive));
 }
 
 /** What a computer without `ai_sessions` / `ai_conversation` says, in words that help. */
