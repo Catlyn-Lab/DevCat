@@ -1294,7 +1294,8 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
       for (const name of namedIn(chat.draftElsewhere)) held.current.add(name);
       setNotice("A message sent from elsewhere came back unread. It's plain text here: a ! runs nothing, and an @ sends no file.");
     }
-    setText((t) => (t.trim() ? `${t}\n\n${d}` : asText(d)));
+    // the whole box as text: added under a `!command` of yours, it would run as part of it
+    setText((t) => asText(t.trim() ? `${t}\n\n${d}` : d));
     clearDraft(tabId);
   }, [chat.draft, chat.draftElsewhere, tabId]);
 
@@ -1326,7 +1327,8 @@ function Composer({ tabId, cwd, visible, provider, onPermissions, onRewind }: { 
     const mentions = ghost ? [] : mentionsIn(t, without(held.current, (p) => known.has(p) || !/[.,;:!?)\]}'’”]$/.test(p)));
     if (await send(tabId, t, mentions)) {
       held.current.clear();
-      if (!chat.context?.ghost) remember(cwd, t);
+      // (history is trimmed: a ` !…` sent as text would come back from ↑ as a command)
+      if (!chat.context?.ghost && shellCommand(t.trim()) === null) remember(cwd, t);
     } else setText(t);
   };
   /** Step through what was sent in this folder; false when there's nowhere to go. */
