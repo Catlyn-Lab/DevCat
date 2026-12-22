@@ -343,6 +343,7 @@ fn meta_from_lines(
         .map(|t| clip(&t))
         .unwrap_or_else(|| "Untitled session".into());
     Some(SessionMeta {
+        cut: false,
         id,
         title,
         first_prompt: first_prompt.map(|t| clip(&t)),
@@ -413,7 +414,7 @@ pub(crate) fn valid_session_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-fn find_session_file(root: &Path, cwd: &str, session_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_session_file(root: &Path, cwd: &str, session_id: &str) -> Option<PathBuf> {
     let name = format!("{session_id}.jsonl");
     project_dirs_for(root, cwd).into_iter().map(|d| d.join(&name)).find(|p| p.is_file()).or_else(|| {
         // Session started elsewhere (e.g. moved/renamed dir): search every project.
@@ -496,7 +497,7 @@ fn remote_meta(f: &super::remote::Transcript, count: usize, spellings: &[String]
     meta_from_lines(id, f.lines.iter().cloned(), Some(count), None, f.mtime.clone())
 }
 
-fn local_only(cwd: &str, what: &str) -> AppResult<()> {
+pub(crate) fn local_only(cwd: &str, what: &str) -> AppResult<()> {
     if super::remote::Target::parse(cwd).is_some() {
         return Err(AppError::msg(format!("{what} isn't available for sessions on an SSH host yet")));
     }

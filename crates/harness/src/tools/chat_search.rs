@@ -562,9 +562,20 @@ fn snippet(text: &str, terms: &[&Vec<String>]) -> String {
 static SECRETS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     [
         // a key's name stays, so the model still knows there was one
-        (r"(?i)(api[_-]?key|token|secret|password|passwd)(\s*[:=]\s*)\S+", "${1}${2}[hidden]"),
-        (r"sk-[A-Za-z0-9_-]{16,}", "[hidden]"),
-        (r"ghp_[A-Za-z0-9]{20,}", "[hidden]"),
+        (r#"(?i)((?:api|access|secret)[_-]?key|token|secret|password|passwd)(\s*[:=]\s*)(?:"[^"\n]*"|'[^'\n]*'|\S+)"#, "${1}${2}[hidden]"),
+        // the same in JSON, also JSON in a string (`\"password\":\"…\"`), and with its end cut off
+        (r#"(?i)((?:api|access|secret)[_-]?key|token|secret|password|passwd)(\\?["']\s*:\s*)(\\?")(?:[^"\\]|\\[^"])+"#, "${1}${2}${3}[hidden]"),
+        // `Authorization: Bearer …`, and a bearer token elsewhere: one with a digit in it, so not the words
+        (r#"(?i)(authorization\\?["']?\s*[:=]\s*\\?["']?(?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]{8,}"#, "${1}[hidden]"),
+        (r"(?i)\b(bearer\s+)[a-z._~+/-]*[0-9][a-z0-9._~+/-]{7,}=*", "${1}[hidden]"),
+        // a JSON web token
+        (r"\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)*", "[hidden]"),
+        // `postgres://user:password@host`
+        (r#"(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@"'<>`]*:)[^\s/"'<>`]+@"#, "${1}[hidden]@"),
+        (r"\bsk-[A-Za-z0-9_-]{16,}", "[hidden]"),
+        (r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})", "[hidden]"),
+        // Slack
+        (r"\bxox[a-z]-[A-Za-z0-9-]{10,}", "[hidden]"),
         (r"AKIA[0-9A-Z]{16}", "[hidden]"),
         // the whole key, up to its end line or the end of the text
         (r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z ]*PRIVATE KEY-----|\z)", "[hidden]"),
@@ -933,6 +944,42 @@ mod tests {
         }
         assert!(r.contains("API_KEY=[hidden]") && r.contains("password: [hidden]") && r.ends_with("after"), "{r}");
         assert_eq!(redact("nothing secret here"), "nothing secret here");
+    }
+
+    #[test]
+    fn hides_secrets_in_json_addresses_and_headers() {
+        // (put together here, so that no scanner takes them for real ones)
+        let (jwt, pat, slack) = (format!("eyJ{}.eyJzdWIi.c2ln", "hbGciOiJIUzI1NiJ9"), format!("github_{}_{}", "pat", "11ABCDEFG0abcdefghij_KLMN"), format!("xox{}-{}", "b", "1234567890-abcdefghij"));
+        for (said, want) in [
+            (r#"{"user":"ann","password":"hunter2 x","n":1}"#.to_string(), r#"{"user":"ann","password":"[hidden]","n":1}"#.to_string()),
+            (r#"{ "access_token" : "a\nb" }"#.into(), r#"{ "access_token" : "[hidden]" }"#.into()),
+            (r#""{\"apiKey\":\"abc\",\"n\":1}""#.into(), r#""{\"apiKey\":\"[hidden]\",\"n\":1}""#.into()),
+            (r#"{"password":"cut o"#.into(), r#"{"password":"[hidden]"#.into()),
+            (r#"password = "two words" # why"#.into(), "password = [hidden] # why".into()),
+            ("DATABASE_URL=postgres://ann:p@ss@db.local:5432/shop".into(), "DATABASE_URL=postgres://ann:[hidden]@db.local:5432/shop".into()),
+            ("redis://:hunter2@cache/0".into(), "redis://:[hidden]@cache/0".into()),
+            (format!("Authorization: Bearer {jwt}"), "Authorization: Bearer [hidden]".into()),
+            (format!("sent {jwt}, then"), "sent [hidden], then".into()),
+            ("curl -H 'Authorization: Basic YW5uOmh1bnRlcg=='".into(), "curl -H 'Authorization: Basic [hidden]'".into()),
+            ("use bearer ab12cd34ef56gh".into(), "use bearer [hidden]".into()),
+            ("AWS_SECRET_ACCESS_KEY=wJalr/K7+x y".into(), "AWS_SECRET_ACCESS_KEY=[hidden] y".into()),
+            (format!("git clone with {pat} now"), "git clone with [hidden] now".into()),
+            (format!("slack {slack}."), "slack [hidden].".into()),
+        ] {
+            assert_eq!(redact(&said), want, "{said}");
+        }
+        for normal in [
+            "See https://example.com:8080/a/@scope/pkg and http://localhost:3000, mail ann@example.com",
+            "git@github.com:acme/shop.git",
+            r#"{"type":"password","max_tokens":4096,"tokens":["a"],"password":"","token":null}"#,
+            "The bearer authentication-middleware checks it; a bearer token is needed",
+            "Authorization: Bearer <token>",
+            "Add a token-refresh test to the task-list-component-name module",
+            "The access keys page and the secret keys tab, 14:30, a:b@c",
+            "eyJ starts a JSON web token",
+        ] {
+            assert_eq!(redact(normal), normal);
+        }
     }
 
     #[tokio::test]

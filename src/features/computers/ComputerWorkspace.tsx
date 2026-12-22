@@ -208,7 +208,8 @@ export function ComputerWorkspace({ c }: { c: Computer }) {
 
       <SectionHeader title="Running" open={runOpen} onToggle={() => setRunOpen(!runOpen)} count={list?.length} />
       {runOpen && (
-        <div className={clsx("overflow-y-auto pb-1", readonly ? "min-h-0 flex-1" : "max-h-[40%] shrink-0")}>
+        <div className={clsx("overflow-y-auto pb-1", // (it gives way to the sessions below, down to one terminal and a bit)
+          readonly ? "min-h-0 flex-1" : sessOpen ? "max-h-[40%] min-h-14 shrink" : "min-h-0 shrink")}>
           {thereError && <div className="px-3 py-1 text-[12px] text-danger">{thereError}</div>}
           {!list && !thereError && <div className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-faint"><Spinner className="size-3" /> Asking {c.name}…</div>}
           {list?.length === 0 && <div className="px-3 py-1.5 text-[12px] text-faint italic">No terminal is running there</div>}
@@ -223,12 +224,14 @@ export function ComputerWorkspace({ c }: { c: Computer }) {
           <SectionHeader title="Sessions" open={sessOpen} onToggle={() => setSessOpen(!sessOpen)} count={sessions?.length}>
             <IconButton title="Refresh sessions" className="size-5.5" onClick={() => { void loadSessions(); void loadRunning(); }}><Spin icon={RefreshCw} spinning={loading} className="size-3.5" /></IconButton>
           </SectionHeader>
-          {sessOpen && old && <div className="shrink-0 px-3 pb-1 text-[11px] text-warn">{old}</div>}
           {sessOpen && (
-            <div className="min-h-0 flex-1">
+            <div className="flex min-h-36 flex-1 flex-col">
+              {old && <div className="shrink-0 px-3 pb-1 text-[11px] text-warn">{old}</div>}
+              <div className="min-h-0 flex-1">
               {!cwd ? <div className="px-3 py-1.5 text-[12px] text-faint">Open a folder to see its past sessions.</div>
                 : <SessionsList cwd={cwd} sessions={sessions} notes={notes} error={sessErr} loading={loading} query={query} setQuery={setQuery} kind={sessionKind} setKind={setSessionKind} now={now}
                     elsewhere={{ name: c.name, providers: providers ?? [], blocked, onOpen: openSession, load: (s) => loadConversation({ cwd, computer: c.id, computerName: c.name }, s), running: (id) => { const t = running.get(id); return t ? statusText(status.get(t.id)) : null; } }} />}
+              </div>
             </div>
           )}
         </>

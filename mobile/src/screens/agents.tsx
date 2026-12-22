@@ -530,7 +530,7 @@ export function Sessions({ cwd: initial }: { cwd?: string }) {
       </div>
       {kinds.length > 1 && <Seg value={kind} onChange={setKind} options={kinds} />}
       <Input placeholder="Search sessions" value={q} onChange={(e) => setQ(e.target.value)} />
-      {kind === "other" && others.data?.notes.filter((n) => n.failed).map((n) => <p key={n.kind} className="text-[12px] text-muted">{n.why}</p>)}
+      {kind === "other" && others.data?.notes.filter((n) => n.failed).map((n) => <p key={n.kind + n.why} className="text-[12px] text-muted">{n.why}</p>)}
       {kind === "other" ? (
         others.loading ? <Loading /> : others.error ? <ErrorBox error={others.error} /> : otherList.length === 0 ? <Empty title="No sessions of other agents here yet" /> : otherList.map((s) => (
           <Item key={`${s.kind}/${s.id}`} onClick={() => nav.push({ s: "conversation", cwd, session: s })} title={s.title}

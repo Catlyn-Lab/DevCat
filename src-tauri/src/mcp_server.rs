@@ -18,10 +18,11 @@ use devcat_harness::approval::Kind;
 use devcat_harness::tools::{Tool, ToolCtx, ToolOutput};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 
 /// Protocol versions this server speaks (the newest first); a client asking for another gets the
 /// newest.
@@ -233,13 +234,21 @@ fn agent_folder() -> Option<PathBuf> {
         .or_else(|| std::env::current_dir().ok())
 }
 
-/// Tool runs worked on at the same time; the agent's next ones wait in its pipe. Each holds its answer
-/// (with images, megabytes) until the agent has read it, so an agent that stops reading can't fill
-/// the memory: a bounded reply channel alone would leave the answers in their tasks.
+/// Tool runs worked on at the same time. Each holds its answer (with images, megabytes) until the
+/// agent has read it, so an agent that stops reading can't fill the memory: a bounded reply channel
+/// alone would leave the answers in their tasks.
 const MAX_IN_FLIGHT: usize = 32;
 
+/// Tool runs that wait for one of those, as their requests only; the next one is told DevCat is busy.
+/// They don't wait in the pipe: `ping`, `tools/list` and cancellations behind them would wait too.
+const MAX_QUEUED: usize = 128;
+
+/// The requests that wait for a slot: a number of their own → (the request's id, tells it that the
+/// agent cancelled it).
+type Queued = Arc<Mutex<HashMap<u64, (Value, oneshot::Sender<()>)>>>;
+
 /// Reads JSON-RPC lines from `input` until it closes; each request is answered on `output` (tool
-/// calls run side by side, `MAX_IN_FLIGHT` at most).
+/// calls run side by side, `MAX_IN_FLIGHT` at most, and `MAX_QUEUED` more wait).
 async fn serve(server: Server, input: impl AsyncRead + Unpin, output: impl AsyncWrite + Unpin + Send + 'static) {
     serve_with(server, Arc::new(Semaphore::new(MAX_IN_FLIGHT)), input, output).await
 }
@@ -256,6 +265,9 @@ async fn serve_with(server: Server, slots: Arc<Semaphore>, input: impl AsyncRead
             }
         }
     });
+    let places = Arc::new(Semaphore::new(slots.available_permits() + MAX_QUEUED));
+    let queued = Queued::default();
+    let mut number = 0;
     let mut lines = BufReader::new(input).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let line = line.trim();
@@ -273,16 +285,40 @@ async fn serve_with(server: Server, slots: Arc<Semaphore>, input: impl AsyncRead
         for m in msg.as_array().cloned().unwrap_or_else(|| vec![msg]) {
             // only what runs a tool takes a slot: the rest is quick and answered here, so long calls
             // don't hold up `ping` or `tools/list`
-            if !matches!(m.get("method").and_then(Value::as_str), Some("tools/call" | "resources/read")) {
+            let method = m.get("method").and_then(Value::as_str);
+            if !matches!(method, Some("tools/call" | "resources/read")) {
+                // one that still waits won't run; one that runs goes on (it may be changing something)
+                if method == Some("notifications/cancelled")
+                    && let Some(id) = m.pointer("/params/requestId")
+                {
+                    queued.lock().retain(|_, (q, _)| q != id);
+                }
                 if let Some(reply) = handle(&server, m).await {
                     let _ = tx.send(reply).await;
                 }
                 continue;
             }
-            let Ok(slot) = slots.clone().acquire_owned().await else { return };
-            let (server, tx) = (server.clone(), tx.clone());
+            let Ok(place) = places.clone().try_acquire_owned() else {
+                if let Some(id) = m.get("id") {
+                    let _ = tx.send(error(id.clone(), -32000, "DevCat is busy: too many calls are waiting. Try again when some of them have been answered.")).await;
+                }
+                continue;
+            };
+            number += 1;
+            let (turn, cancelled) = oneshot::channel();
+            queued.lock().insert(number, (m.get("id").cloned().unwrap_or_default(), turn));
+            let (server, tx, slots, queued) = (server.clone(), tx.clone(), slots.clone(), queued.clone());
             tokio::spawn(async move {
-                let _slot = slot;
+                let _place = place;
+                // (cancelled: taken out of `queued`, which drops its sender)
+                let slot = tokio::select! {
+                    slot = slots.acquire_owned() => slot,
+                    _ = cancelled => return,
+                };
+                let Ok(_slot) = slot else { return };
+                if queued.lock().remove(&number).is_none() {
+                    return;
+                }
                 let is_call = m.get("method").and_then(Value::as_str) == Some("tools/call");
                 if let Some(reply) = handle(&server, m).await {
                     let _ = tx.send(reply).await;
@@ -618,6 +654,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn calls_beyond_the_slots_wait_without_holding_up_the_rest() {
+        crate::memory::tests::data();
+        let server = Server::new(Scope { mcp: true, ..Scope::default() }, None);
+        let (mut to_server, input) = tokio::io::duplex(1024);
+        let (output, from_server) = tokio::io::duplex(1 << 20);
+        let slots = Arc::new(Semaphore::new(0));
+        let running = tokio::spawn(serve_with(server, slots.clone(), input, output));
+        let mut lines = BufReader::new(from_server).lines();
+        let mut answer = async || -> Value {
+            let l = tokio::time::timeout(std::time::Duration::from_secs(20), lines.next_line()).await.expect("stuck").unwrap().unwrap();
+            serde_json::from_str(&l).unwrap()
+        };
+        let read = |id: usize| json!({ "jsonrpc": "2.0", "id": id, "method": "resources/read", "params": { "uri": "devcat://nope" } });
+        let mut ask = (0..=MAX_QUEUED).map(read).collect::<Vec<_>>();
+        ask.push(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 3 } }));
+        ask.push(json!({ "jsonrpc": "2.0", "id": "p", "method": "ping" }));
+        for m in ask {
+            to_server.write_all(format!("{m}\n").as_bytes()).await.unwrap();
+        }
+        // one more than may wait: told so at once, and the ping after it is answered
+        let busy = answer().await;
+        assert_eq!((&busy["id"], &busy["error"]["code"]), (&json!(MAX_QUEUED), &json!(-32000)), "{busy}");
+        assert_eq!(answer().await["id"], "p");
+        // a slot comes free: all that waited are answered, but for the one that was cancelled
+        slots.add_permits(1);
+        let mut ids = vec![];
+        for _ in 0..MAX_QUEUED - 1 {
+            ids.push(answer().await["id"].as_u64().unwrap() as usize);
+        }
+        ids.sort();
+        assert_eq!(ids, (0..MAX_QUEUED).filter(|i| *i != 3).collect::<Vec<_>>());
+        // and there is room again
+        to_server.write_all(format!("{}\n", read(999)).as_bytes()).await.unwrap();
+        assert_eq!(answer().await["error"]["code"], -32002);
+        drop(to_server);
+        running.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn an_agent_that_stops_reading_holds_up_its_own_calls_and_loses_no_answer() {
         crate::memory::tests::data();
         let server = Server::new(Scope { mcp: true, ..Scope::default() }, None);
@@ -635,10 +710,10 @@ mod tests {
                 n.store(id + 1, std::sync::atomic::Ordering::SeqCst);
             }
         });
-        // the agent reads nothing: the server takes no more than its slots, the pipes and its line buffer hold
+        // the agent reads nothing: the server takes no more than its slots, the queue, the pipes and its line buffer hold
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         let taken = asked.load(std::sync::atomic::Ordering::SeqCst);
-        assert!((MAX_IN_FLIGHT..ALL).contains(&taken), "{taken} requests taken");
+        assert!((MAX_IN_FLIGHT + MAX_QUEUED..ALL).contains(&taken), "{taken} requests taken");
         let mut ids = vec![];
         let mut lines = BufReader::new(from_server).lines();
         while let Some(l) = tokio::time::timeout(std::time::Duration::from_secs(20), lines.next_line()).await.expect("stuck").unwrap() {

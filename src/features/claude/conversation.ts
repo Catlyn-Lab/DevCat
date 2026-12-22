@@ -111,7 +111,7 @@ export async function sessionOfOpenTab(t: Tab): Promise<{ place: Place; session:
     if (on && kind === "claude") return { place, session: { ...session(on), resume: ["--resume", on] } };
     const l = await sessionsThere(computer, name, t.cwd);
     if (l.old && kind !== "claude") throw l.old;
-    found = sessionOfTab(l.sessions, { kind, since: there.terminals?.find((r) => r.id === pty)?.startedAt ?? Date.now(), known: t.args?.[t.args.length - 1], providerId: t.providerId });
+    found = sessionOfTab(l.sessions, { kind, since: there.terminals?.find((r) => r.id === pty)?.startedAt ?? Date.now(), known: on ?? t.args?.[t.args.length - 1], providerId: t.providerId });
   }
   if (!found) throw `DevCat can't tell which ${label} session this tab is on (nothing is said in it yet, or another one in this folder changed too). Pick it in the Sessions list.`;
   return { place, session: found };

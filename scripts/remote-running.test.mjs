@@ -83,6 +83,19 @@ test("a session that runs there is found, where Claude Code is now or where it s
   assert.equal(runningSessions({}).size, 0);
 });
 
+test("a resumed session of any agent runs in its terminal, in the demo as on a real computer", async () => {
+  const { demoComputers } = await import("../src/dev/demoComputers.ts");
+  const call = (cmd, args) => demoComputers("computers_call", { id: "mac", cmd, args }, () => {});
+  const { sessions } = await call("ai_sessions", { cwd: "/Users/ava/acme/storefront" });
+  for (const [kind, providerId] of [["codex", "p-codex"], ["antigravity", "p-agy"]]) {
+    const s = sessions.find((x) => x.kind === kind);
+    const t = await call("pty_open", { cwd: "/Users/ava/acme/storefront", args: s.resume, providerId });
+    const a = await call("agents", {});
+    assert.ok(!a.agents.some((x) => x.ptyId === t.id), "only Claude Code reports its state");
+    assert.equal(runningSessions(a).get(s.id)?.id, t.id, kind);
+  }
+});
+
 test("the session list is read again when an agent there starts, ends or finishes a turn", () => {
   const a = { terminals: [running("t1")], agents: [{ ptyId: "t1", sessionId: "s1", status: "working", since: 1 }] };
   assert.equal(agentsMark(a), agentsMark(structuredClone(a)));

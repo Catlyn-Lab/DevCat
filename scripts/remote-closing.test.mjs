@@ -57,7 +57,7 @@ test("the strip above the terminal says what closing does", () => {
 
 // ---- the calls, with the real store, tab and backend code, a made-up computer and dialogs
 let old = {}; // calls answered by an older DevCat there
-let server, calls, asked, answer, there, refuse;
+let server, calls, asked, answer, there, refuse, opens = [];
 let closeTab, backend, computers, conversation;
 before(async () => {
   const { createServer } = await import("vite");
@@ -70,7 +70,7 @@ before(async () => {
         calls.push(a.view ? [a.cmd, a.args?.id, a.view] : [a.cmd]);
         if (refuse === a.cmd) throw "the connection broke";
         if (a.cmd in old) { if (old[a.cmd]) return old[a.cmd]; throw `'${a.cmd}' isn't available from a paired device`; }
-        return a.cmd === "agents" ? there : a.cmd === "pty_open" ? { id: "t1" } : null;
+        return a.cmd === "agents" ? there : a.cmd === "pty_open" ? { id: opens.shift() ?? "t1" } : null;
       },
     },
   };
@@ -136,6 +136,49 @@ test("a tab that goes without the user closing it never ends the program", async
   await close();
   await backend.remotePty("mac", "Mac", "tab-1").close("t1");
   assert.deepEqual(ends().map(([c]) => c), ["pty_close", "pty_detach"]);
+});
+
+const size = [80, 24];
+test("a tab closed on a failed start doesn't end what the same tab shows later", async () => {
+  // a session's tab has the same id each time it is opened
+  const pane = () => backend.remotePty("mac", "Mac", "claude@mac/s1");
+  const t = tab({ id: "claude@mac/s1", pty: null, starting: true });
+  refuse = "pty_open";
+  const opening = pane().open("/w", "claude", [], ...size);
+  assert.equal(await closeTab.mayClose(t), true, "closed while it starts");
+  await assert.rejects(opening);
+  refuse = null;
+  // opened again, then Detach: the program stays
+  const again = pane();
+  await again.close(await again.open("/w", "claude", [], ...size));
+  assert.deepEqual(ends().map(([c]) => c), ["pty_open", "pty_open", "pty_detach"]);
+  // the same for a tab that was closed before its start was even asked for, and then attaches
+  calls = [];
+  await closeTab.mayClose(t);
+  await again.attach("t1");
+  await again.detach("t1");
+  assert.deepEqual(ends().map(([c]) => c), ["pty_attach", "pty_detach"]);
+});
+
+test("closed while it starts: that program ends, not the one the tab is opened with next", async () => {
+  const t = tab({ pty: null, starting: true });
+  const first = backend.remotePty("mac", "Mac", t.id), next = backend.remotePty("mac", "Mac", t.id);
+  opens = ["a", "b"];
+  const a = first.open("/w", "claude", [], ...size);
+  await closeTab.mayClose(t);
+  const b = next.open("/w", "claude", [], ...size);
+  await first.close(await a);
+  await next.close(await b);
+  assert.deepEqual(ends().slice(2).map(([c, id]) => [c, id]), [["pty_close", "a"], ["pty_detach", "b"]]);
+});
+
+test("attached again after a lost connection, it still ends when the user closed it", async () => {
+  const p = backend.remotePty("mac", "Mac", "tab-1");
+  await p.attach("t1");
+  await closeTab.mayClose(tab());
+  await p.attach("t1");
+  await p.detach("t1");
+  assert.deepEqual(ends().map(([c]) => c), ["pty_attach", "pty_attach", "pty_close"]);
 });
 
 test("offline: nothing is ended, the user is told", async () => {

@@ -399,7 +399,7 @@ async fn a_model_that_cant_see_images_gets_a_note_and_is_remembered() {
     for _ in 0..2 {
         let mut deltas = Vec::new();
         llm.step(&Request { system: "s", messages: &msgs, tools: &[], cache_key: None }, &mut |d| deltas.push(d)).await.unwrap();
-        assert!(deltas.contains(&Delta::ImagesRefused { blind: true }), "the chat is told");
+        assert!(deltas.iter().any(|d| matches!(d, Delta::ImagesRefused { blind: true, .. })), "the chat is told");
     }
     let seen = seen.lock().unwrap();
     // refused once, then without the image; the next step doesn't try it again
@@ -437,7 +437,7 @@ async fn a_refused_image_doesnt_blind_the_model_to_later_ones() {
             async move {
                 let mut deltas = Vec::new();
                 llm.step(&Request { system: "s", messages: &messages, tools: &[], cache_key: None }, &mut |d| deltas.push(d)).await.unwrap();
-                deltas.into_iter().any(|d| d == Delta::ImagesRefused { blind: false })
+                deltas.into_iter().any(|d| matches!(d, Delta::ImagesRefused { blind: false, .. }))
             }
         };
         assert!(step(vec![user("HUGE")]).await, "{words}: the chat is told");
@@ -451,6 +451,39 @@ async fn a_refused_image_doesnt_blind_the_model_to_later_ones() {
         assert!(body(2).contains("base64,NEXT") && !body(2).contains("HUGE") && body(2).contains("the provider refused it"), "{words}: {}", body(2));
         assert!(body(4).contains("base64,NEXT") && !body(4).contains("base64,BAD"), "{words}: {}", body(4));
     }
+}
+
+/// A chat opened again has forgotten which image was refused: the good one beside it still goes.
+#[tokio::test]
+async fn a_reopened_chat_loses_only_the_bad_one_of_its_older_images() {
+    use devcat_harness::{Role, llm::image_key};
+    let image = |data: &str| Block::Image { media_type: "image/png".into(), data: data.into() };
+    let user = |images: &[&str]| Message { role: Role::User, content: images.iter().map(|d| image(d)).collect() };
+    let said = Message { role: Role::Assistant, content: vec![Block::Text { text: "ok".into() }] };
+    let next = Message { role: Role::User, content: vec![Block::Text { text: "go on".into() }] };
+    let refusal = (400, json!({ "error": { "message": "Could not process image" } }).to_string());
+    let answer = (200, sse(&chat_answer()) + "data: [DONE]\n\n");
+    let run = |answers: Vec<(u16, String)>, messages: Vec<Message>| async move {
+        let (base, seen) = server(answers).await;
+        let llm = quick(Protocol::OpenaiChat, base);
+        let mut told = Vec::new();
+        llm.step(&Request { system: "s", messages: &messages, tools: &[], cache_key: None }, &mut |d| if let Delta::ImagesRefused { left, .. } = d { told.push(left) }).await.unwrap();
+        let last = seen.lock().unwrap().last().unwrap().body.to_string();
+        (last, told)
+    };
+    // all, without GOOD, without BAD
+    let (last, told) = run(vec![refusal.clone(), refusal.clone(), answer.clone()], vec![user(&["BAD"]), said.clone(), user(&["GOOD"]), said.clone(), next.clone()]).await;
+    assert!(last.contains("base64,GOOD") && !last.contains("base64,BAD"), "{last}");
+    assert!(told.is_empty(), "it was said when it was new");
+    // two bad ones: a good one may go with them, so the user hears of it
+    let old = vec![user(&["BAD", "GOOD", "WORSE"]), said.clone(), next];
+    let (last, told) = run(vec![refusal.clone(), refusal.clone(), refusal.clone(), refusal.clone(), answer.clone()], old).await;
+    assert!(!last.contains("base64,"), "{last}");
+    assert_eq!(told.iter().map(Vec::len).collect::<Vec<_>>(), [3]);
+    // of two new ones only the bad one is named
+    let (last, told) = run(vec![refusal.clone(), refusal, answer], vec![user(&["BAD", "GOOD"])]).await;
+    assert!(last.contains("base64,GOOD") && !last.contains("base64,BAD"), "{last}");
+    assert_eq!(told, [vec![image_key(&image("BAD"))]]);
 }
 
 #[tokio::test]

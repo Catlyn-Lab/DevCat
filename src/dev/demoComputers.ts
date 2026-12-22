@@ -62,7 +62,7 @@ const providers = [
 ];
 
 interface Term { id: string; cwd: string; program: string; agent: boolean; origin: string; startedAt: number; cols: number; rows: number; session?: string; mine?: boolean; viewers?: string[]; status?: string }
-const term = (id: string, program: string, origin: string, extra: Partial<Term> = {}): Term => ({ id, cwd: CWD, program, agent: program !== "zsh", origin, startedAt: Date.now() - 600_000, cols: 100, rows: 30, mine: false, viewers: [], ...extra });
+const term = (id: string, program: string, origin: string, extra: Partial<Term> = {}): Term => ({ id, cwd: CWD, program, agent: program === "claude", origin, startedAt: Date.now() - 600_000, cols: 100, rows: 30, mine: false, viewers: [], ...extra });
 const terminals: Record<string, Term[]> = {
   mac: [
     term("t-host", "claude", "desktop", { session: "r-idle", status: "idle" }),
@@ -74,6 +74,15 @@ const terminals: Record<string, Term[]> = {
   ro: [term("t-r1", "claude", "desktop", { status: "working" })],
   off: [],
 };
+/** The session a program's arguments name, as `claude/pty.rs` reads it (`session_arg`). */
+function sessionArg(args: string[]): string | undefined {
+  const flags = ["--resume", "--session-id", "--conversation", "--session", "resume"];
+  for (const [i, a] of args.entries()) {
+    const [flag, id] = a.split("=", 2);
+    if (a.startsWith("--") && id && flags.includes(flag)) return id;
+    if (flags.includes(a)) return args[i + 1]?.startsWith("-") ? undefined : args[i + 1];
+  }
+}
 const views = new Map<string, Set<string>>();
 let seq = 0;
 
@@ -94,6 +103,7 @@ function call(id: string, cmd: string, a: Record<string, unknown>, view: string 
   switch (cmd) {
     case "agents": return {
       terminals: list.map(({ status: _s, ...t }) => ({ ...t, tabsHere: shown(t.id).size })),
+      // (only Claude Code reports what it does)
       agents: list.filter((t) => t.status).map((t) => ({ ptyId: t.id, sessionId: t.session ?? null, status: t.status, since: 1 })),
       chats: [],
     };
@@ -109,7 +119,7 @@ function call(id: string, cmd: string, a: Record<string, unknown>, view: string 
     case "pty_open": {
       const args = (a.args as string[] | undefined) ?? [];
       const program = a.providerId ? { claude: "claude", "p-codex": "codex", "p-agy": "agy", "p-cursor": "cursor-agent" }[String(a.providerId)] ?? "agent" : String(a.program ?? "zsh");
-      const t = term(`t-new${++seq}`, program, "computer:This PC", { cwd: String(a.cwd), mine: old ? undefined : true, session: args[args.length - 1], startedAt: Date.now(), status: program === "zsh" ? undefined : "idle" });
+      const t = term(`t-new${++seq}`, program, "computer:This PC", { cwd: String(a.cwd), mine: old ? undefined : true, session: sessionArg(args), startedAt: Date.now(), status: program === "claude" ? "idle" : undefined });
       list.push(t);
       if (view) shown(t.id).add(view);
       setTimeout(() => emit("computer-event", { computer: id, event: "pty-output", payload: { id: t.id, data: b64(screen(t)), end: 10 } }), 50);

@@ -57,14 +57,17 @@ export default function ComputersPanel() {
         const state = shownState(c, info);
         const label = state === "removed" ? `Removed by ${c.hostName}` : state === "online" ? "online" : state === "connecting" ? "connecting…" : "offline";
         const isOpen = open === c.id;
+        // one line for the others, so the open one's sessions have room in a small window
+        const readonly = c.access === "readonly" ? " · read-only" : "";
+        const says = `${label}${c.os ? ` · ${c.os}` : ""}${readonly}`;
         return (
-          <div key={c.id} className={clsx("flex flex-col border-b border-line", isOpen && state === "online" ? "min-h-80 flex-1" : "shrink-0")}>
-            <div className="group flex shrink-0 cursor-default items-center gap-2 px-3 py-2 hover:bg-hover/50" onClick={() => setOpen(isOpen ? null : c.id)} onContextMenu={(e) => rowMenu(e, c)}>
+          <div key={c.id} className={clsx("flex flex-col border-b border-line", isOpen && state === "online" ? clsx("flex-1", c.access === "readonly" ? "min-h-80" : "min-h-104") : "shrink-0")}>
+            <div className="group flex shrink-0 cursor-default items-center gap-2 px-3 py-1.5 hover:bg-hover/50" onClick={() => setOpen(isOpen ? null : c.id)} onContextMenu={(e) => rowMenu(e, c)}>
               <span className={clsx("size-2 shrink-0 rounded-full", DOT[state])} title={label} />
               <Monitor className="size-3.5 shrink-0 text-muted" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium" title={c.hostName !== c.name ? c.hostName : undefined}>{c.name}</span>
-                <span className="block truncate text-[11px] text-muted">{label}{c.os ? ` · ${c.os}` : ""}{c.access === "readonly" ? " · read-only" : ""}</span>
+              <span className={clsx("min-w-0 flex-1", !isOpen && "flex items-baseline gap-2")}>
+                <span className={clsx("truncate font-medium", isOpen ? "block" : "min-w-0")} title={c.hostName !== c.name ? c.hostName : undefined}>{c.name}</span>
+                <span className={clsx("truncate text-[11px] text-muted", isOpen ? "block" : "min-w-0 shrink-[2]")} title={says}>{isOpen ? says : label + readonly}</span>
               </span>
               <button className="rounded p-0.5 text-muted opacity-0 group-hover:opacity-100 hover:text-fg focus-visible:opacity-100" title="More" aria-label="More" onClick={(e) => rowMenu(e, c)}>
                 <MoreHorizontal className="size-4" />

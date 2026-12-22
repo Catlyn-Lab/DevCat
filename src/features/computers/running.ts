@@ -16,7 +16,7 @@ export interface RunningTerminal {
   startedAt: number;
   cols: number;
   rows: number;
-  /** The Claude Code session it was started on, if any. */
+  /** The agent's session it was started on, if any. */
   session?: string;
   /** This computer started it. Hosts before 0.40 don't say (undefined), nor `viewers` and `session`. */
   mine?: boolean;

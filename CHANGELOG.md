@@ -22,6 +22,7 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **Sessions of every coding agent, and copy**: the Sessions list in the AI Workspace and in Computers shows Claude
   Code, DevCat Agent, Codex, Antigravity, Gemini, Copilot, opencode, Command Code, Hermes and Aider, with a filter.
   Right-click a session or its tab → **Copy conversation** (Markdown, secrets hidden) or **Copy resume command**.
+  Of a history over 50 MB DevCat reads only a part, and says so.
   Cursor has no history that DevCat can read, and Aider can't resume one past chat. DevCat Mobile has the same
   sessions under Session history → **Other agents**. Another computer or a phone needs Full access for this, and the
   other computer needs this version of DevCat.
@@ -36,7 +37,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **Many open files use less memory** (#250): the 20 file tabs you looked at last stay loaded (5 for HTML pages); older
   ones load again when you go back to them. Tabs with unsaved edits always stay.
 - **MCP activity log**: starting a new log file no longer delays an agent's call or drops what another agent logs at
-  that moment (#250). `devcat mcp` works on up to 32 calls at a time; more wait their turn.
+  that moment (#250). `devcat mcp` works on up to 32 calls at a time; 128 more wait their turn
+  without holding up anything else, and one beyond that hears that DevCat is busy.
 - **Page review: agents can read and use the reviewed page** (#185): with a page open in a Review tab, the DevCat Agent
   and agents over MCP (Claude Code, Codex, …) get `review_list`, `review_read` (your notes and an outline of the page,
   with selectors) and `review_act` (navigate, back, reload, click, type, scroll, highlight, run JavaScript). Actions
@@ -68,7 +70,7 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   Agent's model, and shows as a thumbnail under the tool call in the chat (desktop and phone; click for full size).
   `devcat mcp` passes images on to the agent that asked, also through the running app. PNG, JPEG, GIF and WebP, up to
   5 MB and 8 per call; larger ones than 2000 pixels are scaled down. A model that can't see images gets a note
-  instead, and the chat says so.
+  instead, and the chat says so. If the provider refuses one image, only that image is left out.
 - **DevCat Agent connections: max output tokens and thinking off** (#180): AI connections → a DevCat Agent connection
   has **Max output tokens** (empty: 16000, as before) and, for Anthropic-style APIs, **Thinking: Off**. A level picked
   in a chat still applies. Claude 5.5 and later (Haiku apart) can't turn thinking off, so nothing is sent for them.

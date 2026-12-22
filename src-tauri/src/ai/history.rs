@@ -18,13 +18,17 @@
 //! published source or docs. Cursor's store is not documented and a Custom command's is not known:
 //! neither is guessed at ([`UNREADABLE`]). Nothing here writes: databases are opened read-only.
 //!
+//! Of a history file larger than [`MAX_READ`] only the start and the end are read, of a chat in a
+//! database only that much text; the list and the conversation say so.
+//!
 //! Paired devices with full access may call both commands too, for folders of this computer only
 //! (`remote/dispatch.rs`, [`for_device`]).
 use super::{AiKind, store};
 use crate::claude::SessionMeta;
-use crate::claude::sessions::{clip, prompt_text, same_path, valid_session_id};
+use crate::claude::sessions::{clip, find_session_file, prompt_text, same_path, valid_session_id};
 use crate::error::{AppError, AppResult};
 use chrono::{DateTime, SecondsFormat, Utc};
+use futures::TryStreamExt;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -32,7 +36,7 @@ use serde_json::Value;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection, Row};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -41,6 +45,13 @@ const UNREADABLE: &[(AiKind, &str)] = &[
     (AiKind::Cursor, "Cursor doesn't document how its CLI keeps chats, so DevCat can't list them."),
     (AiKind::Custom, "DevCat doesn't know where a custom command keeps its history."),
 ];
+
+/// The most read of one history file, or of one chat's text in a database.
+const MAX_READ: u64 = devcat_harness::tools::chat_search::MAX_FILE_BYTES;
+/// Of a larger file: its start (what the session is, its first message), the rest from its end.
+const HEAD: u64 = MAX_READ / 5;
+/// The most read of a small file next to them (a title, a list of projects).
+const MAX_SMALL: u64 = 4 * 1024 * 1024;
 
 /// A past session of one agent.
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +108,8 @@ struct Chat {
     turns: Vec<Turn>,
     /// Listed before and not changed since: its text wasn't read again.
     known: Option<SessionMeta>,
+    /// It is longer than [`MAX_READ`]: parts of it are missing.
+    cut: bool,
 }
 
 impl Chat {
@@ -105,6 +118,13 @@ impl Chat {
         if !text.is_empty() {
             self.turns.push(Turn { user, text: text.to_string() });
         }
+    }
+    /// [`Chat::say`] for a chat in a database, of which `left` bytes may still be read; false: that's all.
+    fn say_within(&mut self, user: bool, text: &str, left: &mut usize) -> bool {
+        self.cut = text.len() > *left;
+        self.say(user, &text[..text.floor_char_boundary(*left)]);
+        *left = left.saturating_sub(text.len());
+        !self.cut
     }
     fn at(&mut self, ts: Option<&str>) {
         if let Some(t) = ts.and_then(iso) {
@@ -130,12 +150,13 @@ impl Chat {
             git_branch: self.branch.clone(),
             cost_usd: None,
             context_tokens: None,
+            cut: self.cut,
         })
     }
 }
 
 /// How the agent's CLI goes on with session `id`.
-fn resume_args(kind: AiKind, id: &str) -> Vec<String> {
+pub(crate) fn resume_args(kind: AiKind, id: &str) -> Vec<String> {
     let flag = |f: &str| vec![f.to_string(), id.to_string()];
     match kind {
         AiKind::Claude | AiKind::Gemini | AiKind::Commandcode | AiKind::Hermes => flag("--resume"),
@@ -191,16 +212,46 @@ fn in_folder(folder: &[String], cwd: &str) -> bool {
     !cwd.is_empty() && folder.iter().any(|f| same_path(f, cwd))
 }
 
+/// Whether [`lines`] leaves out the middle of this file.
+fn too_long(path: &Path) -> bool {
+    path.metadata().is_ok_and(|m| m.len() > MAX_READ)
+}
+
+/// The lines of a file; of one larger than [`MAX_READ`] those of its start and of its end.
 fn lines(path: &Path) -> impl Iterator<Item = String> {
-    let mut r = std::fs::File::open(path).ok().map(|f| BufReader::with_capacity(256 * 1024, f));
+    let path = path.to_path_buf();
+    let size = path.metadata().map_or(0, |m| m.len());
+    // (from, how much), the last one first
+    let mut parts = if size > MAX_READ { vec![(size - (MAX_READ - HEAD), MAX_READ - HEAD), (0, HEAD)] } else { vec![(0, MAX_READ)] };
+    let mut r: Option<BufReader<std::io::Take<std::fs::File>>> = None;
     let mut buf = Vec::new();
     std::iter::from_fn(move || {
-        buf.clear();
-        match r.as_mut()?.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(String::from_utf8_lossy(&buf).into_owned()),
+        loop {
+            if r.is_none() {
+                let (from, len) = parts.pop()?;
+                let mut f = std::fs::File::open(&path).ok()?;
+                f.seek(SeekFrom::Start(from)).ok()?;
+                let mut part = BufReader::with_capacity(256 * 1024, f.take(len));
+                if from > 0 {
+                    // the rest of a line that starts before it
+                    part.skip_until(b'\n').ok()?;
+                }
+                r = Some(part);
+            }
+            buf.clear();
+            match r.as_mut()?.read_until(b'\n', &mut buf) {
+                Ok(0) | Err(_) => r = None,
+                Ok(_) => return Some(String::from_utf8_lossy(&buf).into_owned()),
+            }
         }
     })
+}
+
+/// All of a file of at most `max` bytes; None for a larger one.
+fn whole(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    std::fs::File::open(path).ok()?.take(max + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= max).then_some(out)
 }
 
 fn dirs_in(p: &Path) -> Vec<PathBuf> {
@@ -291,7 +342,7 @@ fn codex_injected(payload: &Value, text: &str) -> bool {
 }
 
 fn codex_chat(path: &Path) -> Option<Chat> {
-    let mut c = Chat::default();
+    let mut c = Chat { cut: too_long(path), ..Chat::default() };
     for (i, l) in lines(path).enumerate() {
         if i > 0 && !l.contains("\"role\"") {
             continue;
@@ -368,10 +419,11 @@ fn agy_request(s: &str) -> &str {
     }
 }
 
-fn agy_turns(root: &Path, id: &str) -> Vec<Turn> {
+/// The conversation's text, and whether parts of it are missing.
+fn agy_turns(root: &Path, id: &str) -> (Vec<Turn>, bool) {
     let dir = root.join("brain").join(id).join(".system_generated").join("logs");
     // `transcript.jsonl` has long answers cut
-    let Some(f) = ["transcript_full.jsonl", "transcript.jsonl"].iter().map(|n| dir.join(n)).find(|p| p.is_file()) else { return vec![] };
+    let Some(f) = ["transcript_full.jsonl", "transcript.jsonl"].iter().map(|n| dir.join(n)).find(|p| p.is_file()) else { return (vec![], false) };
     let mut c = Chat::default();
     for v in lines(&f).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
         let text = v["content"].as_str().unwrap_or_default();
@@ -381,7 +433,7 @@ fn agy_turns(root: &Path, id: &str) -> Vec<Turn> {
             _ => {}
         }
     }
-    c.turns
+    (c.turns, too_long(&f))
 }
 
 async fn agy_rows(root: &Path, id: Option<&str>) -> AppResult<Vec<Chat>> {
@@ -418,11 +470,14 @@ async fn agy_list(root: &Path, folder: &[String]) -> AppResult<Vec<SessionMeta>>
             // its text, read again only when the file changed; title and time from the database
             let log = root.join("brain").join(&c.id).join(".system_generated").join("logs").join("transcript_full.jsonl");
             let (id, cwd) = (c.id.clone(), c.cwd.clone());
-            let cached = listed(&log, folder, |_| Some(Chat { id: id.clone(), cwd, turns: agy_turns(root, &id), ..Chat::default() }));
+            let cached = listed(&log, folder, |_| {
+                let (turns, cut) = agy_turns(root, &id);
+                Some(Chat { id: id.clone(), cwd, turns, cut, ..Chat::default() })
+            });
             let mut m = match cached {
                 Some(m) => m,
                 None => {
-                    c.turns = agy_turns(root, &c.id);
+                    (c.turns, c.cut) = agy_turns(root, &c.id);
                     c.meta()?
                 }
             };
@@ -437,13 +492,14 @@ async fn agy_list(root: &Path, folder: &[String]) -> AppResult<Vec<SessionMeta>>
 
 async fn agy_find(root: &Path, id: &str) -> AppResult<Option<Chat>> {
     let Some(mut c) = agy_rows(root, Some(id)).await?.into_iter().next() else { return Ok(None) };
-    c.turns = agy_turns(root, id);
+    (c.turns, c.cut) = agy_turns(root, id);
     Ok(Some(c))
 }
 
 // ---------------------------------------------------------------- opencode
 
-const OPENCODE_TEXT: &str = "SELECT json_extract(m.data, '$.role') AS role, json_extract(p.data, '$.text') AS text FROM part p JOIN message m ON m.id = p.message_id \
+/// (?2: the most characters of one)
+const OPENCODE_TEXT: &str = "SELECT json_extract(m.data, '$.role') AS role, substr(json_extract(p.data, '$.text'), 1, ?2) AS text FROM part p JOIN message m ON m.id = p.message_id \
      WHERE p.session_id = ?1 AND json_extract(p.data, '$.type') = 'text' AND coalesce(json_extract(p.data, '$.synthetic'), 0) = 0 AND coalesce(json_extract(p.data, '$.ignored'), 0) = 0 \
      ORDER BY m.time_created, m.id, p.id";
 
@@ -476,10 +532,15 @@ async fn opencode_read(root: &Path, folder: &[String], id: Option<&str>) -> AppR
                 out.push(c);
                 continue;
             }
-            for t in sqlx::query(OPENCODE_TEXT).bind(c.id.clone()).fetch_all(&mut conn).await? {
+            let mut left = MAX_READ as usize;
+            let mut texts = sqlx::query(OPENCODE_TEXT).bind(c.id.clone()).bind(MAX_READ as i64 + 1).fetch(&mut conn);
+            while let Some(t) = texts.try_next().await? {
                 let role: Option<String> = t.get("role");
-                c.say(role.as_deref() == Some("user"), t.get::<Option<String>, _>("text").as_deref().unwrap_or_default());
+                if !c.say_within(role.as_deref() == Some("user"), t.get::<Option<&str>, _>("text").unwrap_or_default(), &mut left) {
+                    break;
+                }
             }
+            drop(texts);
             remember(&db, &c);
             out.push(c);
         }
@@ -493,7 +554,7 @@ async fn opencode_read(root: &Path, folder: &[String], id: Option<&str>) -> AppR
 // ---------------------------------------------------------------- Command Code
 
 fn cmd_chat(path: &Path) -> Option<Chat> {
-    let mut c = Chat::default();
+    let mut c = Chat { cut: too_long(path), ..Chat::default() };
     for v in lines(path).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
         if v["type"] == "session" {
             c.id = v["id"].as_str()?.to_string();
@@ -509,7 +570,7 @@ fn cmd_chat(path: &Path) -> Option<Chat> {
             c.at(v["timestamp"].as_str());
         }
     }
-    c.title = std::fs::read(path.with_extension("meta.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["title"].as_str().map(String::from));
+    c.title = whole(&path.with_extension("meta.json"), MAX_SMALL).and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["title"].as_str().map(String::from));
     (!c.id.is_empty()).then_some(c)
 }
 
@@ -543,11 +604,11 @@ fn gemini_chat(path: &Path, cwd: &str) -> Option<Chat> {
             m["content"] = c.clone();
         }
     }
-    let mut c = Chat { cwd: cwd.to_string(), ..Chat::default() };
+    let mut c = Chat { cwd: cwd.to_string(), cut: too_long(path), ..Chat::default() };
     let (mut msgs, mut kind): (Vec<Value>, Option<String>) = (vec![], None);
-    // before the .jsonl files a chat was one JSON object, over many lines
+    // before the .jsonl files a chat was one JSON object, over many lines: whole or not at all
     let records: Vec<Value> = match path.extension().is_some_and(|x| x == "json") {
-        true => vec![serde_json::from_slice(&std::fs::read(path).ok()?).ok()?],
+        true => vec![serde_json::from_slice(&whole(path, MAX_READ)?).ok()?],
         false => lines(path).filter_map(|l| serde_json::from_str(&l).ok()).collect(),
     };
     for r in &records {
@@ -602,14 +663,13 @@ fn gemini_chat(path: &Path, cwd: &str) -> Option<Chat> {
 /// Every chat file with its project's folder.
 fn gemini_files(root: &Path) -> Vec<(PathBuf, String)> {
     // projects.json: folder → the name of its folder in tmp/
-    let known: HashMap<String, String> = std::fs::read(root.join("projects.json"))
-        .ok()
+    let known: HashMap<String, String> = whole(&root.join("projects.json"), MAX_SMALL)
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v["projects"].as_object().map(|o| o.iter().filter_map(|(k, v)| Some((v.as_str()?.to_string(), k.clone()))).collect()))
         .unwrap_or_default();
     let mut out = Vec::new();
     for d in dirs_in(&root.join("tmp")) {
-        let cwd = std::fs::read_to_string(d.join(".project_root")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).or_else(|| known.get(&name_of(&d)).cloned());
+        let cwd = whole(&d.join(".project_root"), MAX_SMALL).map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty()).or_else(|| known.get(&name_of(&d)).cloned());
         let Some(cwd) = cwd else { continue };
         let chats = files_in(&d.join("chats")).into_iter().filter(|p| name_of(p).starts_with("session-") && p.extension().is_some_and(|x| x == "json" || x == "jsonl"));
         out.extend(chats.map(|p| (p, cwd.clone())));
@@ -622,6 +682,11 @@ fn gemini_list(root: &Path, folder: &[String]) -> Vec<SessionMeta> {
     files.iter().filter(|(_, cwd)| in_folder(folder, cwd)).filter_map(|(f, cwd)| listed(f, folder, |f| gemini_chat(f, cwd))).collect()
 }
 
+/// How many old chats of the folder are too large to list ([`gemini_chat`]).
+fn gemini_left_out(root: &Path, folder: &[String]) -> usize {
+    gemini_files(root).iter().filter(|(f, cwd)| in_folder(folder, cwd) && f.extension().is_some_and(|x| x == "json") && too_long(f)).count()
+}
+
 fn gemini_find(root: &Path, id: &str) -> Option<Chat> {
     // resumed chats keep their id, and an old .json stays next to its .jsonl: the newest is the one
     let found = gemini_files(root).iter().filter_map(|(f, cwd)| gemini_chat(f, cwd)).filter(|c| c.id == id).collect::<Vec<_>>();
@@ -631,7 +696,7 @@ fn gemini_find(root: &Path, id: &str) -> Option<Chat> {
 // ---------------------------------------------------------------- Copilot
 
 fn copilot_chat(path: &Path) -> Option<Chat> {
-    let mut c = Chat { id: name_of(path.parent()?), ..Chat::default() };
+    let mut c = Chat { id: name_of(path.parent()?), cut: too_long(path), ..Chat::default() };
     for v in lines(path).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
         // a helper's events carry its id
         if v["agentId"].is_string() {
@@ -694,16 +759,25 @@ async fn hermes_read(root: &Path, folder: &[String], id: Option<&str>) -> AppRes
                 out.push(c);
                 continue;
             }
-            let texts = sqlx::query("SELECT role, coalesce(content, '') AS content FROM messages WHERE session_id = ?1 AND role IN ('user', 'assistant') AND active = 1 AND _compressed_summary = 0 ORDER BY id");
-            for t in texts.bind(c.id.clone()).fetch_all(&mut conn).await? {
-                let content: String = t.get("content");
+            let texts = sqlx::query("SELECT role, CASE WHEN octet_length(coalesce(content, '')) <= ?2 THEN coalesce(content, '') END AS content FROM messages WHERE session_id = ?1 AND role IN ('user', 'assistant') AND active = 1 AND _compressed_summary = 0 ORDER BY id");
+            let mut left = MAX_READ as usize;
+            let mut texts = texts.bind(c.id.clone()).bind(MAX_READ as i64).fetch(&mut conn);
+            while let Some(t) = texts.try_next().await? {
+                // (larger than all that may be read: not cut in the middle, it may be JSON)
+                let Some(content) = t.get::<Option<String>, _>("content") else {
+                    c.cut = true;
+                    break;
+                };
                 // structured content: JSON behind this prefix
                 let text = match content.strip_prefix("\0json:") {
                     Some(j) => serde_json::from_str::<Value>(j).map(|v| text_of(&v)).unwrap_or_default(),
                     None => content,
                 };
-                c.say(t.get::<&str, _>("role") == "user", &text);
+                if !c.say_within(t.get::<&str, _>("role") == "user", &text, &mut left) {
+                    break;
+                }
             }
+            drop(texts);
             remember(&db, &c);
             out.push(c);
         }
@@ -729,7 +803,7 @@ fn aider_chats(cwd: &str) -> Vec<Chat> {
     }
     let mut out: Vec<Chat> = Vec::new();
     for f in files.iter().filter(|f| f.is_file()) {
-        let first = out.len();
+        let (first, cut) = (out.len(), too_long(f));
         let (mut user, mut text) = (false, String::new());
         let flush = |out: &mut Vec<Chat>, user: bool, text: &mut String| {
             if let Some(c) = out.get_mut(first..).and_then(|o| o.last_mut()) {
@@ -745,7 +819,7 @@ fn aider_chats(cwd: &str) -> Vec<Chat> {
                 // local time, without its zone
                 let created = chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S").ok().and_then(|t| t.and_local_timezone(chrono::Local).earliest()).map(|t| fmt(t.with_timezone(&Utc)));
                 let id = at.chars().map(|c| if c.is_ascii_digit() { c } else { '-' }).collect();
-                out.push(Chat { id, cwd: cwd.to_string(), updated: created.clone(), created, ..Chat::default() });
+                out.push(Chat { id, cwd: cwd.to_string(), updated: created.clone(), created, cut, ..Chat::default() });
                 continue;
             }
             // `> `: what Aider's own commands printed; `#### `: what the user typed
@@ -769,13 +843,13 @@ fn aider_chats(cwd: &str) -> Vec<Chat> {
 
 // ---------------------------------------------------------------- Claude Code, DevCat Agent
 
-/// The conversation in Claude Code's transcript lines (`claude_transcript`).
-pub(crate) fn claude_turns(entries: &[Value]) -> Vec<Turn> {
+/// The conversation in Claude Code's transcript lines.
+fn claude_turns(entries: impl IntoIterator<Item = Value>) -> Vec<Turn> {
     let mut c = Chat::default();
     for v in entries {
         match v["type"].as_str() {
             // notes the CLI adds, and the summary it goes on from after /compact
-            Some("user") if v["isMeta"] != true && v["isCompactSummary"] != true => c.say(true, &prompt_text(v).unwrap_or_default()),
+            Some("user") if v["isMeta"] != true && v["isCompactSummary"] != true => c.say(true, &prompt_text(&v).unwrap_or_default()),
             Some("assistant") => c.say(false, &text_blocks(v.pointer("/message/content").unwrap_or(&Value::Null))),
             _ => {}
         }
@@ -783,8 +857,16 @@ pub(crate) fn claude_turns(entries: &[Value]) -> Vec<Turn> {
     c.turns
 }
 
+/// A Claude Code session's conversation, from its transcript.
+fn claude_chat(root: &Path, cwd: &str, id: &str) -> Option<Chat> {
+    let f = find_session_file(root, cwd, id)?;
+    // (a sub-agent's messages aren't the conversation's)
+    let entries = lines(&f).filter(|l| l.contains("\"user\"") || l.contains("\"assistant\"")).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).filter(|v| v["isSidechain"] != true);
+    Some(Chat { cut: too_long(&f), turns: claude_turns(entries), ..Chat::default() })
+}
+
 fn agent_chat(path: &Path) -> Option<Chat> {
-    let mut c = Chat::default();
+    let mut c = Chat { cut: too_long(path), ..Chat::default() };
     for v in lines(path).filter_map(|l| serde_json::from_str::<Value>(&l).ok()) {
         match v["event"].as_str() {
             Some("meta") => {
@@ -863,20 +945,36 @@ async fn list_clis(places: Places, cwd: &str) -> AppResult<AiSessions> {
     add(AiKind::Opencode, None, metas(opencode_read(&places.opencode, &folder, None).await));
     add(AiKind::Hermes, None, metas(hermes_read(&places.hermes, &folder, None).await));
     let cwd = cwd.to_string();
-    let files = blocking(move || {
-        [
+    let (left_out, files) = blocking(move || {
+        (gemini_left_out(&places.gemini, &folder), [
             (AiKind::Codex, codex_list(&places.codex, &folder)),
             (AiKind::Commandcode, cmd_list(&places.commandcode, &folder)),
             (AiKind::Gemini, gemini_list(&places.gemini, &folder)),
             (AiKind::Copilot, copilot_list(&places.copilot, &folder)),
             (AiKind::Aider, aider_chats(&cwd).iter().filter_map(Chat::meta).collect()),
-        ]
+        ])
     })
     .await?;
     for (kind, l) in files {
         add(kind, None, Ok(l));
     }
+    if left_out > 0 {
+        out.notes.push(Note { kind: AiKind::Gemini, why: format!("{left_out} old {} not listed: over {} MB.", if left_out == 1 { "Gemini CLI chat is" } else { "Gemini CLI chats are" }, MAX_READ / 1024 / 1024), failed: true });
+    }
     Ok(out)
+}
+
+/// Says which agents have sessions that were too long to read whole.
+fn cut_notes(l: &[AiSession]) -> Vec<Note> {
+    let mut out: Vec<(AiKind, usize)> = Vec::new();
+    for s in l.iter().filter(|s| s.meta.cut) {
+        match out.iter_mut().find(|(k, _)| *k == s.kind) {
+            Some((_, n)) => *n += 1,
+            None => out.push((s.kind, 1)),
+        }
+    }
+    let why = |k: AiKind, n: usize| format!("{n} {} session{} over {} MB, so DevCat read only part of {}: message counts are too low.", k.label(), if n == 1 { " is" } else { "s are" }, MAX_READ / 1024 / 1024, if n == 1 { "it" } else { "them" });
+    out.into_iter().map(|(kind, n)| Note { kind, why: why(kind, n), failed: true }).collect()
 }
 
 fn newest_first(l: &mut Vec<AiSession>) {
@@ -903,6 +1001,7 @@ pub async fn ai_sessions(cwd: String) -> AppResult<AiSessions> {
     }
     out.notes.extend(UNREADABLE.iter().map(|(kind, why)| Note { kind: *kind, why: why.to_string(), failed: false }));
     newest_first(&mut out.sessions);
+    out.notes.extend(cut_notes(&out.sessions));
     Ok(out)
 }
 
@@ -934,9 +1033,11 @@ pub async fn ai_conversation(kind: AiKind, cwd: String, session_id: String, prov
     }
     let chat = match kind {
         AiKind::Claude => {
-            let entries = crate::claude::sessions::claude_transcript(cwd.clone(), session_id.clone()).await?;
+            crate::claude::sessions::local_only(&cwd, "Reading the transcript")?;
+            let (folder, id) = (cwd.clone(), session_id.clone());
+            let chat = blocking(move || claude_chat(&crate::claude::sessions::projects_root(), &folder, &id)).await?;
             let title = crate::claude::sessions::claude_sessions(cwd.clone()).await?.into_iter().find(|m| m.id == session_id).map(|m| m.title);
-            Some(Chat { title, turns: claude_turns(&entries), ..Chat::default() })
+            chat.map(|c| Chat { title, ..c })
         }
         AiKind::Agent => {
             let f = crate::agent::dir()?.join(format!("{session_id}.jsonl"));
@@ -946,15 +1047,19 @@ pub async fn ai_conversation(kind: AiKind, cwd: String, session_id: String, prov
     };
     let chat = chat.ok_or_else(|| AppError::msg(format!("{} has no session {session_id} any more", kind.label())))?;
     let title = chat.meta().map(|m| m.title);
-    markdown(kind.label(), title.as_deref(), &cwd, &chat.turns)
+    markdown(kind.label(), title.as_deref(), &cwd, &chat.turns, chat.cut)
 }
 
 /// The turns as Markdown under a heading per speaker; messages of one speaker in a row are one part.
-pub(crate) fn markdown(agent: &str, title: Option<&str>, cwd: &str, turns: &[Turn]) -> AppResult<Conversation> {
+/// `cut`: parts of it weren't read, which it says at the top.
+fn markdown(agent: &str, title: Option<&str>, cwd: &str, turns: &[Turn], cut: bool) -> AppResult<Conversation> {
     if turns.is_empty() {
         return Err(AppError::msg("This session has no text to copy yet"));
     }
     let mut md = format!("# {}\n\n{agent} in `{cwd}`\n", title.unwrap_or("Conversation"));
+    if cut {
+        md.push_str(&format!("\n> This session's history is over {} MB. DevCat didn't read all of it: messages are missing here.\n", MAX_READ / 1024 / 1024));
+    }
     let mut last = None;
     for t in turns {
         if last != Some(t.user) {
@@ -1209,7 +1314,7 @@ mod tests {
 
     #[test]
     fn claude_and_agent_conversations() {
-        let t = claude_turns(&[
+        let t = claude_turns([
             json!({ "type": "user", "isMeta": true, "message": { "content": "caveat" } }),
             json!({ "type": "user", "isCompactSummary": true, "message": { "content": "This session is being continued" } }),
             json!({ "type": "user", "message": { "content": "Fix the total" } }),
@@ -1234,11 +1339,63 @@ mod tests {
     #[test]
     fn a_conversation_as_markdown_hides_secrets() {
         let t = |user, text: &str| Turn { user, text: text.into() };
-        let c = markdown("Codex", Some("Cart total"), "/w/app", &[t(true, "use sk-abcdefghijklmnopqrstuvwx"), t(false, "Looking."), t(false, "Fixed.")]).unwrap();
+        let c = markdown("Codex", Some("Cart total"), "/w/app", &[t(true, "use sk-abcdefghijklmnopqrstuvwx"), t(false, "Looking."), t(false, "Fixed.")], false).unwrap();
         assert_eq!(c.markdown, "# Cart total\n\nCodex in `/w/app`\n\n## User\n\nuse [hidden]\n\n## Codex\n\nLooking.\n\nFixed.\n");
         assert!(c.hidden && c.messages == 3);
-        assert!(!markdown("Codex", None, "/w/app", &[t(true, "hi")]).unwrap().hidden);
-        assert!(markdown("Codex", None, "/w/app", &[]).is_err());
+        assert!(!markdown("Codex", None, "/w/app", &[t(true, "hi")], false).unwrap().hidden);
+        assert!(markdown("Codex", None, "/w/app", &[], false).is_err());
+    }
+
+    /// `start`, a hole that makes it larger than [`MAX_READ`], `end` (the hole takes no disk space).
+    fn huge(d: &Dir, name: &str, start: &[Value], end: &[Value]) -> PathBuf {
+        use std::io::Write;
+        let f = d.jsonl(name, start);
+        let mut w = std::fs::OpenOptions::new().write(true).open(&f).unwrap();
+        w.seek(SeekFrom::Start(MAX_READ + HEAD)).unwrap();
+        w.write_all(format!("\n{}", end.iter().map(|l| format!("{l}\n")).collect::<String>()).as_bytes()).unwrap();
+        f
+    }
+
+    #[tokio::test]
+    async fn of_a_huge_file_the_start_and_the_end_are_read_and_it_is_said() {
+        let d = Dir::new();
+        let msg = |text: &str| json!({ "type": "message", "timestamp": "2026-12-20T05:20:00Z", "message": { "role": "user", "content": text } });
+        let f = huge(&d, ".commandcode/projects/w-app/s1.jsonl", &[json!({ "type": "session", "id": "s1", "cwd": "/w/app" }), msg("first")], &[msg("last")]);
+        assert!(lines(&f).map(|l| l.len() as u64).sum::<u64>() <= MAX_READ);
+        let c = cmd_find(&d.0.join(".commandcode"), "s1").unwrap();
+        assert_eq!((turns(&c), c.cut), (vec![(true, "first"), (true, "last")], true));
+        // an old Gemini chat is one JSON object: left out, and said
+        d.write(".gemini/tmp/app/.project_root", "/w/app");
+        huge(&d, ".gemini/tmp/app/chats/session-1.json", &[], &[]);
+        let at = |n: &str| d.0.join(n);
+        let places = Places { codex: at("codex"), gemini: at(".gemini"), antigravity: vec![], opencode: at("opencode"), commandcode: at(".commandcode"), copilot: at("copilot"), hermes: at("hermes") };
+        let l = list_clis(places, "/w/app").await.unwrap();
+        assert_eq!(l.sessions.iter().map(|s| (s.meta.id.as_str(), s.meta.last_prompt.as_deref())).collect::<Vec<_>>(), [("s1", Some("last"))]);
+        assert_eq!(l.notes.iter().map(|n| n.why.as_str()).collect::<Vec<_>>(), ["1 old Gemini CLI chat is not listed: over 50 MB."]);
+        assert_eq!(cut_notes(&l.sessions)[0].why, "1 Command Code session is over 50 MB, so DevCat read only part of it: message counts are too low.");
+        let md = markdown("Command Code", None, "/w/app", &c.turns, c.cut).unwrap().markdown;
+        assert!(md.contains("over 50 MB. DevCat didn't read all of it"), "{md}");
+        assert!(!markdown("Command Code", None, "/w/app", &c.turns, false).unwrap().markdown.contains("over 50 MB"));
+    }
+
+    #[test]
+    fn a_huge_claude_transcript_is_cut_too() {
+        let d = Dir::new();
+        let say = |text: &str| json!({ "type": "user", "cwd": "/w/app", "message": { "content": text } });
+        let mut helper = say("a helper's");
+        helper["isSidechain"] = json!(true);
+        huge(&d, "-w-app/s1.jsonl", &[say("first"), helper], &[say("last")]);
+        let c = claude_chat(&d.0, "/w/app", "s1").unwrap();
+        assert_eq!((turns(&c), c.cut), (vec![(true, "first"), (true, "last")], true));
+        assert!(claude_chat(&d.0, "/w/app", "s2").is_none());
+    }
+
+    #[test]
+    fn a_database_chat_stops_at_the_limit() {
+        let (mut c, mut left) = (Chat::default(), 7);
+        assert!(c.say_within(true, "first", &mut left) && !c.cut);
+        assert!(!c.say_within(false, "a\u{e9}b", &mut left), "no room for all of it");
+        assert_eq!((turns(&c), c.cut), (vec![(true, "first"), (false, "a")], true));
     }
 
     #[test]
