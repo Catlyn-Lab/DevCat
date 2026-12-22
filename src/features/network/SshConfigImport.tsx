@@ -46,6 +46,7 @@ export function SshConfigImportDialog({ open, onClose }: { open: boolean; onClos
     <Dialog
       open={open}
       onClose={onClose}
+      dirty={false}
       title="Import from ~/.ssh/config"
       width={520}
       footer={

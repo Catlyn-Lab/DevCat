@@ -399,11 +399,21 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
 
 /** A card that waits for the user takes the keyboard only when nobody is typing: its Enter or
  *  Space would otherwise answer it in place of the composer, an editor or a terminal (both of those
- *  type into a textarea). Also not while the composer holds a message. */
+ *  type into a textarea). Also not while the composer holds a message. The chat's empty composer
+ *  keeps the focus after Enter, so the card takes it from there after a second without a key. */
 function focusIfIdle(el: HTMLElement | null) {
-  if (!el || document.activeElement?.matches("input, textarea, select, [contenteditable=true], [role=textbox]")) return;
-  if (el.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.value) return;
-  el.focus();
+  if (!el) return;
+  const composer = el.closest("[data-agent-chat]")?.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
+  if (composer?.value) return;
+  const active = document.activeElement;
+  if (!composer || active !== composer) {
+    if (!active?.matches("input, textarea, select, [contenteditable=true], [role=textbox]")) el.focus();
+    return;
+  }
+  const cancel = () => { clearTimeout(timer); window.removeEventListener("keydown", cancel, true); };
+  const timer = setTimeout(() => { cancel(); if (document.activeElement === composer && !composer.value) el.focus(); }, 1000);
+  window.addEventListener("keydown", cancel, true);
+  return cancel;
 }
 
 /** What a step did: the diff of an edit, the file written, the command and its output. */
@@ -510,7 +520,7 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
     if (e.key === "Escape") { e.preventDefault(); deny(); }
   };
   return (
-    <div onKeyDown={onKey} className="rounded-lg border border-accent/40 bg-accent/5 p-3">
+    <div onKeyDown={onKey} className="group/card rounded-lg border border-accent/40 bg-accent/5 p-3">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><ShieldAlert className="size-4 text-accent" />{title}</div>
       {item.name === "shell" && <Code>{str(i.command)}</Code>}
       {item.name === "db_query" && <Code>{str(i.query)}</Code>}
@@ -526,7 +536,7 @@ function ApprovalCard({ item, tabId }: { item: ToolItem; tabId: string }) {
         {!req.warning && <Button size="sm" onClick={() => void answer(tabId, item.id, { decision: "allow-for-session" })}>
           Always allow {allowAllLabel(item.name)} in this chat
         </Button>}
-        <Button size="sm" variant="ghost" onClick={deny}>Deny <kbd className="ml-1 opacity-60">Esc</kbd></Button>
+        <Button size="sm" variant="ghost" onClick={deny}>Deny <kbd className="ml-1 hidden opacity-60 group-focus-within/card:inline">Esc</kbd></Button>
       </div>
     </div>
   );
@@ -543,13 +553,13 @@ function ConfirmCard({ item, tabId }: { item: ToolItem; tabId: string }) {
     if (e.key === "Escape") { e.preventDefault(); deny(); }
   };
   return (
-    <div onKeyDown={onKey} className="rounded-lg border border-danger/50 bg-danger/5 p-3">
+    <div onKeyDown={onKey} className="group/card rounded-lg border border-danger/50 bg-danger/5 p-3">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><TriangleAlert className="size-4 text-danger" />{approvalTitle(item.name, req.kind, item.input)}</div>
       <Code>{req.summary}</Code>
       {!typing ? (
         <div className="mt-2.5 flex flex-wrap items-center gap-2">
           <Button size="sm" variant="danger" onClick={() => setTyping(true)}>Drop…</Button>
-          <Button ref={focusIfIdle} size="sm" variant="ghost" onClick={deny}>Cancel <kbd className="ml-1 opacity-60">Esc</kbd></Button>
+          <Button ref={focusIfIdle} size="sm" variant="ghost" onClick={deny}>Cancel <kbd className="ml-1 hidden opacity-60 group-focus-within/card:inline">Esc</kbd></Button>
         </div>
       ) : (
         <form className="mt-2.5 flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); if (typed.trim() === want) void answer(tabId, item.id, { decision: "confirm", text: typed }); }}>

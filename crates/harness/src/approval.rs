@@ -79,11 +79,14 @@ impl LivePolicy {
     }
     /// Switch to `policy` only if it allows less than the one now: what a message sent while the
     /// agent works may do (it can come from a phone or a chat app, with that place's own mode).
-    pub fn tighten(&self, policy: Policy) {
+    /// True when it switched.
+    pub fn tighten(&self, policy: Policy) -> bool {
         let mut now = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if policy.freedom() < now.freedom() {
+        let stricter = policy.freedom() < now.freedom();
+        if stricter {
             *now = policy;
         }
+        stricter
     }
 }
 

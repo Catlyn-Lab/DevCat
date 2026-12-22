@@ -7,7 +7,7 @@ import { Bell, Copy, ExternalLink, Globe, History, LifeBuoy, Monitor, RefreshCw,
 import { isComputer } from "./PairPrompt";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { Button, Checkbox, Dialog, Field, Input, Select, Spinner } from "../../components/ui";
+import { Button, Checkbox, Dialog, dialogSaved, Field, Input, Select, Spinner } from "../../components/ui";
 import { errMsg } from "../../lib/api";
 import { IS_MAC } from "../../lib/windows";
 import {
@@ -119,6 +119,7 @@ function RemoteTab() {
     try {
       const st = await mobileApi.save(next);
       setDraft(st.settings);
+      dialogSaved();
       if (st.settings.enabled && st.running && !s.enabled) {
         setPair(await mobileApi.pairStart(qrAddr));
       } else if (st.settings.enabled && pair && (st.settings.web !== s.web || st.settings.relay !== s.relay || st.settings.relayUrl !== s.relayUrl)) {
@@ -295,7 +296,7 @@ function RemoteTab() {
         </div>
         {dirty && (
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={() => setDraft(s)}>Discard</Button>
+            <Button variant="ghost" onClick={() => { setDraft(s); dialogSaved(); }}>Discard</Button>
             <Button variant="primary" loading={busy} onClick={() => void save({ ...draft, enabled: s.enabled })}>Save</Button>
           </div>
         )}
@@ -323,7 +324,7 @@ function NotifyTab() {
 
   const save = async (next: NotifySettings) => {
     setS(next);
-    try { setS(await mobileApi.notifySave(next)); } catch (e) { toast.error(errMsg(e)); }
+    try { setS(await mobileApi.notifySave(next)); dialogSaved(); } catch (e) { toast.error(errMsg(e)); }
   };
   const test = async () => {
     setTesting(true);

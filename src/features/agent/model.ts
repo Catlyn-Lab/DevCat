@@ -69,6 +69,8 @@ export interface ChatView {
   context: AgentContext | null;
   /** Input tokens of the last model call: how much of the context window the conversation fills. */
   contextTokens: number;
+  /** The permission mode, when a queued message tightened it. */
+  policy?: AgentPolicy;
   /** Messages it didn't read (it stopped), back for the chat box. */
   draft?: string | null;
 }
@@ -197,7 +199,7 @@ export function apply(c: ChatView, e: AgentLiveEvent): Partial<ChatView> {
       return { items, busy: true, error: null };
     case "queued":
       items.push({ kind: "user", key: key(), text: e.text, attachments: e.attachments ?? [], queued: true });
-      return { items };
+      return e.policy ? { items, policy: e.policy } : { items };
     case "userMessage": {
       // the oldest one waiting is the one it read (or a hook refused: it goes, the hook's note says why)
       const i = items.findIndex((x) => x.kind === "user" && x.queued);

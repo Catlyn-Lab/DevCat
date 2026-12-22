@@ -1,7 +1,7 @@
 // `node --experimental-strip-types src/features/query/statements.check.ts`: which statements a
 // read-only connection blocks and production asks about, whatever their comments and strings say.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
-import { isRisky, isWrite, stripSql } from "./statements.ts";
+import { isRisky, isWrite, splitSql, stripSql } from "./statements.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
   if (actual !== expected) throw new Error(`${what}\n  expected ${String(expected)}\n  actual   ${String(actual)}`);
@@ -22,4 +22,8 @@ eq(isRisky("select 1 -- drop table t", "postgres"), false, "a comment alone drop
 eq(isWrite("-- x\ninsert into t values (1)", "postgres"), true, "a commented write is a write");
 eq(isWrite("select * from t", "postgres"), false, "a select is not");
 eq(stripSql("select $$ -- delete $$, \"a--b\"", "postgres"), "select '', \"\"", "quoted text is emptied");
+eq(isRisky("delete from t /* a /* b */ where id = 1 */", "postgres"), true, "Postgres nests block comments");
+eq(isRisky("update t set a = 1 /* /* */ where id = 1 */", "mssql"), true, "SQL Server nests them too");
+eq(isRisky("delete from t /* a /* b */ where id = 1", "mysql"), false, "MySQL doesn't");
+eq(splitSql("select 1 /* /* */ ; */; select 2", "postgres").length, 2, "no split inside a nested comment");
 console.log("statements: ok");

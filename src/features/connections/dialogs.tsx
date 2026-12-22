@@ -92,6 +92,7 @@ function PromptView({ opts, onDone }: { opts: PromptOpts; onDone: (v: string | n
       open
       title={opts.title}
       width={420}
+      dirty={false}
       onClose={() => onDone(null)}
       footer={
         <>

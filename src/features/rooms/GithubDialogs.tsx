@@ -6,7 +6,7 @@ import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import { CircleDot, FolderGit2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Badge, Button, Checkbox, Dialog, Field, Input, Textarea } from "../../components/ui";
+import { Badge, Button, Checkbox, Dialog, dialogSaved, Field, Input, Textarea } from "../../components/ui";
 import { errMsg } from "../../lib/api";
 import { rooms, type GithubCheck, type GithubPrefs, type RoomView } from "./api";
 import { useRooms } from "./store";
@@ -39,6 +39,7 @@ export function GithubSettings({ room, view, open }: { room: string; view: RoomV
       const c = await rooms.githubSave(room, repo.trim(), site.trim(), token.trim() || undefined);
       setCheck(c);
       setToken("");
+      dialogSaved();
       reload(room);
       toast.success(repo.trim() ? `GitHub: ${repo.trim()}` : "GitHub taken off the room");
     } catch (e) {
@@ -62,7 +63,7 @@ export function GithubSettings({ room, view, open }: { room: string; view: RoomV
   const remove = () => {
     setRepo("");
     setSite("");
-    void rooms.githubSave(room, "", "").then(() => { setCheck(null); reload(room); toast.success("GitHub taken off the room"); }).catch((e) => toast.error(errMsg(e)));
+    void rooms.githubSave(room, "", "").then(() => { dialogSaved(); setCheck(null); reload(room); toast.success("GitHub taken off the room"); }).catch((e) => toast.error(errMsg(e)));
   };
   const ready = !!g.repo && view.githubToken;
   return (

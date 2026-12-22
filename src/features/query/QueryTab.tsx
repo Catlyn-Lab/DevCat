@@ -40,7 +40,8 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
 
   const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
   const decorations = useRef<string[]>([]);
-  const baseline = useRef(tab.initialSql ?? "");
+  // the saved text; unknown (null) when the tab arrives unsaved, e.g. moved from another window
+  const baseline = useRef<string | null>(tab.dirty ? null : tab.initialSql ?? "");
   const [running, setRunning] = useState(false);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [run, setRun] = useState<RunState | null>(null);
@@ -216,6 +217,10 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
   };
 
   const saveQuery = async (asNew = false) => {
+    if (!conn) {
+      toast.error("Pick a connection first", { description: "This tab's connection no longer exists." });
+      return;
+    }
     const text = getText();
     let name = tab.savedQueryId && !asNew ? tab.title : null;
     if (!name) {

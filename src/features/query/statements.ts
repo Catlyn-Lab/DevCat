@@ -23,7 +23,7 @@ export function splitSql(src: string, kind: ConnectionKind): StmtSpan[] {
     const next = src[i + 1];
     if (ch === "-" && next === "-") { i = lineEnd(src, i); continue; }
     if (ch === "#" && kind === "mysql") { i = lineEnd(src, i); continue; }
-    if (ch === "/" && next === "*") { const j = src.indexOf("*/", i + 2); i = j < 0 ? n : j + 2; continue; }
+    if (ch === "/" && next === "*") { i = commentEnd(src, i, kind); continue; }
     if (ch === "'" || ch === '"' || ch === "`") { i = skipQuoted(src, i, ch, kind === "mysql"); continue; }
     if (ch === "[" && kind === "mssql") { const j = src.indexOf("]", i + 1); i = j < 0 ? n : j + 1; continue; }
     if (ch === "$" && kind === "postgres") {
@@ -84,9 +84,8 @@ export function stripSql(sql: string, kind: ConnectionKind): string {
     const next = sql[i + 1];
     if ((ch === "-" && next === "-") || (ch === "#" && kind === "mysql")) { i = lineEnd(sql, i); out += "\n"; continue; }
     if (ch === "/" && next === "*") {
-      const j = sql.indexOf("*/", i + 2);
-      const end = j < 0 ? n : j + 2;
-      out += kind === "mysql" && sql[i + 2] === "!" ? ` ${sql.slice(i + 3, j < 0 ? n : j).replace(/^\d+/, "")} ` : " ";
+      const end = commentEnd(sql, i, kind);
+      out += kind === "mysql" && sql[i + 2] === "!" ? ` ${sql.slice(i + 3, sql.endsWith("*/", end) ? end - 2 : end).replace(/^\d+/, "")} ` : " ";
       i = end;
       continue;
     }
@@ -118,6 +117,23 @@ export function isRisky(sql: string, kind: ConnectionKind): boolean {
 function lineEnd(s: string, i: number) {
   const j = s.indexOf("\n", i);
   return j < 0 ? s.length : j + 1;
+}
+
+/** Where the block comment that opens at `i` ends. Postgres and SQL Server nest them: a `WHERE`
+ *  after an inner `*\/` is still in the comment. */
+function commentEnd(s: string, i: number, kind: ConnectionKind) {
+  const nests = kind === "postgres" || kind === "mssql";
+  let depth = 1;
+  for (let j = i + 2; j < s.length; j++) {
+    if (s[j] === "*" && s[j + 1] === "/") {
+      if (--depth === 0) return j + 2;
+      j++;
+    } else if (nests && s[j] === "/" && s[j + 1] === "*") {
+      depth++;
+      j++;
+    }
+  }
+  return s.length;
 }
 
 function skipQuoted(s: string, i: number, q: string, backslash: boolean) {

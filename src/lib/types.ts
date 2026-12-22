@@ -712,7 +712,7 @@ export type AgentLiveEvent =
   /** The agent looked back over the chat (in the background) and saved these memory entries. */
   | { type: "reviewed"; saved: string[]; usage: AgentUsage }
   /** A message sent while the agent works: shown at once, read before its next step. */
-  | { type: "queued"; text: string; attachments?: string[] }
+  | { type: "queued"; text: string; attachments?: string[]; /** It made the running turn's mode stricter. */ policy?: AgentPolicy }
   /** A queued message is now in the conversation, or (`blocked`) a hook refused it. */
   | { type: "userMessage"; text: string; blocked?: boolean }
   | { type: "turnEnd"; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; usage: AgentUsage; title: string; elapsedMs: number; /** Sent while it worked, not read (it stopped or failed). */ unsent?: string[] };
