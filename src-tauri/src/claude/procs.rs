@@ -66,6 +66,16 @@ fn in_session(leader: u32, rows: &[(i32, i32)]) -> Vec<Proc> {
         .collect()
 }
 
+/// The processes of the group `leader` leads, and what they started, also in a session of its own. Never
+/// DevCat itself.
+#[cfg(unix)]
+pub fn of_group(leader: u32) -> Vec<Proc> {
+    let Some(leader) = i32::try_from(leader).ok().filter(|l| *l > 1) else { return vec![] };
+    // SAFETY: a plain system call; -1 when the process is gone.
+    let found = members(leader, std::process::id() as i32, &table(), |p| unsafe { libc::getpgid(p) });
+    found.into_iter().map(|pid| Proc { pid, sid: sid_of(pid) }).filter(|p| p.sid > 0).collect()
+}
+
 /// The process ids of each leader's terminal, in the same order (one look at the process table).
 #[cfg(unix)]
 pub fn of_sessions(leaders: &[u32]) -> Vec<Vec<u32>> {

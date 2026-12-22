@@ -62,6 +62,7 @@ pub fn client_label(client: &str) -> String {
         "opencode" => "OpenCode".into(),
         "command-code" => "Command Code".into(),
         "copilot" => "Copilot".into(),
+        crate::rooms_hermes::CLIENT => "Hermes".into(),
         "devcat-agent" => "DevCat Agent".into(),
         "" | "an agent" => "a coding agent".into(),
         other => other.chars().take(40).collect(),
@@ -383,6 +384,7 @@ mod tests {
         assert!(matches!(kind("room_post"), Kind::Fetch));
         assert!(matches!(kind("room_suggest"), Kind::Fetch));
         assert_eq!(client_label("claude-code"), "Claude Code");
+        assert_eq!(client_label("hermes-agent"), "Hermes");
     }
 
     struct Quiet;
