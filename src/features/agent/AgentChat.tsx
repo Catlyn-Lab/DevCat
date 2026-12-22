@@ -15,9 +15,9 @@ import { Markdown } from "../claude/Markdown";
 import { openManageProviders } from "../claude/providers";
 import { DRAG_PATHS } from "../files/format";
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
-import { GHOST_SUGGESTIONS, HARNESS, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, retryLabel, stillChanged, str, summarize, toBlocks, todoList, writing, type Item, type ToolItem, type ToolStatus } from "./model";
+import { GHOST_SUGGESTIONS, HARNESS, PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, alwaysAllow, byRule, focusSuggestions, approvalTitle, basename, chatCost, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, planOutcome, retryLabel, stillChanged, str, summarize, toBlocks, todoList, writing, type Item, type ToolItem, type ToolStatus } from "./model";
 import { fmtCost } from "../claude/util";
-import { EFFORTS, answer, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
+import { EFFORTS, answer, answerPlan, answerQuestion, attach, clearDraft, closeChat, connectionModels, dismissError, editMessage, loadSandbox, restoreFiles, openChat, send, setEffort, setModel, setPolicy, setSandbox, type Effort, stop, trustHooks, unattach, useAgent, useSandbox, writeAgain } from "./store";
 import { composing, escape, nextPolicy, numberKey } from "./keys";
 import { useClaude } from "../claude/store";
 import { isRemote } from "../../lib/remotePath";
@@ -433,6 +433,7 @@ function StatusIcon({ status }: { status: ToolStatus }) {
     case "running": return <Spinner className="size-3.5" />;
     case "approval": return <ShieldAlert className="size-3.5 text-accent" />;
     case "question": return <MessageCircleQuestion className="size-3.5 text-accent" />;
+    case "plan": return <ClipboardList className="size-3.5 text-accent" />;
     case "done": return <Check className="size-3.5 text-ok" />;
     case "error": return <X className="size-3.5 text-danger" />;
     case "denied": return <Ban className="size-3.5 text-faint" />;
@@ -447,6 +448,7 @@ function ToolRow({ item, tabId, cwd, working }: { item: ToolItem; tabId: string;
   const stale = !working && (item.status === "pending" || item.status === "running");
   if (item.status === "approval" && item.request) return <ApprovalCard item={item} tabId={tabId} />;
   if (item.status === "question" && item.question) return <QuestionCard item={item} tabId={tabId} />;
+  if (item.name === PLAN_READY && str(item.input?.plan)) return item.status === "plan" ? <PlanCard item={item} tabId={tabId} cwd={cwd} /> : <PlanRow item={item} cwd={cwd} stale={stale} />;
   return (
     <div className="text-[12.5px]">
       <button onClick={() => setOpen(!open)} className="group flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60">
@@ -751,6 +753,80 @@ function QuestionCard({ item, tabId }: { item: ToolItem; tabId: string }) {
   );
 }
 
+/** The model's plan (plan_ready): start it, or keep planning. No key answers it on its own: when
+ *  nobody is typing the keyboard goes to the plan itself (arrows scroll it, Tab reaches the
+ *  buttons), and a character typed there goes to the chat box. */
+function PlanCard({ item, tabId, cwd }: { item: ToolItem; tabId: string; cwd: string }) {
+  const [comment, setComment] = useState("");
+  const card = useKeyboardBack();
+  const body = useRef<HTMLDivElement | null>(null);
+  const idle = useCallback((el: HTMLDivElement | null) => {
+    body.current = el;
+    return focusIfIdle(el);
+  }, []);
+  const start = (policy: "ask" | "auto-edit") => void answerPlan(tabId, item.id, { choice: "start", policy });
+  const onKey = (e: KeyboardEvent) => {
+    if (composing(e.nativeEvent)) return;
+    // Enter held down since the card before must not answer this one
+    if (e.repeat && e.key === "Enter") return e.preventDefault();
+    typeToComposer(e);
+  };
+  return (
+    <div ref={card} onKeyDown={onKey} className="rounded-lg border border-accent/40 bg-accent/5 p-3">
+      <div className="mb-2 flex items-center gap-2 text-[13px] font-medium text-fg"><ClipboardList className="size-4 text-accent" />Start with this plan?</div>
+      <div ref={idle} tabIndex={-1} role="group" aria-label="The plan" className="max-h-[45vh] overflow-y-auto rounded-md border border-line bg-panel px-3 py-2 outline-none focus-visible:outline-none">
+        <Markdown text={str(item.input?.plan)} cwd={cwd} className="text-[12.5px]" />
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="primary" title="Ask before every file edit and command" onClick={() => start("ask")}>Start (ask first)</Button>
+        <Button size="sm" title="Edit files in the project without asking; ask before commands" onClick={() => start("auto-edit")}>Start (auto-edit)</Button>
+      </div>
+      <form className="mt-2 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); void answerPlan(tabId, item.id, { choice: "keep", comment: comment.trim() || null }); }}>
+        <input value={comment} onChange={(e) => setComment(e.target.value)} aria-label="What to change in the plan" placeholder="What should change? (optional)"
+          onKeyDown={(e) => {
+            // the input method's Enter doesn't send; Esc leaves the field, not the turn (the comment stays)
+            if (composing(e.nativeEvent)) { if (e.key === "Enter") e.preventDefault(); }
+            else if (e.key === "Escape") { e.preventDefault(); body.current?.focus(); }
+          }}
+          className="h-8 min-w-0 flex-1 rounded-md border border-line bg-panel px-2.5 text-[12.5px] text-fg outline-none placeholder:text-faint focus:border-accent/60 focus-visible:outline-none" />
+        <Button size="sm" variant="ghost" type="submit">Keep planning</Button>
+      </form>
+    </div>
+  );
+}
+
+/** A plan that no longer waits (or is about to): one line with what became of it, the plan on click. */
+function PlanRow({ item, cwd, stale }: { item: ToolItem; cwd: string; stale: boolean }) {
+  const [open, setOpen] = useState(false);
+  const plan = str(item.input?.plan);
+  const title = plan.split("\n").map((l) => l.replace(/^[#\s]+/, "").trim()).find(Boolean) ?? "";
+  const outcome = item.status === "done" ? planOutcome(item.output) : null;
+  const label = !outcome ? (item.status === "error" || item.status === "denied" ? "not started" : "")
+    : "started" in outcome ? `started · ${POLICIES.find((p) => p.id === outcome.started)!.label}` : "kept planning";
+  const comment = outcome && "kept" in outcome ? outcome.kept : "";
+  return (
+    <div className="text-[12.5px]">
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className="group flex w-full min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-left hover:bg-hover/60">
+        <ClipboardList className="size-3.5 shrink-0 text-muted" />
+        <span className="shrink-0 text-fg">Plan</span>
+        <span className="min-w-0 truncate text-muted">{title}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {label && <span className="text-[11px] text-faint">{label}</span>}
+          {stale ? <X className="size-3.5 text-faint" /> : <StatusIcon status={item.status} />}
+          <ChevronRight className={clsx("size-3 text-faint transition", open && "rotate-90")} />
+        </span>
+      </button>
+      {comment && <div className="ml-[22px] text-[12px] whitespace-pre-wrap text-muted">{comment}</div>}
+      {open && (
+        <div className="mt-1 ml-5 flex flex-col gap-1.5">
+          <div className="rounded-md border border-line bg-panel px-3 py-2"><Markdown text={plan} cwd={cwd} className="text-[12.5px]" /></div>
+          {item.status === "error" && item.output && <Code danger>{item.output}</Code>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Where the conversation was summarized: from here on the model works from the summary. */
 function CompactedRow({ item, cwd }: { item: Extract<Item, { kind: "compacted" }>; cwd: string }) {
   const [open, setOpen] = useState(false);
@@ -943,6 +1019,10 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
     return () => clearTimeout(t);
   }, [switched]);
   const now = POLICIES.find((p) => p.id === switched);
+  // the model and thinking level the running turn started with: a change counts after it
+  const [running, setRunning] = useState<{ model: string; effort: Effort } | null>(null);
+  if (chat.busy !== !!running) setRunning(chat.busy ? { model: chat.model, effort: chat.effort } : null);
+  const later = running ? [chat.model !== running.model && "model", chat.effort !== running.effort && "thinking level"].filter(Boolean).join(" and ") : "";
   // `/…`: the folder's commands and skills to pick from (a ghost chat has none)
   const ghost = !!chat.context?.ghost;
   const [commands, setCommands] = useState<SlashCommand[]>([]);
@@ -1072,9 +1152,11 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
   const cost = tokens > 0 ? chatCost(chat.usage, price) : null;
   const policy = POLICIES.find((p) => p.id === chat.policy)!;
   const PolicyIcon = chat.policy === "bypass" ? ShieldOff : chat.policy === "auto-edit" ? ShieldCheck : chat.policy === "plan" ? ClipboardList : Shield;
-  // plan mode, after the agent's answer: start the plan in one click (or keep chatting to change it)
+  // plan mode, after an answer in a chat without a plan card (a model that doesn't call plan_ready,
+  // or a job's or chat app's chat, where it isn't offered): start in one click
   const last = chat.items[chat.items.length - 1];
-  const planReady = chat.policy === "plan" && !chat.busy && last?.kind === "end" && last.end === "answered";
+  const planReady = chat.policy === "plan" && !chat.busy && last?.kind === "end" && last.end === "answered"
+    && !chat.items.some((i) => i.kind === "tool" && i.name === PLAN_READY && i.status === "done");
   const startPlan = (p: "ask" | "auto-edit") => {
     setPolicy(tabId, p);
     void send(tabId, "Go ahead with the plan.");
@@ -1090,8 +1172,9 @@ function Composer({ tabId, cwd, visible, provider, onPermissions }: { tabId: str
           <span className="text-faint">or keep chatting to change it</span>
         </div>
       )}
-      <div role="status" className={clsx("flex justify-center text-[12px] text-muted", now && "mb-1.5")}>
+      <div role="status" className={clsx("flex flex-wrap justify-center gap-1.5 text-[12px] text-muted", (now || later) && "mb-1.5")}>
         {now && <span className="rounded-full border border-line bg-raised px-3 py-0.5"><span className="font-medium text-fg">{now.label}</span> · {now.hint}</span>}
+        {later && <span className="rounded-full border border-line bg-raised px-3 py-0.5">The new {later} counts after this turn</span>}
       </div>
       <div className="rounded-2xl border border-line bg-panel shadow-[0_6px_24px_rgba(0,0,0,0.25)] transition-[border-color,box-shadow] focus-within:border-accent/60 focus-within:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_14%,transparent)]">
         {chat.attachments.length > 0 && (

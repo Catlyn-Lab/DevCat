@@ -8,8 +8,8 @@ import { useProviders } from "../claude/providers";
 import { chatTabTitle } from "../claude/open";
 import { useTabs } from "../../store/tabs";
 import { WINDOW_LABEL } from "../../lib/windows";
-import type { AiProvider, AgentModel, AgentDecision, AgentLiveEvent, AgentPolicy } from "../../lib/types";
-import { CHECKPOINT, ZERO, applyAll, contextWindow, itemsFromLog, lastContext, type ChatView } from "./model";
+import type { AiProvider, AgentModel, AgentDecision, AgentLiveEvent, AgentPlanAnswer, AgentPolicy } from "../../lib/types";
+import { CHECKPOINT, ZERO, applyAll, contextWindow, itemsFromLog, lastContext, type ChatView, type ToolStatus } from "./model";
 import { confirmDialog } from "../connections/dialogs";
 
 export { contextWindow, type Item, type ToolStatus } from "./model";
@@ -229,9 +229,14 @@ export function setEffort(tabId: string, effort: Effort) {
   patch(tabId, () => ({ effort }));
 }
 
-export function setPolicy(tabId: string, policy: AgentPolicy) {
+/** The mode the chip shows and the next message brings. */
+function keepPolicy(tabId: string, policy: AgentPolicy) {
   try { localStorage.setItem(KEY_POLICY, policy); } catch { /* private mode */ }
   patch(tabId, () => ({ policy }));
+}
+
+export function setPolicy(tabId: string, policy: AgentPolicy) {
+  keepPolicy(tabId, policy);
   // a running turn follows at once; otherwise the next message brings it
   const c = useAgent.getState().chats[tabId];
   if (c?.sessionId && c.busy) void api.agentPolicy(c.sessionId, policy).catch((e) => patch(tabId, () => ({ error: errMsg(e) })));
@@ -243,6 +248,23 @@ export async function answerQuestion(tabId: string, toolUseId: string, text: str
   if (!c?.sessionId || !text.trim()) return;
   patch(tabId, (x) => ({ items: x.items.map((i) => (i.kind === "tool" && i.id === toolUseId ? { ...i, status: "running", question: null } : i)) }));
   await api.agentAnswer(c.sessionId, toolUseId, text.trim()).catch((e) => patch(tabId, () => ({ error: errMsg(e) })));
+}
+
+/** Answer the model's plan (plan_ready). Starting it switches the running turn's mode (the harness
+ *  does), and the chip follows; no message is sent. */
+export async function answerPlan(tabId: string, toolUseId: string, reply: AgentPlanAnswer) {
+  const c = useAgent.getState().chats[tabId];
+  if (!c?.sessionId) return;
+  const show = (from: ToolStatus, to: ToolStatus) => patch(tabId, (x) => ({ items: x.items.map((i) => (i.kind === "tool" && i.id === toolUseId && i.status === from ? { ...i, status: to } : i)) }));
+  show("plan", "running");
+  try {
+    await api.agentPlan(c.sessionId, toolUseId, reply);
+    if (reply.choice === "start") keepPolicy(tabId, reply.policy);
+  } catch (e) {
+    // it didn't get there: the card comes back (a result that did arrive stays)
+    show("running", "plan");
+    patch(tabId, () => ({ error: errMsg(e) }));
+  }
 }
 
 /** Attach files to the message being written: paths, or files dropped / pasted (saved first). */

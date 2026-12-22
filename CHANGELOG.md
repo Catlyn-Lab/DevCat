@@ -24,7 +24,7 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   from its next tool call on, also inside the step it's on, instead of from the next message.
 - **DevCat Agent: a plan card in plan mode** (#245): the agent shows its finished plan as a card with **Start (ask
   first)**, **Start (auto-edit)** and **Keep planning**, also on the phone. Starting goes on in the same turn, and a
-  comment brings a revised plan. Models that don't use the card keep the "Start with this plan?" bar.
+  comment brings a revised plan. A chat where the model hasn't used the card keeps the "Start with this plan?" bar.
 - **DevCat Agent: a mode change answers what waits** (#245): switching from Ask first to Auto-edit lets the edit that
   waits for you through, and switching to Plan refuses it. The composer says when a new model or thinking level counts
   only after the running turn.

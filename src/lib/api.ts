@@ -2,7 +2,7 @@
 // their own api files under src/features/<feature>/api.ts.
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  AgentDecision, AgentPermissions, AgentJob, AgentModel, AgentOpened, AgentPolicy, AgentSettings, AgentTrace,
+  AgentDecision, AgentPermissions, AgentPlanAnswer, AgentJob, AgentModel, AgentOpened, AgentPolicy, AgentSettings, AgentTrace,
   KeepAwakeState,
   UpdateInfo,
   GitRepo, GitLogQuery, GitCommit, GitCommitDetail, GitBlame, GitRefs, GitStash, CommitAction, RemoteOpts,
@@ -241,6 +241,8 @@ export const api = {
   agentSandbox: () => invoke<{ available: boolean; reason: string | null }>("agent_sandbox"),
   agentAnswer: (sessionId: string, toolUseId: string, answer: string) => invoke<void>("agent_answer", { sessionId, toolUseId, answer }),
   /** Save a dropped / pasted file (base64) for the chat; returns its path. */
+  /** Answer the model's plan (`plan_ready`). */
+  agentPlan: (sessionId: string, toolUseId: string, answer: AgentPlanAnswer) => invoke<void>("agent_plan", { sessionId, toolUseId, answer }),
   agentAttach: (sessionId: string, name: string, data: string) => invoke<string>("agent_attach", { sessionId, name, data }),
   /** Switch the permission mode while the agent works: it counts from its next tool call on. */
   agentPolicy: (sessionId: string, policy: AgentPolicy) => invoke<void>("agent_policy", { sessionId, policy }),

@@ -683,6 +683,10 @@ export interface AgentTrace { events: AgentTraceEvent[]; helpers: Record<string,
 /** A DevCat Agent chat open on the computer (the phone's list; `origin`: "desktop" / "phone:<name>"). */
 export interface AgentChatInfo { sessionId: string; cwd: string; title: string; providerId: string; providerName: string; origin: string; busy: boolean; waiting: string | null; since: number }
 export interface AgentQuestion { toolUseId: string; question: string; options: string[] }
+/** The plan the model puts to the user (the `plan_ready` tool, plan mode only). */
+export interface AgentPlan { toolUseId: string; plan: string }
+/** What the user says to a plan: start it in a mode, or keep planning (with what to change). */
+export type AgentPlanAnswer = { choice: "start"; policy: "ask" | "auto-edit" } | { choice: "keep"; comment?: string | null };
 /** `confirm`: the call can't be undone (dropping a database): the user types this to allow it. */
 export interface AgentApprovalRequest { toolUseId: string; tool: string; kind: "read" | "edit" | "edit-outside" | "exec" | "fetch" | "query"; summary: string; input: Record<string, unknown>; confirm?: string; warning?: string;
   /** For a command: the permission rules "always allow" adds; `saves`: for the project, not only this chat. */
@@ -696,6 +700,7 @@ export interface AgentPermissions { rules: AgentPermissionRule[]; problems: stri
 export type AgentLiveEvent =
   | { type: "turnStart"; text: string; attachments?: string[] }
   | { type: "question"; question: AgentQuestion }
+  | { type: "plan"; plan: AgentPlan }
   | { type: "context"; context: AgentContext }
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }

@@ -9,10 +9,10 @@ import {
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, retryLabel, str, summarize, toBlocks, writing,
+  PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, planOutcome, planStart, retryLabel, str, summarize, toBlocks, writing,
   type ChatView, type Item, type ToolItem, type ToolStatus,
 } from "../../../src/features/agent/model";
-import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPolicy } from "../../../src/lib/types";
+import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPlanAnswer, AgentPolicy } from "../../../src/lib/types";
 import { errMsg, onEvent } from "../lib/rpc";
 import { asAgentImage } from "../lib/transfer";
 import { host, nav, openPath, toastErr, useApp } from "../lib/store";
@@ -72,7 +72,13 @@ function useChat(cwd: string, providerId: string, initial: string | null, ghost:
       frame = 0;
       const batch = queued;
       queued = [];
-      setChat((c) => (c ? applyAll(withoutEcho(c, batch), batch) : c));
+      setChat((c) => {
+        if (!c) return c;
+        const next = applyAll(withoutEcho(c, batch), batch);
+        // a plan started on the computer (or by another phone): the chip here follows
+        const started = batch.map((e) => planStart(next.items, e)).find(Boolean);
+        return started ? { ...next, policy: started } : next;
+      });
     };
     const off = onEvent<{ sessionId: string; event: AgentLiveEvent; seq?: number }>("agent-event", (p) => {
       if (p.sessionId !== id.current && id.current) return;
@@ -139,10 +145,13 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
 
   useEffect(() => { void host<AgentModel[]>("agent_models", { providerId: info?.providerId || providerId }).then(setModels).catch(() => {}); }, [providerId, info?.providerId]);
 
-  const setPolicy = (p: AgentPolicy) => {
+  const keepPolicy = (p: AgentPolicy) => {
     try { localStorage.setItem(KEY_POLICY, p); } catch { /* private mode */ }
     setPolicyState(p);
     setChat((c) => c && { ...c, policy: undefined });
+  };
+  const setPolicy = (p: AgentPolicy) => {
+    keepPolicy(p);
     // a running turn follows at once; otherwise the next message brings it
     if (chat?.busy) void host("agent_policy", { sessionId: chat.sessionId, policy: p }).catch((e) => setError(errMsg(e)));
   };
@@ -196,9 +205,20 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
     setChat((c) => c && { ...c, items: c.items.map((i) => (i.kind === "tool" && i.id === toolUseId ? { ...i, status: "running", question: null } : i)) });
     void host("agent_answer", { sessionId: chat.sessionId, toolUseId, answer: text.trim() }).catch((e) => setError(errMsg(e)));
   };
+  const answerPlan = (toolUseId: string, answer: AgentPlanAnswer) => {
+    if (!chat) return;
+    const show = (from: ToolStatus, to: ToolStatus) => setChat((c) => c && { ...c, items: c.items.map((i) => (i.kind === "tool" && i.id === toolUseId && i.status === from ? { ...i, status: to } : i)) });
+    show("plan", "running");
+    // starting switches the running turn's mode (the computer does it); no message is sent
+    void host("agent_plan", { sessionId: chat.sessionId, toolUseId, answer }).then(() => { if (answer.choice === "start") keepPolicy(answer.policy); }, (e) => {
+      // it didn't get there: the card comes back (a result that did arrive stays)
+      show("running", "plan");
+      setError(errMsg(e));
+    });
+  };
   const stop = () => { if (chat) void host("agent_stop", { sessionId: chat.sessionId }).catch(toastErr); };
 
-  const waiting = chat?.items.some((i) => i.kind === "tool" && ((i.status === "approval" && i.request) || (i.status === "question" && i.question)));
+  const waiting = chat?.items.some((i) => i.kind === "tool" && ((i.status === "approval" && i.request) || (i.status === "question" && i.question) || i.status === "plan"));
   const where = ghost ? "keeps nothing · ends when you leave" : `${folderName(cwd)} · ${chat?.providerName ?? "DevCat Agent"}`;
   const sub = !chat ? where : waiting ? <span className="text-warn">⚠ needs you · {folderName(cwd)}</span> : chat.busy ? <span className="text-warn">◐ working · {folderName(cwd)}</span> : where;
   const fromPhone = info?.origin.startsWith("phone:") ?? !sessionId;
@@ -221,7 +241,7 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
         error ? <div className="p-3"><Empty icon={<Bot className="size-8" />} title="DevCat Agent couldn't start"><span className="text-danger">{error}</span></Empty></div> : <Loading text="Opening the chat…" />
       ) : (
         <>
-          <Conversation chat={chat} cwd={cwd} ghost={ghost} readonly={readonly} policy={policy} onSend={(t) => void send(t)} onDecide={decide} onReply={reply} />
+          <Conversation chat={chat} cwd={cwd} ghost={ghost} readonly={readonly} policy={policy} onSend={(t) => void send(t)} onDecide={decide} onReply={reply} onPlan={answerPlan} />
           {error && (
             <div className="px-3 pb-1">
               <div className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] text-danger">
@@ -264,8 +284,9 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
 
 // ------------------------------------------------------------------ conversation
 
-function Conversation({ chat, cwd, ghost, readonly, policy, onSend, onDecide, onReply }: {
+function Conversation({ chat, cwd, ghost, readonly, policy, onSend, onDecide, onReply, onPlan }: {
   chat: Chat; cwd: string; ghost: boolean; readonly: boolean; policy: AgentPolicy; onSend: (t: string) => void; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void;
+  onPlan: (id: string, a: AgentPlanAnswer) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   // Follows the newest text while at the bottom. A finger on the list stops that (streamed text
@@ -293,7 +314,7 @@ function Conversation({ chat, cwd, ghost, readonly, policy, onSend, onDecide, on
   };
   const lastUser = chat.items.map((i) => i.kind).lastIndexOf("user");
   const blocks = useMemo(() => toBlocks(chat.items), [chat.items]);
-  const ctx: ItemCtx = { cwd, readonly, onDecide, onReply };
+  const ctx: ItemCtx = { cwd, readonly, onDecide, onReply, onPlan };
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
     <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
@@ -319,7 +340,8 @@ function Conversation({ chat, cwd, ghost, readonly, policy, onSend, onDecide, on
   );
 }
 
-export type ItemCtx = { cwd: string; readonly: boolean; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void };
+/** `onPlan`: answers a DevCat Agent's plan (Claude Code chats have none). */
+export type ItemCtx = { cwd: string; readonly: boolean; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void; onPlan?: (id: string, a: AgentPlanAnswer) => void };
 
 function Welcome({ chat, cwd, ghost, policy, onSend }: { chat: Chat; cwd: string; ghost: boolean; policy: AgentPolicy; onSend?: (t: string) => void }) {
   const p = POLICIES.find((x) => x.id === policy)!;
@@ -417,6 +439,7 @@ export const ItemView = memo(function ItemView({ item, ctx, working }: { item: I
     case "tool":
       if (item.status === "approval" && item.request) return <ApprovalCard item={item} ctx={ctx} />;
       if (item.status === "question" && item.question) return <QuestionCard item={item} ctx={ctx} />;
+      if (item.name === PLAN_READY && str(item.input?.plan)) return item.status === "plan" ? <PlanCard item={item} ctx={ctx} /> : <PlanRow item={item} cwd={ctx.cwd} working={working} />;
       return <ToolRow item={item} cwd={ctx.cwd} working={working} />;
     case "end":
       return <TurnEnd item={item} />;
@@ -485,6 +508,7 @@ function StatusIcon({ status }: { status: ToolStatus }) {
     case "running": return <Spinner className="size-3.5" />;
     case "approval": return <ShieldAlert className="size-3.5 text-accent" />;
     case "question": return <MessageCircleQuestion className="size-3.5 text-accent" />;
+    case "plan": return <ClipboardList className="size-3.5 text-accent" />;
     case "done": return <Check className="size-3.5 text-ok" />;
     case "error": return <X className="size-3.5 text-danger" />;
     case "denied": return <Ban className="size-3.5 text-faint" />;
@@ -665,6 +689,66 @@ function QuestionCard({ item, ctx }: { item: ToolItem; ctx: ItemCtx }) {
   );
 }
 
+/** The model's plan (plan_ready): start it, or keep planning with what to change. */
+function PlanCard({ item, ctx }: { item: ToolItem; ctx: ItemCtx }) {
+  const [comment, setComment] = useState("");
+  return (
+    <div data-needs className="rounded-xl border border-accent/40 bg-accent/5 p-3">
+      <div className="mb-2 flex items-center gap-2 text-[14px] font-semibold"><ClipboardList className="size-4 text-accent" />Start with this plan?</div>
+      <div className="selectable max-h-[50vh] overflow-y-auto rounded-lg border border-line bg-panel px-3 py-2">
+        <Markdown text={str(item.input?.plan)} cwd={ctx.cwd} className="text-[13.5px]" />
+      </div>
+      {ctx.readonly ? (
+        <div className="mt-2 text-[12px] text-muted">Waiting for an answer on the computer or a phone with full access.</div>
+      ) : (
+        <div className="mt-3 space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <Btn variant="primary" onClick={() => ctx.onPlan?.(item.id, { choice: "start", policy: "ask" })}>Start (ask first)</Btn>
+            <Btn onClick={() => ctx.onPlan?.(item.id, { choice: "start", policy: "auto-edit" })}>Start (auto-edit)</Btn>
+          </div>
+          <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); ctx.onPlan?.(item.id, { choice: "keep", comment: comment.trim() || null }); }}>
+            <input value={comment} onChange={(e) => setComment(e.target.value)} aria-label="What to change in the plan" placeholder="What should change? (optional)"
+              className="h-10 min-w-0 flex-1 rounded-xl border border-line bg-panel px-3 text-[14px] outline-none placeholder:text-faint focus:border-accent/60" />
+            <Btn type="submit" className="h-10">Keep planning</Btn>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A plan that no longer waits (or is about to): one line with what became of it, the plan on tap. */
+function PlanRow({ item, cwd, working }: { item: ToolItem; cwd: string; working: boolean }) {
+  const [open, setOpen] = useState(false);
+  const plan = str(item.input?.plan);
+  const title = plan.split("\n").map((l) => l.replace(/^[#\s]+/, "").trim()).find(Boolean) ?? "";
+  const outcome = item.status === "done" ? planOutcome(item.output) : null;
+  const label = !outcome ? (item.status === "error" || item.status === "denied" ? "not started" : "")
+    : "started" in outcome ? `started · ${POLICIES.find((p) => p.id === outcome.started)!.label}` : "kept planning";
+  const comment = outcome && "kept" in outcome ? outcome.kept : "";
+  const stale = !working && (item.status === "pending" || item.status === "running");
+  return (
+    <div className="text-[13px]">
+      <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex w-full min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left active:bg-hover">
+        <ClipboardList className="size-3.5 shrink-0 text-muted" />
+        <span className="shrink-0">Plan</span>
+        <span className="min-w-0 truncate text-muted">{title}</span>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {label && <span className="text-[11px] text-faint">{label}</span>}
+          {stale ? <X className="size-3.5 text-faint" /> : <StatusIcon status={item.status} />}
+        </span>
+      </button>
+      {comment && <div className="selectable ml-[22px] text-[12.5px] whitespace-pre-wrap text-muted">{comment}</div>}
+      {open && (
+        <div className="mt-1 ml-5 flex flex-col gap-1.5">
+          <div className="selectable rounded-lg border border-line bg-panel px-3 py-2"><Markdown text={plan} cwd={cwd} className="text-[13px]" /></div>
+          {item.status === "error" && item.output && <Code tone="danger">{item.output}</Code>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TurnEnd({ item }: { item: Extract<Item, { kind: "end" }> }) {
   if (item.end === "error") return <ErrorBox error={item.error ?? "Something went wrong."} />;
   const parts = [
@@ -715,7 +799,7 @@ function ContextDetails({ chat, models }: { chat: Chat; models: AgentModel[] }) 
         <div className={clsx("h-full rounded-full", pct >= 85 ? "bg-danger" : pct >= 60 ? "bg-warn" : "bg-accent")} style={{ width: `${Math.max(pct, chat.contextTokens ? 2 : 0)}%` }} />
       </div>
       <div className="text-[11.5px] text-muted">
-        {fmtTokens(chat.contextTokens)} of {win.exact ? "" : "~"}{fmtTokens(win.tokens)} tokens of context used ({pct}%).{pct >= 85 && " Start a new chat soon: the oldest messages will stop fitting."}
+        {fmtTokens(chat.contextTokens)} of {win.exact ? "" : "~"}{fmtTokens(win.tokens)} tokens of context used ({pct}%). The conversation is summarized automatically at 80% or earlier; /compact does it now.
       </div>
       <R label="Model">{chat.model}</R>
       <R label="This chat">{fmtTokens(u.input_tokens)} in · {fmtTokens(u.output_tokens)} out</R>
@@ -762,12 +846,16 @@ function Composer({ chat, models, policy, onPolicy, onModel, attachments, setAtt
       }
     }
   };
+  // the model the running turn started with: a change counts after it
+  const [running, setRunning] = useState<string | null>(null);
+  if (chat.busy !== (running !== null)) setRunning(chat.busy ? chat.model : null);
   const p = POLICIES.find((x) => x.id === policy)!;
   const PolicyIcon = policy === "bypass" ? ShieldOff : policy === "auto-edit" ? ShieldCheck : policy === "plan" ? ClipboardList : Shield;
   const { pct } = usedPct(chat, models);
   const r = 6, circ = 2 * Math.PI * r;
   return (
     <div className="px-3 pt-2" style={{ paddingBottom: "max(10px, env(safe-area-inset-bottom))" }}>
+      {running !== null && chat.model !== running && <div role="status" className="mb-1.5 text-center text-[12px] text-muted">The new model counts after this turn</div>}
       <div className="rounded-2xl border border-line bg-panel transition-colors focus-within:border-accent/60">
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-1.5 px-3 pt-3">

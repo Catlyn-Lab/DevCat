@@ -3,7 +3,7 @@
 // summary that fails, a pause at the step limit, what DevCat told the agent itself.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
 import { escape, nextPolicy, numberKey } from "./keys.ts";
-import { ZERO, applyAll, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, retryLabel, toBlocks, type ChatView, type Item, type ToolItem } from "./model.ts";
+import { ZERO, applyAll, approvalTitle, byRule, describe, fmtBytes, writing, alwaysAllow, hookLabel, itemsFromLog, planOutcome, planStart, retryLabel, toBlocks, type ChatView, type Item, type ToolItem } from "./model.ts";
 import type { AgentLiveEvent, AgentSessionEvent } from "../../lib/types.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -115,5 +115,37 @@ eq(esc({ busy: false, empty: true }, 1_000, 1_500), { act: "back", last: 0 }, "t
 eq(esc({ busy: false, empty: true }, 1_000, 1_700), { act: null, last: 1_700 }, "too late: it's a first one again");
 eq(esc({ busy: false, empty: false }, 1_000, 1_100), { act: null, last: 0 }, "not with something written");
 eq([esc({ busy: true, empty: true }, 0, 1, { isComposing: true }).act, esc({ busy: true, empty: true }, 0, 1, { keyCode: 229 }).act, esc({ busy: true, empty: true }, 0, 1, { repeat: true }).act], [null, null, null], "the input method keeps its Esc, and a held key counts once");
+
+// --- a plan (plan_ready): the card while it waits, what became of it after, also from the log
+{
+  const plan = "## Add a cache\n1. Edit orders.ts";
+  const started = "The user started the plan. Plan mode is off. Edits in the project run without asking; commands still ask. Carry the plan out now, from its first step, without repeating it.";
+  const asked = "The user started the plan. Plan mode is off. The user is asked before each edit and command. Carry the plan out now, from its first step, without repeating it.";
+  const tool = (v: ChatView) => v.items.find((i) => i.kind === "tool") as ToolItem;
+  const waiting = applyAll({ ...chat(), policy: "plan" }, [
+    { type: "turnStart", text: "plan it" },
+    { type: "toolStart", id: "p1", name: "plan_ready" },
+    { type: "step", content: [{ type: "tool_use", id: "p1", name: "plan_ready", input: { plan } }], usage },
+    { type: "toolCall", id: "p1", name: "plan_ready", summary: "Add a cache", input: { plan } },
+    { type: "plan", plan: { toolUseId: "p1", plan } },
+  ]);
+  eq([shape(waiting.items), tool(waiting).input?.plan], [["user", "tool:plan_ready:plan"], plan], "the plan waits, after its call");
+  eq(toBlocks(applyAll(waiting, [{ type: "toolStart", id: "r", name: "read" }]).items).map((b) => b.kind), ["item", "item", "item"], "a plan isn't folded into the steps");
+  const end: AgentLiveEvent = { type: "toolResult", id: "p1", content: started, is_error: false };
+  const go = applyAll(waiting, [end]);
+  eq([tool(go).status, go.policy, planStart(go.items, end)], ["done", "auto-edit", "auto-edit"], "started elsewhere: the chip on Plan follows");
+  eq(applyAll({ ...waiting, policy: "bypass" }, [end]).policy, "bypass", "a chip the user moved stays");
+  eq(planStart([], end), null, "only a plan's own result switches the mode");
+  eq(shape(applyAll(waiting, [{ type: "turnEnd", end: "stopped", error: null, usage, title: "t", elapsedMs: 1 }]).items), ["user", "tool:plan_ready:error", "end:stopped"], "stopped: nothing waits");
+  eq([planOutcome(asked), planOutcome("The user wants to keep planning. What they said: smaller\nsteps\n\nRevise the plan with that and call `plan_ready` again."), planOutcome("The user wants to keep planning. They didn't say what to change: ask them."), planOutcome("Not answered: stopped by the user.")],
+    [{ started: "ask" }, { kept: "smaller\nsteps" }, { kept: "" }, null], "what became of it");
+  const log = itemsFromLog([
+    { event: "user", text: "plan it" },
+    { event: "assistant", model: "m", usage, content: [{ type: "tool_use", id: "p1", name: "plan_ready", input: { plan } }] },
+    { event: "tool_results", results: [{ type: "tool_result", tool_use_id: "p1", content: started }] },
+  ]);
+  eq([shape(log), describe("plan_ready", null, "pending").verb], [["user", "tool:plan_ready:done"], "Writing the plan"], "a saved chat shows the settled plan");
+  eq(approvalTitle("web_search", "fetch", { query: "q" }), "Search the web?", "a web search isn't a page fetch");
+}
 
 console.log("agent model: ok");
