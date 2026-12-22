@@ -53,7 +53,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   other computer needs this version of DevCat.
 - **A crashed window page no longer costs your sessions** (#250): when a window's page crashes (macOS and Windows),
   DevCat loads it again and brings its terminals back in tabs, with Claude Code and its sub-agents still running.
-  Edits that weren't saved are gone. A window that only stops answering is left alone.
+  Edits that weren't saved are gone. A window that only stops answering is left alone until you close it.
+- **Closing a frozen window no longer has to end your sessions** (#250): if the window doesn't answer, DevCat asks
+  first. **Keep running** closes it and brings its terminals, with Claude Code and its sub-agents, back in a new window.
+  A window that answers closes as before, and quitting DevCat still ends everything.
 - **Terminals that print a lot no longer fill the memory** (#250): at most 2 MB of a terminal's output waits for its
   window; a program that prints faster waits for it. If the window is frozen for 10 seconds the program goes on, and
   the window gets what it missed once it answers again (or says how much is no longer there).

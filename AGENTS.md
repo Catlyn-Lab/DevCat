@@ -694,6 +694,9 @@ An event to a window is queued without limit while the window doesn't answer, so
 - **A page may be loaded again at any time** (`page_crash.rs`): what its window started and must survive is found again
   by the window's label (`page_recover`, `features/terminal/recover.ts`). What a new page can't show again ends in
   `page_crash::gone`.
+- **Closing a window ends its terminals only if its page answers** (`page_crash::on_close`). If the page does not
+  answer, an OS dialog asks first, and **Keep running** hands the terminals to a new window. The terminals live in the
+  app's process: a quit ends them, and so does a crash of DevCat itself.
 - **The memory guard only warns** (`memory_guard.rs`): it never ends a process by itself, and checks pid and start time
   again before it ends the one the user chose. Desktop only: keep it, `pty_ack` and `page_recover` out of the phone
   dispatcher.
