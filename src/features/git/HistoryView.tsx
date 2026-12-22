@@ -213,7 +213,7 @@ export function HistoryView({ tabId, repo, path, target, dlg }: {
                 ? <div className="flex flex-1 items-center justify-center"><Spinner /></div>
                 : <Empty icon={<GitCommitHorizontal className="size-8" />} title={filtered ? "No matching commits" : "No commits yet"} />
             ) : (
-              <div ref={scrollRef} tabIndex={0} onKeyDown={onKey} className="min-h-0 flex-1 overflow-auto outline-none">
+              <div ref={scrollRef} tabIndex={0} onKeyDown={onKey} className="min-h-0 flex-1 overflow-auto kb-ring outline-none">
                 <div style={{ height: virt.getTotalSize(), position: "relative" }}>
                   {items.map((vi) => {
                     const c = commits[vi.index];

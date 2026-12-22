@@ -1,7 +1,7 @@
 // The first tab: what DevCat does, as things to start. Agents first (a chat in a folder, a ghost
 // chat), then what they work with (repos, connections, rooms…), then how to reach them from
 // elsewhere (phone, chat apps, other agents over MCP, shared memory).
-import { ArrowLeftRight, Bot, Brain, Cable, GitBranch, GitCompare, Ghost, ListTodo, NotebookPen, Plug, Shield, Smartphone, Users } from "lucide-react";
+import { ArrowLeftRight, Bot, Brain, Cable, Folder, GitBranch, GitCompare, Ghost, NotebookPen, Plug, Server, Shield, Smartphone, Ticket, Users } from "lucide-react";
 import type { ReactNode } from "react";
 import { AiTerminalIcon } from "../components/ui/AppIcons";
 import { KIND_META, KindIcon } from "../components/ui/KindIcon";
@@ -13,6 +13,7 @@ import { openIntegrations } from "../features/integrations/store";
 import { openMemory } from "../features/memory/MemoryDialog";
 import { useMobile } from "../features/mobile/store";
 import { openSetup, startTour } from "../features/onboarding/store";
+import { isRemote } from "../lib/remotePath";
 import type { ConnectionKind } from "../lib/types";
 import { IS_MAC, NEW_WINDOW_SHORTCUT } from "../lib/windows";
 import { openTab } from "../store/tabs";
@@ -25,6 +26,12 @@ export default function Welcome() {
   const setSidebar = useUi((s) => s.setSidebar);
   const cwd = useWorkspace((s) => s.cwd);
   const folder = cwd?.split(/[\\/]/).pop();
+  const recent = useWorkspace((s) => s.recent).slice(0, 5);
+  const openFolder = (dir: string) => {
+    setSidebar("claude");
+    useWorkspace.getState().setCwd(dir);
+    openClaudeWorkspace(dir);
+  };
 
   const newChat = async () => {
     setSidebar("claude");
@@ -34,7 +41,7 @@ export default function Welcome() {
 
   return (
     <div className="h-full overflow-auto">
-      <div className="mx-auto max-w-4xl px-8 py-12">
+      <div className="mx-auto max-w-4xl px-8 py-7">
         <div className="flex items-center gap-4">
           <img src="/icon.png" alt="" className="size-14" />
           <div>
@@ -49,6 +56,21 @@ export default function Welcome() {
           </div>
         </div>
 
+        {recent.length > 0 && (
+          <div className="mt-5 flex items-center gap-2">
+            <span className="shrink-0 text-xs font-semibold uppercase tracking-wider text-muted">Recent folders</span>
+            <div className="flex min-w-0 gap-1.5 overflow-hidden">
+              {recent.map((dir) => (
+                <button key={dir} title={`New chat in ${dir}`} onClick={() => openFolder(dir)}
+                  className="flex min-w-0 items-center gap-1.5 rounded-full border border-line bg-panel px-3 py-1 text-[12.5px] hover:border-accent/60 hover:bg-raised">
+                  {isRemote(dir) ? <Server className="size-3.5 shrink-0 text-muted" /> : <Folder className="size-3.5 shrink-0 text-muted" />}
+                  <span className="truncate">{dir.split(/[\\/]/).filter(Boolean).pop()}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <Section title="Work with an agent">
           <div className="grid grid-cols-3 gap-2">
             <Card big icon={<AiTerminalIcon className="size-5 text-accent" />} title="New agent chat"
@@ -57,26 +79,9 @@ export default function Welcome() {
             <Card big icon={<Ghost className="size-5 text-muted" />} title="Ghost chat"
               desc="A fresh DevCat Agent chat in its own window: no project, and nothing is kept when you close it"
               onClick={() => void openGhostChat()} />
-            <Card big icon={<ListTodo className="size-5 text-info" />} title="Tickets"
+            <Card big icon={<Ticket className="size-5 text-info" />} title="Tickets"
               desc="Let the agent fix Jira, Trello or Linear tickets on their own branches"
               onClick={() => setSidebar("tickets")} />
-          </div>
-        </Section>
-
-        <Section title="Everything it works with">
-          <div className="grid grid-cols-3 gap-2">
-            <Card icon={<GitBranch className="size-5 text-info" />} title="Git repositories" desc="Every repo in a folder: history, blame, branches, stashes"
-              onClick={() => setSidebar("git")} />
-            <Card icon={<Users className="size-5 text-accent" />} title="Rooms" desc="Work with other people, peer to peer: files, docs, whiteboards, tasks and their agents"
-              onClick={() => setSidebar("rooms")} />
-            <Card icon={<Shield className="size-5 text-ok" />} title="VPN & tunnels" desc="OpenVPN, WireGuard, SSH and Kubernetes forwards with live traffic"
-              onClick={() => setSidebar("network")} />
-            <Card icon={<NotebookPen className="size-5 text-warn" />} title="Notes" desc="Markdown notes per project, saved as you type"
-              onClick={() => setSidebar("notes")} />
-            <Card icon={<GitCompare className="size-5 text-info" />} title="Schema compare" desc="Diff two schemas and generate a sync script"
-              onClick={() => openTab({ type: "schema-compare" }, "Schema Compare")} />
-            <Card icon={<ArrowLeftRight className="size-5 text-ok" />} title="Data transfer" desc="Export, import, back up, restore, copy tables"
-              onClick={() => openTab({ type: "data-transfer" }, "Data Transfer")} />
           </div>
         </Section>
 
@@ -94,6 +99,23 @@ export default function Welcome() {
             ))}
           </div>
           <p className="mt-2 text-xs text-faint">Right-click a connection → Ask DevCat Agent: a chat that already knows its tables or namespaces.</p>
+        </Section>
+
+        <Section title="Everything it works with">
+          <div className="grid grid-cols-3 gap-2">
+            <Card icon={<GitBranch className="size-5 text-info" />} title="Git repositories" desc="Every repo in a folder: history, blame, branches, stashes"
+              onClick={() => setSidebar("git")} />
+            <Card icon={<Users className="size-5 text-accent" />} title="Rooms" desc="Work with other people, peer to peer: files, docs, whiteboards, tasks and their agents"
+              onClick={() => setSidebar("rooms")} />
+            <Card icon={<Shield className="size-5 text-ok" />} title="VPN & tunnels" desc="OpenVPN, WireGuard, SSH and Kubernetes forwards with live traffic"
+              onClick={() => setSidebar("network")} />
+            <Card icon={<NotebookPen className="size-5 text-warn" />} title="Notes" desc="Markdown notes per project, saved as you type"
+              onClick={() => setSidebar("notes")} />
+            <Card icon={<GitCompare className="size-5 text-info" />} title="Schema compare" desc="Diff two schemas and generate a sync script"
+              onClick={() => openTab({ type: "schema-compare" }, "Schema Compare")} />
+            <Card icon={<ArrowLeftRight className="size-5 text-ok" />} title="Data transfer" desc="Export, import, back up, restore, copy tables"
+              onClick={() => openTab({ type: "data-transfer" }, "Data Transfer")} />
+          </div>
         </Section>
 
         <Section title="Keep your agents going from anywhere">
@@ -121,7 +143,7 @@ export default function Welcome() {
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <>
-      <h2 className="mt-9 mb-3 text-xs font-semibold uppercase tracking-wider text-muted">{title}</h2>
+      <h2 className="mt-6 mb-2.5 text-xs font-semibold uppercase tracking-wider text-muted">{title}</h2>
       {children}
     </>
   );

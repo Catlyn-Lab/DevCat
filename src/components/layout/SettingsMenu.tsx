@@ -3,11 +3,12 @@
 // the computer is kept awake.
 // Tickets have their own view in the left bar.
 import clsx from "clsx";
-import { AppWindow, ArrowUpCircle, Bot, Brain, Compass, FileDown, FileUp, MousePointerClick, Palette, Settings, Smartphone, Wand2 } from "lucide-react";
+import { AppWindow, ArrowUpCircle, Bot, Brain, Compass, FileDown, FileUp, Keyboard, MousePointerClick, Palette, Plug, Settings, Smartphone, Wand2 } from "lucide-react";
 import { openSetup, startTour } from "../../features/onboarding/store";
 import { openIntegrations } from "../../features/integrations/store";
 import { openAppearance } from "../../features/appearance/AppearanceDialog";
 import { useContextMenu, type MenuItem } from "../../features/connections/ContextMenu";
+import { openManageProviders } from "../../features/claude/providers";
 import { UsageChip } from "../../features/claude/usage";
 import { KeepAwakeButton, useKeepAwake } from "../../features/keepawake/KeepAwakeButton";
 import { openMemory } from "../../features/memory/MemoryDialog";
@@ -17,6 +18,7 @@ import { openSetupExport, openSetupImport } from "../../features/setupTransfer/S
 import { useUpdate } from "../../features/update/store";
 import { NEW_WINDOW_SHORTCUT, openNewWindow } from "../../lib/windows";
 import { useConnections } from "../../store/connections";
+import { openShortcuts } from "./ShortcutsDialog";
 
 export function SettingsMenu() {
   const menu = useContextMenu();
@@ -28,11 +30,13 @@ export function SettingsMenu() {
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const items: MenuItem[] = [
       { label: "Appearance…", icon: <Palette className="size-3.5" />, onClick: openAppearance },
+      { label: "AI connections…", icon: <Plug className="size-3.5" />, onClick: () => openManageProviders() },
       { label: "AI memory…", icon: <Brain className="size-3.5" />, onClick: () => openMemory() },
       { label: "Agent bots…", icon: <Bot className="size-3.5" />, onClick: openIntegrations },
       "separator",
       { label: "New window", icon: <AppWindow className="size-3.5" />, shortcut: NEW_WINDOW_SHORTCUT, onClick: () => void openNewWindow(useConnections.getState().focusProjectId) },
       { label: "Review page…", icon: <MousePointerClick className="size-3.5" />, onClick: openReviewDialog },
+      { label: "Keyboard shortcuts…", icon: <Keyboard className="size-3.5" />, onClick: openShortcuts },
       { label: "Check for updates…", icon: <ArrowUpCircle className="size-3.5" />, onClick: () => void useUpdate.getState().check(true) },
       "separator",
       { label: "Export setup…", icon: <FileDown className="size-3.5" />, onClick: openSetupExport },

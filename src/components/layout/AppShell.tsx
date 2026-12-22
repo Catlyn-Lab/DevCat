@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow, ArrowUpCircle, Cable, ChevronDown, Crosshair, DoorOpen, Folder, Ghost, Layers, FolderPlus, GitBranch, ListChecks, ListTodo, LogOut, Monitor, MousePointerClick, NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Shield, SquareArrowOutUpRight, Trash2, Users } from "lucide-react";
+import { AppWindow, ArrowUpCircle, Cable, ChevronDown, Crosshair, DoorOpen, Folder, Ghost, Layers, FolderPlus, GitBranch, ListChecks, LogOut, Monitor, MousePointerClick, NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Shield, SquareArrowOutUpRight, Ticket, Trash2, Users } from "lucide-react";
 import { openGhostChat } from "../../features/agent/ghost";
 import { useEffect, useState, type ReactNode } from "react";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
@@ -27,6 +27,7 @@ import { MobileDialog } from "../../features/mobile/MobileDialog";
 import { IntegrationsDialog } from "../../features/integrations/IntegrationsDialog";
 import { LinkPrompt } from "../../features/integrations/LinkPrompt";
 import { Setup } from "../../features/onboarding/Setup";
+import { ShortcutsDialog } from "./ShortcutsDialog";
 import { Tour } from "../../features/onboarding/Tour";
 import { firstRun } from "../../features/onboarding/store";
 import { RoomJoinPrompt, RoomsDialog, RoomsPanel } from "../../features/rooms/RoomsDialog";
@@ -218,6 +219,7 @@ export default function AppShell() {
       <MemoryPairPrompt />
       <PairPrompt />
       <AddComputerDialog />
+      <ShortcutsDialog />
       <FolderDialog />
       <QuickOpen />
       <Setup />
@@ -267,7 +269,7 @@ function ActivityBar() {
       {item("git", <GitBranch className="size-5" />, "Git repositories")}
       {item("notes", <NotebookPen className="size-5" />, "Notes")}
       {item("todos", <span className="relative"><ListChecks className="size-5" />{waitingOnYou > 0 && <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-warn" />}</span>, waitingOnYou > 0 ? `To do: ${waitingOnYou} waiting on you` : "To do: what your agents are running, what is next, what waits on someone")}
-      {item("tickets", <span className="relative"><ListTodo className="size-5" />{ticketsWorking && <span className="absolute -top-0.5 -right-0.5 size-2 animate-pulse rounded-full bg-accent" />}</span>, ticketsWorking ? "Tickets: the agent is working on a ticket" : "Tickets: let the agent work through Jira, Trello and Linear tickets")}
+      {item("tickets", <span className="relative"><Ticket className="size-5" />{ticketsWorking && <span className="absolute -top-0.5 -right-0.5 size-2 animate-pulse rounded-full bg-accent" />}</span>, ticketsWorking ? "Tickets: the agent is working on a ticket" : "Tickets: let the agent work through Jira, Trello and Linear tickets")}
       {item("rooms", <span className="relative"><Users className="size-5" />{(roomWaiting || roomMentions > 0) && <span className={`absolute -top-0.5 -right-0.5 size-2 rounded-full ${roomMentions > 0 ? "bg-accent" : "bg-warn"}`} />}</span>, roomWaiting ? "Rooms: someone wants to join" : roomMentions > 0 ? `Rooms: you were mentioned (${roomMentions})` : "Rooms: share documents and agents with other people")}
       {item("computers", <Monitor className="size-5" />, "Computers: terminals and Claude Code on your other computers")}
       <div className="flex-1" />

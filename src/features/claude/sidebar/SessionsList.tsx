@@ -2,7 +2,7 @@
 // filter per agent. Also another computer's (Computers).
 import { homeDir, join } from "@tauri-apps/api/path";
 import clsx from "clsx";
-import { AlertTriangle, ClipboardCopy, Copy, FileText, Gauge, GitBranch, MessageSquare, MessageSquareText, Pencil, Plus, SquareArrowOutUpRight, X } from "lucide-react";
+import { AlertTriangle, ClipboardCopy, Copy, FileText, Gauge, GitBranch, MessageSquare, MessageSquareText, MoreHorizontal, Pencil, Plus, SquareArrowOutUpRight, X } from "lucide-react";
 import { memo, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { toast } from "sonner";
 import { Select, Spinner } from "../../../components/ui";
@@ -114,7 +114,7 @@ export function SessionsList({ cwd, sessions, notes, error, loading, query, setQ
     openClaudeWorkspace(cwd, { sessionId: s.id, title: s.title, providerId: p.id, resume: s.kind === "claude" || s.kind === "agent" ? null : s.resume });
   };
 
-  const showMenu = (e: MouseEvent, s: AiSession) => {
+  const showMenu = (e: MouseEvent | { clientX: number; clientY: number }, s: AiSession) => {
     // A session on an SSH host or another computer lives in that one's files: nothing to rename or reveal here.
     const remote = isRemote(cwd) || !!elsewhere;
     const why = blocked(s);
@@ -153,7 +153,9 @@ export function SessionsList({ cwd, sessions, notes, error, loading, query, setQ
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-              placeholder="Search sessions"
+              placeholder="Title, prompt, branch"
+              aria-label="Search sessions"
+              title="Search by title, first or last prompt, git branch, or the start of a session id"
               spellCheck={false}
               className="h-5.5 w-full rounded border border-line bg-app px-2 pr-5 text-[12px] placeholder:text-faint focus:border-accent focus:outline-none"
             />
@@ -226,7 +228,7 @@ const SessionRow = memo(function SessionRow({ s, now, label, readOnly, active, r
   active: boolean;
   running: string | null;
   onOpen: (s: AiSession) => void;
-  onMenu: (e: MouseEvent, s: AiSession) => void;
+  onMenu: (e: MouseEvent | { clientX: number; clientY: number }, s: AiSession) => void;
 }) {
   const cost = fmtCost(s.costUsd);
   // only where it matters: resuming a session with a large context costs that much on every step
@@ -237,15 +239,30 @@ const SessionRow = memo(function SessionRow({ s, now, label, readOnly, active, r
       data-session-row
       tabIndex={0}
       className={clsx(
-        "mx-1 cursor-default rounded px-2 py-1 outline-none focus-visible:bg-hover",
+        "group relative mx-1 cursor-default rounded px-2 py-1 outline-none focus-visible:bg-hover",
         active ? "bg-accent/15" : "hover:bg-hover/70",
       )}
       title={`${title}\n${KINDS[s.kind].label} ${s.id}${s.lastPrompt ? `\nLast: ${s.lastPrompt.slice(0, 200)}` : ""}`}
       onClick={() => onOpen(s)}
-      onKeyDown={(e) => e.key === "Enter" && onOpen(s)}
+      onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && onOpen(s)}
       onContextMenu={(e) => onMenu(e, s)}
     >
-      <div className="truncate text-[13px] text-fg/90">{title}</div>
+      <div className="truncate text-[13px] text-fg/90 group-focus-within:pr-6 group-hover:pr-6">{title}</div>
+      {/* the right-click menu, where it can be seen */}
+      <button
+        type="button"
+        title="Session actions"
+        aria-label={`Actions for ${title}`}
+        aria-haspopup="menu"
+        onClick={(e) => {
+          e.stopPropagation();
+          const r = e.currentTarget.getBoundingClientRect();
+          onMenu({ clientX: r.left, clientY: r.bottom + 2 }, s);
+        }}
+        className="absolute top-1 right-1 flex size-5 items-center justify-center rounded text-muted opacity-0 group-hover:opacity-100 hover:bg-raised hover:text-fg focus-visible:opacity-100"
+      >
+        <MoreHorizontal className="size-3.5" />
+      </button>
       <div className="mt-0.5 flex items-center gap-2 text-[11px] text-faint">
         {running && <span className="inline-flex shrink-0 items-center gap-1 text-ok"><span className="size-1.5 rounded-full bg-current" />{running}</span>}
         {label && <span className="shrink-0 text-muted">{KINDS[s.kind].label}</span>}

@@ -456,7 +456,7 @@ const FileTree = forwardRef<FileTreeHandle, { cwd: string; git: GitStatus | null
         ref={scrollRef}
         tabIndex={0}
         onKeyDown={onKey}
-        className="min-h-0 flex-1 overflow-auto outline-none focus-visible:outline-none"
+        className="kb-ring min-h-0 flex-1 overflow-auto outline-none focus-visible:outline-none"
       >
         {query && rows.length === 0 ? (
           <div className="px-3 py-2 text-[12px] text-faint italic">
