@@ -15,7 +15,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 - **Terminals can survive a crash of DevCat** (#250), off by default: **Settings → Terminals → Keep terminals running if
   DevCat crashes**. New terminals, and the agents in them, then run in a small process of their own. If DevCat crashes or is
   force-quit, they go on for up to 24 hours and come back in tabs, with their output, when you start DevCat again. If you
-  quit or update DevCat, or close a tab, they end as before. Not for terminals on an SSH host.
+  quit or update DevCat, or close a tab, they end as before. Not for terminals on an SSH host, or on Windows while DevCat runs as
+  administrator.
 
 ## 0.40.0 - 2026-12-23
 

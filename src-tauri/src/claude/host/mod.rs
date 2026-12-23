@@ -8,9 +8,10 @@
 //! - **DevCat** (`client.rs`) gives `pty.rs` a terminal that looks like a local one. Everything else (windows,
 //!   phones, output that waits for a slow window, the memory guard) doesn't know the difference.
 //! - **DevCat dies**: the host keeps the terminals. The next DevCat finds `host.json`, takes them over with
-//!   their screens and shows them in its first window (`page_crash::page_recover`).
+//!   their screens and shows them in its first window (`page_crash::page_recover`). A host that doesn't answer
+//!   then is asked again until it does (`page_crash::page_adopted`).
 //! - **Quit, an update, a closed tab or window** end terminals as always: the host does it, also when DevCat is
-//!   killed meanwhile.
+//!   killed meanwhile. A quit also ends a host that wasn't taken over yet.
 //! - **Nothing is left behind**: the host exits `IDLE` after its last terminal, and ends the terminals itself
 //!   when no DevCat came for `ALONE`, on SIGTERM, or when `host.json` is no longer its own.
 //! - **Claude Code's hooks** post to the host, whose address stays the same; it passes them on.
@@ -23,7 +24,8 @@
 //!
 //! Who can reach the host can run programs as the user. So: only this user (`os.rs`), only with the token in
 //! `host.json` (each side proves that it knows it, neither sends it), and nothing of it is a phone command
-//! (`remote/dispatch.rs` reaches a hosted terminal only as any other, through `pty.rs`).
+//! (`remote/dispatch.rs` reaches a hosted terminal only as any other, through `pty.rs`). A DevCat that runs as
+//! administrator (Windows) starts none: the user's other programs could reach it, and change the copy it runs.
 pub mod client;
 mod os;
 mod server;
@@ -83,8 +85,13 @@ fn run_file(dir: &Path) -> PathBuf {
     dir.join("host.json")
 }
 
-fn read_run_file(dir: &Path) -> Option<RunFile> {
-    serde_json::from_slice(&std::fs::read(run_file(dir)).ok()?).ok()
+/// None: there is none. An error says nothing about the host (the file couldn't be read just now).
+fn read_run_file(dir: &Path) -> io::Result<Option<RunFile>> {
+    match std::fs::read(run_file(dir)) {
+        Ok(b) => Ok(Some(serde_json::from_slice(&b)?)),
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Write `v` to `path` in one step, readable only by the user.

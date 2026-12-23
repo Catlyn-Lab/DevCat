@@ -15,6 +15,10 @@ mod sys {
     use std::path::{Path, PathBuf};
     use tokio::net::{UnixListener, UnixStream};
 
+    pub fn elevated() -> bool {
+        false
+    }
+
     fn me() -> u32 {
         // SAFETY: a plain system call.
         unsafe { libc::geteuid() }
@@ -104,7 +108,7 @@ mod sys {
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-    use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows::core::{HSTRING, PWSTR};
 
@@ -119,6 +123,21 @@ mod sys {
 
     /// (a pipe goes with its process)
     pub fn remove_endpoint(_: &str) {}
+
+    /// Does this process run as administrator? (yes, when Windows doesn't say)
+    pub fn elevated() -> bool {
+        let mut e = TOKEN_ELEVATION { TokenIsElevated: 1 };
+        let mut len = 0u32;
+        // SAFETY: the token handle is ours until it's closed; `e` is what TokenElevation fills, with its size.
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_ok() {
+                let _ = GetTokenInformation(token, TokenElevation, Some((&raw mut e).cast()), size_of::<TOKEN_ELEVATION>() as u32, &mut len);
+                let _ = CloseHandle(token);
+            }
+        }
+        e.TokenIsElevated != 0
+    }
 
     /// The security identifier of the user this process runs as ("S-1-5-21-…").
     fn my_sid() -> io::Result<String> {
@@ -195,4 +214,4 @@ mod sys {
 
 #[cfg(all(test, unix))]
 pub use sys::allowed;
-pub use sys::{Listener, connect, new_endpoint, private_dir, remove_endpoint};
+pub use sys::{Listener, connect, elevated, new_endpoint, private_dir, remove_endpoint};

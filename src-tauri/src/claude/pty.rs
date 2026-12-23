@@ -869,9 +869,16 @@ pub(super) fn nobody_watches() {
     all.iter().for_each(|p| p.flow.detach());
 }
 
-/// The terminals taken over that belong to no window (a phone started them).
-pub(crate) fn hosted_without_window() -> Vec<PtyInfo> {
-    let mut v: Vec<PtyInfo> = PTYS.lock().values().filter(|p| p.close.is_some() && p.owner.lock().is_none()).map(|p| p.info.lock().clone()).collect();
+/// Give the window `label` the terminals `ids` that were taken over: it shows them. (One that a phone started
+/// still belongs to no window.) Oldest first.
+pub(crate) fn give(ids: &[String], label: &str) -> Vec<PtyInfo> {
+    let mut v: Vec<PtyInfo> = vec![];
+    for p in PTYS.lock().iter().filter(|(id, _)| ids.contains(id)).map(|(_, p)| p) {
+        if let Some(o) = p.owner.lock().as_mut() {
+            *o = label.to_string();
+        }
+        v.push(p.info.lock().clone());
+    }
     v.sort_by_key(|i| i.started_at);
     v
 }

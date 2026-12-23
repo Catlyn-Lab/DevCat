@@ -357,12 +357,20 @@ pub async fn page_recover(window: crate::events::Owner) -> AppResult<Recovered> 
     let label = window.label();
     let lost = CRASHES.lock().get_mut(label).and_then(|c| c.tell.take());
     let mut terminals = pty::owned_by(label);
-    if let Some(ended) = crate::claude::host::adopted() {
+    if let Some(found) = page_adopted(window).await? {
         // also the ones a phone started
-        terminals.extend(pty::hosted_without_window());
-        return Ok(Recovered { lost: Some(Lost::Died), terminals, ended });
+        terminals.extend(found.terminals.into_iter().filter(|t| !terminals.iter().any(|o| o.id == t.id)).collect::<Vec<_>>());
+        return Ok(Recovered { terminals, ..found });
     }
     Ok(Recovered { lost, terminals, ended: 0 })
+}
+
+/// Asked on `terminals-adopted`: only the terminals of a DevCat that died, which came back after the page started
+/// (the terminal host didn't answer before). The first window that asks gets them.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn page_adopted(window: crate::events::Owner) -> AppResult<Option<Recovered>> {
+    let found = crate::claude::host::adopted();
+    Ok(found.map(|f| Recovered { lost: Some(Lost::Died), terminals: pty::give(&f.terminals, window.label()), ended: f.ended }))
 }
 
 #[cfg(test)]

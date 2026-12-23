@@ -460,6 +460,7 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
       return id;
     }
     case "page_recover": return { lost: null, terminals: [], ended: 0 };
+    case "page_adopted": return null;
     case "terminal_host_status": return { on: false, terminals: 0, problem: null };
     case "terminal_host_set": return { on: !!args.on, terminals: 0, problem: null };
     case "pty_ack": case "pty_hidden": case "pty_write": case "pty_resize": case "pty_close": return null;

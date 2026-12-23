@@ -424,6 +424,8 @@ export const api = {
   fallbackWindow: () => invoke<string | null>("fallback_window"),
   /** Asked once as the page starts: did the window's last page crash, and which of its terminals still run? */
   pageRecover: () => invoke<Recovered>("page_recover"),
+  /** Asked on "terminals-adopted": the terminals of a DevCat that died, when they came back after the page started. */
+  pageAdopted: () => invoke<Recovered | null>("page_adopted"),
   /** The terminal host (Settings → Terminals): a process that keeps the terminals when DevCat dies. */
   terminalHostStatus: () => invoke<TerminalHostStatus>("terminal_host_status"),
   terminalHostSet: (on: boolean) => invoke<TerminalHostStatus>("terminal_host_set", { on }),

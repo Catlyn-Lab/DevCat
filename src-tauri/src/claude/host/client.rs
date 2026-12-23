@@ -22,18 +22,32 @@ const START: Duration = Duration::from_secs(10);
 const ENDING: Duration = Duration::from_secs(12);
 /// After a host that couldn't be used, new terminals don't wait for another try this long.
 const RETRY: Duration = Duration::from_secs(60);
+/// A host that says another DevCat uses it is asked this many times more, `AGAIN` apart.
+const BUSY: u32 = 20;
+const AGAIN: Duration = Duration::from_millis(100);
 
 static DIR: OnceCell<PathBuf> = OnceCell::new();
 static ON: AtomicBool = AtomicBool::new(false);
-static QUITTING: AtomicBool = AtomicBool::new(false);
+static QUIT: Lazy<watch::Sender<bool>> = Lazy::new(|| watch::Sender::new(false));
+/// DevCat quits without being attached: says when the host is dealt with (`end_unattached`).
+static UNATTACHED: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+/// Windows: DevCat runs as administrator (see `mod.rs`).
+static ELEVATED: Lazy<bool> = Lazy::new(os::elevated);
 static HOST: Mutex<Option<Arc<Conn>>> = Mutex::new(None);
 /// One at a time finds or starts the host.
 static FINDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static PROBLEM: Mutex<Option<(Instant, String)>> = Mutex::new(None);
 /// False while the terminals of a DevCat that died are being taken over.
 static READY: Lazy<watch::Sender<bool>> = Lazy::new(|| watch::Sender::new(true));
-/// Found at the start: how many terminals had to be ended (another version's host).
-static FOUND: Mutex<Option<usize>> = Mutex::new(None);
+static FOUND: Mutex<Option<Found>> = Mutex::new(None);
+
+/// What a DevCat that died left in its host.
+pub struct Found {
+    /// The terminals taken over.
+    pub terminals: Vec<String>,
+    /// How many had to be ended (another version's host).
+    pub ended: usize,
+}
 
 pub(in crate::claude) enum Fail {
     /// The host can't be used: the terminal runs in this process.
@@ -229,12 +243,14 @@ impl Child for Program {
 // ---------------------------------------------------------------- finding and starting the host
 
 enum Met {
-    Attached(Arc<Conn>),
+    /// With the terminals that ran there already.
+    Attached(Arc<Conn>, Vec<String>),
     /// It spoke another protocol, or this DevCat wanted it to end: so many terminals went with it.
     Ended(usize),
 }
 
-/// Greet the host of `run`, then attach to it or tell it to end.
+/// Greet the host of `run`, then attach to it or tell it to end. Nothing is taken over unless it all comes:
+/// after an error (or dropped) the connection is closed, and the host free for another try.
 async fn meet(run: &RunFile, end: bool) -> io::Result<Met> {
     let timed_out = |_| io::Error::from(io::ErrorKind::TimedOut);
     let s = tokio::time::timeout(GREETING, os::connect(&run.endpoint)).await.map_err(timed_out)??;
@@ -256,6 +272,16 @@ async fn meet(run: &RunFile, end: bool) -> io::Result<Met> {
         return Ok(Met::Ended(welcome.terminals));
     }
     let (to, mut out) = tokio::sync::mpsc::unbounded_channel::<ToHost>();
+    let mut first = vec![];
+    let all = async {
+        loop {
+            match receive::<ToApp>(&mut r, LARGE).await? {
+                ToApp::Attached => return io::Result::Ok(()),
+                m => first.push(m),
+            }
+        }
+    };
+    tokio::time::timeout(START, all).await.map_err(timed_out)??;
     let conn = Arc::new(Conn { to: Mutex::new(Some(to)), version: c.version, terms: Default::default(), asked: Default::default(), next: AtomicU64::new(1) });
     crate::rt::spawn(async move {
         while let Some(m) = out.recv().await {
@@ -264,25 +290,24 @@ async fn meet(run: &RunFile, end: bool) -> io::Result<Met> {
             }
         }
     });
-    let (all, attached) = oneshot::channel();
+    let mut ran = vec![];
+    for m in first {
+        if let ToApp::Terminal { info, .. } = &m {
+            ran.push(info.id.clone());
+        }
+        heard(&conn, m);
+    }
     let c = conn.clone();
     crate::rt::spawn(async move {
-        let mut all = Some(all);
         while let Ok(m) = receive::<ToApp>(&mut r, LARGE).await {
-            heard(&c, m, &mut all);
+            heard(&c, m);
         }
         c.gone();
     });
-    match tokio::time::timeout(START, attached).await {
-        Ok(Ok(())) => Ok(Met::Attached(conn)),
-        _ => {
-            conn.gone();
-            Err(io::ErrorKind::ConnectionAborted.into())
-        }
-    }
+    Ok(Met::Attached(conn, ran))
 }
 
-fn heard(conn: &Arc<Conn>, m: ToApp, attached: &mut Option<oneshot::Sender<()>>) {
+fn heard(conn: &Arc<Conn>, m: ToApp) {
     let answer = |req: u64, a: Opened| {
         if let Some(to) = conn.asked.lock().remove(&req) {
             let _ = to.send(a);
@@ -301,11 +326,7 @@ fn heard(conn: &Arc<Conn>, m: ToApp, attached: &mut Option<oneshot::Sender<()>>)
             let owner = (info.origin == "desktop").then(|| FIRST_WINDOW.to_string());
             pty::start(info, started, None, crate::events::sink(), Outlet::everywhere(crate::events::sink()), owner);
         }
-        ToApp::Attached => {
-            if let Some(a) = attached.take() {
-                let _ = a.send(());
-            }
-        }
+        ToApp::Attached => {}
         ToApp::Output { id, data, end } => {
             if let Some(t) = conn.terms.lock().get(&id) {
                 let _ = t.out.send((unb64(&data), end));
@@ -332,22 +353,35 @@ fn program(dir: &Path) -> io::Result<PathBuf> {
 pub(super) fn copy_of(me: &Path, dir: &Path, version: &str) -> io::Result<PathBuf> {
     const NAME: &str = "devcat-terminals-";
     let copy = dir.join(format!("{NAME}{version}{}", std::env::consts::EXE_SUFFIX));
-    let same = |a: &Path| {
-        let (a, b) = (std::fs::metadata(a).ok()?, std::fs::metadata(me).ok()?);
-        Some(a.len() == b.len() && a.modified().ok()? >= b.modified().ok()?)
-    };
     for old in std::fs::read_dir(dir)?.flatten() {
         if old.file_name().to_string_lossy().starts_with(NAME) && old.path() != copy {
             // (one that still runs can't be removed on Windows: next time)
             let _ = std::fs::remove_file(old.path());
         }
     }
-    if same(&copy) != Some(true) {
+    if !same(&copy, me).unwrap_or(false) {
         let part = dir.join(format!("{NAME}{}.part", std::process::id()));
         std::fs::copy(me, &part)?;
         std::fs::rename(&part, &copy)?;
     }
     Ok(copy)
+}
+
+/// Do both files hold the same bytes?
+fn same(a: &Path, b: &Path) -> io::Result<bool> {
+    let (a, b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
+    }
+    let (mut x, mut y) = (vec![], vec![]);
+    loop {
+        (x.clear(), y.clear());
+        (&a).take(1024 * 1024).read_to_end(&mut x)?;
+        (&b).take(1024 * 1024).read_to_end(&mut y)?;
+        if x != y || x.is_empty() {
+            return Ok(x == y);
+        }
+    }
 }
 
 fn launch(exe: &Path, dir: &Path) -> io::Result<std::process::Child> {
@@ -375,14 +409,16 @@ fn launch(exe: &Path, dir: &Path) -> io::Result<std::process::Child> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const NO_WINDOW_NEW_GROUP: u32 = 0x0800_0000 | 0x0000_0200;
+        // Not CREATE_NEW_PROCESS_GROUP: it turns Ctrl+C off, also for every program started from there. The
+        // console a development build runs in doesn't reach the host anyway: NO_WINDOW gives it another.
+        const NO_WINDOW: u32 = 0x0800_0000;
         const BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         c.current_dir(dir);
         // Out of a job that ends its processes together, where the job allows it.
-        if let Ok(child) = c.creation_flags(NO_WINDOW_NEW_GROUP | BREAKAWAY_FROM_JOB).spawn() {
+        if let Ok(child) = c.creation_flags(NO_WINDOW | BREAKAWAY_FROM_JOB).spawn() {
             return Ok(child);
         }
-        c.creation_flags(NO_WINDOW_NEW_GROUP);
+        c.creation_flags(NO_WINDOW);
     }
     c.spawn()
 }
@@ -404,7 +440,7 @@ async fn start_host(dir: &Path) -> io::Result<Arc<Conn>> {
     let until = Instant::now() + START;
     let r = loop {
         match meet(&run, false).await {
-            Ok(Met::Attached(c)) => break Ok(c),
+            Ok(Met::Attached(c, _)) => break Ok(c),
             Ok(Met::Ended(_)) => break Err(io::Error::other("the terminal host is another version")),
             Err(e) if !is_stale(&e) || Instant::now() > until => break Err(e),
             Err(_) => {}
@@ -424,19 +460,56 @@ async fn start_host(dir: &Path) -> io::Result<Arc<Conn>> {
     r
 }
 
-/// The host that runs in `dir`, if there is one.
-async fn find(dir: &Path) -> io::Result<Option<Met>> {
-    let Some(run) = read_run_file(dir) else { return Ok(None) };
-    match meet(&run, false).await {
-        Ok(m) => Ok(Some(m)),
+/// The host `host.json` names, if there is one.
+fn named(dir: &Path) -> io::Result<Option<RunFile>> {
+    match read_run_file(dir) {
+        // (it is written in one step: nobody finds that host any more, and it ends itself once another is named)
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => Ok(None),
+        r => r,
+    }
+}
+
+/// Attach to the host that runs in `dir`, if there is one. Its terminals are DevCat's then, and the page is told.
+async fn find(dir: &Path) -> io::Result<Option<Arc<Conn>>> {
+    let Some(run) = named(dir)? else { return Ok(None) };
+    let met = tokio::select! {
+        m = meet(&run, false) => m,
+        _ = quits() => return Err(io::Error::other("DevCat quits")),
+    };
+    match met {
+        Ok(Met::Attached(c, terminals)) => {
+            *HOST.lock() = Some(c.clone());
+            PROBLEM.lock().take();
+            if !terminals.is_empty() {
+                tell_page(Found { terminals, ended: 0 });
+            }
+            Ok(Some(c))
+        }
+        Ok(Met::Ended(ended)) => {
+            if ended > 0 {
+                tell_page(Found { terminals: vec![], ended });
+            }
+            Ok(None)
+        }
         // it was killed, and its terminals with it
         Err(e) if is_stale(&e) => {
-            let _ = std::fs::remove_file(run_file(dir));
-            os::remove_endpoint(&run.endpoint);
+            forget(dir, &run);
             Ok(None)
         }
         Err(e) => Err(e),
     }
+}
+
+/// `host.json` no longer names the host of `run` (which ends itself then, should it still run).
+fn forget(dir: &Path, run: &RunFile) {
+    let _ = std::fs::remove_file(run_file(dir));
+    os::remove_endpoint(&run.endpoint);
+}
+
+/// A page that starts asks by itself (`page_recover`); one that was there already is told to (`page_adopted`).
+fn tell_page(f: Found) {
+    *FOUND.lock() = Some(f);
+    crate::events::emit("terminals-adopted", ());
 }
 
 async fn host() -> io::Result<Arc<Conn>> {
@@ -451,12 +524,13 @@ async fn host() -> io::Result<Arc<Conn>> {
         end(&c).await;
     }
     let c = match find(dir).await? {
-        Some(Met::Attached(c)) => c,
-        _ => start_host(dir).await?,
+        Some(c) => c,
+        None if *QUIT.borrow() => return Err(io::Error::other("DevCat quits")),
+        None => start_host(dir).await?,
     };
     *HOST.lock() = Some(c.clone());
     PROBLEM.lock().take();
-    if QUITTING.load(Ordering::SeqCst) {
+    if *QUIT.borrow() {
         let _ = c.tell(ToHost::End);
         return Err(io::Error::other("DevCat quits"));
     }
@@ -501,41 +575,54 @@ pub fn init(data: &Path) {
     }
 }
 
+/// Until the host answers, is gone, or another DevCat turns out to use it. The first page waits for the first try.
 async fn take_over() {
-    let _one = FINDING.lock().await;
     let Some(dir) = DIR.get() else { return };
-    let mut found = find(dir).await;
-    // (the host may still be finding out that the DevCat before is gone)
-    for _ in 0..20 {
-        if !found.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::ResourceBusy) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        found = find(dir).await;
-    }
-    match found {
-        Ok(Some(Met::Attached(c))) => {
-            let n = c.terms.lock().len();
-            *HOST.lock() = Some(c);
-            if n > 0 {
-                *FOUND.lock() = Some(0);
+    let mut busy = 0;
+    loop {
+        let found = {
+            let _one = FINDING.lock().await;
+            // (a new terminal may have found it meanwhile)
+            if HOST.lock().as_ref().is_some_and(|c| c.alive()) {
+                return;
             }
+            find(dir).await
+        };
+        let Err(e) = found else { return };
+        if *QUIT.borrow() {
+            return;
         }
-        Ok(Some(Met::Ended(n))) if n > 0 => *FOUND.lock() = Some(n),
-        Ok(_) => {}
-        Err(e) => drop(failed(&e)),
+        if e.kind() == io::ErrorKind::ResourceBusy {
+            // (the host may still be finding out that the DevCat before is gone)
+            busy += 1;
+            if busy > BUSY {
+                failed(&e);
+                return;
+            }
+            tokio::time::sleep(AGAIN).await;
+            continue;
+        }
+        busy = 0;
+        failed(&e);
+        READY.send_replace(true);
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = quits() => return,
+        }
     }
 }
 
 fn failed(e: &io::Error) -> String {
     let why = e.to_string();
-    eprintln!("Terminals run in DevCat's own process: {why}");
-    *PROBLEM.lock() = Some((Instant::now(), why.clone()));
+    let was = PROBLEM.lock().replace((Instant::now(), why.clone()));
+    if was.is_none_or(|w| w.1 != why) {
+        eprintln!("Terminals run in DevCat's own process: {why}");
+    }
     why
 }
 
-/// Terminals of a DevCat that died were found at the start: Some(how many had to be ended). Said once.
-pub fn adopted() -> Option<usize> {
+/// What a DevCat that died left behind was found. Said once.
+pub fn adopted() -> Option<Found> {
     FOUND.lock().take()
 }
 
@@ -547,7 +634,7 @@ pub async fn ready() {
 
 /// Should a new terminal run in the host?
 pub fn wanted() -> bool {
-    ON.load(Ordering::Relaxed) && DIR.get().is_some() && !QUITTING.load(Ordering::SeqCst)
+    ON.load(Ordering::Relaxed) && DIR.get().is_some() && !*QUIT.borrow() && !*ELEVATED
 }
 
 /// Start `cmd` in the host.
@@ -609,25 +696,54 @@ pub(in crate::claude) async fn open(info: &PtyInfo, cmd: &CommandBuilder) -> Res
     Err(Fail::NoHost(failed(&io::Error::other(last))))
 }
 
-/// DevCat quits: tell the host to end its terminals and itself. `ends` waits for it.
+async fn quits() {
+    let _ = QUIT.subscribe().wait_for(|q| *q).await;
+}
+
+/// DevCat quits: tell the host to end its terminals and itself, also when it wasn't taken over (yet). `ends`
+/// waits for it.
 pub fn quit() {
-    if DIR.get().is_none() {
+    let Some(dir) = DIR.get() else { return };
+    QUIT.send_replace(true);
+    if HOST.lock().as_ref().is_some_and(|c| c.tell(ToHost::End).is_ok()) {
         return;
     }
-    QUITTING.store(true, Ordering::SeqCst);
-    // (quit right after the start)
-    let until = Instant::now() + GREETING;
-    while !*READY.borrow() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
+    // (locked: it's being found or started just now)
+    if FINDING.try_lock().is_err() || run_file(dir).exists() {
+        let (done, wait) = mpsc::channel();
+        *UNATTACHED.lock() = Some(wait);
+        crate::rt::spawn(async move {
+            end_unattached(dir).await;
+            let _ = done.send(());
+        });
     }
-    if let Some(c) = HOST.lock().as_ref() {
-        let _ = c.tell(ToHost::End);
+}
+
+/// End the host `host.json` names, unless another DevCat uses it.
+async fn end_unattached(dir: &Path) {
+    let _one = FINDING.lock().await;
+    let now = HOST.lock().clone();
+    if let Some(c) = now.filter(|c| c.alive()) {
+        return end(&c).await;
+    }
+    let Ok(Some(run)) = named(dir) else { return };
+    for _ in 0..=BUSY {
+        match meet(&run, true).await {
+            Ok(_) => return,
+            Err(e) if e.kind() == io::ErrorKind::ResourceBusy => tokio::time::sleep(AGAIN).await,
+            // gone, or it doesn't answer: then it ends itself as soon as it goes on
+            Err(_) => return forget(dir, &run),
+        }
     }
 }
 
 pub fn ends() {
-    let Some(c) = HOST.lock().take() else { return };
     let until = Instant::now() + ENDING;
+    let unattached = UNATTACHED.lock().take();
+    if let Some(done) = unattached {
+        let _ = done.recv_timeout(ENDING);
+    }
+    let Some(c) = HOST.lock().take() else { return };
     while c.alive() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -646,7 +762,9 @@ pub struct Status {
 
 fn status() -> Status {
     let terminals = HOST.lock().as_ref().map_or(0, |c| c.terms.lock().len());
-    Status { on: ON.load(Ordering::Relaxed), terminals, problem: PROBLEM.lock().as_ref().map(|p| p.1.clone()) }
+    let on = ON.load(Ordering::Relaxed);
+    let problem = if on && *ELEVATED { Some("DevCat runs as administrator".into()) } else { PROBLEM.lock().as_ref().map(|p| p.1.clone()) };
+    Status { on, terminals, problem }
 }
 
 #[cfg(feature = "gui")]

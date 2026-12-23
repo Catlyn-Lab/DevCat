@@ -53,21 +53,21 @@ fn sink() -> Sink {
 pub fn main(dir: &Path) -> i32 {
     HOST.store(true, Ordering::Relaxed);
     crate::crashlog::install();
-    let Some(run) = read_run_file(dir) else {
+    let Ok(Some(run)) = read_run_file(dir) else {
         eprintln!("DevCat starts its terminal host itself.");
         return 2;
     };
     let code = crate::rt::block_on(stay(dir, &run));
     os::remove_endpoint(&run.endpoint);
-    if mine(dir, &run) {
+    if mine(dir, &run) == Some(true) {
         let _ = std::fs::remove_file(run_file(dir));
     }
     code
 }
 
-/// `host.json` still says this host: a later DevCat can find it.
-fn mine(dir: &Path, run: &RunFile) -> bool {
-    read_run_file(dir).is_some_and(|r| r.token == run.token)
+/// Does `host.json` say this host, so that a later DevCat can find it? None: it can't be read just now.
+fn mine(dir: &Path, run: &RunFile) -> Option<bool> {
+    read_run_file(dir).ok().map(|r| r.is_some_and(|r| r.token == run.token))
 }
 
 async fn stay(dir: &Path, run: &RunFile) -> i32 {
@@ -102,7 +102,7 @@ async fn stay(dir: &Path, run: &RunFile) -> i32 {
                 if !pty::none_left() {
                     used = Instant::now();
                 }
-                let left_alone = CLIENT.lock().is_none() && (ALONE_SINCE.lock().elapsed() >= alone || !mine(dir, run));
+                let left_alone = CLIENT.lock().is_none() && (ALONE_SINCE.lock().elapsed() >= alone || mine(dir, run) == Some(false));
                 if left_alone || used.elapsed() >= idle {
                     // (`open` holds the lock while it starts a program)
                     let mut leaving = LEAVING.lock();

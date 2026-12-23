@@ -433,6 +433,7 @@ pub fn run() {
             claude::pty::pty_ack,
             claude::pty::pty_hidden,
             page_crash::page_recover,
+            page_crash::page_adopted,
             close_guard::window_busy,
             memory_guard::memory_guard_end,
             claude::pty::pty_write,

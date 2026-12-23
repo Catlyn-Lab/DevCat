@@ -43,11 +43,13 @@ fn child_app() {
 async fn app(data: PathBuf) {
     use base64::Engine;
     static SEEN: once_cell::sync::Lazy<parking_lot::Mutex<std::collections::HashMap<String, (usize, bool)>>> = once_cell::sync::Lazy::new(Default::default);
+    static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     crate::events::add_tap(|e, v| {
         let id = v["id"].as_str().unwrap_or_default().to_string();
         match e {
             "pty-output" => SEEN.lock().entry(id).or_default().0 += base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap()).unwrap().len(),
             "pty-exit" => SEEN.lock().entry(id).or_default().1 = true,
+            "terminals-adopted" => TOLD.store(true, std::sync::atomic::Ordering::SeqCst),
             _ => {}
         }
     });
@@ -65,6 +67,10 @@ async fn app(data: PathBuf) {
                 r.map_or_else(|e| json!({ "error": e.to_string() }), |id| json!(id))
             }
             "recover" => json!(crate::page_crash::page_recover(crate::events::Owner("main".into())).await.unwrap()),
+            "adopted" => json!(crate::page_crash::page_adopted(crate::events::Owner("other".into())).await.unwrap()),
+            "owned" => json!(pty::owned_by(q["window"].as_str().unwrap()).iter().map(|t| &t.id).collect::<Vec<_>>()),
+            // `terminals-adopted` came
+            "told" => json!(TOLD.load(std::sync::atomic::Ordering::SeqCst)),
             "text" => json!(pty::scrollback(&id).map(|b| String::from_utf8_lossy(&b).into_owned()).ok()),
             "size" => json!(pty::info(&id).map(|i| [i.cols, i.rows]).ok()),
             "seen" => json!(SEEN.lock().get(&id).copied().unwrap_or_default()),
@@ -168,8 +174,11 @@ fn soon(what: &str, mut ok: impl FnMut() -> bool) {
     }
 }
 
+/// (not one that has ended and is only still listed: "Z", and "E" on macOS while the system takes it down)
 fn alive(pid: &str) -> bool {
-    Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success()
+    let out = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    !stat.trim().is_empty() && !stat.contains(['Z', 'E'])
 }
 
 /// `pid=<n>;` in a terminal's text.
@@ -191,7 +200,11 @@ fn host_pid(data: &Path) -> String {
 }
 
 fn run_of(data: &Path) -> RunFile {
-    read_run_file(&data.join("terminal-host")).expect("a host runs")
+    read_run_file(&data.join("terminal-host")).unwrap().expect("a host runs")
+}
+
+fn signal(sig: &str, pid: &str) {
+    assert!(Command::new("kill").args([sig, pid]).status().unwrap().success());
 }
 
 fn nothing_left(data: &Path) {
@@ -348,6 +361,102 @@ fn a_host_of_another_version_keeps_its_terminals_until_the_last_one_ends() {
 }
 
 #[test]
+fn a_host_that_answers_late_is_taken_over_then_and_the_page_is_told() {
+    let d = data();
+    let mut a = App::start(&d, &[]);
+    let id = a.sh("echo \"pid=$$;\"; read l; echo \"got $l\"; read l");
+    let pid = pid_in(&a.until(&id, ";"));
+    let host = host_pid(&d);
+    signal("-STOP", &host);
+    a.die();
+    let mut b = App::start(&d, &[]);
+    assert_eq!(b.ask(json!({ "do": "recover" })), json!({ "lost": null, "terminals": [], "ended": 0 }), "the page doesn't wait for ever");
+    let own = b.sh("echo mine; read l");
+    b.until(&own, "mine");
+    assert_eq!((b.hosted(), b.ask(json!({ "do": "told" }))), (0, json!(false)));
+    signal("-CONT", &host);
+    soon("the page is told", || b.ask(json!({ "do": "told" })) == true);
+    let r = b.ask(json!({ "do": "adopted" }));
+    let ids: Vec<&Value> = r["terminals"].as_array().unwrap().iter().map(|t| &t["id"]).collect();
+    assert_eq!((&r["lost"], ids), (&json!("died"), vec![&json!(id)]), "only what came back");
+    assert_eq!(b.ask(json!({ "do": "owned", "window": "other" })), json!([id]), "the window that asked has it");
+    assert_eq!(b.ask(json!({ "do": "adopted" })), Value::Null, "said once");
+    b.ask(json!({ "do": "write", "id": id, "data": "one\r" }));
+    b.until(&id, "got one");
+    // new ones run there again
+    b.sh("read l");
+    assert_eq!(b.hosted(), 2);
+    b.quit();
+    assert!(!alive(&pid), "quitting ends it");
+    soon("the host is gone", || !alive(&host));
+    nothing_left(&d);
+}
+
+#[test]
+fn quitting_ends_a_host_that_was_not_taken_over() {
+    for answers in [false, true] {
+        let d = data();
+        let mut a = App::start(&d, &[]);
+        let id = a.sh("trap '' HUP; echo \"pid=$$;\"; while :; do sleep 1; done");
+        let pid = pid_in(&a.until(&id, ";"));
+        let host = host_pid(&d);
+        signal("-STOP", &host);
+        a.die();
+        let mut b = App::start(&d, &[]);
+        b.ask(json!({ "do": "recover" }));
+        if answers {
+            signal("-CONT", &host);
+        }
+        b.quit();
+        if !answers {
+            assert!(alive(&host) && !run_file(&d.join("terminal-host")).exists(), "no later DevCat looks for it");
+            signal("-CONT", &host);
+        }
+        soon("host and program end", || !alive(&pid) && !alive(&host));
+        nothing_left(&d);
+    }
+    // right after the start, while it's being taken over
+    let d = data();
+    let mut a = App::start(&d, &[]);
+    let id = a.sh("echo \"pid=$$;\"; read l");
+    let pid = pid_in(&a.until(&id, ";"));
+    a.die();
+    App::start(&d, &[]).quit();
+    soon("the program ends", || !alive(&pid));
+    nothing_left(&d);
+}
+
+#[test]
+fn a_host_json_that_cannot_be_read_ends_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = data();
+    let mut a = App::start(&d, &[]);
+    let id = a.sh("echo \"pid=$$;\"; read l");
+    let pid = pid_in(&a.until(&id, ";"));
+    let host = host_pid(&d);
+    a.die();
+    let file = run_file(&d.join("terminal-host"));
+    let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let mut b = App::start(&d, &[]);
+    b.ask(json!({ "do": "recover" }));
+    // (the host looks every 375 ms)
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(alive(&pid) && alive(&host), "neither the host nor the next DevCat takes it for gone");
+    mode(0o600);
+    soon("the page is told", || b.ask(json!({ "do": "told" })) == true);
+    b.die();
+    assert!(alive(&pid));
+    // another host's: nobody finds this one any more
+    let run = run_of(&d);
+    write_private(&file, &RunFile { token: nonce(), ..run }).unwrap();
+    soon("host and program end", || !alive(&pid) && !alive(&host));
+    assert!(file.exists(), "not its own to remove");
+    std::fs::remove_file(&file).unwrap();
+    nothing_left(&d);
+}
+
+#[test]
 fn a_host_that_is_killed_leaves_nothing_and_is_replaced() {
     let d = data();
     let mut a = App::start(&d, &[]);
@@ -499,6 +608,34 @@ async fn something_else_that_listens_there_gets_nothing() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+#[tokio::test]
+async fn a_host_that_stops_in_the_middle_is_hung_up_on_and_nothing_is_taken_over() {
+    let d = data();
+    let dir = d.join("terminal-host");
+    os::private_dir(&dir).unwrap();
+    let run = RunFile { endpoint: os::new_endpoint(&dir).unwrap(), token: nonce(), idle_ms: 1, alone_ms: 1 };
+    let mut l = os::Listener::bind(&run.endpoint).unwrap();
+    let token = run.token.clone();
+    let id = nonce();
+    let info: PtyInfo = serde_json::from_value(json!({ "id": id, "cwd": "/tmp", "program": "sh", "agent": false, "origin": "desktop", "cols": 80, "rows": 24, "startedAt": 1 })).unwrap();
+    let fake = tokio::spawn(async move {
+        let mut s = l.accept().await.unwrap();
+        let h: Hello = greeting(&mut s).await.unwrap();
+        let n = nonce();
+        send(&mut s, &Challenge { protocol: PROTOCOL, version: version(), proof: proof(&token, "host", &h.nonce, &n), nonce: n }).await.unwrap();
+        let _: super::Answer = greeting(&mut s).await.unwrap();
+        send(&mut s, &Welcome { refused: None, terminals: 1 }).await.unwrap();
+        send(&mut s, &ToApp::Terminal { info, pid: None, data: b64(b"hello"), end: 5, agent: None }).await.unwrap();
+        // (and never `Attached`)
+        tokio::time::timeout(Duration::from_secs(20), receive::<Value>(&mut s, LARGE)).await.expect("hung up on").is_err()
+    });
+    assert_eq!(client::meet_for_test(&run).await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert!(fake.await.unwrap());
+    assert!(pty::info(&id).is_err(), "no terminal of it is shown");
+    os::remove_endpoint(&run.endpoint);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn without_a_usable_host_terminals_run_in_devcat() {
     let d = data();
@@ -536,6 +673,10 @@ fn windows_runs_a_copy_with_another_name() {
     let when = std::fs::metadata(&a).unwrap().modified().unwrap();
     assert_eq!(client::copy_of(&me, &d, "1.0.0").unwrap(), a);
     assert_eq!(std::fs::metadata(&a).unwrap().modified().unwrap(), when, "copied once");
+    // same length, newer than the program: still not trusted
+    std::fs::write(&a, "0ne").unwrap();
+    client::copy_of(&me, &d, "1.0.0").unwrap();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "one");
     std::fs::write(&me, "two!").unwrap();
     let b = client::copy_of(&me, &d, "2.0.0").unwrap();
     assert_eq!(std::fs::read_to_string(b).unwrap(), "two!");
