@@ -195,16 +195,17 @@
       }
       var v;
       if (type === "checkbox" || type === "radio") v = e.checked ? "checked" : "not checked";
-      else if (isSecretField(e)) v = e.value ? "filled in, hidden" : "empty";
+      // (null: empty; undefined: not told. No colon then: redact.rs hides what follows `"password":`)
+      else if (isSecretField(e)) v = e.value ? undefined : null;
       else if (tag === "select") v = JSON.stringify(squash(e.selectedOptions && e.selectedOptions[0] ? e.selectedOptions[0].innerText : e.value, 80));
-      else v = e.value ? JSON.stringify(squash(e.value, 80)) : "empty";
+      else v = e.value ? JSON.stringify(squash(e.value, 80)) : null;
       var opts = "";
       if (tag === "select" && e.options) {
         var names = [];
         for (var i = 0; i < e.options.length && i < 12; i++) names.push(squash(e.options[i].innerText, 40));
         opts = " options: " + names.join(" | ") + (e.options.length > 12 ? " | …" : "");
       }
-      return "[field " + type + "] " + JSON.stringify(labelOf(e)) + ": " + v + opts + off + at();
+      return "[field " + type + "] " + JSON.stringify(labelOf(e)) + (v === null ? " (empty)" : v === undefined ? " (filled in, its value stays hidden)" : ": " + v) + opts + off + at();
     }
     if (tag === "a" && e.hasAttribute("href")) {
       return "[link] " + JSON.stringify(squash(e.innerText || labelOf(e), 80)) + " → " + squash(e.getAttribute("href"), 200) + at();
@@ -709,6 +710,7 @@
     "line-height", "letter-spacing", "text-align", "border", "border-radius", "box-shadow", "opacity", "visibility", "overflow", "z-index", "flex", "flex-direction",
     "align-items", "justify-content", "gap", "grid-template-columns", "transform", "cursor", "pointer-events"];
   var ops = {
+    where: function () { return { page: where() }; },
     snapshot: function (a) {
       var o = outline(D.documentElement, { style: getCS, skip: host, maxChars: Math.max(500, Math.min(+a.maxChars || 16000, 20000)), maxNodes: 8000 });
       var out = { page: where(), lines: o.lines, cut: o.cut };
@@ -814,9 +816,13 @@
   }
   // DevCat runs an agent's JavaScript natively (a page's CSP doesn't stop it), as an expression and
   // then as statements: whichever parses first is run, the other finds its request taken.
-  var ranReq = null;
+  // The form that doesn't parse isn't the page's error: `false` comes before the forms, `null` after
+  // them, and a SyntaxError between them reaches neither the page's handlers nor its log.
+  var ranReq = null, trying = false;
   function agentRun(req, fn) {
-    if (typeof req !== "string" || ranReq === req) return;
+    if (typeof req !== "string") return;
+    trying = fn === false || trying && fn !== null;
+    if (fn === false || ranReq === req) return;
     ranReq = req;
     if (typeof fn !== "function") { answer(req, false, "SyntaxError: the JavaScript can't be parsed"); return; }
     Promise.resolve().then(fn).then(jsonable).then(function (v) { answer(req, true, v); }, function (e) { answer(req, false, why(e)); });
@@ -1093,6 +1099,11 @@
     hookResources();
     W.addEventListener("error", function (e) {
       try {
+        if (trying && /SyntaxError/.test(e.message || e.error && e.error.name || "")) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          return;
+        }
         var t = e.target;
         if (t && t !== W && t.nodeType === 1) {
           var url = absolute(t.currentSrc || t.src || t.href || "");

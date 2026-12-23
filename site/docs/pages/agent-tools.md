@@ -115,7 +115,7 @@ its fix shows after a reload.
 
 | Tool | What it does |
 | --- | --- |
-| `review_list` | The open Review tabs: id, address and number of notes |
+| `review_list` | The open Review tabs: id, address, title, number of notes and linked session |
 | `review_read` | Your notes, then the page as it is now: address, title, size and an outline of what's visible (headings, text, links, buttons and fields, each with a selector). `styles` adds one element's computed styles |
 | `review_act` | Goes to an address, back, reloads, clicks, types, scrolls, highlights something for you, or runs JavaScript in the page |
 | `review_console` | What the page logged and its uncaught errors, with source file and line: by `level`, `pattern`, or `since` the last reload |

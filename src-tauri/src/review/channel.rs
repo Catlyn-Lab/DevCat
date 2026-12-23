@@ -116,7 +116,7 @@ mod gui {
     #[tauri::command]
     async fn msg(webview: Webview, review: String, secret: String, msg: serde_json::Value) -> AppResult<MsgReply> {
         let r = review_store().get(&review).ok_or_else(no_review)?;
-        let url = webview.url().map_err(|_| no_review())?;
+        let url = crate::review::webview::url_of(&webview).ok_or_else(no_review)?;
         if !caller_allowed(&r, webview.label(), &url, serve::running_origin().as_deref()) {
             return Err(no_review());
         }

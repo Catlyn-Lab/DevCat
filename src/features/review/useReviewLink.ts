@@ -136,7 +136,8 @@ export function useReviewLink({ tabId, id, doc, first, quiet, say }: {
     drop();
     setSession(null);
     setEnded(true);
-  }, [session, alive, drop]);
+    say(`${session.label} ended: the notes stay here`); // not "answer it there" any more
+  }, [session, alive, drop, say]);
 
   // opened from a session: connect once the review is there
   const opened = useRef(false);

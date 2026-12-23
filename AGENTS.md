@@ -683,6 +683,12 @@ untrusted**: anyone's code can run in it. Keep these rules:
   content. Text goes into Claude Code's terminal only when it's idle, shows no question and its prompt is surely empty
   (`session.ts` `deliver`, `claude/screen.ts`): a typed digit or Enter would answer a permission prompt, or send the
   user's unfinished text. A tab the *page* opens is never linked.
+- **macOS** (`review/macos.rs`): the page is placed below the title bar with `macos::place`, not Tauri's `set_position`
+  (which counts from the top of the window). Ask a review page's address with `webview::url_of`, never `Webview::url`:
+  wry panics when a page never loaded, and that quits the app. WebKit doesn't always say that a page from its
+  back-forward cache has finished, so `watch_load` asks.
+- **Anything DevCat draws over the page must hide it** (`overlay.ts`): the page is a native view above DevCat's own. A new
+  popover is `fixed`, or it is added to `OWN_RECT`.
 - **Desktop only**, like the SSH workbench and rooms: keep `review_*` out of `src-tauri/src/remote/dispatch.rs`,
   `mobile/` and the browser build.
 

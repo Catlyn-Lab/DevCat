@@ -192,7 +192,7 @@ mod gui {
     /// The page's address, when the webview shows the review's own site: only then is it asked
     /// anything.
     fn own_site(r: &Review, wv: &Webview) -> Result<Url, String> {
-        let url = wv.url().map_err(|_| "The review's page has no address yet; try again in a moment.".to_string())?;
+        let url = webview::url_of(wv).ok_or("The review's page didn't load (yet): does its server run? Then `review_act` `reload` or `navigate`.")?;
         if channel::may_tell_page(r, wv.label(), Some(&url), serve::running_origin().as_deref()) {
             return Ok(url);
         }
@@ -296,6 +296,7 @@ mod gui {
             |req| {
                 let req = json!(req);
                 vec![
+                    format!("window.__devcatReview.run({req}, false)"),
                     format!("window.__devcatReview.run({req}, async () => (\n{js}\n))"),
                     format!("window.__devcatReview.run({req}, async () => {{\n{js}\n}})"),
                     format!("window.__devcatReview.run({req}, null)"),
@@ -333,6 +334,13 @@ mod gui {
         Ok(if cut { format!("{shown}\n… cut") } else { text })
     }
 
+    /// The page's title (its own words, short), when it answers at once.
+    pub async fn title(app: &AppHandle, r: &Review) -> Option<String> {
+        let call = |req: &str| vec![format!("window.__devcatReview.agent({})", json!({ "req": req, "op": "where" }))];
+        let v = ask(app, r, call, false, Duration::from_secs(2)).await.ok()?;
+        Some(short(&v["page"]["title"], 100)).filter(|t| !t.trim().is_empty())
+    }
+
     /// Where `to` leads for `navigate`: an address, or a path on the review's site.
     fn address(app: &AppHandle, r: &Review, to: &str) -> Result<Url, String> {
         let bad = || format!("Not a web address: {to}");
@@ -349,7 +357,7 @@ mod gui {
         let err = |e: tauri::Error| format!("Couldn't go there: {e}");
         match action {
             "back" => wv.eval("history.back()").map_err(err)?,
-            "reload" => wv.reload().map_err(err)?,
+            "reload" => webview::reload(&wv, r).map_err(err)?,
             _ => {
                 let to = input["url"].as_str().map(str::trim).filter(|u| !u.is_empty()).ok_or("Give the `url` to go to.")?;
                 let to = address(app, r, to)?;
@@ -433,7 +441,7 @@ mod gui {
 
     /// `Now at <address>.`, from the webview, not from what the page says.
     fn now(app: &AppHandle, r: &Review) -> String {
-        match page_of(app, r).ok().and_then(|wv| wv.url().ok()) {
+        match page_of(app, r).ok().and_then(|wv| webview::url_of(&wv)) {
             Some(u) => format!("Now at {}", short(&json!(u.as_str()), 500)),
             None => String::new(),
         }

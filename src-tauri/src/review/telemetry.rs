@@ -274,7 +274,8 @@ impl Log {
 /// `http://localhost:5173/src/auth.ts?t=17:42:7` → `src/auth.ts:42:7` on the review's own site.
 fn short_source(at: &str, own: &str) -> String {
     let at = match at.strip_prefix(own) {
-        Some(rest) if !own.is_empty() && rest.starts_with('/') => &rest[1..],
+        // (the site's root has no name of its own: `/:4:2`)
+        Some(rest) if !own.is_empty() && rest.starts_with('/') => rest[1..].starts_with([':', '?']).then_some(rest).unwrap_or(&rest[1..]),
         _ => at,
     };
     let Some(q) = at.find('?') else { return at.to_string() };
@@ -522,6 +523,7 @@ mod tests {
     fn sources_are_short_on_the_own_site() {
         let s = |a| short_source(a, "http://localhost:5173");
         assert_eq!(s("http://localhost:5173/src/a.ts?t=1:4:2"), "src/a.ts:4:2");
+        assert_eq!((s("http://localhost:5173/:4:2"), s("http://localhost:5173/?a=1:4:2")), ("/:4:2".into(), "/:4:2".into()));
         assert_eq!(s("http://localhost:51730/src/a.ts:4:2"), "http://localhost:51730/src/a.ts:4:2");
         assert_eq!(s("https://x.y/a.js?v=2"), "https://x.y/a.js");
         assert_eq!(short_source("/a:1", ""), "/a:1");

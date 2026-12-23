@@ -30,6 +30,9 @@ const typedAt = new Map<string, number>();
 export const noteTyping = (tabId: string) => { typedAt.set(tabId, Date.now()); };
 
 /** Did they within the last second? What they typed may not be on the screen yet. */
+/** When they last did (0: never). */
+export const lastTyped = (tabId: string): number => typedAt.get(tabId) ?? 0;
+
 export const justTyped = (tabId: string, now = Date.now()): boolean => now - (typedAt.get(tabId) ?? -Infinity) < 1000;
 
 /** The terminal of tab `tabId` tells what's on its screen; call the result when it goes. */
@@ -46,6 +49,15 @@ export function asksSomething(screen: string): boolean {
   return /^[\s│|]*[❯›>]\s*\d+[.)]\s/m.test(screen)
     || /\((?:y\/n|yes\/no)\)\s*[?:]?\s*$/im.test(screen)
     || /\b(?:enter|return) to (?:confirm|continue|submit|select)\b|\besc to (?:cancel|reject)\b/i.test(screen);
+}
+
+/** Did the user stop the turn with Esc? Claude Code has no hook for that, so the hooks' status stays
+ *  "working" or "waiting" until the next turn. The tab's own state (its title, the user's keys) and the
+ *  screen say that it's over; both have to for a moment, since a prompt is drawn before its hook runs. */
+export function stopped(hook: { since: number }, tab: { working?: boolean; waiting?: boolean; since?: number } | undefined, text: string, now = Date.now(), typed = 0): boolean {
+  return !!tab && !tab.working && !tab.waiting
+    && now - Math.max(hook.since, tab.since ?? 0, typed) > 3000
+    && !asksSomething(text) && !/\besc to interrupt\b/i.test(text);
 }
 
 /** May the user have text in Claude Code's prompt that they didn't send? Enter would send it. The

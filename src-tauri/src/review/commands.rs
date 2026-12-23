@@ -113,7 +113,10 @@ pub async fn review_place(
             // Linux: Tauri can't move a child webview there, see `review::linux`
             #[cfg(target_os = "linux")]
             super::linux::place(&wv, pos.x, pos.y, size.width, size.height).map_err(err)?;
-            #[cfg(not(target_os = "linux"))]
+            // macOS: Tauri counts from under the title bar, see `review::macos`
+            #[cfg(target_os = "macos")]
+            super::macos::place(&wv, pos.x, pos.y, size.width, size.height).map_err(err)?;
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             {
                 wv.set_position(pos).map_err(err)?;
                 wv.set_size(size).map_err(err)?;
@@ -129,6 +132,8 @@ pub async fn review_place(
             }
             #[cfg(target_os = "linux")]
             super::linux::place(&wv, pos.x, pos.y, size.width, size.height).map_err(err)?;
+            #[cfg(target_os = "macos")]
+            super::macos::place(&wv, pos.x, pos.y, size.width, size.height).map_err(err)?;
             wv
         }
     };
@@ -144,7 +149,7 @@ pub async fn review_nav(app: AppHandle, window: Window, id: String, action: NavA
     let err = |e: tauri::Error| AppError::Msg(format!("Couldn't go there: {e}"));
     match action {
         NavAction::Named(a) if a == "back" => wv.eval("history.back()").map(|_| true).map_err(err),
-        NavAction::Named(a) if a == "reload" => wv.reload().map(|_| true).map_err(err),
+        NavAction::Named(a) if a == "reload" => webview::reload(&wv, &r).map(|_| true).map_err(err),
         NavAction::Named(a) => Err(AppError::Msg(format!("Unknown action {a}"))),
         NavAction::Go { url } => {
             let to = url_start(&url, webview::dev_url(&app).as_ref())?.load_url;
@@ -271,7 +276,7 @@ pub async fn review_lines(window: Window, id: String, uids: Vec<u64>) -> AppResu
         .notes
         .iter()
         .filter(|n| uids.contains(&n.uid))
-        .map(|n| NoteLine { uid: n.uid, line: super::format::line(&r.doc, n, false, dir.as_deref()).trim_end().to_string() })
+        .map(|n| NoteLine { uid: n.uid, line: super::format::sent_line(&r.doc, n, dir.as_deref()).trim_end().to_string() })
         .collect())
 }
 
