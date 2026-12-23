@@ -440,9 +440,8 @@ impl Tool for ReviewTool {
 
     fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
         match self.op {
-            Op::List => Kind::Read,
             Op::Act => Kind::Exec,
-            // the page's content goes to the model's provider
+            // the page's content, its title in the list too, goes to the model's provider
             _ => Kind::Query,
         }
     }
@@ -494,7 +493,9 @@ impl Tool for ReviewTool {
             }
             let (mine, others) = reviews(&self.scope);
             let titles = titles(&mine).await;
-            return ToolOutput::ok(listed_with(&mine, &titles, others));
+            let list = listed_with(&mine, &titles, others);
+            let page = titles.iter().any(Option::is_some);
+            return ToolOutput::ok(if page { agent::page_data("review list", &list) } else { list });
         }
         if crate::events::headless() {
             return ToolOutput::err(NO_APP);
@@ -563,7 +564,7 @@ mod tests {
         for op in [Op::Read, Op::Console, Op::Network, Op::Screenshot, Op::Wait] {
             assert_eq!(t(op).kind(&json!({}), &ctx), Kind::Query, "{op:?}");
         }
-        assert_eq!(t(Op::List).kind(&json!({}), &ctx), Kind::Read);
+        assert_eq!(t(Op::List).kind(&json!({}), &ctx), Kind::Query);
         let s = t(Op::Act).summary(&json!({ "action": "type", "selector": "#pw", "text": "hunter2", "submit": true }));
         assert!(s.starts_with("type 7 characters into `#pw` and press Enter") && !s.contains("hunter2"), "{s}");
         assert!(t(Op::Act).summary(&json!({ "action": "eval", "js": "a()\nb()" })).starts_with("run JavaScript: a() b()"));

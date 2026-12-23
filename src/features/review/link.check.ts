@@ -74,4 +74,5 @@ eq(stopped(hook, { ...still, waiting: true }, after, at + 9000), false, "nobody 
 eq(stopped(hook, still, "❯ 1. Yes\n  2. No", at + 9000), false, "the question is on the screen");
 eq(stopped(hook, still, `${after} · esc to interrupt`, at + 9000), false, "a turn goes on");
 eq(stopped(hook, undefined, after, at + 9000), false, "nothing known of the tab");
+eq(stopped(hook, still, after, at + 9000, at + 8000), false, "a key just answered a prompt or started a turn");
 console.log("review link: ok");
