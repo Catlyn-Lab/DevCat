@@ -6,7 +6,7 @@ import type { TabSpec } from "../../tabs/types";
 import { KINDS } from "../claude/providers";
 import { findRemoteTab } from "../terminal/ptyBackend";
 import type { Computer } from "./api";
-import { baseName, profileProgram, programBase, programLabel, remoteTabKey, remoteTitle, type RunningTerminal } from "./running";
+import { baseName, launchArgs, profileProgram, programBase, programLabel, remoteTabKey, remoteTitle, type RunningTerminal } from "./running";
 
 type TerminalSpec = Extract<TabSpec, { type: "terminal" }>;
 
@@ -16,13 +16,15 @@ export function openShell(c: Computer, cwd: string) {
 }
 
 /** A coding agent in `cwd` there, with one of that computer's AI connections; `session`: go on with
- *  that session of the same agent (opened twice, its tab shows). */
-export function openAgent(c: Computer, cwd: string, p: AiProvider, session?: Pick<AiSession, "id" | "kind" | "title" | "resume">) {
+ *  that session of the same agent (opened twice, its tab shows). `modeArgs`: the permission choice
+ *  (`launchModeArgs`). */
+export function openAgent(c: Computer, cwd: string, p: AiProvider, session?: Pick<AiSession, "id" | "kind" | "title" | "resume">, modeArgs: string[] = []) {
+  const args = launchArgs(modeArgs, session?.resume);
   const title = session?.title.trim();
   openTab(
     {
       type: "terminal", cwd, computer: c.id, computerName: c.name, program: profileProgram(p, KINDS), providerId: p.id, agentLabel: p.name, agentKind: p.kind,
-      ...(session ? { args: session.resume } : {}),
+      ...(args.length ? { args } : {}),
     },
     title ? `${baseName(cwd)} · ${title.slice(0, 28)}${title.length > 28 ? "…" : ""} · ${c.name}` : remoteTitle(p.name, cwd, c.name),
     session ? `${session.kind}@${c.id}/${session.id}` : undefined,

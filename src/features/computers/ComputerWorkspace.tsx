@@ -5,7 +5,7 @@ import clsx from "clsx";
 import { Check, FolderOpen, FolderSearch, History, Plus, RefreshCw, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { toast } from "sonner";
-import { Button, IconButton, Spin, Spinner } from "../../components/ui";
+import { Button, IconButton, Select, Spin, Spinner } from "../../components/ui";
 import { isRemote } from "../../lib/remotePath";
 import type { AiProvider, AiSession, AiSessions, ClaudeProject, Project } from "../../lib/types";
 import { ProviderButton } from "../claude/AiProviders";
@@ -21,7 +21,7 @@ import { useWorkspace } from "../claude/sidebar/workspace";
 import { callError, computersApi, type Computer } from "./api";
 import { openAgent, openRunning, openShell } from "./open";
 import {
-  agentsMark, baseName, defaultProfile, notSupported, programLabel, runningSessions, shortPath, sortRunning, startedBy, terminalProfiles, type AgentsAnswer, type RunningTerminal,
+  agentsMark, baseName, defaultProfile, launchModeArgs, launchModes, notSupported, programLabel, runningSessions, shortPath, sortRunning, startedBy, terminalProfiles, type AgentsAnswer, type RunningTerminal,
 } from "./running";
 import { useComputers } from "./store";
 import { useRemoteWorkspace, useRemoteWorkspaces } from "./workspaces";
@@ -33,7 +33,10 @@ const byLastActive = (l: ClaudeProject[]) => l.filter((p) => !isRemote(p.cwd)).s
 
 export function ComputerWorkspace({ c }: { c: Computer }) {
   const { cwd, recent, providerId } = useRemoteWorkspace(c.id);
-  const { setCwd, setProvider, forgetRecent } = useRemoteWorkspaces.getState();
+  const { setCwd, setProvider, setMode, forgetRecent } = useRemoteWorkspaces.getState();
+  const bypass = useRemoteWorkspaces((s) => !!s.bypass[c.id]);
+  const storedMode = useRemoteWorkspaces((s) => s.byId[c.id]?.mode);
+  const mode = bypass ? "bypass" : (storedMode ?? "");
   const readonly = c.access === "readonly";
   const menu = useContextMenu();
   const call = useCallback(<T,>(cmd: string, args?: Record<string, unknown>) => computersApi.call<T>(c.id, cmd, args), [c.id]);
@@ -74,6 +77,21 @@ export function ComputerWorkspace({ c }: { c: Computer }) {
   // ---- past sessions of the folder
   const agents = useMemo(() => terminalProfiles(providers ?? []), [providers]);
   const provider = agents.find((p) => p.id === providerId) ?? agents.find((p) => p.id === defaultProfile(agents));
+  const modes = launchModes(provider?.kind ?? "");
+  // another agent's choice may not exist for this one: it starts with its default then
+  const shownMode = modes.some((m) => m.value === mode) ? mode : "";
+  const chooseMode = async (next: string) => {
+    if (next === "bypass") {
+      const ok = await confirmDialog({
+        title: `Bypass permissions on ${c.name}?`,
+        message: `New and resumed chats there run commands and change files without asking. This stays on until you choose another one or close DevCat.`,
+        confirmLabel: "Bypass permissions",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setMode(c.id, next);
+  };
   const [sessions, setSessions] = useState<AiSession[] | null>(null);
   const [notes, setNotes] = useState<AiSessions["notes"]>([]);
   const [old, setOld] = useState<string | null>(null);
@@ -125,7 +143,7 @@ export function ComputerWorkspace({ c }: { c: Computer }) {
     const t = running.get(s.id);
     const p = connectionFor(s, agents, provider?.id);
     if (t) openRunning(c, t);
-    else if (cwd && p) openAgent(c, cwd, p, s);
+    else if (cwd && p) openAgent(c, cwd, p, s, launchModeArgs(p, shownMode));
   };
 
   // ---- menus
@@ -195,9 +213,17 @@ export function ComputerWorkspace({ c }: { c: Computer }) {
           />
           {provider && <ProviderButton className="max-w-full" name={providerLabel(provider)} title={`AI connection of ${c.name} for new chats and resumed sessions`} onClick={connectionMenu} />}
           {providers?.length === 0 && error && <div className="px-1.5 py-1 text-[11px] text-danger">{error}</div>}
+          {modes.length > 0 && (
+            <label className="mt-1 flex items-center gap-2 px-1.5 text-[11px] text-faint" title={`For new chats and resumed sessions on ${c.name}. Default adds no option: that computer's setting applies, but a resumed Codex chat keeps what it had last.`}>
+              Permissions
+              <Select className={clsx("h-6 min-w-0 flex-1 text-xs", shownMode === "bypass" && "border-danger/60 text-danger")} value={shownMode} onChange={(e) => void chooseMode(e.target.value)}>
+                {modes.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+              </Select>
+            </label>
+          )}
           {cwd && (
             <div className="mt-1 flex gap-1.5">
-              <Button variant="primary" className="min-w-0 flex-1 justify-center" disabled={!provider} title={provider ? `Start ${provider.name} in this folder on ${c.name}` : `${c.name} has no coding agent set up: DevCat → AI connections there`} onClick={() => provider && openAgent(c, cwd, provider)}>
+              <Button variant="primary" className="min-w-0 flex-1 justify-center" disabled={!provider} title={provider ? `Start ${provider.name} in this folder on ${c.name}` : `${c.name} has no coding agent set up: DevCat → AI connections there`} onClick={() => provider && openAgent(c, cwd, provider, undefined, launchModeArgs(provider, mode))}>
                 <Plus className="size-3.5" /> New {!provider || provider.id === "claude" ? "" : `${provider.name} `}chat
               </Button>
               <Button className="shrink-0" title={`Open a shell in this folder on ${c.name}`} onClick={() => openShell(c, cwd)}><SquareTerminal className="size-3.5" /> Terminal</Button>
