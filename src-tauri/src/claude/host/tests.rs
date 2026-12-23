@@ -289,6 +289,8 @@ fn a_closed_tab_ends_everything_it_started_and_an_idle_host_exits() {
     let id = a.sh("trap '' HUP TERM INT; echo \"pid=$$;\"; while :; do sleep 1; done");
     let stubborn = pid_in(&a.until(&id, ";"));
     a.ask(json!({ "do": "close", "id": id }));
+    // (the host answers in order: it has the close)
+    a.sh("true");
     a.die();
     soon("it ends", || !alive(&stubborn));
     nothing_left(&d);
