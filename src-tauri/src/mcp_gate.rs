@@ -111,7 +111,11 @@ pub(crate) fn database(c: &ConnectionConfig, input: &Value) -> String {
         let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
         given(rest.split(['?', '#']).next()?.split_once('/').map(|(_, db)| db))
     };
-    given(input.get("database").and_then(Value::as_str)).or_else(|| given(c.database.as_deref())).or_else(from_url).unwrap_or_else(|| match c.kind {
+    // `…;Database=x`, `;databaseName=x` (SQL Server's ADO and JDBC strings)
+    let from_params = || {
+        c.url.as_deref()?.split(';').filter_map(|p| p.split_once('=')).find(|(k, _)| matches!(k.trim().to_ascii_lowercase().as_str(), "database" | "databasename" | "initial catalog")).and_then(|(_, v)| given(Some(v)))
+    };
+    given(input.get("database").and_then(Value::as_str)).or_else(|| given(c.database.as_deref())).or_else(from_params).or_else(from_url).unwrap_or_else(|| match c.kind {
         ConnectionKind::Sqlite => c.file_path.clone().unwrap_or_else(|| "main".into()),
         ConnectionKind::Postgres => "postgres".into(),
         ConnectionKind::Redis => "0".into(),
@@ -385,6 +389,10 @@ mod tests {
         let mut c = conn(true);
         let input = json!({ "connection": "shop-db", "query": "DELETE FROM t" });
         assert_eq!(asked_text(&c, "db_query", &input), "database: postgres\nquery: DELETE FROM t");
+        c.url = Some("Server=db;Database=live;User Id=app".into());
+        assert_eq!(database(&c, &input), "live");
+        c.url = Some("jdbc:sqlserver://db:1433;databaseName=live".into());
+        assert_eq!(database(&c, &input), "live");
         c.url = Some("postgres://app:p/w@db:5432/live?sslmode=require".into());
         assert_eq!(database(&c, &input), "live");
         c.database = Some("shop".into());

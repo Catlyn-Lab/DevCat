@@ -90,7 +90,7 @@ mod vault {
         let mut g = VAULT_MAP.lock();
         match g.get_or_insert_with(read) {
             Ok(map) => Ok(f(map)),
-            Err(e) => Err(crate::error::AppError::msg(format!("The keychain didn't give DevCat its secrets: {e}"))),
+            Err(e) => Err(crate::error::AppError::msg(format!("The keychain didn't give DevCat its secrets: {e}. Restart DevCat and allow it."))),
         }
     }
 
@@ -107,21 +107,20 @@ mod vault {
         // Saved by an older version as its own item: copy it into the vault. The old item stays
         // (deleting it could ask the user again); it's never read once the vault has the key.
         let v = item(key)?;
-        let snapshot = with(|m| {
+        let _ = with(|m| {
             m.insert(key.to_string(), v.clone());
-            m.clone()
+            save(m)
         });
-        let _ = snapshot.and_then(|s| save(&s));
         Some(v)
     }
 
     /// Set `key`, or (None) mark it deleted.
     pub(super) fn set(key: &str, value: Option<&str>) -> AppResult<()> {
-        let snapshot = with(|m| {
+        // saved under the lock: `forget` in between would let an older map be written back
+        with(|m| {
             m.insert(key.to_string(), value.unwrap_or_default().to_string());
-            m.clone()
-        })?;
-        save(&snapshot)
+            save(m)
+        })?
     }
 }
 
