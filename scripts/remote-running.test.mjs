@@ -2,7 +2,7 @@
 //   node --experimental-strip-types --test scripts/remote-running.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentsMark, notSupported, parentOf, runningSessions, shortPath, baseName, defaultProfile, pathText, profileName, profileProgram, programLabel, remoteTabKey, remoteTitle, sortRunning, startedBy, terminalProfiles } from "../src/features/computers/running.ts";
+import { agentsMark, launchModeArgs, launchModes, notSupported, parentOf, runningSessions, shortPath, baseName, defaultProfile, pathText, profileName, profileProgram, programLabel, remoteTabKey, remoteTitle, sortRunning, startedBy, terminalProfiles } from "../src/features/computers/running.ts";
 
 const kinds = {
   claude: { label: "Claude Code", program: "claude" },
@@ -118,4 +118,14 @@ test("paths of the other computer, macOS or Windows", () => {
 test("an older DevCat that doesn't know a call is told apart from other errors", () => {
   assert.ok(notSupported("'claude_sessions' isn't available from a paired device"));
   assert.ok(!notSupported("This device has read-only access."));
+});
+
+test("permission choices become the flags of the agent's CLI", () => {
+  assert.deepEqual(launchModeArgs({ kind: "claude", args: [] }, "bypass"), ["--permission-mode", "bypassPermissions"]);
+  assert.deepEqual(launchModeArgs({ kind: "claude", args: [] }, "plan"), ["--permission-mode", "plan"]);
+  assert.deepEqual(launchModeArgs({ kind: "claude", args: [] }, ""), []);
+  assert.deepEqual(launchModeArgs({ kind: "codex", args: [] }, "bypass"), ["--dangerously-bypass-approvals-and-sandbox"]);
+  assert.deepEqual(launchModeArgs({ kind: "antigravity", args: [] }, "plan"), [], "a Claude Code choice adds nothing to another agent");
+  assert.deepEqual(launchModeArgs({ kind: "antigravity", args: ["--dangerously-skip-permissions"] }, "bypass"), [], "not twice");
+  assert.deepEqual(launchModes("custom"), []);
 });

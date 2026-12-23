@@ -97,6 +97,35 @@ export function profileProgram(p: AiProvider, kinds: Record<string, { program: s
   return (p.command?.trim() || kinds[p.kind]?.program || "") || undefined;
 }
 
+/** A permission choice for a new or resumed chat there: the flags the agent's CLI takes. */
+export interface LaunchMode { value: string; label: string; args: string[] }
+
+const BYPASS_FLAG: Record<string, string[]> = {
+  claude: ["--permission-mode", "bypassPermissions"],
+  codex: ["--dangerously-bypass-approvals-and-sandbox"],
+  antigravity: ["--dangerously-skip-permissions"],
+  gemini: ["--yolo"],
+  cursor: ["--force"],
+};
+
+/** The choices for one agent kind, none when DevCat knows no flag for it. "" adds nothing, so that
+ *  computer's own setting applies. */
+export function launchModes(kind: string): LaunchMode[] {
+  const bypass = BYPASS_FLAG[kind];
+  if (!bypass) return [];
+  const claude = kind === "claude"
+    ? [["acceptEdits", "Auto-accept edits"], ["plan", "Plan"], ["auto", "Auto"]].map(([value, label]) => ({ value, label, args: ["--permission-mode", value] }))
+    : [];
+  return [{ value: "", label: "Default", args: [] }, ...claude, { value: "bypass", label: "Bypass permissions", args: bypass }];
+}
+
+/** The flags to add for `choice`: none when that agent has no such choice, or its connection's own
+ *  arguments have the flag already (some CLIs refuse a flag given twice). */
+export function launchModeArgs(p: Pick<AiProvider, "kind" | "args">, choice: string): string[] {
+  const args = launchModes(p.kind).find((m) => m.value === choice)?.args ?? [];
+  return args.length === 1 && p.args.includes(args[0]) ? [] : args;
+}
+
 /** The last part of a path, either kind of separator (the other computer may be Windows). */
 export function baseName(p: string): string {
   return p.split(/[\\/]/).filter(Boolean).pop() ?? p;
