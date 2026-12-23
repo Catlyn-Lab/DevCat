@@ -1,15 +1,17 @@
 import type { Terminal } from "@xterm/xterm";
 import { terminalPrefs } from "../features/appearance/terminal";
 import { api } from "./api";
-import { handleOsc52 } from "./osc52";
+import { handleOsc52, putText } from "./osc52";
 
 export const IS_MAC = navigator.platform.toLowerCase().includes("mac");
 export const IS_WIN = navigator.platform.toLowerCase().startsWith("win");
 
-/** Copy terminal text. The webview only allows a copy that a click or key started; a program's OSC 52
- *  copy arrives with its output, so when the webview refuses, the app puts the text on the clipboard. */
+/** Puts `text` on the clipboard, also when no click or key started it just now. */
+export const writeClipboard = (text: string): Promise<void> => putText(text, (t) => navigator.clipboard.writeText(t), api.clipboardWriteText);
+
+/** Copy terminal text (a program's OSC 52 copy arrives with its output, not with a click). */
 export function copyText(text: string) {
-  void navigator.clipboard.writeText(text).catch(() => api.clipboardWriteText(text)).catch(() => {});
+  void writeClipboard(text).catch(() => {});
 }
 
 /** The clipboard's text for a terminal paste ("" when none): the app reads it, so the webview shows no

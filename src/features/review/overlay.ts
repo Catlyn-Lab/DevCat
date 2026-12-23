@@ -13,15 +13,21 @@ export function coveringRect(page: Rect, overlays: Rect[]): boolean {
     o.left < page.right && o.right > page.left && o.top < page.bottom && o.bottom > page.top);
 }
 
+/** Absolute inside something fixed, so their own rects count: sonner toasts, and a ContextMenu's
+ *  submenu (it opens beside its menu, over the page). */
+const OWN_RECT = "[data-sonner-toast], [data-ctxmenu]";
 /** DevCat's overlays are `fixed` (Tailwind's class: dialogs, ContextMenu, QuickOpen, the tour, popovers)
- *  or sonner toasts (absolute inside a fixed list: their own rects). */
-const CANDIDATES = '.fixed, [style*="fixed"], [data-sonner-toast]';
+ *  or one of those. */
+const CANDIDATES = `.fixed, [style*="fixed"], ${OWN_RECT}`;
+
+/** Does the candidate `el` lie over the window? `position`: its computed one, asked only when it matters. */
+export const isOverlay = (el: { matches: (selector: string) => boolean }, position: () => string): boolean => el.matches(OWN_RECT) || position() === "fixed";
 
 function overlayRects(page: HTMLElement): DOMRect[] {
   const out: DOMRect[] = [];
   for (const el of document.body.querySelectorAll<HTMLElement>(CANDIDATES)) {
     if (page.contains(el)) continue;
-    if (!el.hasAttribute("data-sonner-toast") && getComputedStyle(el).position !== "fixed") continue;
+    if (!isOverlay(el, () => getComputedStyle(el).position)) continue;
     out.push(el.getBoundingClientRect());
   }
   return out;

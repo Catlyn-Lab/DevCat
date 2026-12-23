@@ -151,6 +151,7 @@ eq(sourceOf(el("div", { attrs: { "data-locatorjs": "src/Z.tsx:2" } })), "src/Z.t
     t("a", { cls: "help", text: "Help", attrs: { href: "/help" } }),
     t("input", { id: "user", attrs: { placeholder: "User" }, extra: { type: "text", value: "ann" } }),
     t("input", { id: "pw", attrs: { type: "password", "aria-label": "Password" }, extra: { type: "password", value: "hunter2" } }),
+    t("input", { id: "pin", attrs: { "aria-label": "PIN" }, extra: { type: "text", value: "" } }),
     t("input", { attrs: { type: "hidden", name: "csrf" }, extra: { type: "hidden", value: "zz" } }),
     t("button", { cls: "go", text: "Go", extra: { disabled: true } }),
   ]);
@@ -159,7 +160,7 @@ eq(sourceOf(el("div", { attrs: { "data-locatorjs": "src/Z.tsx:2" } })), "src/Z.t
   const style = (e) => ({ display: e.classList.includes("off") ? "none" : "block", visibility: "visible" });
   const o = lib.outline(root, { style, skip: null, maxChars: 5000, maxNodes: 100 });
   eq(o, { lines: ["## Log in  `h2`", "Welcome back", '[link] "Help" → /help  `.help`', '[field text] "User": "ann"  `#user`',
-    '[field password] "Password": filled in, hidden  `#pw`', '[button] "Go" (disabled)  `.go`'], cut: false }, "outline: visible things only, no password");
+    '[field password] "Password" (filled in, its value stays hidden)  `#pw`', '[field text] "PIN" (empty)  `#pin`', '[button] "Go" (disabled)  `.go`'], cut: false }, "outline: visible things only, no password");
   const short = lib.outline(root, { style, skip: null, maxChars: 40, maxNodes: 100 });
   eq([short.cut, short.lines.length], [true, 2], "outline is cut at whole lines");
   eq(lib.outline(root, { style, skip: null, maxChars: 5000, maxNodes: 3 }).cut, true, "and at the node limit");
@@ -264,6 +265,25 @@ const cfg = (o) => ({ origin: "http://localhost:9", review: "r1", secret: "s3cre
   w.win.__devcatReview.run("r3", async () => 2);
   await new Promise((r) => setTimeout(r, 0));
   eq(said().slice(2), [["s3cret", "r3", true, { value: { a: 1 } }]], "JavaScript runs once: the first form that parsed");
+}
+{ // the form of an agent's JavaScript that doesn't parse isn't an error of the page
+  const w = fakeWorld("http://localhost:9", "/");
+  run(w, cfg());
+  const fails = (message) => {
+    const e = { message, target: w.win, stopped: false, prevented: false, stopImmediatePropagation() { this.stopped = true; }, preventDefault() { this.prevented = true; } };
+    w.win.listeners.error[0](e);
+    return e.stopped && e.prevented;
+  };
+  const g = w.win.__devcatReview, syntax = "SyntaxError: Unexpected keyword 'const'";
+  eq(fails(syntax), false, "the page's own SyntaxError is the page's");
+  g.run("r1", false);
+  eq([fails(syntax), fails("TypeError: x")], [true, false], "while the forms are tried, a SyntaxError is ours");
+  g.run("r1", async () => 1);
+  eq(fails(syntax), true, "the other form may still fail to parse");
+  g.run("r1", null);
+  eq(fails(syntax), false, "all forms tried");
+  await new Promise((r) => setTimeout(r, 0));
+  eq(w.sent.map((s) => s[2].msg).filter((m) => m.kind === "result").map((m) => m.value), [{ value: 1 }], "and the JavaScript ran once");
 }
 { // a page that pre-defined the global: inspector still runs
   const w = fakeWorld("http://localhost:9", "/f/r1/site/index.html", true);

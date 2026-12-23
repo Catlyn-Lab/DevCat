@@ -77,11 +77,33 @@ pub fn inspector_script(r: &Review, file_origin: Option<&str>) -> String {
     format!("{}({json});", include_str!("inspector.js").trim_end())
 }
 
+/// The address `webview` shows; none before a first page loaded. For a review page this, never
+/// `Webview::url`: on macOS that ends the app when there is no address (`macos::url`).
+pub fn url_of(webview: &Webview) -> Option<Url> {
+    #[cfg(target_os = "macos")]
+    return super::macos::url(webview);
+    #[cfg(not(target_os = "macos"))]
+    webview.url().ok()
+}
+
+/// Loads the page again. One that never loaded (its server was down) has no address to load again on
+/// macOS: then it's the one the review started with.
+pub fn reload(webview: &Webview, r: &Review) -> tauri::Result<()> {
+    match first_address(url_of(webview), r) {
+        Some(first) => webview.navigate(first),
+        None => webview.reload(),
+    }
+}
+
+fn first_address(now: Option<Url>, r: &Review) -> Option<Url> {
+    if now.is_some() { None } else { r.load_url.parse().ok() }
+}
+
 /// Calls `window.__devcatReview.<method>(<arg>)` in the page, if the inspector is there. `arg` is
 /// JSON, so nothing from a note can break out of it. Nothing is sent while the webview shows any
 /// page but the review's own (`channel::may_tell_page`): another site could define the global.
 pub fn call(webview: &Webview, r: &Review, method: &str, arg: &serde_json::Value) -> AppResult<()> {
-    if !channel::may_tell_page(r, webview.label(), webview.url().ok().as_ref(), serve::running_origin().as_deref()) {
+    if !channel::may_tell_page(r, webview.label(), url_of(webview).as_ref(), serve::running_origin().as_deref()) {
         return Ok(());
     }
     webview
@@ -172,6 +194,16 @@ fn major_of(version: &str) -> Option<u32> {
     version.split('.').next()?.trim().parse().ok()
 }
 
+/// The review's webview finished loading `url`: the tab shows the address, and whether it's the
+/// review's own site.
+pub(super) fn loaded(wv: &Webview, id: &str, url: &Url) {
+    review_store().loading(id, Some(url.as_str()));
+    let Some(r) = review_store().get(id) else { return };
+    let inspectable = channel::caller_allowed(&r, wv.label(), url, serve::running_origin().as_deref());
+    let ev = PageLoaded { id: r.id.clone(), url: url.to_string(), inspectable };
+    let _ = wv.emit_to(EventTarget::webview_window(r.window.as_str()), "review://page", ev);
+}
+
 /// Creates the review's webview in `window`, at the given place (logical px), loading the
 /// review's first page.
 pub fn create(window: &Window, r: &Review, pos: LogicalPosition<f64>, size: LogicalSize<f64>) -> AppResult<Webview> {
@@ -193,15 +225,15 @@ pub fn create(window: &Window, r: &Review, pos: LogicalPosition<f64>, size: Logi
             NewWindowResponse::Deny
         })
         .on_page_load(move |wv, p| {
-            if p.event() != PageLoadEvent::Finished {
-                review_store().loading(&id, None);
-                return;
+            if p.event() == PageLoadEvent::Finished {
+                return loaded(&wv, &id, p.url());
             }
-            review_store().loading(&id, Some(p.url().as_str()));
-            let Some(r) = review_store().get(&id) else { return };
-            let inspectable = channel::caller_allowed(&r, wv.label(), p.url(), serve::running_origin().as_deref());
-            let ev = PageLoaded { id: r.id.clone(), url: p.url().to_string(), inspectable };
-            let _ = wv.emit_to(EventTarget::webview_window(r.window.as_str()), "review://page", ev);
+            let load = review_store().loading(&id, None);
+            // not every page that starts is said to finish there
+            #[cfg(target_os = "macos")]
+            super::macos::watch_load(wv, id.clone(), load);
+            #[cfg(not(target_os = "macos"))]
+            let _ = load;
         });
     window
         .add_child(data_store(builder), pos, size)
@@ -279,6 +311,16 @@ mod tests {
         assert!(may_open(&u("https://a.b/"), None));
         assert!(!may_open(&u("about:blank"), None));
         assert!(!may_open(&u("http://localhost:1420/"), Some(&dev)));
+    }
+
+    #[test]
+    fn a_page_that_never_loaded_starts_again() {
+        let s = ReviewStore::default();
+        let id = s.start(Target::Url { origin: "http://localhost:3000".into() }, "/".into(), None, "main".into()).id;
+        s.set_load_url(&id, "http://localhost:3000/cb?x=1".into());
+        let r = s.get(&id).unwrap();
+        assert_eq!(first_address(None, &r), Some(u("http://localhost:3000/cb?x=1")));
+        assert_eq!(first_address(Some(u("http://localhost:3000/later")), &r), None, "loaded: the same page again");
     }
 
     #[test]

@@ -48,6 +48,15 @@ export function asksSomething(screen: string): boolean {
     || /\b(?:enter|return) to (?:confirm|continue|submit|select)\b|\besc to (?:cancel|reject)\b/i.test(screen);
 }
 
+/** Did the user stop the turn with Esc? Claude Code has no hook for that, so the hooks' status stays
+ *  "working" or "waiting" until the next turn. The tab's own state (its title, the user's keys) and the
+ *  screen say that it's over; both have to for a moment, since a prompt is drawn before its hook runs. */
+export function stopped(hook: { since: number }, tab: { working?: boolean; waiting?: boolean; since?: number } | undefined, text: string, now = Date.now()): boolean {
+  return !!tab && !tab.working && !tab.waiting
+    && now - Math.max(hook.since, tab.since ?? 0) > 3000
+    && !asksSomething(text) && !/\besc to interrupt\b/i.test(text);
+}
+
 /** May the user have text in Claude Code's prompt that they didn't send? Enter would send it. The
  *  prompt is the lowest "❯ …" between two lines drawn across (or in a box); not found, it may. */
 export function mayHaveDraft({ text, typed }: Screen): boolean {

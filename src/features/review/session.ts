@@ -8,7 +8,7 @@ import { useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
 import { send as sendToChat, useAgent } from "../agent/store";
 import { useAgentActivity } from "../claude/activity";
-import { asksSomething, justTyped, mayHaveDraft, screenOf } from "../claude/screen";
+import { asksSomething, justTyped, mayHaveDraft, screenOf, stopped } from "../claude/screen";
 import { submitPaste, useClaude } from "../claude/store";
 import { basename } from "../claude/util";
 
@@ -59,8 +59,9 @@ export async function deliver(s: Session, text: string): Promise<Delivery> {
   // images are listed by their path: on an SSH host they're copied there
   const say = stripControls(isRemote(s.folder) ? await api.reviewTextFor(s.folder, text) : text);
   if (s.kind === "agent") return (await sendToChat(s.tabId, say, [], false)) ? "sent" : "gone";
-  const status = (await api.agentsStatus().catch(() => [])).find((a) => a.ptyId === s.id)?.status;
+  const hook = (await api.agentsStatus().catch(() => [])).find((a) => a.ptyId === s.id);
   const screen = screenOf(s.tabId);
+  const status = hook && stopped(hook, useAgentActivity.getState().tabs[s.tabId], screen.text) ? "idle" : hook?.status;
   if (status === "waiting" || asksSomething(screen.text)) return "asking";
   if (status === "working" || useAgentActivity.getState().tabs[s.tabId]?.working) return "busy";
   if (justTyped(s.tabId) || mayHaveDraft(screen)) return "draft";

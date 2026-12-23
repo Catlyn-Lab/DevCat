@@ -15,6 +15,8 @@ mod webview;
 pub mod capture;
 #[cfg(all(feature = "gui", target_os = "linux"))]
 mod linux;
+#[cfg(all(feature = "gui", target_os = "macos"))]
+mod macos;
 #[cfg(feature = "gui")]
 pub mod commands;
 #[cfg(feature = "gui")]
@@ -346,16 +348,32 @@ impl ReviewStore {
     }
 
     /// A page started (`None`) or finished loading (its address) in the review's webview.
-    pub fn loading(&self, id: &str, finished: Option<&str>) {
-        if let Some(r) = self.reviews.lock().get_mut(id) {
-            match finished {
-                None => r.loads.0 += 1,
-                Some(url) => {
-                    r.loads.1 = r.loads.0;
-                    r.url = url.to_string();
-                }
+    /// Gives the number of pages started so far.
+    pub fn loading(&self, id: &str, finished: Option<&str>) -> u32 {
+        let mut map = self.reviews.lock();
+        let Some(r) = map.get_mut(id) else { return 0 };
+        match finished {
+            None => r.loads.0 += 1,
+            Some(url) => {
+                r.loads.1 = r.loads.0;
+                r.url = url.to_string();
             }
         }
+        r.loads.0
+    }
+
+    /// The page that started last didn't load.
+    pub fn gave_up(&self, id: &str) {
+        if let Some(r) = self.reviews.lock().get_mut(id) {
+            r.loads.1 = r.loads.0;
+        }
+    }
+
+    /// Whether the page that was the `load`th to start still has to finish: no later one started, and
+    /// nothing said that it is done.
+    pub fn unfinished(&self, id: &str, load: u32) -> bool {
+        let (started, finished) = self.loads(id);
+        started == load && finished < started
     }
 
     /// How many pages started and finished loading (0, 0 for a review that's gone).
@@ -738,9 +756,15 @@ mod store_tests {
         assert_eq!(s.list().iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [a.id.clone(), b.id]);
         s.loading(&a.id, None);
         assert_eq!(s.loads(&a.id), (1, 0));
-        s.loading(&a.id, None); // a page left before it finished
+        let load = s.loading(&a.id, None); // a page left before it finished
+        assert!(s.unfinished(&a.id, load) && !s.unfinished(&a.id, load - 1), "only the last page counts");
         s.loading(&a.id, Some("http://localhost:3000/x"));
-        assert_eq!((s.loads(&a.id), s.get(&a.id).unwrap().url.as_str()), ((2, 2), "http://localhost:3000/x"));
+        assert!(!s.unfinished(&a.id, load) && !s.unfinished("gone", 0));
+        let load = s.loading(&a.id, None);
+        s.gave_up(&a.id);
+        assert!(!s.unfinished(&a.id, load));
+        assert_eq!(s.get(&a.id).unwrap().url, "http://localhost:3000/x", "the address stays");
+        assert_eq!((s.loads(&a.id), s.get(&a.id).unwrap().url.as_str()), ((3, 3), "http://localhost:3000/x"));
         assert_eq!(s.loads("gone"), (0, 0));
     }
 

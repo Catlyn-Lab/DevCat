@@ -82,7 +82,7 @@ export const api = {
   githubImageLink: (source: GithubImageSource, repo: string, number: number | null, name: string | null) =>
     invoke<{ markdown: string; url: string; existed: boolean }>("github_image_link", { source, repo, number, name }),
   /** Claude Code terminals by what their hooks said last (none on Windows). */
-  agentsStatus: () => invoke<{ ptyId: string; status: "working" | "idle" | "waiting" }[]>("agents_status"),
+  agentsStatus: () => invoke<{ ptyId: string; status: "working" | "idle" | "waiting"; since: number }[]>("agents_status"),
   /** The page's console entries and requests newer than `after`. */
   reviewLog: (id: string, after: number) => invoke<ReviewLogPart>("review_log", { id, after }),
   reviewRequest: (id: string, request: number) => invoke<ReviewRequestDetail>("review_request", { id, request }),

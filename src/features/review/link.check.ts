@@ -1,5 +1,5 @@
 // `pnpm check:review`: what a linked agent session is sent. Plain Node (type stripping), no node:*.
-import { asksSomething, isGrey, justTyped, mayHaveDraft, noteTyping, rowOf } from "../claude/screen.ts";
+import { asksSomething, isGrey, justTyped, mayHaveDraft, noteTyping, rowOf, stopped } from "../claude/screen.ts";
 import { changes, markSent, message, onThisComputer, type Sent } from "./link.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -62,4 +62,16 @@ eq([0xa8a8a8, 0x666666, 0xffffff, 0x000000, 0x5769f7].map(isGrey), [true, true, 
 eq(justTyped("t"), false, "nobody typed");
 noteTyping("t");
 eq([justTyped("t"), justTyped("t", Date.now() + 1500)], [true, false], "a key that may not be drawn yet");
+
+// Esc stops a turn (or a permission prompt) without a hook: the status the hooks left doesn't count then.
+const at = 1_000_000, hook = { since: at }, still = { working: false, waiting: false, since: at };
+const after = "  Interrupted · What should Claude do instead?\n─────\n❯\n─────\n  accept edits on";
+eq(stopped(hook, still, after, at + 4000), true, "stopped a while ago");
+eq(stopped(hook, still, after, at + 1000), false, "a prompt may be about to show");
+eq(stopped(hook, { ...still, since: at + 3000 }, after, at + 4000), false, "the title went quiet just now");
+eq(stopped(hook, { ...still, working: true }, after, at + 9000), false, "it works");
+eq(stopped(hook, { ...still, waiting: true }, after, at + 9000), false, "nobody answered yet");
+eq(stopped(hook, still, "❯ 1. Yes\n  2. No", at + 9000), false, "the question is on the screen");
+eq(stopped(hook, still, `${after} · esc to interrupt`, at + 9000), false, "a turn goes on");
+eq(stopped(hook, undefined, after, at + 9000), false, "nothing known of the tab");
 console.log("review link: ok");
