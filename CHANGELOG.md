@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.41.0 - 2026-12-23
+
 - **Agents over MCP**:
   - **Pause AI access** is in the ⚙️ Settings menu, and in the **DevCat** menu on macOS. While it's paused, the Settings
     icon has an amber dot.
