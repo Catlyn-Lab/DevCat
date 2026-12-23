@@ -1,6 +1,6 @@
 // `pnpm check:osc52`: what an OSC 52 sequence copies, and what is ignored (reads above all).
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
-import { osc52Text } from "./osc52.ts";
+import { osc52Text, putText } from "./osc52.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
   const a = JSON.stringify(actual);
@@ -24,5 +24,14 @@ eq(osc52Text("c;"), null, "clear (empty payload)");
 eq(osc52Text("c;!!notbase64"), null, "invalid base64");
 eq(osc52Text(`c;${btoa("\xff\xfe")}`), null, "not UTF-8");
 eq(osc52Text(b64("hello")), null, "no selection field");
+
+// The clipboard: the webview's way first, the app's only when the webview refuses.
+const did: string[] = [];
+const yes = (by: string) => async (t: string) => { did.push(`${by} ${t}`); };
+const refuse = async () => { throw new Error("NotAllowedError"); };
+await putText("a", yes("webview"), yes("app"));
+await putText("b", refuse, yes("app"));
+eq(did, ["webview a", "app b"], "who copies");
+eq(await putText("c", refuse, refuse).then(() => "copied", () => "failed"), "failed", "nobody could");
 
 console.log("osc52: ok");

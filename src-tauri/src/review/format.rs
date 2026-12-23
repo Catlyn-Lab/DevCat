@@ -34,9 +34,10 @@ fn page(s: &str) -> String {
     out
 }
 
-fn prefix(doc: &ReviewDoc, note: &ReviewNote) -> String {
+/// `[page width] `: what differs from the header's, or (`always`: there is no header) both.
+fn prefix(doc: &ReviewDoc, note: &ReviewNote, always: bool) -> String {
     let mut parts = Vec::new();
-    if note.page != doc.first_page {
+    if always || note.page != doc.first_page {
         // a file review names pages by their URL path; show the file's path, as the header does
         let page = match &doc.target {
             Target::File { .. } => serve::percent_decode(&note.page).unwrap_or_else(|| note.page.clone()),
@@ -44,7 +45,7 @@ fn prefix(doc: &ReviewDoc, note: &ReviewNote) -> String {
         };
         parts.push(self::page(&page));
     }
-    if note.width != doc.width {
+    if always || note.width != doc.width {
         parts.push(format!("{}w", note.width));
     }
     if parts.is_empty() {
@@ -54,9 +55,15 @@ fn prefix(doc: &ReviewDoc, note: &ReviewNote) -> String {
     }
 }
 
-/// One note's line (and the lines of its style and images): what a linked agent session gets too.
-pub fn line(doc: &ReviewDoc, note: &ReviewNote, styles: bool, images: Option<&Path>) -> String {
-    let mut out = format!("{}. {}`{}` ", note.n, prefix(doc, note), page(&note.selector));
+/// One note's line (and the lines of its image files) for a linked agent session. It comes without
+/// the review's header, so it always says the page and the width.
+pub fn sent_line(doc: &ReviewDoc, note: &ReviewNote, images: Option<&Path>) -> String {
+    line(&prefix(doc, note, true), note, false, images)
+}
+
+/// One note's line (and the lines of its style and images).
+fn line(prefix: &str, note: &ReviewNote, styles: bool, images: Option<&Path>) -> String {
+    let mut out = format!("{}. {prefix}`{}` ", note.n, page(&note.selector));
     if !note.text.is_empty() {
         out.push_str(&format!("\"{}\" ", page(&note.text)));
     }
@@ -95,7 +102,7 @@ pub fn render(doc: &ReviewDoc, styles: bool, date: &str, images: Option<&Path>) 
         doc.height
     );
     for note in &doc.notes {
-        out.push_str(&line(doc, note, styles, images));
+        out.push_str(&line(&prefix(doc, note, false), note, styles, images));
     }
     out
 }
@@ -137,6 +144,14 @@ mod tests {
             note(2, "/pricing", 1280, ".cta", "Start free trial", "use our Button component, not a span"),
             note(3, "/checkout", 1280, ".card:nth-of-type(2) .price", "$12", "add \"/seat/mo\""),
         ])
+    }
+
+    #[test]
+    fn a_note_sent_alone_says_its_page_and_width() {
+        // the header isn't there to say them
+        let d = spec_doc();
+        assert_eq!(sent_line(&d, &d.notes[1], None), "2. [/pricing 1280w] `.cta` \"Start free trial\" → use our Button component, not a span\n");
+        assert_eq!(sent_line(&d, &d.notes[2], None), "3. [/checkout 1280w] `.card:nth-of-type(2) .price` \"$12\" → add \"/seat/mo\"\n");
     }
 
     #[test]

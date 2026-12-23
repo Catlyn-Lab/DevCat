@@ -12,6 +12,19 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Page review on macOS**:
+  - The page no longer covers the Review tab's toolbar.
+  - A page that doesn't load (its server is down) no longer quits DevCat when an agent looks at it. **Reload** loads it once
+    the server runs.
+  - After **Back** from another site, the tab shows the right address, and an agent's next action doesn't wait 10 seconds.
+  - **Copy as GitHub image link…** puts the link on the clipboard, also after a slow upload.
+- **Page review and agents**:
+  - Notes reach Claude Code after you stop its turn or a permission prompt with Esc. Before, they waited for the next turn.
+  - A note sent to an agent says the page and its width. `review_list` gives each page's title.
+  - The **Connect another session** list no longer opens behind the page, and an ended session's old status goes away.
+  - JavaScript an agent runs no longer adds a false "SyntaxError" to the page's console. An agent sees whether a password
+    field is filled in, never its value.
+
 ## 0.40.0 - 2026-12-23
 
 - **Tabs say when they need you**: an amber **needs you** on an AI workspace, DevCat Agent or terminal tab while the

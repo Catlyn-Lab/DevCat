@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { create } from "zustand";
 import { Badge, Button, Dialog, Field, Input } from "../../components/ui";
 import { api, errMsg } from "../../lib/api";
+import { writeClipboard } from "../../lib/terminalKeys";
 import type { GithubImageAsk, GithubImageSource } from "../../lib/types";
 import { IS_MAIN_WINDOW } from "../../lib/windows";
 import { FRESH_MS, leftOver, settled } from "../agent/keys";
@@ -127,7 +128,7 @@ export function GithubImageDialog() {
     useForm.setState({ busy: true });
     try {
       const link = await api.githubImageLink(form.source, form.repo.trim(), n ? Number(n) : null, form.name.trim() || null);
-      await navigator.clipboard.writeText(link.markdown).then(
+      await writeClipboard(link.markdown).then(
         () => toast.success("Image link copied", { description: link.existed ? "The same image was there already." : link.url }),
         () => toast.success("Image uploaded", { description: link.markdown, duration: 30000 }),
       );

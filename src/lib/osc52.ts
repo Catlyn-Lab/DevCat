@@ -32,3 +32,13 @@ export function handleOsc52(term: Terminal, allowed: () => boolean, write: (text
     return true;
   });
 }
+
+/** Copies with the webview; it only allows that for a click or key of just now (macOS: not after an
+ *  upload the click started), so when it refuses, the app puts the text on the clipboard. */
+export async function putText(text: string, webview: (text: string) => Promise<void>, app: (text: string) => Promise<void>): Promise<void> {
+  try {
+    await webview(text);
+  } catch {
+    await app(text);
+  }
+}

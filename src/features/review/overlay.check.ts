@@ -1,6 +1,6 @@
 // `pnpm check:review` (second part): when a DevCat overlay covers the review's page area.
 // Runs under plain Node (type stripping): no node:* imports, no @types/node.
-import { coveringRect } from "./overlay.ts";
+import { coveringRect, isOverlay } from "./overlay.ts";
 import { nextPlace } from "./place.ts";
 
 function eq(actual: unknown, expected: unknown, what: string) {
@@ -25,6 +25,13 @@ eq(coveringRect(page, [rect(1000, 700, 100, 100)]), false, "fully outside");
 eq(coveringRect(page, [rect(300, 200, 0, 0)]), false, "a 0-size overlay inside the page");
 eq(coveringRect(page, [rect(300, 200, 0, 100)]), false, "a 0-width overlay");
 eq(coveringRect(rect(100, 50, 0, 0), [rect(0, 0, 2000, 2000)]), false, "a 0-size page");
+
+// Which elements count: a submenu is absolute inside its fixed menu, and opens over the page.
+const el = (attr: string) => ({ matches: (sel: string) => attr !== "" && sel.includes(`[${attr}]`) });
+eq(isOverlay(el("data-ctxmenu"), () => "absolute"), true, "a context menu's submenu");
+eq(isOverlay(el("data-sonner-toast"), () => "absolute"), true, "a toast");
+eq(isOverlay(el(""), () => "fixed"), true, "a dialog");
+eq(isOverlay(el(""), () => "static"), false, "a class that only sounds fixed");
 
 // Placing the native page: a hide is sent whenever a place was ever sent, even one that failed.
 const at = { id: "rv-1", x: 1, y: 2, w: 3, h: 4 };
