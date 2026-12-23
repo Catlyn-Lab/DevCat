@@ -214,7 +214,7 @@ export function ComputerWorkspace({ c }: { c: Computer }) {
           {provider && <ProviderButton className="max-w-full" name={providerLabel(provider)} title={`AI connection of ${c.name} for new chats and resumed sessions`} onClick={connectionMenu} />}
           {providers?.length === 0 && error && <div className="px-1.5 py-1 text-[11px] text-danger">{error}</div>}
           {modes.length > 0 && (
-            <label className="mt-1 flex items-center gap-2 px-1.5 text-[11px] text-faint" title={`For new chats and resumed sessions on ${c.name}. Default: the setting of that computer.`}>
+            <label className="mt-1 flex items-center gap-2 px-1.5 text-[11px] text-faint" title={`For new chats and resumed sessions on ${c.name}. Default adds no option: that computer's setting applies, but a resumed Codex chat keeps what it had last.`}>
               Permissions
               <Select className={clsx("h-6 min-w-0 flex-1 text-xs", shownMode === "bypass" && "border-danger/60 text-danger")} value={shownMode} onChange={(e) => void chooseMode(e.target.value)}>
                 {modes.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}

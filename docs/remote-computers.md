@@ -37,7 +37,9 @@ for a phone's terminal).
 - The connection for new chats: the Mac's AI connections and accounts that run in a terminal.
 - **New chat** and **Terminal**.
 - **Permissions**, for new and resumed chats: the choice is added to the agent's arguments when it starts there.
-  **Default** adds nothing. **Bypass permissions** asks first and lasts until DevCat closes on the PC.
+  **Default** adds nothing: the Mac's own setting applies. A resumed Codex chat is different: on **Default** it keeps
+  the permissions it had last, Bypass included. Plan, Auto and Auto-accept edits are Claude Code's only.
+  **Bypass permissions** asks first and lasts until DevCat closes on the PC.
 - **Running**: the Mac's terminals (its own tabs, phones', this PC's). A click shows one in a tab.
 - **Sessions**: the past sessions of every coding agent in that folder. A click resumes one with a connection of its
   own agent. If the session already runs in a terminal there, the click shows that terminal.
