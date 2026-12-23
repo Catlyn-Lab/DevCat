@@ -184,7 +184,13 @@ async fn counts(root: &Path) -> AppResult<HashMap<String, Option<(u32, u32)>>> {
         let (Some(a), Some(d), Some(path)) = (p.next(), p.next(), p.next()) else { continue };
         let n = a.parse().ok().zip(d.parse().ok());
         // a rename: the old and the new name follow
-        let path = if path.is_empty() { parts.nth(1).unwrap_or("") } else { path };
+        let path = if path.is_empty() {
+            // (the old one may be a file of its own on the page: git status pairs renames otherwise)
+            all.entry(parts.next().unwrap_or("").to_string()).or_insert(None);
+            parts.next().unwrap_or("")
+        } else {
+            path
+        };
         all.insert(path.to_string(), n);
     }
     Ok(all)
@@ -294,17 +300,53 @@ fn as_seen(st: &ParsedStatus, seen: &str, at: Option<&str>) -> Result<String, Va
     }
 }
 
+/// The repository's index, locked as git does it: until it's dropped, no other git changes it.
+struct Locked {
+    index: PathBuf,
+    lock: PathBuf,
+}
+
+impl Locked {
+    async fn new(root: &Path) -> Result<Self, Value> {
+        let index = git_dir(root).await.map_err(err)?.join("index");
+        let lock = index.with_extension("lock");
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+            Ok(_) => Ok(Self { index, lock }),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(json!("Another Git command is working in this repository. Try again in a moment.")),
+            Err(e) => Err(err(e)),
+        }
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.lock);
+    }
+}
+
+async fn git_dir(root: &Path) -> AppResult<PathBuf> {
+    Ok(PathBuf::from(text(&git_ok(root, ["rev-parse", "--absolute-git-dir"]).await?).trim()))
+}
+
 /// An index next to the repository's, for one commit; the files are removed when it's dropped.
 struct OwnIndex(PathBuf);
 
 impl OwnIndex {
+    /// A copy of the repository's (none before its first `git add`). With its time: git reads a file
+    /// again that changed in the same moment as the index was written.
+    fn copy(index: &Path) -> AppResult<Self> {
+        let own = Self(index.with_file_name(format!("devcat-index-{}", uuid::Uuid::new_v4())));
+        if index.exists() {
+            std::fs::copy(index, &own.0)?;
+            std::fs::OpenOptions::new().write(true).open(&own.0)?.set_modified(std::fs::metadata(index)?.modified()?)?;
+        }
+        Ok(own)
+    }
     /// With what the last commit has.
-    async fn new(root: &Path) -> AppResult<Self> {
-        let git_dir = PathBuf::from(text(&git_ok(root, ["rev-parse", "--absolute-git-dir"]).await?).trim());
-        let own = Self(git_dir.join(format!("devcat-index-{}", uuid::Uuid::new_v4())));
+    async fn new(root: &Path, index: &Path) -> AppResult<Self> {
+        // from a copy: what git knows about unchanged files saves reading them all again
+        let own = Self::copy(index)?;
         if has_head(root).await? {
-            // from a copy: what git knows about unchanged files saves reading them all again
-            let _ = std::fs::copy(git_dir.join("index"), &own.0);
             own.ok(root, &["read-tree", "--reset", "HEAD"]).await?;
         } else {
             own.ok(root, &["read-tree", "--empty"]).await?;
@@ -331,15 +373,12 @@ impl Drop for OwnIndex {
 }
 
 /// `git update-index`, with its list on stdin: each path there is exactly that path.
-async fn update_index(root: &Path, own: Option<&OwnIndex>, args: &[&str], list: Vec<u8>) -> AppResult<()> {
+async fn update_index(root: &Path, own: &OwnIndex, args: &[&str], list: Vec<u8>) -> AppResult<()> {
     if list.is_empty() {
         return Ok(());
     }
     let mut cmd = git_command(root);
-    cmd.arg("update-index").args(args).stdin(std::process::Stdio::piped());
-    if let Some(o) = own {
-        cmd.envs(o.env());
-    }
+    cmd.arg("update-index").args(args).envs(own.env()).stdin(std::process::Stdio::piped());
     let mut child = cmd.spawn()?;
     let mut stdin = child.stdin.take();
     let write = async move {
@@ -361,8 +400,9 @@ fn list<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<u8> {
 
 /// After a commit made in an index of its own: the repository's index gets what the commit changed
 /// (as the hooks left it). Whatever else is staged stays so.
-async fn take_over(root: &Path) -> AppResult<()> {
-    let out = text(&git_ok(root, ["diff-tree", "--root", "-r", "-z", "--no-renames", "--no-commit-id", "HEAD"]).await?);
+/// `before`: what was checked out before (a hook may have made a commit of its own on top).
+async fn take_over(root: &Path, locked: &Locked, before: &str) -> AppResult<()> {
+    let out = text(&git_ok(root, ["diff-tree", "-r", "-z", "--no-renames", before, "HEAD"]).await?);
     let mut parts = out.split('\0');
     let (mut gone, mut now) = (vec![], vec![]);
     while let (Some(meta), Some(path)) = (parts.next(), parts.next()) {
@@ -373,7 +413,10 @@ async fn take_over(root: &Path) -> AppResult<()> {
         to.extend(format!("{} {hash}\t{path}\0", if *mode == "000000" { "0" } else { mode }).bytes());
     }
     gone.extend(now);
-    update_index(root, None, &["-z", "--index-info"], gone).await
+    let next = OwnIndex::copy(&locked.index)?;
+    update_index(root, &next, &["-z", "--index-info"], gone).await?;
+    std::fs::rename(&next.0, &locked.index)?;
+    Ok(())
 }
 
 /// The full hash of the new commit.
@@ -384,6 +427,7 @@ async fn commit(root: &Path, seen: &str, at: Option<&str>, message: &str, picked
     if picked.is_empty() {
         return Err(json!("Select the files to commit."));
     }
+    let locked = Locked::new(root).await?;
     let st = status(root).await.map_err(err)?;
     as_seen(&st, seen, at)?;
     if let Some(op) = operation_of(&Repo::Local(root.to_path_buf())).await.map_err(err)? {
@@ -403,9 +447,13 @@ async fn commit(root: &Path, seen: &str, at: Option<&str>, message: &str, picked
         // a rename is both: the new name and the old one's removal
         gone.extend(f.old_path.as_deref());
     }
-    let own = OwnIndex::new(root).await.map_err(err)?;
-    update_index(root, Some(&own), &["-z", "--force-remove", "--stdin"], list(gone.into_iter())).await.map_err(err)?;
-    update_index(root, Some(&own), &["-z", "--add", "--stdin"], list(now.into_iter())).await.map_err(err)?;
+    let before = match at {
+        Some(oid) => oid.to_string(),
+        None => base(root).await.map_err(err)?,
+    };
+    let own = OwnIndex::new(root, &locked.index).await.map_err(err)?;
+    update_index(root, &own, &["-z", "--force-remove", "--stdin"], list(gone.into_iter())).await.map_err(err)?;
+    update_index(root, &own, &["-z", "--add", "--stdin"], list(now.into_iter())).await.map_err(err)?;
     if own.run(root, &["diff", "--cached", "--quiet", "--no-ext-diff"]).await.map_err(err)?.code == 0 {
         return Err(json!("These files have no changes to commit any more."));
     }
@@ -417,7 +465,7 @@ async fn commit(root: &Path, seen: &str, at: Option<&str>, message: &str, picked
         return Err(if done.stderr.trim().is_empty() && !said.trim().is_empty() { json!(said.trim()) } else { err(git_error(&done)) });
     }
     // it's committed, whatever comes after
-    if let Err(e) = take_over(root).await {
+    if let Err(e) = take_over(root, &locked, &before).await {
         eprintln!("git: the index after a phone's commit: {e}");
     }
     let sha = git_ok(root, ["rev-parse", "HEAD"]).await.map_err(err)?;
@@ -686,6 +734,44 @@ mod tests {
         commit_seen(&r, &s, &["a.txt"]).await.unwrap();
         assert_eq!((r.git(&["show", "HEAD:a.txt"]).as_str(), committed(&r).as_str()), ("pretty\n", "M a.txt"));
         assert_eq!((r.git(&["status", "--porcelain"]).as_str(), left_over(&r)), ("A  other.txt\n", 0));
+    }
+
+    #[tokio::test]
+    async fn the_index_follows_every_commit() {
+        let r = repo("phone-index");
+        // another git is at work: nothing is committed, and its lock stays
+        r.write("a.txt", "mine\n");
+        r.write("new.txt", "n\n");
+        let s = look(&r).await;
+        std::fs::write(r.dir.join(".git/index.lock"), "").unwrap();
+        assert!(commit_seen(&r, &s, &["a.txt", "new.txt"]).await.unwrap_err().as_str().unwrap().contains("Another Git command"));
+        assert!(r.dir.join(".git/index.lock").exists());
+        std::fs::remove_file(r.dir.join(".git/index.lock")).unwrap();
+        commit_seen(&r, &s, &["a.txt", "new.txt"]).await.unwrap();
+        assert_eq!((r.git(&["status", "--porcelain"]).as_str(), r.dir.join(".git/index.lock").exists()), ("", false));
+
+        // removed, while another file got its text: both are on the page
+        r.git(&["rm", "-q", "gone.txt"]);
+        r.write("new.txt", "staged\n");
+        r.git(&["add", "new.txt"]);
+        r.write("a.txt", "x\n");
+        let s = look(&r).await;
+        assert_eq!((&of(&s, "gone.txt")["kind"], &s["total"]), (&json!("deleted"), &json!(3)), "{s}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hook_may_commit_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = repo("phone-hook-commit");
+        let hook = r.dir.join(".git/hooks/post-commit");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\n[ -e v ] && exit 0\necho 1 > v; git add v; git commit -q -m version\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        r.write("a.txt", "mine\n");
+        let s = look(&r).await;
+        commit_seen(&r, &s, &["a.txt"]).await.unwrap();
+        assert_eq!((r.git(&["log", "-2", "--format=%s"]).as_str(), r.git(&["status", "--porcelain"]).as_str()), ("version\nfrom the phone\n", ""));
     }
 
     #[tokio::test]

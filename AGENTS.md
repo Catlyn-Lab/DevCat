@@ -313,7 +313,8 @@ option's number only if that menu is still on the screen. What can't be read as 
 - A commit takes the ticked files by the names `git_state` gave, never a folder, a pattern or "what is staged". `git_file_diff`
   shows the same thing a commit of that file has (staged and unstaged parts, against the last commit). It's made in an index
   of its own with `update-index` (exact paths); never `git add` / `commit --only`, which take whatever a path matches: a
-  `.env` removed from Git but kept on the disk would be committed again.
+  `.env` removed from Git but kept on the disk would be committed again. The repository's `index.lock` is held from before
+  the commit until its index has the commit too: with an old index, the next commit there would undo this one.
 - A push always goes to the branch of the same name on one remote, never a plain `git push` (a branch made from
   `origin/main` tracks it, and `push.default` may send it there). No force, no tags, no options from the phone.
 - Commit and push carry the branch and commit the user saw, and a commit each file's size and time (`seen`); if an agent

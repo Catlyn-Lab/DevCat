@@ -29,7 +29,7 @@ const SHARED = /^(main|master|trunk|develop|production|release([/-].*)?)$/;
 /** The computer goes on with a commit or push when the phone loses it: whether it was done isn't known. */
 function lost(e: unknown, what: string): string | null {
   const s = useApp.getState();
-  if (s.conn[s.current ?? ""]?.state === "online" && !/disconnected|not connected|connection (error|lost|closed)|closed the connection/i.test(errMsg(e))) return null;
+  if (s.conn[s.current ?? ""]?.state === "online" && !/^(disconnected from the computer|not connected|connection error:|the computer closed the connection)/i.test(errMsg(e))) return null;
   return `The connection was lost during the ${what}, so it may be done or not. Look at the state here once you are connected again.`;
 }
 
@@ -115,7 +115,8 @@ export function Git({ cwd }: { cwd: string }) {
 function Repo({ state: s, error, reload }: { state: GitState; error: string | null; reload: () => void }) {
   const readonly = useApp((a) => a.machines.find((m) => m.id === a.current)?.access === "readonly");
   const online = useApp((a) => a.conn[a.current ?? ""]?.state === "online");
-  const [picked, setPicked] = useKept<string[]>(`git:${s.root}:picked`, []);
+  /** The ticked files, each as it was then: one that changed since is no longer ticked. */
+  const [picked, setPicked] = useKept<Record<string, string>>(`git:${s.root}:picked`, {});
   const [message, setMessage] = useKept(`git:${s.root}:message`, "");
   const [open, setOpen] = useState<string | null>(null);
   const [commits, setCommits] = useState(false);
@@ -125,9 +126,12 @@ function Repo({ state: s, error, reload }: { state: GitState; error: string | nu
   const [failed, setFailed] = useState<string | null>(null);
 
   const can = useMemo(() => s.files.filter((f) => f.kind !== "conflict").map((f) => f.path), [s.files]);
-  const chosen = useMemo(() => { const p = new Set(picked); return can.filter((f) => p.has(f)); }, [picked, can]);
+  const seen = useMemo(() => new Map(s.files.map((f) => [f.path, f.seen])), [s.files]);
+  const chosen = useMemo(() => can.filter((f) => picked[f] !== undefined && picked[f] === seen.get(f)), [picked, can, seen]);
+  const moved = can.filter((f) => picked[f] !== undefined && picked[f] !== seen.get(f));
+  const pick = (paths: string[]) => setPicked(Object.fromEntries(paths.map((p) => [p, seen.get(p) ?? ""])));
   const all = can.length > 0 && chosen.length === can.length;
-  const tick = (path: string) => setPicked(chosen.includes(path) ? chosen.filter((p) => p !== path) : [...chosen, path]);
+  const tick = (path: string) => setPicked(({ [path]: _, ...rest }) => (chosen.includes(path) ? rest : { ...rest, [path]: seen.get(path) ?? "" }));
   const to = s.push;
   const mayCommit = !readonly && online && !busy && !!s.branch && !s.operation && chosen.length > 0 && !!message.trim();
   const why = !s.branch ? "No branch is checked out, so a commit could get lost. Check out a branch on the computer first."
@@ -141,7 +145,7 @@ function Repo({ state: s, error, reload }: { state: GitState; error: string | nu
       const sha = await git<string>("git_commit", { cwd: s.root, branch: s.branch, head: s.head, message: message.trim(), files: s.files.filter((f) => chosen.includes(f.path)).map((f) => ({ path: f.path, seen: f.seen })) });
       toast(`Committed ${plural(chosen.length, "file")} · ${sha.slice(0, 7)}`, "ok");
       setMessage("");
-      setPicked([]);
+      setPicked({});
       setOpen(null);
       return sha;
     } catch (e) {
@@ -197,7 +201,7 @@ function Repo({ state: s, error, reload }: { state: GitState; error: string | nu
         </div>
         {why && <div className="flex items-start gap-2 rounded-xl bg-warn/15 px-3 py-2.5 text-[13px] text-warn"><TriangleAlert className="mt-0.5 size-4 shrink-0" />{why}</div>}
 
-        <Section right={!readonly && can.length > 1 && <button className="min-h-9 pl-2 text-[12.5px] font-semibold tracking-normal text-accent normal-case" onClick={() => setPicked(all ? [] : can)}>{all ? "Select none" : "Select all"}</button>}>
+        <Section right={!readonly && can.length > 1 && <button className="min-h-9 pl-2 text-[12.5px] font-semibold tracking-normal text-accent normal-case" onClick={() => pick(all ? [] : can)}>{all ? "Select none" : "Select all"}</button>}>
           {s.total ? plural(s.total, "changed file") : "Changes"}
         </Section>
         {s.total === 0 && <Empty icon={<Check className="size-8" />} title="No changes">Everything is committed.</Empty>}
@@ -216,6 +220,7 @@ function Repo({ state: s, error, reload }: { state: GitState; error: string | nu
             <Btn className="flex-1" loading={busy === "commit"} disabled={!mayCommit} onClick={() => void commit()}><GitCommitHorizontal className="size-4" />Commit{chosen.length > 0 && ` ${plural(chosen.length, "file")}`}</Btn>
             {to && <Btn className="flex-1" variant="primary" disabled={!mayCommit} onClick={() => setAsk({ commit: true })}><CloudUpload className="size-4" />Commit & push</Btn>}
           </div>
+          {moved.length > 0 && <div className="text-center text-[12px] text-warn">{moved.length === 1 ? `${moved[0]} changed` : `${moved.length} files changed`} after you ticked {moved.length === 1 ? "it" : "them"}. Look again and tick again.</div>}
           {!(chosen.length && message.trim()) && <div className="text-center text-[12px] text-muted">{chosen.length ? "Write a message for the commit." : "Tick the files to commit."}</div>}
         </div>
       )}
