@@ -12,6 +12,7 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Computers**: a **Permissions** choice for new chats and resumed sessions on another computer, with **Bypass permissions**.
 - **Agents over MCP**:
   - **Pause AI access** is in the ⚙️ Settings menu, and in the **DevCat** menu on macOS. While it's paused, the Settings
     icon has an amber dot.
