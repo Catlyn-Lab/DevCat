@@ -200,13 +200,17 @@ Small and additive:
   computer, untrusted members), memory sync (its own channel and pairing), page review (an untrusted page
   in the Mac's webview), the agent bridge (127.0.0.1 on the Mac by design), setup export / import (every
   secret, the user's act in the window). A remote terminal is a shell; it doesn't widen any of these.
-- **Past conversations need Full access.** `ai_sessions` and `ai_conversation` are the only commands added to the
+- **Past conversations need Full access.** `ai_sessions` and `ai_conversation` were added to the
   dispatcher for this feature. A paired computer or phone with Full access may call them; a Read-only device is
   refused on the Mac (`dispatch::FULL_ONLY`). They refuse SSH folders and hide secrets before the text leaves the Mac.
 - **Secrets don't cross** beyond what the user prints in the terminal, as on a phone. The Mac's activity log
   records `pty_open` / `pty_close` with the PC's name (keystrokes aren't logged, `NOT_AUDITED`).
 - **On the Mac**, "Stay awake while phones are paired" (DevCat → Mobile) keeps it reachable; that's the
   user's choice, worth a hint in the pairing dialog.
+
+- **Copy connections from here…** (#18): `connections_share` is new on the host, for a computer paired Full only. It
+  sends definitions without any secret, on the user's click, and the user ticks what is imported. The rules are in
+  AGENTS.md, "Remote computers" (`src-tauri/src/conn_share.rs`).
 
 ## Performance
 

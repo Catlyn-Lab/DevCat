@@ -186,7 +186,7 @@ pub fn for_folder<'a>(projects: &'a [Project], dir: &Path) -> Option<&'a Project
 }
 
 /// Git remotes as typed or pasted, in the form folders are matched against, each once.
-fn clean_remotes(list: &[String]) -> AppResult<Vec<String>> {
+pub(crate) fn clean_remotes(list: &[String]) -> AppResult<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for raw in list.iter().map(|r| r.trim()).filter(|r| !r.is_empty()) {
         // `host/owner/repo` as DevCat saves it, else any git URL

@@ -138,12 +138,27 @@ pub struct Server {
     client: Mutex<String>,
     /// The tool names the agent was last given (`tools/list`), to tell it when they change.
     listed: Mutex<Option<Vec<String>>>,
+    /// The same for the resources (`resources/list`), by URI.
+    listed_resources: Mutex<Option<Vec<String>>>,
+}
+
+/// Whether `now` differs from what the agent was last given (never, when it was given none yet).
+/// Remembers `now` then.
+fn changed(listed: &Mutex<Option<Vec<String>>>, now: impl FnOnce() -> Vec<String>) -> bool {
+    let mut listed = listed.lock();
+    let Some(before) = listed.as_ref() else { return false };
+    let now = now();
+    let changed = *before != now;
+    if changed {
+        *listed = Some(now);
+    }
+    changed
 }
 
 impl Server {
     pub fn new(scope: Scope, folder: Option<PathBuf>) -> Server {
         let client = scope.agent.clone().unwrap_or_else(|| "an agent".into());
-        Server { scope, folder, client: Mutex::new(client), listed: Mutex::new(None) }
+        Server { scope, folder, client: Mutex::new(client), listed: Mutex::new(None), listed_resources: Mutex::new(None) }
     }
 
     /// The scope with the agent asking, for projects only some agents reach.
@@ -166,15 +181,12 @@ impl Server {
     /// Docker connection, say, which brings the Docker tools): the agent is told to list them
     /// again. Remembers the new set.
     fn tools_changed(&self) -> bool {
-        let now = self.names();
-        let mut listed = self.listed.lock();
-        match listed.as_ref() {
-            Some(before) if *before != now => {
-                *listed = Some(now);
-                true
-            }
-            _ => false,
-        }
+        changed(&self.listed, || self.names())
+    }
+
+    /// The same for the resources: a connection added, removed or hidden from agents.
+    fn resources_changed(&self) -> bool {
+        changed(&self.listed_resources, || uris(&resources(self)))
     }
 }
 
@@ -345,6 +357,9 @@ async fn serve_with(server: Server, slots: Arc<Semaphore>, input: impl AsyncRead
                 if is_call && server.tools_changed() {
                     let _ = tx.send(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })).await;
                 }
+                if is_call && server.resources_changed() {
+                    let _ = tx.send(json!({ "jsonrpc": "2.0", "method": "notifications/resources/list_changed" })).await;
+                }
             });
         }
     }
@@ -366,7 +381,7 @@ async fn handle(server: &Server, msg: Value) -> Option<Value> {
                 id,
                 json!({
                     "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": true }, "resources": { "listChanged": false } },
+                    "capabilities": { "tools": { "listChanged": true }, "resources": { "listChanged": true } },
                     "serverInfo": { "name": "devcat", "title": "DevCat connections and memory", "version": env!("DEVCAT_VERSION") },
                     "instructions": instructions(server),
                 }),
@@ -389,7 +404,11 @@ async fn handle(server: &Server, msg: Value) -> Option<Value> {
             }));
             result(id, json!({ "content": content, "isError": out.is_error }))
         }
-        "resources/list" => result(id, json!({ "resources": resources(server) })),
+        "resources/list" => {
+            let list = resources(server);
+            *server.listed_resources.lock() = Some(uris(&list));
+            result(id, json!({ "resources": list }))
+        }
         "resources/templates/list" => result(id, json!({ "resourceTemplates": [] })),
         "resources/read" => {
             let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
@@ -470,6 +489,10 @@ fn resources(server: &Server) -> Vec<Value> {
         }));
     }
     out
+}
+
+fn uris(resources: &[Value]) -> Vec<String> {
+    resources.iter().filter_map(|r| r["uri"].as_str().map(String::from)).collect()
 }
 
 /// The tool and input that read the resource `uri`, if this folder has it.
@@ -869,6 +892,7 @@ mod tests {
         assert_eq!(docker["result"]["isError"], false, "{docker}");
         assert!(server.tools_changed() && !server.tools_changed(), "changed once");
         assert!(server.names().iter().any(|n| n == "docker_list"));
+        assert!(server.resources_changed() && !server.resources_changed(), "access-new's schema is a resource now");
 
         // editing a connection: fields not given stay, and agents never get more than they had
         let stored = |id: &str| St::get().store.get(id).unwrap();

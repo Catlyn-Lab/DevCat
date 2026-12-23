@@ -49,8 +49,9 @@ For any other agent, or the Cline extension and VS Code's own `mcp.json`, pick i
 
 ## Pause AI access
 
-Tick **Pause AI access** in the Sync MCP dialog, or run `devcat mcp off`: every DevCat tool an agent calls is
-refused at once, until you untick it or run `devcat mcp on`.
+Pick **Pause AI access** in the ⚙️ Settings menu (on macOS also in the **DevCat** menu), tick it in the Sync MCP
+dialog, or run `devcat mcp off`: every DevCat tool an agent calls is
+refused at once, until you resume it there or run `devcat mcp on`. The Settings icon has an amber dot while it's paused.
 
 An agent that already ran when DevCat was updated from a version without the pause still uses the old server. That
 one obeys neither the pause nor **Ask me before an agent changes data**: restart such agents once.
@@ -58,8 +59,11 @@ one obeys neither the pause nor **Ask me before an agent changes data**: restart
 ## Ask before a change
 
 A connection with AI access **Full** has **Ask me before an agent changes data**. Each change an agent over MCP asks
-for then waits for your answer in DevCat's window, which shows the agent, the connection and exactly what would run.
-No answer within 45 seconds, or no window (`devcat serve`, DevCat closed), and it's refused.
+for then waits for your answer in DevCat's window, or in DevCat Mobile on a phone or browser paired with **full
+access**. Both show the agent, the connection and exactly what would run; the first answer counts. No answer within
+45 seconds, or neither of them connected (DevCat closed), and it's refused.
+
+A phone paired read-only doesn't see these questions. A change on an SSH session is answered on the computer only.
 
 ## From a terminal
 
@@ -139,3 +143,19 @@ folder); **Clear** empties it.
 - `--agent <id>`: which agent the config is for (Sync MCP writes it).
 
 Sync MCP edits files on this computer, so it isn't available from DevCat Mobile.
+
+## Your other computers
+
+DevCat keeps the agents of each computer in sync with that computer's own connections. To bring the connections of
+another computer over, pair it under **Computers** in the sidebar with **full access**. Then right-click it →
+**Copy connections from here…**.
+
+1. DevCat lists its connections and projects. Each one shows where it connects and what it would change here.
+2. Tick the ones you want. Nothing is ticked for you, and nothing is copied later by itself.
+3. For each connection, keep AI access **Off** or pick what the other computer has.
+4. Click **Import**, then enter the passwords.
+
+Passwords, SSH keys and kubeconfigs are never sent. If a connection you already have would go to another host, port,
+user, tunnel or TLS setting, DevCat deletes the password saved here and you enter it again. SSH sessions, JDBC
+connections, local SQLite files and connection strings with a login are left out, and the list says why. To move
+everything with its passwords, use **Settings → Export setup**.

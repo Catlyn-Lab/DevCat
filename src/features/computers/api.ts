@@ -3,6 +3,7 @@
 // pty-output), "computer-conn" ({ computer, state, error?, denied }), "computer-pair" ({ stage, hostName }),
 // "computer-path" ({ computer, path: ConnPath | null }).
 import { invoke } from "@tauri-apps/api/core";
+import type { ConnectionKind, McpAccess } from "../../lib/types";
 
 export interface Computer {
   id: string;
@@ -49,9 +50,51 @@ export const computersApi = {
   /** A read-only copy of a file of that computer, to open here (`computers_open_file`: a file an agent there
    *  sent, or any file when the pairing is Full). Fetched in Rust; `fs_download` isn't in `CALLS`. */
   openFile: (id: string, path: string) => invoke<RemoteCopy>("computers_open_file", { id, path }),
+  /** The connections and projects of a computer paired with full access, and what importing each would
+   *  change here (src-tauri/src/conn_share.rs). Only when the user asks for it. Saves nothing. */
+  pullConnections: (id: string) => invoke<SharedPreview>("computers_connections_pull", { id }),
+  /** Save the ticked ones of that list. */
+  applyConnections: (token: string, projects: string[], connections: { id: string; access: "off" | "there" | null }[]) =>
+    invoke<{ connections: SharedDone[]; projects: SharedDone[] }>("computers_connections_apply", { token, projects, connections }),
   /** What this computer's clipboard holds (read in Rust): copied files by path, an image, or nothing. */
   clipboard: () => invoke<ClipboardSource | null>("computers_clipboard"),
 };
+
+export interface SharedChange { field: string; from: string; to: string }
+export type SharedAction = "new" | "update" | "access" | "same" | "blocked";
+/** A connection of another computer, as an import would save it here. */
+export interface SharedConnection {
+  id: string;
+  name: string;
+  kind: ConnectionKind;
+  address: string;
+  user: string;
+  database: string | null;
+  sslMode: string | null;
+  tunnel: string | null;
+  network: string | null;
+  /** The driver options of a new connection; for one that is here, `changes` has them. */
+  options: [string, string][];
+  /** Id and name. */
+  project: [string, string] | null;
+  readOnly: boolean;
+  /** What agents may do with it there, and here now. */
+  there: McpAccess;
+  here: McpAccess | null;
+  action: SharedAction;
+  changes: SharedChange[];
+  accessOff: boolean;
+  passwordAgain: boolean;
+  notes: string[];
+}
+export interface SharedPreview {
+  token: string;
+  computer: string;
+  projects: { id: string; name: string; action: SharedAction; changes: SharedChange[] }[];
+  connections: SharedConnection[];
+  leftOut: { name: string; why: string }[];
+}
+export interface SharedDone { id: string; name: string; error: string | null; needsPassword: boolean }
 
 /** A copy of another computer's file made here (`computers::RemoteCopy`). */
 export interface RemoteCopy {

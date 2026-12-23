@@ -122,6 +122,9 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
     }
     case "notify_settings": return { onDone: true, onInput: true, minSeconds: 30, onlyWhenAway: true };
     case "notify_test": return null;
+    // `?ask`: an agent waits to change data
+    case "mcp_approval_pending": return new URLSearchParams(location.search).has("ask") ? [{ id: "ask-1", agent: "codex", connection: "shop-db", tool: "db_query", statement: "query:\nDELETE FROM carts\nWHERE updated_at < now() - interval '90 days'\ndatabase: shop", tooLong: false }] : [];
+    case "mcp_approval_answer": return null;
     case "notify_recent": return { boot: "mock", notes: [] };
     case "audit": return [{ at: NOW - 120_000, device: "", deviceName: "Pixel 9", action: "pty_open", detail: "~/Projects/api-gateway (claude)", ok: true }];
     case "agent_decide": case "agent_answer": case "agent_approve": case "agent_models": return cmd === "agent_models" ? [] : null;

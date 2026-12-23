@@ -17,6 +17,7 @@ import { Cluster, NetLog, Network, Pod } from "./screens/ops";
 import { IS_MOCK, IS_WEB, isPairLink } from "./lib/env";
 import { Computers, Pairing, Paste, Scan, WebLanding, Welcome, prefersApp } from "./screens/setup";
 import { adoptCarried, appLink, carryPairing, pairedHostId, parseLink } from "./web/client";
+import { McpAskCard } from "./mcpAsk";
 import { Loading, OpenOffer, Toasts } from "./ui";
 
 function screen(r: Route) {
@@ -240,6 +241,7 @@ export function App() {
     <>
       <div className="h-full" key={stack.length + r.s + (r.s === "claudechat" ? (r.runId ?? "") : r.s === "agentchat" && !r.started ? (r.sessionId ?? "") : "")}>{screen(r)}</div>
       <OpenOffer />
+      <McpAskCard />
       <Toasts />
     </>
   );

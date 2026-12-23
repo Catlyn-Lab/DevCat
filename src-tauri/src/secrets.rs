@@ -1,6 +1,7 @@
 //! OS keychain access (service `APP_ID`: "dev.devcat.app", or "dev.devcat.app.dev" for dev builds,
 //! unless they run on the installed DevCat's data: `follow_data_dir`) with an in-memory cache for the life of the process. Only found values are cached; a missing entry
-//! is looked up again next time.
+//! is looked up again next time. The cache is dropped when the file the secrets belong to changes
+//! ([`reload_if_changed`]): another process (the app, beside a running `devcat mcp`) saved them.
 //!
 //! macOS asks the user before an app reads a keychain item whose access list doesn't trust it,
 //! and for an app without an Apple team ID that trust is tied to the exact build, so every update
@@ -11,14 +12,17 @@
 use crate::error::AppResult;
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
+use std::time::SystemTime;
 
 static SERVICE: OnceLock<&'static str> = OnceLock::new();
 #[cfg(target_os = "macos")]
 const VAULT: &str = "vault";
 
 static CACHE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The files [`reload_if_changed`] watches, as last seen.
+static SEEN: LazyLock<Mutex<HashMap<PathBuf, Option<(SystemTime, u64)>>>> = LazyLock::new(Default::default);
 /// Secrets live in memory only (tests, and the dev-only browser bridge with its throwaway data).
 static MEMORY_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(test));
 
@@ -65,13 +69,29 @@ fn item(key: &str) -> Option<String> {
 mod vault {
     use super::*;
 
-    /// The vault's contents, read once per process (None until then).
-    static VAULT_MAP: LazyLock<Mutex<Option<HashMap<String, String>>>> = LazyLock::new(|| Mutex::new(None));
+    /// The vault's contents, or why the keychain didn't give them; None until read (and after
+    /// [`forget`]). A refused read is kept, so it isn't asked again for every secret.
+    static VAULT_MAP: LazyLock<Mutex<Option<Result<HashMap<String, String>, String>>>> = LazyLock::new(|| Mutex::new(None));
 
-    pub(super) fn with<R>(f: impl FnOnce(&mut HashMap<String, String>) -> R) -> R {
+    fn read() -> Result<HashMap<String, String>, String> {
+        match keyring::Entry::new(service(), VAULT).and_then(|e| e.get_password()) {
+            Ok(j) => Ok(serde_json::from_str(&j).unwrap_or_default()),
+            Err(keyring::Error::NoEntry) => Ok(HashMap::new()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    pub(super) fn forget() {
+        *VAULT_MAP.lock() = None;
+    }
+
+    /// An error when the vault couldn't be read: saving over it would lose what it holds.
+    pub(super) fn with<R>(f: impl FnOnce(&mut HashMap<String, String>) -> R) -> AppResult<R> {
         let mut g = VAULT_MAP.lock();
-        let map = g.get_or_insert_with(|| item(VAULT).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default());
-        f(map)
+        match g.get_or_insert_with(read) {
+            Ok(map) => Ok(f(map)),
+            Err(e) => Err(crate::error::AppError::msg(format!("The keychain didn't give DevCat its secrets: {e}. Restart DevCat and allow it."))),
+        }
     }
 
     pub(super) fn save(map: &HashMap<String, String>) -> AppResult<()> {
@@ -81,27 +101,42 @@ mod vault {
 
     pub(super) fn get(key: &str) -> Option<String> {
         // "" marks a deleted secret (so an older version's item doesn't come back).
-        if let Some(v) = with(|m| m.get(key).cloned()) {
+        if let Some(v) = with(|m| m.get(key).cloned()).ok()? {
             return (!v.is_empty()).then_some(v);
         }
         // Saved by an older version as its own item: copy it into the vault. The old item stays
         // (deleting it could ask the user again); it's never read once the vault has the key.
         let v = item(key)?;
-        let snapshot = with(|m| {
+        let _ = with(|m| {
             m.insert(key.to_string(), v.clone());
-            m.clone()
+            save(m)
         });
-        let _ = save(&snapshot);
         Some(v)
     }
 
     /// Set `key`, or (None) mark it deleted.
     pub(super) fn set(key: &str, value: Option<&str>) -> AppResult<()> {
-        let snapshot = with(|m| {
+        // saved under the lock: `forget` in between would let an older map be written back
+        with(|m| {
             m.insert(key.to_string(), value.unwrap_or_default().to_string());
-            m.clone()
-        });
-        save(&snapshot)
+            save(m)
+        })?
+    }
+}
+
+/// Whether `path` isn't as it was at the last call (or this is the first).
+fn changed(path: &Path) -> bool {
+    let now = std::fs::metadata(path).ok().and_then(|m| Some((m.modified().ok()?, m.len())));
+    SEEN.lock().insert(path.to_path_buf(), now) != Some(now)
+}
+
+/// Read the secrets again if `path` (what they belong to) changed since the last call.
+pub fn reload_if_changed(path: &Path) {
+    // in memory there's nothing to read them from again
+    if changed(path) && !in_memory() {
+        #[cfg(target_os = "macos")]
+        vault::forget();
+        CACHE.lock().clear();
     }
 }
 
@@ -139,18 +174,37 @@ pub fn set(key: &str, value: &str) -> AppResult<()> {
 }
 
 pub fn delete(key: &str) {
+    let _ = try_delete(key);
+}
+
+/// [`delete`], saying when the keychain refused: the secret would be back after a restart.
+pub fn try_delete(key: &str) -> AppResult<()> {
     CACHE.lock().remove(key);
     if in_memory() {
-        return;
+        return Ok(());
     }
     // macOS: marked deleted in the vault (an older version's separate item is left alone:
     // removing it may ask the user, and it's never read again).
     #[cfg(target_os = "macos")]
-    {
-        let _ = vault::set(key, None);
-    }
+    return vault::set(key, None);
     #[cfg(not(target_os = "macos"))]
-    if let Ok(e) = keyring::Entry::new(service(), key) {
-        let _ = e.delete_credential();
+    match keyring::Entry::new(service(), key)?.delete_credential() {
+        Err(keyring::Error::NoEntry) => Ok(()),
+        r => Ok(r?),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_file_is_noticed_once() {
+        let path = std::env::temp_dir().join(format!("devcat-secrets-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "a").unwrap();
+        assert!(changed(&path) && !changed(&path));
+        std::fs::write(&path, "ab").unwrap();
+        assert!(changed(&path) && !changed(&path));
+        let _ = std::fs::remove_file(&path);
     }
 }

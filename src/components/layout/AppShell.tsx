@@ -49,6 +49,7 @@ import { zoomUi } from "../../features/appearance/fonts";
 import { PairPrompt } from "../../features/mobile/PairPrompt";
 import { startMobileStatus } from "../../features/mobile/store";
 import ComputersPanel, { AddComputerDialog } from "../../features/computers/ComputersPanel";
+import { CopyConnectionsDialog } from "../../features/computers/ConnectionsDialog";
 import FolderDialog from "../../features/computers/FolderDialog";
 import { startComputers, useComputers } from "../../features/computers/store";
 import { startUpdateChecks, useUpdate } from "../../features/update/store";
@@ -227,6 +228,7 @@ export default function AppShell() {
       <ShortcutsDialog />
       <TerminalHostDialog />
       <FolderDialog />
+      <CopyConnectionsDialog />
       <QuickOpen />
       <Setup />
       <Tour />

@@ -36,6 +36,8 @@ impl ConnectionStore {
             .into_iter()
             .find(|c| c.id == id)
             .ok_or_else(|| AppError::msg(format!("Connection {id} not found")))?;
+        // after the list was read: its secrets were saved before it (another process's edit)
+        crate::secrets::reload_if_changed(&self.path);
         c.password = get_secret(&format!("{id}:password"));
         if let Some(ssh) = c.ssh.as_mut() {
             ssh.password = get_secret(&format!("{id}:ssh"));

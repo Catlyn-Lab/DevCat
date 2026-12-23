@@ -12,6 +12,19 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Agents over MCP**:
+  - **Pause AI access** is in the ⚙️ Settings menu, and in the **DevCat** menu on macOS. While it's paused, the Settings
+    icon has an amber dot.
+  - DevCat Mobile can answer **Ask me before an agent changes data**: a phone or browser paired with full access shows
+    exactly what would run, with **Run it** and **Don't allow**. A read-only one can't, and changes on an SSH session
+    are answered on the computer. It works with `devcat serve` too. Update DevCat Mobile and the computer.
+  - An agent hears when its list of connection resources changed.
+- **Copy connections between your computers**: Sidebar → Computers, right-click a computer paired with full access →
+  **Copy connections from here…**. It lists that computer's connections and projects, with where each one connects and
+  what would change here. Only what you tick is imported.
+  - Passwords, keys and kubeconfigs are never sent: you enter them here. A connection that would go to another server, or
+    with another user, tunnel or TLS setting, loses the password saved here.
+  - AI access is off for a new connection, unless you pick the other computer's setting. Update DevCat on both computers.
 - **Terminals can survive a crash of DevCat** (#250), off by default: **Settings → Terminals → Keep terminals running if
   DevCat crashes**. New terminals, and the agents in them, then run in a small process of their own. If DevCat crashes or is
   force-quit, they go on for up to 24 hours and come back in tabs, with their output, when you start DevCat again. If you

@@ -14,6 +14,7 @@ mod claude;
 mod cli;
 mod commands;
 mod computers;
+mod conn_share;
 mod crashlog;
 mod db;
 mod devdata;
@@ -244,6 +245,8 @@ pub fn run() {
                 tauri::WindowEvent::CloseRequested { api, .. } if page_crash::on_close(window) => api.prevent_close(),
                 // A closed window takes its terminals, Claude runs and k8s streams with it.
                 tauri::WindowEvent::Destroyed => windows::on_destroyed(window.label()),
+                // back from a terminal where `devcat mcp off` ran
+                tauri::WindowEvent::Focused(true) => mcp_gate::show_paused(),
                 _ => {}
             }
         })
@@ -508,6 +511,8 @@ pub fn run() {
             computers::computers_read_local,
             computers::computers_open_file,
             computers::computers_clipboard,
+            conn_share::computers_connections_pull,
+            conn_share::computers_connections_apply,
             rooms::rooms_info,
             rooms::room_create,
             rooms::room_invite,
