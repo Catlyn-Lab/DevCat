@@ -3,7 +3,7 @@
 // the computer is kept awake.
 // Tickets have their own view in the left bar.
 import clsx from "clsx";
-import { AppWindow, ArrowUpCircle, Bot, Brain, Compass, FileDown, FileUp, Keyboard, MousePointerClick, Palette, Plug, Settings, Smartphone, Wand2 } from "lucide-react";
+import { AppWindow, ArrowUpCircle, Bot, Brain, Compass, FileDown, FileUp, Keyboard, MousePointerClick, Palette, Plug, Settings, Smartphone, SquareTerminal, Wand2 } from "lucide-react";
 import { openSetup, startTour } from "../../features/onboarding/store";
 import { openIntegrations } from "../../features/integrations/store";
 import { openAppearance } from "../../features/appearance/AppearanceDialog";
@@ -14,6 +14,7 @@ import { KeepAwakeButton, useKeepAwake } from "../../features/keepawake/KeepAwak
 import { openMemory } from "../../features/memory/MemoryDialog";
 import { useMobile } from "../../features/mobile/store";
 import { openReviewDialog } from "../../features/review/ReviewUrlDialog";
+import { openTerminalHost } from "../../features/terminal/TerminalHostDialog";
 import { openSetupExport, openSetupImport } from "../../features/setupTransfer/SetupTransferDialog";
 import { useUpdate } from "../../features/update/store";
 import { NEW_WINDOW_SHORTCUT, openNewWindow } from "../../lib/windows";
@@ -32,6 +33,7 @@ export function SettingsMenu() {
       { label: "Appearance…", icon: <Palette className="size-3.5" />, onClick: openAppearance },
       { label: "AI connections…", icon: <Plug className="size-3.5" />, onClick: () => openManageProviders() },
       { label: "AI memory…", icon: <Brain className="size-3.5" />, onClick: () => openMemory() },
+      { label: "Terminals…", icon: <SquareTerminal className="size-3.5" />, onClick: openTerminalHost },
       { label: "Agent bots…", icon: <Bot className="size-3.5" />, onClick: openIntegrations },
       "separator",
       { label: "New window", icon: <AppWindow className="size-3.5" />, shortcut: NEW_WINDOW_SHORTCUT, onClick: () => void openNewWindow(useConnections.getState().focusProjectId) },

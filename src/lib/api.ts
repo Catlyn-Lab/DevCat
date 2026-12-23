@@ -423,7 +423,10 @@ export const api = {
   /** The window for what belongs to none in particular: see `isFallbackWindow`. */
   fallbackWindow: () => invoke<string | null>("fallback_window"),
   /** Asked once as the page starts: did the window's last page crash, and which of its terminals still run? */
-  pageRecover: () => invoke<{ lost: "crashed" | "frozen" | null; terminals: { id: string; cwd: string; program: string; agent: boolean }[] }>("page_recover"),
+  pageRecover: () => invoke<Recovered>("page_recover"),
+  /** The terminal host (Settings → Terminals): a process that keeps the terminals when DevCat dies. */
+  terminalHostStatus: () => invoke<TerminalHostStatus>("terminal_host_status"),
+  terminalHostSet: (on: boolean) => invoke<TerminalHostStatus>("terminal_host_set", { on }),
   /** End the process a "memory-guard" event was about. */
   memoryGuardEnd: (ptyId: string, pid: number, started: string) => invoke<void>("memory_guard_end", { ptyId, pid, started }),
   ptyWrite: (id: string, data: string) => invoke<void>("pty_write", { id, data }),
@@ -433,6 +436,20 @@ export const api = {
   // kubernetes contexts (used by the connection dialog; implemented in infra/k8s.rs)
   k8sContexts: (kubeconfigPath?: string | null) => invoke<string[]>("k8s_contexts", { kubeconfigPath }),
 };
+
+/** `died`: DevCat itself did, and the terminal host kept its terminals, but for `ended` of them. */
+export interface Recovered {
+  lost: "crashed" | "frozen" | "died" | null;
+  terminals: { id: string; cwd: string; program: string; agent: boolean; origin: string; cols: number; rows: number; startedAt: number }[];
+  ended: number;
+}
+
+/** `problem`: why terminals run in DevCat's own process although it's on. */
+export interface TerminalHostStatus {
+  on: boolean;
+  terminals: number;
+  problem: string | null;
+}
 
 export function errMsg(e: unknown): string {
   if (typeof e === "string") return e;

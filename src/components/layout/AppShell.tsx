@@ -58,6 +58,7 @@ import { IS_MAC, NEW_WINDOW_SHORTCUT, openNewWindow, takeLaunchTab } from "../..
 import "../../store/projectFolders";
 import "../../features/files/openedFiles";
 import { recoverPage } from "../../features/terminal/recover";
+import { TerminalHostDialog } from "../../features/terminal/TerminalHostDialog";
 import "../../features/terminal/memoryGuard";
 import { openQuickOpen, QuickOpen, useQuickOpen } from "../../features/files/QuickOpen";
 import { openTab, useTabs } from "../../store/tabs";
@@ -224,6 +225,7 @@ export default function AppShell() {
       <PairPrompt />
       <AddComputerDialog />
       <ShortcutsDialog />
+      <TerminalHostDialog />
       <FolderDialog />
       <QuickOpen />
       <Setup />

@@ -32,7 +32,17 @@ fn can_self_install() -> bool {
 /// Ask the update server for a newer version. None = up to date.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn update_check(app: AppHandle) -> AppResult<Option<UpdateInfo>> {
-    let updater = app.updater().map_err(|e| AppError::msg(format!("Updater unavailable: {e}")))?;
+    // (Windows: the installer starts and DevCat exits at once, without the end of `update_install`)
+    let exiting = app.clone();
+    let updater = app
+        .updater_builder()
+        .on_before_exit(move || {
+            crate::claude::host::quit();
+            crate::claude::host::ends();
+            exiting.cleanup_before_exit();
+        })
+        .build();
+    let updater = updater.map_err(|e| AppError::msg(format!("Updater unavailable: {e}")))?;
     let found = updater.check().await.map_err(|e| AppError::msg(format!("Could not check for updates: {e}")))?;
     let info = found.as_ref().map(|u| UpdateInfo {
         version: u.version.clone(),

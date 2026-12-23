@@ -47,7 +47,7 @@ struct Server {
 }
 
 /// HMAC-SHA256 of the pty id under the secret, as hex.
-fn token_for(secret: &[u8], pty_id: &str) -> String {
+pub(crate) fn token_for(secret: &[u8], pty_id: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut key = [0u8; 64];
     key[..secret.len().min(64)].copy_from_slice(&secret[..secret.len().min(64)]);
@@ -213,9 +213,63 @@ async fn handle(mut sock: tokio::net::TcpStream) {
         return;
     }
     let Ok(hook) = serde_json::from_slice::<Value>(&body) else { return };
-    let (status, change) = apply(pty_id, &hook, chrono::Utc::now().timestamp_millis());
-    super::emit("agent-status", serde_json::to_value(&status).unwrap_or_default());
-    super::on_change(&status, change).await;
+    came(pty_id, &hook, chrono::Utc::now().timestamp_millis()).await;
+}
+
+type Forward = Box<dyn Fn(&str, &Value, i64) + Send + Sync>;
+static FORWARD: OnceCell<Forward> = OnceCell::new();
+
+/// The terminal host (`claude::host`): hooks go on to the DevCat that is attached, which tells the user.
+pub fn forward_to(f: impl Fn(&str, &Value, i64) + Send + Sync + 'static) {
+    let _ = FORWARD.set(Box::new(f));
+}
+
+/// A hook of terminal `pty_id` that came at `at` (ms). The status changes at once, so hooks keep their order;
+/// what's returned tells the user.
+pub fn came(pty_id: &str, hook: &Value, at: i64) -> impl Future<Output = ()> + Send + 'static {
+    let (status, change) = apply(pty_id, hook, at);
+    let forwarded = FORWARD.get().map(|f| f(pty_id, &only_used(hook), at)).is_some();
+    if !forwarded {
+        super::emit("agent-status", serde_json::to_value(&status).unwrap_or_default());
+    }
+    async move {
+        if !forwarded {
+            super::on_change(&status, change).await;
+        }
+    }
+}
+
+/// What `apply` reads of a hook (a tool's result can be long).
+fn only_used(hook: &Value) -> Value {
+    let used = ["hook_event_name", "cwd", "session_id", "message", "notification_type"];
+    Value::Object(used.iter().filter_map(|k| Some((k.to_string(), hook.get(*k)?.clone()))).collect())
+}
+
+/// The status as another process needs it to go on with it (`restore`).
+pub fn export(pty_id: &str) -> Option<Value> {
+    let a = get(pty_id)?;
+    let mut v = serde_json::to_value(&a).ok()?;
+    v["turnStarted"] = a.turn_started.into();
+    v["noteAt"] = a.note_at.into();
+    Some(v)
+}
+
+pub fn restore(v: Value) {
+    let text = |k: &str| v[k].as_str().map(str::to_string);
+    let (Some(pty_id), Some(status)) = (text("ptyId"), text("status")) else { return };
+    let a = AgentStatus {
+        pty_id: pty_id.clone(),
+        cwd: text("cwd"),
+        session_id: text("sessionId"),
+        status,
+        since: v["since"].as_i64().unwrap_or(0),
+        message: text("message"),
+        last_turn_ms: v["lastTurnMs"].as_i64(),
+        turn_started: v["turnStarted"].as_i64(),
+        note_at: v["noteAt"].as_i64().unwrap_or(i64::MIN / 2),
+    };
+    super::emit("agent-status", serde_json::to_value(&a).unwrap_or_default());
+    AGENTS.lock().insert(pty_id, a);
 }
 
 /// Minimal HTTP/1.1 request reader: (path, body). Bodies over 1 MB are refused.
@@ -295,6 +349,22 @@ mod tests {
         assert_eq!((s.status.as_str(), c), ("idle", Change::Other));
         assert!(get(id).is_some());
         AGENTS.lock().remove(id);
+    }
+
+    #[test]
+    fn a_status_goes_on_in_another_process() {
+        let id = "t-handover";
+        apply(id, &json!({ "hook_event_name": "UserPromptSubmit", "cwd": "/p", "session_id": "S" }), 1000);
+        let (was, _) = apply(id, &json!({ "hook_event_name": "Notification", "message": "May I?" }), 2000);
+        let v = export(id).unwrap();
+        AGENTS.lock().remove(id);
+        restore(v);
+        assert_eq!(get(id), Some(was));
+        let (_, c) = apply(id, &json!({ "hook_event_name": "Stop" }), 5000);
+        assert_eq!(c, Change::Finished { ran_ms: 4000 }, "the turn began before");
+        AGENTS.lock().remove(id);
+        let long = json!({ "hook_event_name": "PostToolUse", "tool_response": "x", "session_id": "S" });
+        assert_eq!(only_used(&long), json!({ "hook_event_name": "PostToolUse", "session_id": "S" }));
     }
 
     #[test]

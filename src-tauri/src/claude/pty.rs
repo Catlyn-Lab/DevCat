@@ -7,6 +7,7 @@
 //!   `pty-resize` → { id, cols, rows }  (a viewer resized it: a window showing a phone's terminal follows)
 //!   `pty-exit`   → { id, code }
 use super::flow::{Flow, Outlet};
+use super::host;
 use super::locate;
 use super::remote::LoginPrompt;
 use super::runner::Sink;
@@ -14,7 +15,7 @@ use crate::error::{AppError, AppResult};
 use base64::Engine;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde_json::json;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -33,7 +34,7 @@ const BATCH_BYTES: usize = 16 * 1024;
 const READ_AHEAD: usize = 64;
 
 /// What the remote app shows about a terminal.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PtyInfo {
     pub id: String,
@@ -81,6 +82,8 @@ struct Pty {
     typed: std::sync::atomic::AtomicBool,
     /// The program has exited (set by the exit watcher).
     exited: Arc<std::sync::atomic::AtomicBool>,
+    /// The terminal host has it (`host/`): what closes it there.
+    close: Option<Box<dyn Fn() + Send + Sync>>,
     /// When `redraw_soon` last made the program draw its screen again.
     redrawn: Mutex<Option<Instant>>,
 }
@@ -119,7 +122,7 @@ fn default_shell() -> CommandBuilder {
 /// program's), and never after the user typed something (then they're past the login, or doing
 /// it). Typing an answer to another of ssh's questions doesn't count: "yes" to an unknown host
 /// key, a jump host's password, a one-time code.
-struct AutoPass {
+pub(super) struct AutoPass {
     password: Option<String>,
     prompt: LoginPrompt,
     seen: usize,
@@ -335,21 +338,66 @@ pub(crate) async fn open(
         }
         None => build_command(cwd, program, args, env).await?,
     };
-    let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| AppError::msg(format!("openpty: {e}")))?;
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| AppError::msg(format!("Failed to start terminal program: {e}")))?;
-    drop(pair.slave); // so the reader sees EOF once the child exits
-    let mut reader = pair.master.try_clone_reader().map_err(|e| AppError::msg(e.to_string()))?;
-    let writer = pair.master.take_writer().map_err(|e| AppError::msg(e.to_string()))?;
+    // In the terminal host, when it's on. Not what depends on an SSH host: see host/mod.rs.
+    let hosted = if host::wanted() && super::remote::Target::parse(shown).is_none() {
+        match host::open(&info, &cmd).await {
+            Ok(s) => Some(s),
+            Err(host::Fail::Program(e)) => return Err(e),
+            Err(host::Fail::NoHost(_)) => None,
+        }
+    } else {
+        None
+    };
+    let started = match hosted {
+        Some(s) => s,
+        None => Started::here(cmd, cols, rows)?,
+    };
+    start(info, started, Some(autopass), sink.clone(), Outlet::everywhere(sink), None);
+    Ok(id)
+}
+
+/// A program that runs in a terminal: here, or in the terminal host (`host/client.rs`).
+pub(super) struct Started {
+    pub master: Box<dyn MasterPty + Send>,
+    pub reader: Box<dyn Read + Send>,
+    pub writer: Box<dyn Write + Send>,
+    pub child: Box<dyn Child + Send + Sync>,
+    pub close: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Its output from before (a terminal taken over).
+    pub shown: Vec<u8>,
+}
+
+impl Started {
+    /// Start `cmd` in a terminal of this process.
+    pub fn here(cmd: CommandBuilder, cols: u16, rows: u16) -> AppResult<Started> {
+        let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| AppError::msg(format!("openpty: {e}")))?;
+        let child = pair.slave.spawn_command(cmd).map_err(|e| AppError::msg(format!("Failed to start terminal program: {e}")))?;
+        drop(pair.slave); // so the reader sees EOF once the child exits
+        let reader = pair.master.try_clone_reader().map_err(|e| AppError::msg(e.to_string()))?;
+        let writer = pair.master.take_writer().map_err(|e| AppError::msg(e.to_string()))?;
+        Ok(Started { master: pair.master, reader, writer, child, close: None, shown: vec![] })
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+}
+
+/// List the terminal and follow its program: output to `out`, `pty-exit` to `sink`.
+pub(super) fn start(info: PtyInfo, started: Started, mut autopass: Option<AutoPass>, sink: Sink, out: Outlet, owner: Option<String>) {
+    let id = info.id.clone();
+    let Started { master, mut reader, writer, mut child, close, shown } = started;
     let pty = Arc::new(Pty {
-        master: Mutex::new(pair.master),
+        master: Mutex::new(master),
         writer: Mutex::new(Some(writer)),
         killer: Mutex::new(child.clone_killer()),
         pid: child.process_id(),
-        owner: Mutex::new(None),
+        owner: Mutex::new(owner),
         info: Mutex::new(info),
-        flow: Flow::new(id.clone(), Outlet { all: sink.clone(), taps: crate::events::tap_sink(), window: crate::events::window_sink() }),
+        flow: Flow::new(id.clone(), out, shown),
         typed: std::sync::atomic::AtomicBool::new(false),
         exited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        close,
         redrawn: Mutex::new(None),
     });
     let exited = pty.exited.clone();
@@ -382,7 +430,8 @@ pub(crate) async fn open(
                 }
             }
             pty.flow.push(&batch);
-            if let Some(answer) = autopass.feed(&batch, Instant::now(), pty.typed.swap(false, std::sync::atomic::Ordering::Relaxed)) {
+            let typed = pty.typed.swap(false, std::sync::atomic::Ordering::Relaxed);
+            if let Some(answer) = autopass.as_mut().and_then(|a| a.feed(&batch, Instant::now(), typed)) {
                 if let Some(w) = pty.writer.lock().as_mut() {
                     let _ = w.write_all(answer.as_bytes()).and_then(|_| w.flush());
                 }
@@ -405,7 +454,11 @@ pub(crate) async fn open(
         if let Some(l) = leader {
             let left = super::procs::of_session(l);
             if !left.is_empty() {
-                std::thread::spawn(move || super::procs::end(&left, LEFTOVERS_GRACE));
+                let ending = Ending::new();
+                std::thread::spawn(move || {
+                    let _ending = ending;
+                    super::procs::end(&left, LEFTOVERS_GRACE);
+                });
             }
         }
         // Flush remaining output first (bounded: background jobs may keep the tty open).
@@ -416,7 +469,8 @@ pub(crate) async fn open(
         // still listed: it ended by itself (closing a tab takes it out first, `pty_close`)
         let ended_itself = PTYS.lock().remove(&pid);
         crate::notify::hooks::forget(&pid);
-        if let Some(p) = ended_itself {
+        // (the host passes the end on: DevCat tells)
+        if let Some(p) = ended_itself.filter(|_| !host::is_host()) {
             let info = p.info.lock().clone();
             if crate::notify::is_agent_cli(&info.program) {
                 crate::rt::spawn(async move { crate::notify::agent_exited(&info).await });
@@ -424,7 +478,6 @@ pub(crate) async fn open(
         }
         sink("pty-exit", json!({ "id": pid, "code": code }));
     });
-    Ok(id)
 }
 
 /// Open a terminal in `cwd`. `program`: "claude" (resolved binary), None (login shell) or any program.
@@ -698,13 +751,36 @@ fn wait_exits(ptys: &[Arc<Pty>], until: Instant) {
 /// as crashed; anything still there afterwards is ended.
 fn end(pty: Arc<Pty>) {
     pty.flow.drain();
+    if let Some(close) = &pty.close {
+        return close();
+    }
+    let ending = Ending::new();
     std::thread::spawn(move || {
+        let _ending = ending;
         if pty.info.lock().agent {
             ask_to_exit(&pty);
             wait_exits(std::slice::from_ref(&pty), Instant::now() + CLAUDE_EXIT);
         }
         kill_all(&pty, CLOSE_GRACE);
     });
+}
+
+/// Programs that are being ended after their terminal is gone from `PTYS` (the host doesn't exit before).
+static ENDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Ending;
+
+impl Ending {
+    fn new() -> Ending {
+        ENDING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ending
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        ENDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// Close the terminal: its program ends (`pty-exit` still follows).
@@ -731,8 +807,10 @@ pub fn close_owned_by(label: &str) {
 /// End every terminal (app exit): the Claude Code ones are asked to exit, all together, and get
 /// the same time to before everything is killed, with what every terminal started.
 pub fn shutdown_all() {
-    let all: Vec<Arc<Pty>> = PTYS.lock().drain().map(|(_, p)| p).collect();
-    all.iter().for_each(|p| p.flow.drain());
+    // The terminal host does the same with its own, at the same time.
+    host::quit();
+    let (hosted, all): (Vec<Arc<Pty>>, Vec<Arc<Pty>>) = PTYS.lock().drain().map(|(_, p)| p).partition(|p| p.close.is_some());
+    all.iter().chain(&hosted).for_each(|p| p.flow.drain());
     let claude: Vec<Arc<Pty>> = all.iter().filter(|p| p.info.lock().agent).cloned().collect();
     let asks: Vec<_> = claude.iter().cloned().map(|p| std::thread::spawn(move || ask_to_exit(&p))).collect();
     for a in asks {
@@ -748,6 +826,54 @@ pub fn shutdown_all() {
         }
     }
     super::procs::end(&procs, QUIT_GRACE);
+    host::ends();
+}
+
+// ---------------------------------------------------------------- for the terminal host's own side (host/server.rs)
+
+/// No terminal runs, and no program of a closed one is still being ended.
+pub(super) fn none_left() -> bool {
+    PTYS.lock().is_empty() && ENDING.load(std::sync::atomic::Ordering::SeqCst) == 0
+}
+
+/// Raw input.
+pub(super) fn type_in(id: &str, data: &[u8]) -> AppResult<()> {
+    let pty = get(id)?;
+    let mut w = pty.writer.lock();
+    let w = w.as_mut().ok_or_else(|| AppError::msg("Terminal input is closed"))?;
+    w.write_all(data)?;
+    w.flush()?;
+    Ok(())
+}
+
+/// DevCat answers for the new terminal `id`.
+pub(super) fn watched(id: &str) {
+    if let Ok(p) = get(id) {
+        p.flow.ack(0);
+    }
+}
+
+/// DevCat attached: `show` it every terminal with its output so far; it answers for them from here on.
+pub(super) fn watch_again(show: impl Fn(PtyInfo, Option<u32>, &[u8], u64)) {
+    let mut all: Vec<Arc<Pty>> = PTYS.lock().values().cloned().collect();
+    all.sort_by_key(|p| p.info.lock().started_at);
+    for p in all {
+        let info = p.info.lock().clone();
+        p.flow.attach(|data, end| show(info, p.pid, data, end));
+    }
+}
+
+/// DevCat is gone: the programs go on without waiting for it.
+pub(super) fn nobody_watches() {
+    let all: Vec<Arc<Pty>> = PTYS.lock().values().cloned().collect();
+    all.iter().for_each(|p| p.flow.detach());
+}
+
+/// The terminals taken over that belong to no window (a phone started them).
+pub(crate) fn hosted_without_window() -> Vec<PtyInfo> {
+    let mut v: Vec<PtyInfo> = PTYS.lock().values().filter(|p| p.close.is_some() && p.owner.lock().is_none()).map(|p| p.info.lock().clone()).collect();
+    v.sort_by_key(|i| i.started_at);
+    v
 }
 
 #[cfg(all(test, unix))]

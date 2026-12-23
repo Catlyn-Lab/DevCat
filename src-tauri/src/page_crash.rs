@@ -13,7 +13,8 @@
 //! with it), so `on_close` asks first, in a dialog of the OS: keep them, and a new window takes them
 //! over, or end them. That is also the way out for a page that crashed on Linux.
 //!
-//! The terminals live in this process, so quitting DevCat, or DevCat itself dying, still ends them.
+//! The terminals live in this process, so quitting DevCat, or DevCat itself dying, still ends them, unless they
+//! run in the terminal host (`claude/host`, off by default): then the first page of the next DevCat gets them.
 use crate::claude::pty::{self, PtyInfo};
 use crate::error::AppResult;
 use once_cell::sync::Lazy;
@@ -41,6 +42,8 @@ enum Lost {
     /// The page didn't answer, and the user closed its window but kept the terminals.
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     Frozen,
+    /// DevCat itself died; the terminal host kept them.
+    Died,
 }
 
 static CRASHES: Lazy<Mutex<HashMap<String, Crashes>>> = Lazy::new(Default::default);
@@ -342,14 +345,24 @@ pub struct Recovered {
     lost: Option<Lost>,
     /// The window's terminals that still run, oldest first.
     terminals: Vec<PtyInfo>,
+    /// With `Died`: terminals that were ended, because another version of DevCat had started them.
+    ended: usize,
 }
 
 /// Asked by every page as it starts. A new window has nothing to bring back.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn page_recover(window: crate::events::Owner) -> AppResult<Recovered> {
+    // (terminals of a DevCat that died are on their way: at once when there are none)
+    crate::claude::host::ready().await;
     let label = window.label();
     let lost = CRASHES.lock().get_mut(label).and_then(|c| c.tell.take());
-    Ok(Recovered { lost, terminals: pty::owned_by(label) })
+    let mut terminals = pty::owned_by(label);
+    if let Some(ended) = crate::claude::host::adopted() {
+        // also the ones a phone started
+        terminals.extend(pty::hosted_without_window());
+        return Ok(Recovered { lost: Some(Lost::Died), terminals, ended });
+    }
+    Ok(Recovered { lost, terminals, ended: 0 })
 }
 
 #[cfg(test)]
