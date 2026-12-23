@@ -19,6 +19,12 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
     exactly what would run, with **Run it** and **Don't allow**. A read-only one can't, and changes on an SSH session
     are answered on the computer. It works with `devcat serve` too. Update DevCat Mobile and the computer.
   - An agent hears when its list of connection resources changed.
+- **Copy connections between your computers**: Sidebar → Computers, right-click a computer paired with full access →
+  **Copy connections from here…**. It lists that computer's connections and projects, with where each one connects and
+  what would change here. Only what you tick is imported.
+  - Passwords, keys and kubeconfigs are never sent: you enter them here. A connection that would go to another server, or
+    with another user, tunnel or TLS setting, loses the password saved here.
+  - AI access is off for a new connection, unless you pick the other computer's setting. Update DevCat on both computers.
 - **Page review on macOS**:
   - The page no longer covers the Review tab's toolbar.
   - A page that doesn't load (its server is down) no longer quits DevCat when an agent looks at it. **Reload** loads it once

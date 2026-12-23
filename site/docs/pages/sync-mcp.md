@@ -143,3 +143,19 @@ folder); **Clear** empties it.
 - `--agent <id>`: which agent the config is for (Sync MCP writes it).
 
 Sync MCP edits files on this computer, so it isn't available from DevCat Mobile.
+
+## Your other computers
+
+DevCat keeps the agents of each computer in sync with that computer's own connections. To bring the connections of
+another computer over, pair it under **Computers** in the sidebar with **full access**. Then right-click it →
+**Copy connections from here…**.
+
+1. DevCat lists its connections and projects. Each one shows where it connects and what it would change here.
+2. Tick the ones you want. Nothing is ticked for you, and nothing is copied later by itself.
+3. For each connection, keep AI access **Off** or pick what the other computer has.
+4. Click **Import**, then enter the passwords.
+
+Passwords, SSH keys and kubeconfigs are never sent. If a connection you already have would go to another host, port,
+user, tunnel or TLS setting, DevCat deletes the password saved here and you enter it again. SSH sessions, JDBC
+connections, local SQLite files and connection strings with a login are left out, and the list says why. To move
+everything with its passwords, use **Settings → Export setup**.

@@ -165,7 +165,7 @@ Full, and a Read-only pairing can only watch.
 
 - **Same dispatcher, nothing new on the host.** Pairing, approval, Full / Read-only, revoke and every
   refusal live in `remote/dispatch.rs`. Don't add a command or relax a check there for the desktop
-  client. Host wording says "device", not "phone". **One exception**, at the owner's request (22 Dec 2026):
+  client. Host wording says "device", not "phone". Two exceptions. **The first**, at the owner's request (22 Dec 2026):
   `ai_sessions` and `ai_conversation` (`ai/history.rs`), the past sessions of every coding agent in a folder and one
   of them as Markdown. Any paired device with **Full** access may call them, a computer or a phone. A Read-only
   device is refused (`dispatch::FULL_ONLY`, `may_call`), SSH folders are refused, and secrets in titles, prompts
@@ -173,6 +173,20 @@ Full, and a Read-only pairing can only watch.
   move a check to the client. `ai_folders` (23 Dec 2026) has the same
   rule: it lists the folders that hold those sessions. The exception covers these three commands only. The test
   `past_conversations_need_full_access` guards it.
+- **Second exception: `connections_share`** (`conn_share.rs`, 23 Dec 2026, #18), the host's connection definitions,
+  projects and AI access for the panel's **Copy connections from here…**. Keep these rules:
+  - Only another computer paired with **Full** access may call it: a Read-only device, a phone and a browser are refused.
+    It stays out of `CALLS`: `computers_connections_pull` calls it, on the user's click only, never on a timer, on
+    connecting or at start.
+  - The host never sends a secret: no password, connection string with a login or an unknown parameter, kubeconfig, key or
+    path to one. `OPTIONS` and `URL_KEYS` are allowlists; add only what can't hold a secret. SSH sessions, JDBC and
+    what only exists on that computer (a SQLite file, a local Docker) stay out. What is left out is named with the reason.
+  - The importing computer checks everything again (`problem`), ids too: they are parts of keychain keys. The window shows each item
+    with its address and changes, nothing ticked, and `computers_connections_apply` saves only ticked items of the list it showed.
+  - A connection whose host, port, user, URL, options, tunnel, VPN or TLS changes (`moved`) has its saved password deleted
+    **before** it's saved, and the user enters it again.
+  - AI access starts **Off** for a new connection, and for one that moved, changed project or is no longer read-only,
+    unless the user picks the other computer's in its row. A project's `mcp_writes`, folders and (for one that is here) allowed agents never come along.
 - **`computers_call` has its own allowlist** (`computers::CALLS`: `pty_*`, `agents`, `home_dir`,
   `list_projects`, `claude_projects`, `claude_sessions`, `ai_sessions`, `ai_conversation`, `fs_list`,
   `ai_providers_list`, and for a pasted file `paste_dir`, `fs_upload`, `fs_upload_cancel`). Adding to it is a security change: say why in the PR, and keep the

@@ -208,6 +208,10 @@ Small and additive:
 - **On the Mac**, "Stay awake while phones are paired" (DevCat → Mobile) keeps it reachable; that's the
   user's choice, worth a hint in the pairing dialog.
 
+- **Copy connections from here…** (#18): `connections_share` is new on the host, for a computer paired Full only. It
+  sends definitions without any secret, on the user's click, and the user ticks what is imported. The rules are in
+  AGENTS.md, "Remote computers" (`src-tauri/src/conn_share.rs`).
+
 ## Performance
 
 - Keys are tiny `pty_write` calls; output comes back batched every ~12 ms / 16 KB (`claude/pty.rs`).

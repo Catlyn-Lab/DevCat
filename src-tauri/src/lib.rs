@@ -14,6 +14,7 @@ mod claude;
 mod cli;
 mod commands;
 mod computers;
+mod conn_share;
 mod crashlog;
 mod db;
 mod devdata;
@@ -501,6 +502,8 @@ pub fn run() {
             computers::computers_read_local,
             computers::computers_open_file,
             computers::computers_clipboard,
+            conn_share::computers_connections_pull,
+            conn_share::computers_connections_apply,
             rooms::rooms_info,
             rooms::room_create,
             rooms::room_invite,

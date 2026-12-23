@@ -191,7 +191,7 @@ pub const WRITES: &[&str] = &[
 /// Reads that a read-only device is refused too: every coding agent's past conversations of a folder
 /// (`ai/history.rs`), and the folders they are in. Full access only is the owner's rule for these
 /// (AGENTS.md, "Remote computers"). The changes agents wait to make too: they show the statements.
-pub const FULL_ONLY: &[&str] = &["ai_sessions", "ai_conversation", "ai_folders", "mcp_approval_pending"];
+pub const FULL_ONLY: &[&str] = &["ai_sessions", "ai_conversation", "ai_folders", "mcp_approval_pending", "connections_share"];
 
 /// Whether a device with this access may make the call at all.
 fn may_call(readonly: bool, cmd: &str) -> bool {
@@ -520,6 +520,10 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                 .await
                 .map(|l| l.into_iter().filter(|c| c.kind != crate::models::ConnectionKind::Ssh).collect::<Vec<_>>()),
         ),
+        // Computers → "Copy connections from here…" on another computer: definitions, never a secret
+        // (conn_share.rs; a named exception in AGENTS.md)
+        "connections_share" if !client.is_computer() => Err(json!("Only DevCat on another computer can copy the connections.")),
+        "connections_share" => out(crate::conn_share::share_this_computer(st())),
         "list_projects" => out(commands::projects::list_projects(st()).await),
         "open_connection_ids" => out(commands::connections::open_connection_ids(st()).await),
         "close_connection" => out(commands::connections::close_connection(st(), a!("id")).await),

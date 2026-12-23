@@ -287,6 +287,22 @@ pub async fn computers_connect(id: String) -> AppResult<()> {
     client()?.session(&id).await.map(|_| ()).map_err(AppError::msg)
 }
 
+/// The name of a paired computer, and the connections and projects it shares (`conn_share.rs`): the
+/// user clicked for them. Like `fs_download`, the call stays out of `CALLS`.
+pub(crate) async fn shared_connections(id: &str) -> Result<(String, Value), String> {
+    let c = client().map_err(|e| e.to_string())?;
+    let m = c.store().machines().into_iter().find(|m| m.id == id).ok_or("That computer isn't paired")?;
+    let name = info(&m, &[]).name;
+    if m.access != "full" {
+        return Err(format!("{name} paired this computer as read-only, and it shares its connections with full access only"));
+    }
+    let r = c.call(id, "connections_share", Value::Null).await.map_err(|e| {
+        let e = e.as_str().map_or_else(|| e.to_string(), String::from);
+        if e.contains("isn't available from a paired device") { format!("DevCat on {name} is too old for this: update it there") } else { e }
+    })?;
+    Ok((name, r))
+}
+
 /// Run an allowed call on a computer (`CALLS`). The error is what the computer said, or why it
 /// couldn't be reached. `view`: the tab that opens, attaches to or leaves a terminal (`Views`).
 #[cfg_attr(feature = "gui", tauri::command)]
@@ -498,7 +514,7 @@ fn may_fetch(computer: &str, name: &str, path: &str, access: &str) -> Result<(),
 
 /// Unicode format characters (category Cf) and line / paragraph separators: invisible, and some
 /// (U+202E) make a name show as another one.
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     matches!(c as u32,
         0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x08E2 | 0x180E | 0x200B..=0x200F | 0x2028..=0x202E
         | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F
@@ -779,7 +795,7 @@ mod tests {
             assert!(CALLS.contains(&c), "{c}");
         }
         // nothing that reaches past a terminal and the pickers
-        for c in ["fs_download", "fs_read", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "claude_transcript", "agent_open", "agent_send", "net_connect"] {
+        for c in ["fs_download", "fs_read", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "claude_transcript", "agent_open", "agent_send", "net_connect", "connections_share"] {
             assert!(!CALLS.contains(&c), "{c} must stay refused");
         }
         let (name, p) = translate("m-event", json!({ "id": "abc", "event": "pty-output", "payload": { "id": "T1" } })).unwrap();

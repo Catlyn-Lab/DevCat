@@ -139,18 +139,22 @@ pub fn set(key: &str, value: &str) -> AppResult<()> {
 }
 
 pub fn delete(key: &str) {
+    let _ = try_delete(key);
+}
+
+/// [`delete`], saying when the keychain refused: the secret would be back after a restart.
+pub fn try_delete(key: &str) -> AppResult<()> {
     CACHE.lock().remove(key);
     if in_memory() {
-        return;
+        return Ok(());
     }
     // macOS: marked deleted in the vault (an older version's separate item is left alone:
     // removing it may ask the user, and it's never read again).
     #[cfg(target_os = "macos")]
-    {
-        let _ = vault::set(key, None);
-    }
+    return vault::set(key, None);
     #[cfg(not(target_os = "macos"))]
-    if let Ok(e) = keyring::Entry::new(service(), key) {
-        let _ = e.delete_credential();
+    match keyring::Entry::new(service(), key)?.delete_credential() {
+        Err(keyring::Error::NoEntry) => Ok(()),
+        r => Ok(r?),
     }
 }

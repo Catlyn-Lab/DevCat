@@ -2,7 +2,7 @@
 // Mobile → Copy link there), then continue its Claude Code sessions, start new ones and open terminals
 // on it as tabs here (ComputerWorkspace.tsx).
 import clsx from "clsx";
-import { ChevronRight, FolderSearch, Monitor, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronRight, DatabaseBackup, FolderSearch, Monitor, MoreHorizontal, Plus } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Button, Dialog, Input } from "../../components/ui";
@@ -10,6 +10,7 @@ import { errMsg } from "../../lib/api";
 import { useContextMenu } from "../connections/ContextMenu";
 import { callError, computersApi, type Computer } from "./api";
 import { computerForgotten } from "../terminal/ptyBackend";
+import { openCopyConnections } from "./ConnectionsDialog";
 import { ComputerWorkspace } from "./ComputerWorkspace";
 import { shownState, useComputers, type Shown } from "./store";
 import { useRemoteWorkspaces } from "./workspaces";
@@ -35,7 +36,7 @@ export default function ComputersPanel() {
   const rowMenu = (e: React.MouseEvent, c: Computer) => {
     const full = c.access !== "readonly";
     menu.show(e, [
-      ...(full ? [{ label: "Browse folders…", icon: <FolderSearch className="size-3.5" />, onClick: () => { setOpen(c.id); useComputers.setState({ browsing: c }); } }, "separator" as const] : []),
+      ...(full ? [{ label: "Browse folders…", icon: <FolderSearch className="size-3.5" />, onClick: () => { setOpen(c.id); useComputers.setState({ browsing: c }); } }, { label: "Copy connections from here…", icon: <DatabaseBackup className="size-3.5" />, onClick: () => openCopyConnections(c) }, "separator" as const] : []),
       { label: "Rename…", onClick: () => setRenaming(c) },
       { label: "Pair again…", onClick: () => useComputers.setState({ adding: { again: c } }) },
       "separator",
