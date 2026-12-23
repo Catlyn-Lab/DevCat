@@ -18,6 +18,9 @@ fn main() {
         };
         std::process::exit(code);
     }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--terminal-host") {
+        std::process::exit(std::env::args_os().nth(2).map_or(2, |dir| devcat_lib::terminal_host_main(dir.as_ref())));
+    }
     if let Some(why) = devcat_lib::gui_refusal() {
         eprintln!("{why}");
         std::process::exit(1);

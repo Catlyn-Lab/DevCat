@@ -704,9 +704,17 @@ An event to a window is queued without limit while the window doesn't answer, so
   `page_crash::gone`.
 - **Closing a window ends its terminals only if its page answers** (`page_crash::on_close`). If the page does not
   answer, an OS dialog asks first, and **Keep running** hands the terminals to a new window. The terminals live in the
-  app's process: a quit ends them, and so does a crash of DevCat itself.
+  app's process: a quit ends them, and so does a crash of DevCat itself, unless they run in the terminal host.
+- **The terminal host** (`claude/host/`, off by default, `<data>/terminal-host.json`) is this program run as
+  `--terminal-host <folder>`; it keeps the terminals when DevCat dies. `pty.rs` sees a hosted terminal as a local one
+  (`Started`), so new terminal code works for both; what the host itself must do goes through `host/server.rs`.
+  Raise `PROTOCOL` when a message changes, and never change the greeting (`Hello` to `Welcome`): any DevCat must be able
+  to end any host. Whoever reaches the host runs programs as the user: keep the owner-only socket or pipe, the user
+  check and the proof of the token, and add no phone command for it. A host must never stay without terminals or
+  without a DevCat that can find it: a quit ends the one `host.json` names, attached or not, and one that is taken over
+  late is said to the page (`terminals-adopted`), or its terminals have no tab. Its tests run real processes: `cargo test --lib claude::host`.
 - **The memory guard only warns** (`memory_guard.rs`): it never ends a process by itself, and checks pid and start time
-  again before it ends the one the user chose. Desktop only: keep it, `pty_ack` and `page_recover` out of the phone
+  again before it ends the one the user chose. Desktop only: keep it, `pty_ack`, `page_recover` and `page_adopted` out of the phone
   dispatcher.
 
 ## Animations that run for a long time

@@ -26,3 +26,13 @@ mod plain {
 
 #[cfg(not(feature = "gui"))]
 pub use plain::{block_on, spawn, spawn_blocking};
+
+/// Run `f`, which sleeps or waits, where it may be called from async code: on a runtime worker the
+/// other tasks move away first. Without that, what `f` waits for may never run.
+pub fn may_block<R>(f: impl FnOnce() -> R) -> R {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}

@@ -129,8 +129,9 @@ tauri-winrt-notification = { version = "0.8", optional = true }
 # The web view: its crash event (page_crash.rs) and pictures of the reviewed page (`review::capture`), with the
 # crates wry itself uses.
 webview2-com = { version = "0.39", optional = true }
-# A terminal's processes and their memory (claude/procs.rs, memory_guard.rs; also without the app), and the capture.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell"] }
+# A terminal's processes and their memory (claude/procs.rs, memory_guard.rs; also without the app), who may use the
+# terminal host's pipe (claude/host/os.rs), and the capture.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Com", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_UI_Shell"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # zbus on tokio (the app's runtime), not its own async-io thread

@@ -41,6 +41,13 @@ pub struct Outlet {
     pub window: Sink,
 }
 
+impl Outlet {
+    /// `all`, and what of it only the phones or only the windows get.
+    pub fn everywhere(all: Sink) -> Outlet {
+        Outlet { all, taps: crate::events::tap_sink(), window: crate::events::window_sink() }
+    }
+}
+
 struct State {
     scrollback: Vec<u8>,
     /// Bytes output so far (what `scrollback` ends at).
@@ -66,8 +73,12 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub fn new(id: String, out: Outlet) -> Flow {
-        Flow { id, out, stall: STALL, st: Mutex::new(State { scrollback: Vec::new(), sent: 0, given: 0, acked: None, behind: false, hidden: false, draining: false }), moved: Condvar::new() }
+    /// `shown`: output from before (a terminal of the host, taken over).
+    pub fn new(id: String, out: Outlet, shown: Vec<u8>) -> Flow {
+        // (the host's window is DevCat, which itself waits up to `STALL` for its own)
+        let stall = if super::host::is_host() { STALL * 6 } else { STALL };
+        let sent = shown.len() as u64;
+        Flow { id, out, stall, st: Mutex::new(State { scrollback: shown, sent, given: sent, acked: None, behind: false, hidden: false, draining: false }), moved: Condvar::new() }
     }
 
     fn event(&self, data: &[u8], end: u64) -> serde_json::Value {
@@ -123,6 +134,15 @@ impl Flow {
     /// The window's page was hidden or shown.
     pub fn set_hidden(&self, hidden: bool) {
         self.st.lock().hidden = hidden;
+        self.moved.notify_all();
+    }
+
+    /// `show` the output kept to a window that attaches, which answers from here on. Nothing comes between
+    /// that and the next output.
+    pub fn attach(&self, show: impl FnOnce(&[u8], u64)) {
+        let mut st = self.st.lock();
+        (st.acked, st.behind, st.hidden, st.given) = (Some(st.sent), false, false, st.sent);
+        show(&st.scrollback, st.sent);
         self.moved.notify_all();
     }
 
@@ -200,7 +220,7 @@ mod tests {
             })
         };
         let out = Outlet { all: to(vec![win.clone(), tap.clone()]), taps: to(vec![tap.clone()]), window: to(vec![win.clone()]) };
-        let mut f = Flow::new("t".into(), out);
+        let mut f = Flow::new("t".into(), out, vec![]);
         f.stall = stall;
         (Arc::new(f), win, tap)
     }
