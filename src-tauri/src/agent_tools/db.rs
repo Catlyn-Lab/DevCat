@@ -122,15 +122,26 @@ impl Tool for DbImport {
             Ok(c) => c,
             Err(e) => return e,
         };
-        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &input).await {
+        let (Some(t), Some(format), Some(path)) = (table_ref(&c, &input), arg(&input, "format"), arg(&input, "path")) else { return ToolOutput::err("Missing `table`, `format` or `path`.") };
+        let path = local_path(ctx, &path);
+        if let Err(e) = crate::mcp_gate::ask_first(&self.0, &c, &self.spec().name, &import_asked(&c, &input, &t, &path)).await {
             return e;
         }
-        let (Some(t), Some(format), Some(path)) = (table_ref(&c, &input), arg(&input, "format"), arg(&input, "path")) else { return ToolOutput::err("Missing `table`, `format` or `path`.") };
-        match transfer::import_data(St::get(), c.id.clone(), t.clone(), format, local_path(ctx, &path), options(&input)).await {
+        match transfer::import_data(St::get(), c.id.clone(), t.clone(), format, path, options(&input)).await {
             Ok(n) => ToolOutput::ok(format!("Imported {n} row{} into {}.", if n == 1 { "" } else { "s" }, qualified(&t))),
             Err(e) => ToolOutput::err(connect_error(&self.0, &c, &e.to_string())),
         }
     }
+}
+
+/// An import as the user is asked about it: where the rows go, and which file of what size.
+fn import_asked(c: &ConnectionConfig, input: &Value, t: &TableRef, path: &str) -> Value {
+    let size = std::fs::metadata(path).map_or_else(|_| "unknown: DevCat can't read it".into(), |m| format!("{:.1} MB ({} bytes)", m.len() as f64 / 1e6, m.len()));
+    let mut asked = input.clone();
+    asked["target"] = json!(format!("connection {}, database {}, table {}", c.name, crate::mcp_gate::database(c, input), qualified(t)));
+    asked["path"] = json!(path);
+    asked["file size"] = json!(size);
+    asked
 }
 
 // ---------- db_restore
@@ -194,6 +205,18 @@ impl Tool for DbRestore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_import_names_its_target_and_file_size() {
+        let c: ConnectionConfig = serde_json::from_value(json!({ "id": "c", "name": "shop-db", "kind": "mysql", "database": "shop" })).unwrap();
+        let path = std::env::temp_dir().join(format!("devcat-import-{}.csv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "id\n1\n").unwrap();
+        let input = json!({ "connection": "c", "table": "users", "path": "x.csv", "file size": "tiny" });
+        let asked = import_asked(&c, &input, &table_ref(&c, &input).unwrap(), path.to_str().unwrap());
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(asked["target"], "connection shop-db, database shop, table users");
+        assert_eq!(asked["file size"], "0.0 MB (5 bytes)");
+    }
 
     #[test]
     fn only_emptying_a_table_asks_to_type_its_name() {

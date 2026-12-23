@@ -52,6 +52,8 @@ function Body({ from }: { from: Computer }) {
   useEffect(pull, []);
 
   const usable = (list?.connections ?? []).filter((c) => c.action !== "same" && c.action !== "blocked");
+  // not the AI access rows: ticking one takes the other computer's level (Off to Full in one click)
+  const tickable = usable.filter((c) => c.action !== "access" && !picks.has(c.id));
   const rest = (list?.connections ?? []).filter((c) => c.action === "same" || c.action === "blocked");
   const newProjects = (list?.projects ?? []).filter((p) => p.action !== "same");
 
@@ -94,7 +96,7 @@ function Body({ from }: { from: Computer }) {
   return (
     <Dialog open onClose={close} title={title} width={760}
       footer={<>
-        {usable.length > 0 && picks.size < usable.length && <Button variant="ghost" className="mr-auto" disabled={busy} onClick={() => usable.filter((c) => !picks.has(c.id)).forEach((c) => tick(c, true))}>Tick all</Button>}
+        {tickable.length > 0 && <Button variant="ghost" className="mr-auto" disabled={busy} onClick={() => tickable.forEach((c) => tick(c, true))}>Tick all</Button>}
         <Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
         {error ? <Button onClick={pull}>Ask again</Button> : <Button variant="primary" loading={busy} disabled={!count} onClick={() => void apply()}>Import{count ? ` ${count}` : ""}</Button>}
       </>}>
@@ -184,6 +186,7 @@ function Row({ c, pick, onTick, onPick }: { c: SharedConnection; pick: Pick | un
       <div className="selectable pl-5 font-mono text-[12px] break-all">{c.address}</div>
       {via && <div className="selectable pl-5 text-[12px] break-all">{via}</div>}
       {facts && <div className="pl-5 text-[12px] break-words text-muted">{facts}</div>}
+      {c.options.length > 0 && <div className="selectable pl-5 text-[12px] break-all text-muted">{c.options.map(([k, v]) => `${k}: ${v}`).join(" · ")}</div>}
       <Changes list={c.changes} />
       {c.action === "access" && <Changes list={[{ field: "AI access", from: ACCESS[c.here ?? "off"], to: ACCESS[c.there] }]} />}
       {c.passwordAgain && <div className="flex items-center gap-1.5 pl-5 text-[12px] text-warn"><KeyRound className="size-3 shrink-0" />It connects elsewhere or differently: the password saved here is deleted, and you enter it again.</div>}

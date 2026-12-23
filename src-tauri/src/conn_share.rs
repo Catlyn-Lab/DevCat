@@ -19,9 +19,11 @@ use crate::state::St;
 use crate::store::ConnectionStore;
 use devcat_harness::tools::chat_search::redact;
 use parking_lot::Mutex;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// The driver options that say where or how to connect and hold no secret.
@@ -151,6 +153,17 @@ fn color_ok(c: &str) -> bool {
     c.strip_prefix('#').is_some_and(|h| matches!(h.len(), 3 | 6 | 8) && h.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// `password=…` and the like, anywhere in a value.
+static SECRET_PAIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*=").expect("a pattern"));
+
+/// A host written as a URL (Docker's) with nothing that could be a password: a user for ssh only,
+/// no path and no query.
+fn host_url_ok(h: &str) -> bool {
+    let Some((scheme, rest)) = h.split_once("://") else { return true };
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    !rest.contains(['/', '?', '#']) && rest.rsplit_once('@').is_none_or(|(user, _)| scheme.eq_ignore_ascii_case("ssh") && !user.contains(':'))
+}
+
 /// Why a definition can't be shared (or taken): the same check on both computers.
 fn problem(c: &SharedConnection) -> Option<&'static str> {
     use ConnectionKind::*;
@@ -178,8 +191,14 @@ fn problem(c: &SharedConnection) -> Option<&'static str> {
     }
     // `user:password@host` in a field that isn't a connection string
     let login = |v: &str| v.rsplit_once('@').is_some_and(|(u, _)| u.rsplit("://").next().unwrap_or(u).contains(':') || c.kind != Docker);
-    let elsewhere = [c.host.as_str(), c.database.as_deref().unwrap_or("")].into_iter().chain(c.options.values().map(String::as_str)).chain(c.ssh.iter().map(|s| s.host.as_str()));
-    if elsewhere.into_iter().any(login) || values.iter().any(|v| redact(v) != **v) {
+    // a kube context is often `user@cluster`
+    let options = c.options.iter().filter(|(k, _)| !(c.kind == Kubernetes && *k == "context")).map(|(_, v)| v.as_str());
+    let elsewhere = [c.host.as_str(), c.database.as_deref().unwrap_or("")].into_iter().chain(options).chain(c.ssh.iter().map(|s| s.host.as_str()));
+    // names, where `user:password` doesn't belong
+    let names = [c.user.as_str(), c.database.as_deref().unwrap_or("")].into_iter().chain(c.ssh.iter().map(|s| s.user.as_str()));
+    let named = names.into_iter().any(|v| v.contains(':'));
+    let paired = values.iter().chain([&c.user.as_str()]).any(|v| SECRET_PAIR.is_match(v) || redact(v) != **v);
+    if elsewhere.into_iter().any(login) || named || paired || !host_url_ok(&c.host) {
         return Some(SECRET);
     }
     if c.ssh.as_ref().is_some_and(|s| !matches!(s.auth.as_str(), "password" | "key")) || c.options.keys().any(|k| !OPTIONS.contains(&k.as_str())) {
@@ -336,6 +355,8 @@ pub struct Item {
     pub ssl_mode: Option<String>,
     pub tunnel: Option<String>,
     pub network: Option<String>,
+    /// The driver options a new one is saved with (for one that is here, `changes` has them).
+    pub options: Vec<(String, String)>,
     /// The id and name of its project.
     pub project: Option<(String, String)>,
     pub read_only: bool,
@@ -546,6 +567,7 @@ impl Here<'_> {
             ssl_mode: c.ssl_mode.clone(),
             tunnel: tunnel_text(&c),
             network: network(&c),
+            options: if local.is_none() { c.options.iter().filter(|(k, _)| OPTIONS.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect::<BTreeMap<_, _>>().into_iter().collect() } else { vec![] },
             project,
             read_only: c.read_only,
             there: s.access,

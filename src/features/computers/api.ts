@@ -73,6 +73,8 @@ export interface SharedConnection {
   sslMode: string | null;
   tunnel: string | null;
   network: string | null;
+  /** The driver options of a new connection; for one that is here, `changes` has them. */
+  options: [string, string][];
   /** Id and name. */
   project: [string, string] | null;
   readOnly: boolean;

@@ -102,6 +102,37 @@ fn statement(input: &Value) -> String {
         .join("\n")
 }
 
+/// The database a change through `c` runs on: the call's, else the connection's.
+pub(crate) fn database(c: &ConnectionConfig, input: &Value) -> String {
+    let given = |s: Option<&str>| s.map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    // the path of a connection string, past any login in it
+    let from_url = || {
+        let rest = c.url.as_deref()?.split_once("://")?.1;
+        let rest = rest.rsplit_once('@').map_or(rest, |(_, r)| r);
+        given(rest.split(['?', '#']).next()?.split_once('/').map(|(_, db)| db))
+    };
+    given(input.get("database").and_then(Value::as_str)).or_else(|| given(c.database.as_deref())).or_else(from_url).unwrap_or_else(|| match c.kind {
+        ConnectionKind::Sqlite => c.file_path.clone().unwrap_or_else(|| "main".into()),
+        ConnectionKind::Postgres => "postgres".into(),
+        ConnectionKind::Redis => "0".into(),
+        _ => "(none set: the server's default)".into(),
+    })
+}
+
+/// The statement as it's asked: for a database tool, the database it runs on comes first.
+fn asked_text(c: &ConnectionConfig, tool: &str, input: &Value) -> String {
+    let Some(map) = input.as_object().filter(|_| tool.starts_with("db_")) else { return statement(input) };
+    let mut all = serde_json::Map::new();
+    all.insert("database".into(), database(c, input).into());
+    all.extend(map.iter().filter(|(k, _)| *k != "database").map(|(k, v)| (k.clone(), v.clone())));
+    statement(&Value::Object(all))
+}
+
+/// Whether `c` is still saved as it was when the user was asked.
+fn unchanged(c: &ConnectionConfig, now: &[ConnectionConfig]) -> bool {
+    now.iter().find(|x| x.id == c.id).is_some_and(|x| json!(x) == json!(c))
+}
+
 /// Takes the question away however it ends: answered, timed out, or the call was dropped.
 struct Asked(String);
 
@@ -160,15 +191,15 @@ pub(crate) async fn ask_first(scope: &Scope, c: &ConnectionConfig, tool: &str, i
         agent: scope.agent.clone().unwrap_or_else(|| "an agent".into()),
         connection: c.name.clone(),
         tool: tool.to_string(),
-        statement: statement(input),
+        statement: asked_text(c, tool, input),
         at_computer,
     };
-    if !at_computer {
-        // the note names neither the connection nor the change: it also goes to chat apps, which can't answer
-        let body = format!("{} asks to change data. Answer in DevCat or DevCat Mobile within {} seconds.", crate::rooms_tools::client_label(&ask.agent), WAIT.as_secs());
-        crate::rt::spawn(async move { crate::notify::job("DevCat: needs you", &body, true).await });
+    wait(ask, WAIT).await?;
+    let now = crate::state::St::try_get().and_then(|st| st.store.load_all().ok()).unwrap_or_default();
+    if !unchanged(c, &now) {
+        return Err(refused(&format!("{} was changed while the question waited. Try again, and the user is asked about it as it is now.", c.name)));
     }
-    wait(ask, WAIT).await
+    Ok(())
 }
 
 async fn wait(ask: Ask, limit: Duration) -> Result<(), ToolOutput> {
@@ -184,6 +215,10 @@ async fn wait(ask: Ask, limit: Duration) -> Result<(), ToolOutput> {
     if !ask.at_computer {
         let shown = for_phone(&ask);
         phones().iter().for_each(|c| c.send_event("mcp-approval", shown.clone()));
+        // only for a question that was taken. It names neither the connection nor the change: it
+        // also goes to chat apps, which can't answer
+        let body = format!("{} asks to change data. Answer in DevCat or DevCat Mobile within {} seconds.", crate::rooms_tools::client_label(&ask.agent), WAIT.as_secs());
+        crate::rt::spawn(async move { crate::notify::job("DevCat: needs you", &body, true).await });
     }
     crate::events::emit("mcp-approval", &ask);
     match tokio::time::timeout(limit, rx).await {
@@ -343,6 +378,22 @@ mod tests {
         assert!(ask_first(&Scope::default(), &conn(true), "db_query", &input).await.is_ok(), "the DevCat Agent asks its own way");
         let unattended = Scope { mcp: true, unattended: true, ..Scope::default() };
         assert!(ask_first(&unattended, &conn(true), "db_query", &input).await.unwrap_err().content.contains("nobody watches"));
+    }
+
+    #[test]
+    fn a_database_change_names_its_database_and_a_changed_connection_is_refused() {
+        let mut c = conn(true);
+        let input = json!({ "connection": "shop-db", "query": "DELETE FROM t" });
+        assert_eq!(asked_text(&c, "db_query", &input), "database: postgres\nquery: DELETE FROM t");
+        c.url = Some("postgres://app:p/w@db:5432/live?sslmode=require".into());
+        assert_eq!(database(&c, &input), "live");
+        c.database = Some("shop".into());
+        assert_eq!(database(&c, &input), "shop");
+        assert_eq!(database(&c, &json!({ "database": "other" })), "other");
+
+        assert!(unchanged(&c, std::slice::from_ref(&c)));
+        let moved = ConnectionConfig { host: "elsewhere".into(), ..c.clone() };
+        assert!(!unchanged(&c, &[moved]) && !unchanged(&c, &[]));
     }
 
     #[test]

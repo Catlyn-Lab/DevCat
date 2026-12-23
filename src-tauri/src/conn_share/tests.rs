@@ -75,7 +75,15 @@ fn no_secret_leaves_the_computer() {
         { "id": "file", "name": "file", "kind": "sqlite", "filePath": "/Users/me/S3CRET.db" },
         { "id": "box", "name": "box", "kind": "ssh", "host": "box", "options": { "keyPath": "S3CRET" } },
         { "id": "java", "name": "java", "kind": "jdbc", "url": "jdbc:x", "options": { "driverJars": "/S3CRET.jar" } },
-        pg("net:x", json!({}))
+        pg("net:x", json!({})),
+        pg("user-pair", json!({ "user": "app:S3CRET" })),
+        pg("user-password", json!({ "user": "password=S3CRET" })),
+        pg("db-pwd", json!({ "database": "x;pwd=S3CRET" })),
+        pg("db-pair", json!({ "database": "app:S3CRET" })),
+        pg("ssh-user", json!({ "ssh": { "enabled": true, "host": "bastion", "port": 22, "user": "me:S3CRET", "auth": "password" } })),
+        pg("host-pwd", json!({ "host": "x;pwd=S3CRET" })),
+        { "id": "docker-token", "name": "docker-token", "kind": "docker", "host": "https://S3CRET@box" },
+        { "id": "docker-path", "name": "docker-path", "kind": "docker", "host": "https://box/S3CRET" }
     ]))
     .unwrap();
     let shared = share(&conns, &[Project { folders: vec!["/S3CRET".into()], mcp_writes: true, ..project("p", "Shop") }], |_| Some("Office VPN".into()));
@@ -87,6 +95,21 @@ fn no_secret_leaves_the_computer() {
     assert_eq!(shared.connections[0].dropped, ["the option apiKey", "the SSH key"]);
     assert_eq!(shared.connections[3].dropped, ["the kubeconfig"]);
     assert!(!text.contains("mcpWrites") && !text.contains("folders"));
+}
+
+#[test]
+fn a_kube_context_may_name_its_user() {
+    let s = sent(json!([{ "id": "k", "name": "k", "kind": "kubernetes", "options": { "context": "kubernetes-admin@kubernetes" } }]), &[]);
+    assert_eq!(s.connections.len(), 1, "{:?}", s.left_out);
+}
+
+#[test]
+fn a_new_connection_shows_its_options() {
+    let me = Computer::new();
+    let options = json!({ "useTls": "false", "insecureTls": "true", "trustCert": "true", "managementPort": "15672", "basePath": "/mq" });
+    let s = sent(json!([pg("new", json!({ "kind": "rabbitmq", "options": options }))]), &[]);
+    let shown: Vec<String> = me.item(&s, "new").options.into_iter().map(|(k, v)| format!("{k}={v}")).collect();
+    assert_eq!(shown, ["basePath=/mq", "insecureTls=true", "managementPort=15672", "trustCert=true", "useTls=false"]);
 }
 
 #[test]
