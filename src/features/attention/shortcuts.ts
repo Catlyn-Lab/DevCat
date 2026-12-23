@@ -1,5 +1,5 @@
 // The tab shortcuts (logic.ts `tabKey`): close, next / previous, ⌘1–⌘9, reopen, and jump to the tab
-// that needs the user. On macOS ⌘W is the app menu's "Close Tab" item (windows.rs).
+// that needs the user. The app menu's "Close Tab" item (windows.rs, macOS) does the same.
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { dialogOpen } from "../../components/ui";
@@ -25,13 +25,7 @@ function focusShown() {
   }));
 }
 
-let closedAt = 0;
 function closeActive() {
-  // a held key repeats through the menu too: one tab per press, and never the window with it
-  const now = Date.now();
-  const repeated = now - closedAt < 300;
-  closedAt = now;
-  if (repeated) return;
   const s = useTabs.getState();
   // a window with no tab left closes; one whose tabs focus mode hides keeps them
   if (!s.tabs.length) return void getCurrentWindow().close().catch(() => {});

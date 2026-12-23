@@ -21,7 +21,7 @@ eq([tabAt(ids, 2), tabAt(ids, 9), tabAt(ids, 7)], ["b", "e", null], "⌘1-9");
 const key = (k: string, code: string, m: { c?: boolean; m?: boolean; a?: boolean; s?: boolean }) => ({ key: k, code, ctrlKey: !!m.c, metaKey: !!m.m, altKey: !!m.a, shiftKey: !!m.s });
 const cw = key("w", "KeyW", { c: true });
 eq(tabKey(cw, false, false), { do: "close" }, "Ctrl+W");
-eq([tabKey(cw, false, true), tabKey(cw, true, false), tabKey(key("w", "KeyW", { m: true }), true, false)], [null, null, null], "Ctrl+W stays in a terminal; on macOS ⌘W is the menu's and Ctrl+W the program's");
+eq([tabKey(cw, false, true), tabKey(cw, true, false), tabKey(key("w", "KeyW", { m: true }), true, true)], [null, null, { do: "close" }], "Ctrl+W stays in a terminal and, on macOS, with the program; ⌘W closes, in a terminal too");
 eq([tabKey(key("T", "KeyT", { m: true, s: true }), true, true), tabKey(key("T", "KeyT", { c: true, s: true }), false, true)], [{ do: "reopen" }, { do: "reopen" }], "reopen");
 eq(tabKey(key("J", "KeyJ", { c: true, s: true }), false, true), { do: "jump" }, "jump");
 eq(tabKey(key("T", "KeyT", { m: true, s: true, a: true }), true, false), null, "⌥⇧⌘T is the AI workspace's terminal");

@@ -44,7 +44,7 @@ export function tabKey(e: Key, mac: boolean, inTerminal: boolean): TabKey | null
     return null;
   }
   if (!mac && inTerminal) return null;
-  if (!mac && k === "w") return { do: "close" };
+  if (k === "w") return { do: "close" };
   const digit = /^Digit([1-9])$/.exec(e.code);
   return digit ? { do: "at", n: Number(digit[1]) } : null;
 }

@@ -168,7 +168,8 @@ pub fn install_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         drop_last(file, 0)?; // Close Window
         file.append(&MenuItem::with_id(app, NEW_WINDOW_MENU_ID, "New Window", true, Some("CmdOrCtrl+Shift+N"))?)?;
         file.append(&PredefinedMenuItem::separator(app)?)?;
-        file.append(&MenuItem::with_id(app, CLOSE_TAB_MENU_ID, "Close Tab", true, Some("CmdOrCtrl+W"))?)?;
+        // no accelerator: the page takes ⌘W itself, where a held key is known as a repeat
+        file.append(&MenuItem::with_id(app, CLOSE_TAB_MENU_ID, "Close Tab", true, None::<&str>)?)?;
         file.append(&MenuItem::with_id(app, CLOSE_WINDOW_MENU_ID, "Close Window", true, Some("CmdOrCtrl+Shift+W"))?)?;
     }
     if let Some(window) = submenus.iter().find(|s| s.id() == WINDOW_SUBMENU_ID) {
