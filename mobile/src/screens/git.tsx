@@ -13,7 +13,7 @@ import { Btn, Confirm, Empty, ErrorBox, IconBtn, Item, Loading, Note, Screen, Se
 import { FileLink } from "./agentchat";
 import { ProjectBar } from "./focus";
 
-interface Changed { path: string; oldPath: string | null; kind: "modified" | "new" | "deleted" | "renamed" | "conflict"; additions: number | null; deletions: number | null }
+interface Changed { path: string; oldPath: string | null; kind: "modified" | "new" | "deleted" | "renamed" | "conflict"; additions: number | null; deletions: number | null; /** The file as it was when this was read: a commit sends it back. */ seen: string }
 interface PushTo { remote: string; branch: string; exists: boolean; ahead: number; behind: number; commits: { short: string; subject: string }[] }
 interface GitState { root: string; branch: string | null; head: string | null; files: Changed[]; total: number; operation: string | null; push: PushTo | null }
 interface GitRepo { path: string; name: string; rel: string; branch?: string | null; changes: number; ahead: number; error?: string | null }
@@ -25,6 +25,13 @@ const KIND: Record<Changed["kind"], [string, string]> = {
 };
 /** Branches a whole team usually builds from. */
 const SHARED = /^(main|master|trunk|develop|production|release([/-].*)?)$/;
+
+/** The computer goes on with a commit or push when the phone loses it: whether it was done isn't known. */
+function lost(e: unknown, what: string): string | null {
+  const s = useApp.getState();
+  if (s.conn[s.current ?? ""]?.state === "online" && !/disconnected|not connected|connection (error|lost|closed)|closed the connection/i.test(errMsg(e))) return null;
+  return `The connection was lost during the ${what}, so it may be done or not. Look at the state here once you are connected again.`;
+}
 
 /** Git's words for the refusals people meet, in plain ones. */
 function pushProblem(e: unknown): string {
@@ -82,7 +89,8 @@ function Repos({ cwd }: { cwd: string }) {
 
 export function Git({ cwd }: { cwd: string }) {
   const state = useLoad(() => git<GitState | null>("git_state", { cwd }), [cwd]);
-  const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
+  const s = state.data;
+  const online = useApp((a) => a.conn[a.current ?? ""]?.state === "online");
   // back in the app, or connected again: an agent may have gone on
   const reload = state.reload;
   useEffect(() => {
@@ -91,8 +99,7 @@ export function Git({ cwd }: { cwd: string }) {
     return () => document.removeEventListener("visibilitychange", onVis);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  useEffect(() => { if (online && state.error) reload(); }, [online]); // eslint-disable-line react-hooks/exhaustive-deps
-  const s = state.data;
+  useEffect(() => { if (online && (s || state.error)) reload(); }, [online]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <Screen title={folderName(s?.root ?? cwd)} sub={s ? s.root : cwd} scroll={false} className="flex flex-col"
       right={<IconBtn label="Refresh" onClick={reload}>{state.loading ? <Spinner className="size-4" /> : <RefreshCw className="size-4" />}</IconBtn>}>
@@ -126,33 +133,35 @@ function Repo({ state: s, error, reload }: { state: GitState; error: string | nu
   const why = !s.branch ? "No branch is checked out, so a commit could get lost. Check out a branch on the computer first."
     : s.operation ? `A ${s.operation} is not finished here. Finish it on the computer first.` : null;
 
-  const commit = async (): Promise<boolean> => {
+  /** The new commit's hash, or null when there's none (that's known). */
+  const commit = async (): Promise<string | null> => {
     setBusy("commit");
     setFailed(null);
     try {
-      const sha = await git<string>("git_commit", { cwd: s.root, branch: s.branch, message: message.trim(), paths: chosen });
-      toast(`Committed ${plural(chosen.length, "file")} · ${sha}`, "ok");
+      const sha = await git<string>("git_commit", { cwd: s.root, branch: s.branch, head: s.head, message: message.trim(), files: s.files.filter((f) => chosen.includes(f.path)).map((f) => ({ path: f.path, seen: f.seen })) });
+      toast(`Committed ${plural(chosen.length, "file")} · ${sha.slice(0, 7)}`, "ok");
       setMessage("");
       setPicked([]);
       setOpen(null);
-      return true;
+      return sha;
     } catch (e) {
-      setFailed(`Not committed. ${errMsg(e)}`);
-      return false;
+      setFailed(lost(e, "commit") ?? `Not committed. ${errMsg(e)}`);
+      return null;
     } finally {
       setBusy(null);
       reload();
     }
   };
-  const push = async () => {
+  /** `head`: the newest commit the user agreed to push. */
+  const push = async (head: string | null) => {
     if (!to) return;
     setBusy("push");
     setFailed(null);
     try {
-      await git<string>("git_push", { cwd: s.root, branch: s.branch, remote: to.remote });
+      await git<string>("git_push", { cwd: s.root, branch: s.branch, head, remote: to.remote });
       toast(`Pushed to ${to.remote}/${to.branch}`, "ok");
     } catch (e) {
-      setFailed(`Not pushed. ${pushProblem(e)}`);
+      setFailed(lost(e, "push") ?? `Not pushed. ${pushProblem(e)}`);
     } finally {
       setBusy(null);
       reload();
@@ -168,7 +177,7 @@ function Repo({ state: s, error, reload }: { state: GitState; error: string | nu
         <div className="rounded-xl border border-line bg-raised px-3 py-2.5">
           <div className="flex items-center gap-2">
             <GitBranch className="size-4 shrink-0 text-accent" />
-            <span className="selectable min-w-0 flex-1 font-mono text-[13.5px] font-semibold break-all">{s.branch ?? `No branch (${s.head ?? "no commits"})`}</span>
+            <span className="selectable min-w-0 flex-1 font-mono text-[13.5px] font-semibold break-all">{s.branch ?? `No branch (${s.head?.slice(0, 7) ?? "no commits"})`}</span>
           </div>
           <div className="mt-1 text-[12.5px] text-muted">
             {!s.branch ? "A commit is checked out instead of a branch." : !to ? "No remote to push to."
@@ -211,7 +220,7 @@ function Repo({ state: s, error, reload }: { state: GitState; error: string | nu
         </div>
       )}
       <Confirm open={!!ask} danger={!!s.branch && SHARED.test(s.branch)} title={ask?.commit ? "Commit and push?" : "Push?"} confirm={ask?.commit ? "Commit & push" : "Push"} onCancel={() => setAsk(null)}
-        onConfirm={() => { const a = ask; setAsk(null); void (async () => { if (!a?.commit || (await commit())) await push(); })(); }}>
+        onConfirm={() => { const a = ask; setAsk(null); void (async () => { const head = a?.commit ? await commit() : s.head; if (head) await push(head); })(); }}>
         {sends ? <>{plural(sends, "commit")} {sends === 1 ? "goes" : "go"} to <b className="font-mono break-all">{target}</b></> : <>The branch goes to <b className="font-mono break-all">{target}</b></>}{to && !to.exists && ", a new branch there"}.
         {s.branch && SHARED.test(s.branch) && <> Others may build from <b>{s.branch}</b>.</>}
       </Confirm>

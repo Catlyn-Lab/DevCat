@@ -311,10 +311,13 @@ option's number only if that menu is still on the screen. What can't be read as 
 - Looking is for every paired device, like the files; `git_commit` and `git_push` are in `dispatch::WRITES`. None of them is
   in `computers::CALLS`. SSH folders are refused, and `paths::check` runs on the folder, its repository and each file.
 - A commit takes the ticked files by the names `git_state` gave, never a folder, a pattern or "what is staged". `git_file_diff`
-  shows the same thing a commit of that file has (staged and unstaged parts, against the last commit).
-- A push is always `refs/heads/<branch>:refs/heads/<branch>` to one remote, never a plain `git push` (a branch made from
+  shows the same thing a commit of that file has (staged and unstaged parts, against the last commit). It's made in an index
+  of its own with `update-index` (exact paths); never `git add` / `commit --only`, which take whatever a path matches: a
+  `.env` removed from Git but kept on the disk would be committed again.
+- A push always goes to the branch of the same name on one remote, never a plain `git push` (a branch made from
   `origin/main` tracks it, and `push.default` may send it there). No force, no tags, no options from the phone.
-- Commit and push carry the branch the user saw; if an agent switched it since, nothing is done.
+- Commit and push carry the branch and commit the user saw, and a commit each file's size and time (`seen`); if an agent
+  switched, committed or edited since, nothing is done. A push sends that commit, not the branch.
 - Nothing that loses work (discard, reset, checkout, force) without the owner's request.
 
 ## JDBC connections

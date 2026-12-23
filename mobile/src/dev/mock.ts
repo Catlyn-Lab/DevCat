@@ -85,7 +85,7 @@ const PATCH = [
   "@@ -12,7 +12,8 @@ export function Cart({ items }: Props) {", "   const { currency } = useStore();", "-  const total = sum(items);", "+  const total = useMemo(() => sum(items), [items]);", "+  const shipping = useShipping(items, { cache: true });", "   return (", "     <section className=\"cart\">", "-      <Total value={total} currency={currency} />", "+      <Total value={total + shipping} currency={currency} aria-live=\"polite\" data-testid=\"cart-total-with-shipping\" />", "     </section>", "",
 ].join("\n");
 const repo = {
-  root: P("storefront"), branch: "fix/checkout", head: "4be1c02", operation: null, total: 5,
+  root: P("storefront"), branch: "fix/checkout", head: "4be1c02".padEnd(40, "0"), operation: null, total: 5,
   files: [
     { path: "src/checkout/Cart.tsx", oldPath: null, kind: "modified", additions: 3, deletions: 2 },
     { path: "src/checkout/useShipping.ts", oldPath: null, kind: "new", additions: null, deletions: null },
@@ -98,14 +98,14 @@ const repo = {
 function gitCall(cmd: string, args: Record<string, unknown>): unknown {
   switch (cmd) {
     case "git_repos": return [{ path: P("storefront"), name: "storefront", rel: "storefront", branch: repo.branch, changes: repo.total, ahead: 1 }, { path: P("ui"), name: "ui", rel: "ui", branch: "main", changes: 0, ahead: 0 }];
-    case "git_state": return args.cwd === HOME || args.cwd === P("api-gateway") ? null : structuredClone(repo);
+    case "git_state": return args.cwd === HOME || args.cwd === P("api-gateway") ? null : { ...structuredClone(repo), files: repo.files.map((f) => ({ ...f, seen: `1-${f.path.length}` })) };
     case "git_file_diff": return { text: args.path === "public/logo.png" ? "Binary files a/public/logo.png and b/public/logo.png differ\n" : PATCH, cut: false };
     case "git_commit":
-      repo.files = repo.files.filter((f) => !(args.paths as string[]).includes(f.path));
+      repo.files = repo.files.filter((f) => !(args.files as { path: string }[]).some((x) => x.path === f.path));
       repo.total = repo.files.length;
       repo.push.ahead++;
       repo.push.commits.unshift({ short: "77aa012", subject: String(args.message).split("\n")[0] });
-      return "77aa012";
+      return (repo.head = "77aa012".padEnd(40, "0"));
     default:
       Object.assign(repo.push, { ahead: 0, exists: true, commits: [] });
       return "";
@@ -207,7 +207,7 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
 }
 
 function call(cmd: string, args: Record<string, unknown>): unknown {
-  calls.push(cmd === "pty_write" || cmd === "pty_open" ? `${cmd} ${JSON.stringify(args.data ?? args.args)}` : cmd);
+  calls.push(/^git_(commit|push)$/.test(cmd) ? `${cmd} ${JSON.stringify(args)}` : cmd === "pty_write" || cmd === "pty_open" ? `${cmd} ${JSON.stringify(args.data ?? args.args)}` : cmd);
   if (fail.has(cmd)) throw `Mock: ${cmd} failed`;
   const mine = phone(cmd, args);
   if (mine !== undefined) return mine;
