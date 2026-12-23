@@ -2,7 +2,7 @@
 //   node --experimental-strip-types --test scripts/remote-running.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentsMark, launchModeArgs, launchModes, notSupported, parentOf, runningSessions, shortPath, baseName, defaultProfile, pathText, profileName, profileProgram, programLabel, remoteTabKey, remoteTitle, sortRunning, startedBy, terminalProfiles } from "../src/features/computers/running.ts";
+import { agentsMark, launchArgs, launchModeArgs, launchModes, notSupported, parentOf, runningSessions, shortPath, baseName, defaultProfile, pathText, profileName, profileProgram, programLabel, remoteTabKey, remoteTitle, sortRunning, startedBy, terminalProfiles } from "../src/features/computers/running.ts";
 
 const kinds = {
   claude: { label: "Claude Code", program: "claude" },
@@ -127,5 +127,11 @@ test("permission choices become the flags of the agent's CLI", () => {
   assert.deepEqual(launchModeArgs({ kind: "codex", args: [] }, "bypass"), ["--dangerously-bypass-approvals-and-sandbox"]);
   assert.deepEqual(launchModeArgs({ kind: "antigravity", args: [] }, "plan"), [], "a Claude Code choice adds nothing to another agent");
   assert.deepEqual(launchModeArgs({ kind: "antigravity", args: ["--dangerously-skip-permissions"] }, "bypass"), [], "not twice");
+  assert.deepEqual(launchModeArgs({ kind: "codex", args: ["--yolo"] }, "bypass"), [], "the same flag by another name");
   assert.deepEqual(launchModes("custom"), []);
+});
+
+test("a resumed session's id stays the last argument", () => {
+  assert.equal(launchArgs(launchModeArgs({ kind: "codex", args: [] }, "bypass"), ["resume", "r1"]).at(-1), "r1");
+  assert.deepEqual(launchArgs([]), []);
 });

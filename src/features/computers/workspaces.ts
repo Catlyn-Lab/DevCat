@@ -59,7 +59,8 @@ export const useRemoteWorkspaces = create<State>((set) => {
     forget: (id) => {
       const { [id]: _gone, ...byId } = load<Record<string, RemoteWorkspace>>(KEY, {});
       save(KEY, byId);
-      set({ byId });
+      // paired again it keeps its id: it must ask again before Bypass
+      set((s) => ({ byId, bypass: { ...s.bypass, [id]: false } }));
     },
   };
 });

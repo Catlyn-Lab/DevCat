@@ -143,7 +143,7 @@ export function ComputerWorkspace({ c }: { c: Computer }) {
     const t = running.get(s.id);
     const p = connectionFor(s, agents, provider?.id);
     if (t) openRunning(c, t);
-    else if (cwd && p) openAgent(c, cwd, p, s, launchModeArgs(p, mode));
+    else if (cwd && p) openAgent(c, cwd, p, s, launchModeArgs(p, shownMode));
   };
 
   // ---- menus

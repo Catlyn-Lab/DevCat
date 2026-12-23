@@ -123,8 +123,14 @@ export function launchModes(kind: string): LaunchMode[] {
  *  arguments have the flag already (some CLIs refuse a flag given twice). */
 export function launchModeArgs(p: Pick<AiProvider, "kind" | "args">, choice: string): string[] {
   const args = launchModes(p.kind).find((m) => m.value === choice)?.args ?? [];
-  return args.length === 1 && p.args.includes(args[0]) ? [] : args;
+  // Codex: --yolo is the same flag by another name
+  const names = p.kind === "codex" ? [args[0], "--yolo"] : [args[0]];
+  return args.length === 1 && p.args.some((a) => names.includes(a)) ? [] : args;
 }
+
+/** The arguments of a chat started there. The permission flags come first: a resumed session's id has
+ *  to stay the last one (an ended tab is copied by it, `conversation.ts`). */
+export const launchArgs = (modeArgs: string[], resume: string[] = []): string[] => [...modeArgs, ...resume];
 
 /** The last part of a path, either kind of separator (the other computer may be Windows). */
 export function baseName(p: string): string {

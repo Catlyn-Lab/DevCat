@@ -6,7 +6,7 @@ import type { TabSpec } from "../../tabs/types";
 import { KINDS } from "../claude/providers";
 import { findRemoteTab } from "../terminal/ptyBackend";
 import type { Computer } from "./api";
-import { baseName, profileProgram, programBase, programLabel, remoteTabKey, remoteTitle, type RunningTerminal } from "./running";
+import { baseName, launchArgs, profileProgram, programBase, programLabel, remoteTabKey, remoteTitle, type RunningTerminal } from "./running";
 
 type TerminalSpec = Extract<TabSpec, { type: "terminal" }>;
 
@@ -19,7 +19,7 @@ export function openShell(c: Computer, cwd: string) {
  *  that session of the same agent (opened twice, its tab shows). `modeArgs`: the permission choice
  *  (`launchModeArgs`). */
 export function openAgent(c: Computer, cwd: string, p: AiProvider, session?: Pick<AiSession, "id" | "kind" | "title" | "resume">, modeArgs: string[] = []) {
-  const args = [...(session?.resume ?? []), ...modeArgs];
+  const args = launchArgs(modeArgs, session?.resume);
   const title = session?.title.trim();
   openTab(
     {
