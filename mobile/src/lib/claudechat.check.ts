@@ -116,5 +116,8 @@ eq(live.items.length, 1, "once, with its image");
 // read again: what the transcript lacks stays, what it has isn't doubled
 const again = [{ type: "user", message: { content: "One" } }];
 eq(keepSent(fromTranscript(again), withSent(withSent(emptyChat(), "One"), "Two")).items.map((i) => i.kind === "user" && i.text), ["One", "Two"], "sent messages after reading again");
+const yes = [{ type: "user", message: { content: "yes" } }];
+eq(keepSent(fromTranscript([...again, ...yes]), withSent(fromTranscript(yes), "yes")).items.length, 3, "an older message with the same words isn't the one just sent");
+eq(keepSent(fromTranscript([...again, ...yes, ...yes]), withSent(fromTranscript(yes), "yes")).items.length, 3, "the one just sent arrived");
 
 console.log("Claude Code chat items OK");

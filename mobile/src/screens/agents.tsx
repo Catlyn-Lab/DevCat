@@ -4,9 +4,9 @@ import { loadUnicode } from "../../../src/lib/xtermUnicode";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import clsx from "clsx";
-import { Bot, Check, ChevronDown, ChevronUp, ChevronsDown, Copy, FolderOpen, History, ImagePlus, Keyboard, MoreVertical, Send, Square, TriangleAlert } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronUp, ChevronsDown, Copy, FolderOpen, GitBranch, History, ImagePlus, Keyboard, MoreVertical, Send, Square, TriangleAlert } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
-import { onEvent } from "../lib/rpc";
+import { onEvent, tooOld } from "../lib/rpc";
 import { host, nav, toast, toastErr, top, useApp, useKept } from "../lib/store";
 import { copyText, uploadPasteImage } from "../lib/transfer";
 import { connectionFor, KIND_LABEL } from "../../../src/features/claude/history";
@@ -153,15 +153,15 @@ export function Terminal({ id }: { id: string }) {
   const rescanRef = useRef(() => {});
   /** The menu just answered. */
   const answeredMenu = useRef<{ menu: ScreenMenu; at: number } | null>(null);
-  /** Just answered: the computer says "waiting" until the step it allowed is done. */
-  const [answered, setAnswered] = useState(false);
+  /** Just answered: the computer says "waiting" until the step it allowed is done ("on"), or for a
+   *  while after a no ("stopped"). */
+  const [answered, setAnswered] = useState<"on" | "stopped" | null>(null);
   /** Claude Code: the session as a chat, or its own screen. */
   const [view, setViewState] = useState<"chat" | "screen">(() => (localStorage.getItem(KEY_VIEW) === "screen" ? "screen" : "chat"));
   const setView = (v: "chat" | "screen") => {
     setViewState(v);
     localStorage.setItem(KEY_VIEW, v);
-    if (v === "chat") { if (xt.current) setKeys(xt.current, false); setKeyboard(false); }
-    else requestAnimationFrame(() => { applyRef.current(); toNewest(); });
+    if (v === "screen") requestAnimationFrame(() => { applyRef.current(); toNewest(); });
   };
   const claude = !!(term ?? info)?.agent;
   const sessionId = agent?.sessionId || (term ?? info)?.session || null;
@@ -174,11 +174,11 @@ export function Terminal({ id }: { id: string }) {
   const pokeRef = useRef(session.poke);
   pokeRef.current = session.poke;
   const title = useTermTitles()[id];
-  const working = (agent?.status === "working" || (agent?.status === "waiting" && answered)) && !exited;
+  const working = (agent?.status === "working" || (agent?.status === "waiting" && answered === "on")) && !exited;
   const chat = useMemo(() => session.chat && { ...session.chat, busy: working && !asked }, [session.chat, working, asked]);
   // a turn that ended or stopped to ask: what it wrote last
   useEffect(() => { pokeRef.current(); }, [agent?.status]);
-  useEffect(() => { setAnswered(false); }, [agent?.status, agent?.since, agent?.message, asked]);
+  useEffect(() => { setAnswered(null); }, [agent?.status, agent?.since, agent?.message, asked]);
   // This phone's terminal takes the screen's size only while that shows without a menu over it: the
   // menu's card took room, the smaller screen cut the menu off, the card went, and so on.
   useEffect(() => {
@@ -329,6 +329,12 @@ export function Terminal({ id }: { id: string }) {
 
   // keyboard on/off: xterm types through a hidden textarea; read-only, focusing it shows no keyboard
   const keyboardRef = useRef(keyboard);
+  // the chat covers the terminal (by itself too, once the session is known): what's typed mustn't go there
+  useEffect(() => {
+    if (!asChat) return;
+    if (xt.current) setKeys(xt.current, false);
+    setKeyboard(false);
+  }, [asChat]);
   useEffect(() => {
     keyboardRef.current = keyboard;
     if (xt.current) setKeys(xt.current, keyboard);
@@ -415,8 +421,8 @@ export function Terminal({ id }: { id: string }) {
   };
 
   /** Answer the menu with a key, if it's still the one on the program's screen. `closes`: it goes away
-   *  (or the next one comes); a tick keeps it open. */
-  const answerMenu = (seq: string, closes: boolean) => {
+   *  (or the next one comes); a tick keeps it open. `goesOn`: Claude works on after it (not after a no). */
+  const answerMenu = (seq: string, closes: boolean, goesOn = true) => {
     if (!online) return;
     const now = xt.current ? scanMenu(xt.current) : null;
     if (!now || !sameMenu(now, asked)) {
@@ -428,11 +434,11 @@ export function Terminal({ id }: { id: string }) {
     if (!closes) return;
     answeredMenu.current = { menu: now, at: Date.now() };
     setAsked(null);
-    setTimeout(() => setAnswered(true), 0);
+    setTimeout(() => setAnswered(goesOn ? "on" : "stopped"), 0);
     // still there after a while: the key got lost
-    setTimeout(() => rescanRef.current(), ANSWER_MS + 100);
+    setTimeout(() => { rescanRef.current(); setAnswered((a) => (a === "stopped" ? null : a)); }, ANSWER_MS + 100);
   };
-  const choose = (c: MenuOption) => answerMenu(c.n, c.checked === null);
+  const choose = (c: MenuOption) => answerMenu(c.n, c.checked === null, !/^no\b/i.test(c.label));
 
   // images: sent to the computer, then their path pasted in (Claude Code shows it as [Image #n])
   const picker = useRef<HTMLInputElement>(null);
@@ -488,7 +494,7 @@ export function Terminal({ id }: { id: string }) {
       right={<button aria-label="Terminal menu" className="flex size-9 items-center justify-center text-muted" onClick={() => setMenu(true)}><MoreVertical className="size-5" /></button>}>
       <OfflineNote />
       {error && <ErrorBox error={error} />}
-      {claude && !sessionId && view === "chat" && <div className="shrink-0 rounded-lg bg-hover px-3 py-2 text-[12.5px] text-muted">This is Claude Code's own screen. The chat shows once the computer knows its session, usually after your next message.</div>}
+      {claude && !sessionId && view === "chat" && <div className="shrink-0 rounded-lg bg-hover px-3 py-2 text-[12.5px] text-muted">This is Claude Code's own screen. The chat shows once the computer knows its session.</div>}
       {claude && !!sessionId && <Seg value={view} onChange={setView} options={[{ value: "chat", label: "Chat" }, { value: "screen", label: "Screen" }]} />}
       {/* the live terminal, keys, and the message box. Claude Code shows as a chat over it: the
           terminal stays there at its size, since its menus are read from it and answers typed into it */}
@@ -516,7 +522,7 @@ export function Terminal({ id }: { id: string }) {
       </div>
       {asChat && chat && !asked && !typing && <div className="-mx-2 empty:hidden"><EditedFiles items={chat.items} cwd={cwd} partial={session.earlier} /></div>}
       {asked && (readonly || !(typing || keyboard) ? (
-        <MenuCard menu={asked} question={asChat} readonly={readonly} onPick={choose} onNext={() => answerMenu("\x1b[C", true)} onCancel={() => answerMenu("\x1b", true)} onScreen={asChat ? () => setView("screen") : undefined} />
+        <MenuCard menu={asked} question={asChat} readonly={readonly} onPick={choose} onNext={() => answerMenu("\x1b[C", true)} onCancel={() => answerMenu("\x1b", true, false)} onScreen={asChat ? () => setView("screen") : undefined} />
       ) : (
         <button onClick={() => { (document.activeElement as HTMLElement | null)?.blur(); if (xt.current) setKeys(xt.current, false); setKeyboard(false); setTyping(false); }}
           className="flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-accent/50 bg-accent/10 py-1.5 text-[13px] font-semibold text-accent">
@@ -574,6 +580,7 @@ export function Terminal({ id }: { id: string }) {
           <Btn size="sm" onClick={() => setFontSize((s) => Math.min(18, s + 1))}>A+</Btn>
         </div>}
         <Item onClick={() => { setMenu(false); const dir = cwdOf(term ?? info ?? undefined, agent); nav.push({ s: "files", dir, root: dir }); }} icon={<FolderOpen className="size-4" />} title="Browse files" chevron />
+        <Item onClick={() => { setMenu(false); nav.push({ s: "git", cwd }); }} icon={<GitBranch className="size-4" />} title="Changes & commit" meta="Git: diffs, commit and push" chevron />
         {agent?.sessionId && agent.cwd && (
           <Item onClick={() => { setMenu(false); nav.push({ s: "transcript", cwd: agent.cwd!, sessionId: agent.sessionId!, title: folderName(agent.cwd) }); }} icon={<History className="size-4" />} title="History" meta="The whole session, as a chat you can scroll" chevron />
         )}
@@ -783,9 +790,6 @@ function historyFolders(seen: AiFolder[], others: string[]): AiFolder[] {
   }
   return [...by].map(([cwd, lastActive]) => ({ cwd, lastActive })).sort((a, b) => b.lastActive.localeCompare(a.lastActive));
 }
-
-/** What a computer without `ai_sessions` / `ai_conversation` says, in words that help. */
-const tooOld = (e: unknown) => (String(e).includes("available from a paired device") ? "DevCat on the computer is too old for this. Update it there." : e);
 
 /** A past session of any coding agent as text: to read, copy, and go on with in a terminal. */
 export function Conversation({ cwd, session: s }: { cwd: string; session: AiSession }) {

@@ -6,6 +6,7 @@
 //! `remote-pair-resolved` ({ requestId }), `remote-pty-opened` (PtyInfo, a phone started a terminal).
 pub mod claude_chat;
 pub mod dispatch;
+pub mod git;
 pub mod open_file;
 pub mod paths;
 pub mod readonly;

@@ -4,7 +4,7 @@
 // Turning the session into items is shared with the desktop (src/features/agent/model.ts).
 import clsx from "clsx";
 import {
-  ArrowDown, ArrowUp, Ban, BookOpen, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, File as FileIcon, FilePen, FileText, FolderOpen, Layers, MessageCircleQuestion, MoreVertical, Paperclip, Plug,
+  ArrowDown, ArrowUp, Ban, BookOpen, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, File as FileIcon, FilePen, FileText, FolderOpen, GitBranch, Layers, MessageCircleQuestion, MoreVertical, Paperclip, Plug,
   ClipboardList, Ghost, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, SquareTerminal, TriangleAlert, Webhook, X,
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -308,6 +308,7 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
       <Sheet open={menu} onClose={() => setMenu(false)} title={folderName(cwd)}>
         {chat && <ContextDetails chat={chat} models={models} />}
         {!ghost && <Row onClick={() => { setMenu(false); nav.push({ s: "files", dir: cwd, root: cwd }); }} icon={<FolderOpen className="size-4" />} title="Browse files" chevron />}
+        {!ghost && <Row onClick={() => { setMenu(false); nav.push({ s: "git", cwd }); }} icon={<GitBranch className="size-4" />} title="Changes & commit" meta="Git: diffs, commit and push" chevron />}
         {!readonly && !ghost && <Row onClick={() => { setMenu(false); void openTerminal(); }} icon={<TerminalSquare className="size-4" />} title="Open a terminal here" meta={cwd} chevron />}
         {!readonly && chat?.busy && <Row onClick={() => { setMenu(false); stop(); }} icon={<Square className="size-4" />} title="Stop the agent" />}
         {!readonly && fromPhone && <Row onClick={() => { setMenu(false); setEnd(true); }} icon={<X className="size-4 text-danger" />} title={<span className="text-danger">End chat</span>} />}
@@ -868,6 +869,7 @@ export function EditedFiles({ items, cwd, partial = false }: { items: Item[]; cw
             )}
           </div>
         ))}
+        <Row onClick={() => { setOpen(false); nav.push({ s: "git", cwd }); }} icon={<GitBranch className="size-4" />} title="Changes & commit" meta="Git: diffs, commit and push" chevron />
         <Row onClick={() => { setOpen(false); nav.push({ s: "files", dir: cwd, root: cwd }); }} icon={<FolderOpen className="size-4" />} title="Browse files" chevron />
       </Sheet>
     </div>

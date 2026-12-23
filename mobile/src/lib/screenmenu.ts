@@ -73,12 +73,13 @@ export function readMenu(lines: string[]): ScreenMenu | null {
 }
 
 /** The program's message box is open: what's typed goes there, not into a menu. It has a line right
- *  above it (an earlier message in the chat hasn't), and no selected option under it. */
+ *  above it (an earlier message in the chat hasn't), and no selected option under it. An
+ *  option past the first right under a line is a menu's too, one whose top is cut off. */
 export function hasPrompt(lines: string[]): boolean {
   let open = false;
   lines.forEach((line, y) => {
     const option = OPTION.exec(line);
-    if (option?.[1] && !(y > 0 && RULE.test(lines[y - 1]))) open = false;
+    if (option?.[1] && !(option[2] === "1" && y > 0 && RULE.test(lines[y - 1]))) open = false;
     else if (PROMPT.test(line) && y > 0 && RULE.test(lines[y - 1])) open = true;
   });
   return open;

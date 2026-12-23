@@ -20,6 +20,7 @@
     "mobile:check-crypto": "node --experimental-strip-types mobile/src/web/crypto.check.ts",
     "mobile:check-claude": "node --experimental-strip-types mobile/src/lib/claudechat.check.ts",
     "mobile:check-menu": "node --experimental-strip-types mobile/src/lib/screenmenu.check.ts",
+    "mobile:check-diff": "node --experimental-strip-types mobile/src/lib/gitdiff.check.ts",
     "mobile:check-paths": "node --experimental-strip-types mobile/src/lib/filepaths.check.ts",
     "check:attention": "node --experimental-strip-types src/features/attention/logic.check.ts",
     "check:tree": "node --experimental-strip-types src/features/connections/tree/rows.check.ts",

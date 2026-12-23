@@ -49,6 +49,7 @@ eq(sameMenu(edit("a"), edit("b")), false, "another edit is another menu");
 const box = [rule, "❯ ", rule, "  bypass permissions on"];
 eq(hasPrompt(["❯ earlier message", "", "⏺ Done.", "", ...box]), true, "the message box");
 eq(hasPrompt(["❯ earlier message", "", rule, " Pick one", " ❯ 2. No"]), false, "a menu whose top is cut off");
+eq(hasPrompt(["  3. Type something.", rule, "❯ 4. Chat about this"]), false, "its last option, under a line");
 eq(hasSelection([" ❯ 2. No"]), true, "its selected option");
 eq(takesText({ question: "", cut: false, options: [{ n: "1", label: "Fix the type error", description: "", current: true, checked: null }] }), false, "not a text field");
 

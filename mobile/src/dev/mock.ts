@@ -80,9 +80,42 @@ function files(dir: string) {
   return [f("src", true), f("tests", true), f("README.md", false, 2_310), f("package.json", false, 1_204, "modified"), f("tsconfig.json", false, 512)];
 }
 
+const PATCH = [
+  "diff --git a/src/checkout/Cart.tsx b/src/checkout/Cart.tsx", "index 1f2..9ab 100644", "--- a/src/checkout/Cart.tsx", "+++ b/src/checkout/Cart.tsx",
+  "@@ -12,7 +12,8 @@ export function Cart({ items }: Props) {", "   const { currency } = useStore();", "-  const total = sum(items);", "+  const total = useMemo(() => sum(items), [items]);", "+  const shipping = useShipping(items, { cache: true });", "   return (", "     <section className=\"cart\">", "-      <Total value={total} currency={currency} />", "+      <Total value={total + shipping} currency={currency} aria-live=\"polite\" data-testid=\"cart-total-with-shipping\" />", "     </section>", "",
+].join("\n");
+const repo = {
+  root: P("storefront"), branch: "fix/checkout", head: "4be1c02", operation: null, total: 5,
+  files: [
+    { path: "src/checkout/Cart.tsx", oldPath: null, kind: "modified", additions: 3, deletions: 2 },
+    { path: "src/checkout/useShipping.ts", oldPath: null, kind: "new", additions: null, deletions: null },
+    { path: "src/lib/money.ts", oldPath: "src/lib/currency.ts", kind: "renamed", additions: 1, deletions: 1 },
+    { path: "tests/cart.old.test.tsx", oldPath: null, kind: "deleted", additions: 0, deletions: 48 },
+    { path: "public/logo.png", oldPath: null, kind: "modified", additions: null, deletions: null },
+  ],
+  push: { remote: "origin", branch: "fix/checkout", exists: false, ahead: 1, behind: 0, commits: [{ short: "4be1c02", subject: "Cache the shipping quote per cart" }] },
+};
+function gitCall(cmd: string, args: Record<string, unknown>): unknown {
+  switch (cmd) {
+    case "git_repos": return [{ path: P("storefront"), name: "storefront", rel: "storefront", branch: repo.branch, changes: repo.total, ahead: 1 }, { path: P("ui"), name: "ui", rel: "ui", branch: "main", changes: 0, ahead: 0 }];
+    case "git_state": return args.cwd === HOME || args.cwd === P("api-gateway") ? null : structuredClone(repo);
+    case "git_file_diff": return { text: args.path === "public/logo.png" ? "Binary files a/public/logo.png and b/public/logo.png differ\n" : PATCH, cut: false };
+    case "git_commit":
+      repo.files = repo.files.filter((f) => !(args.paths as string[]).includes(f.path));
+      repo.total = repo.files.length;
+      repo.push.ahead++;
+      repo.push.commits.unshift({ short: "77aa012", subject: String(args.message).split("\n")[0] });
+      return "77aa012";
+    default:
+      Object.assign(repo.push, { ahead: 0, exists: true, commits: [] });
+      return "";
+  }
+}
+
 function phone(cmd: string, args: Record<string, unknown>): unknown {
   switch (cmd) {
     case "agents": return { terminals, agents: statuses, chats, claude: [claudeRun] };
+    case "git_repos": case "git_state": case "git_file_diff": case "git_commit": case "git_push": return gitCall(cmd, args);
     case "claude_runs": return [{ runId: claudeRun.runId, mine: true, info: runInfo }];
     case "claude_attach": case "claude_run_info": return runInfo;
     case "claude_detach": case "claude_permission": case "claude_send": return null;

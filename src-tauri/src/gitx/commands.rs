@@ -66,7 +66,7 @@ async fn check_tag_name(root: &Repo, name: &str) -> AppResult<String> {
     Ok(name.to_string())
 }
 
-async fn remote_names(root: &Repo) -> AppResult<Vec<String>> {
+pub(crate) async fn remote_names(root: &Repo) -> AppResult<Vec<String>> {
     Ok(text(&git_ok(root, ["remote"]).await?).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
 }
 
@@ -126,7 +126,7 @@ where
 }
 
 /// Network ops: batch-mode SSH (unless the user configured their own) and an overall timeout.
-async fn run_network(root: &Repo, args: Vec<String>) -> AppResult<String> {
+pub(crate) async fn run_network(root: &Repo, args: Vec<String>) -> AppResult<String> {
     let mut env = Vec::new();
     // (on an SSH host git runs without this computer's environment)
     let own_ssh = matches!(root, Repo::Local(_)) && (std::env::var_os("GIT_SSH_COMMAND").is_some() || std::env::var_os("GIT_SSH").is_some());
@@ -140,7 +140,7 @@ async fn run_network(root: &Repo, args: Vec<String>) -> AppResult<String> {
 }
 
 /// The operation in progress in the repository, if any (see `operation`).
-async fn operation_of(root: &Repo) -> AppResult<Option<String>> {
+pub(crate) async fn operation_of(root: &Repo) -> AppResult<Option<String>> {
     match root {
         Repo::Local(dir) => {
             let p = PathBuf::from(text(&git_ok(root, ["rev-parse", "--git-dir"]).await?).trim());

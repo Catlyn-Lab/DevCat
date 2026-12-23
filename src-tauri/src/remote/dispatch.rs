@@ -184,6 +184,9 @@ pub const WRITES: &[&str] = &[
     "claude_permission",
     "claude_control",
     "claude_stop",
+    // the Git page (git.rs)
+    "git_commit",
+    "git_push",
     // the user's yes or no to an agent's change (mcp_gate.rs)
     "mcp_approval_answer",
 ];
@@ -397,6 +400,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         "ai_sessions" => out(crate::ai::history::list_for_device(local_folder(a!("cwd"))?).await),
         "ai_conversation" => out(crate::ai::history::for_device(a!("kind"), local_folder(a!("cwd"))?, a!("sessionId"), arg(args, "providerId").unwrap_or(None)).await),
         // Claude Code as a chat (the stream-json runner): who may do what is in claude_chat.rs
+        c if super::git::COMMANDS.contains(&c) => super::git::call(cmd, args).await,
         c if super::claude_chat::COMMANDS.contains(&c) => super::claude_chat::call(client, cmd, args).await,
         "ai_providers_list" => out(crate::ai::ai_providers_list().await),
         // how much of each Claude Code / Antigravity plan is used (a read: percentages only)
@@ -684,6 +688,7 @@ pub fn audit_detail(cmd: &str, args: &Value) -> Option<String> {
             Some(v)
         }
         "k8s_logs_start" => s("pod"),
+        c if super::git::COMMANDS.contains(&c) => super::git::audit(c, args),
         "mcp_approval_answer" => s("id").and_then(|id| crate::mcp_gate::answered(&id)),
         _ => None,
     };

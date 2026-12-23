@@ -4,6 +4,8 @@ A remote control for DevCat on your computer: watch AI agents (and get told when
 
 Files (the **Files** tab, or **Browse files** in an agent's menu) uploads and downloads files, and copies a file's path relative to the project (⋯ menu) to paste into an agent's chat. It can't open folders with keys or credentials (`~/.ssh`, `~/.aws`, `~/.kube`, …) or DevCat's own data.
 
+Git (**Tools → Git**, the branch button in **Files**, or **Changes & commit** in an agent's menu) shows what changed in a project with each file's diff, commits the files you tick, and pushes the branch to the branch of the same name. It never forces a push and never discards changes. DevCat on the computer must have the Git page's commands (the release after 0.41.0).
+
 There's no DevCat server and no account. The phone talks to DevCat on your computer, encrypted end to end with keys created when you pair: **directly** on the same network, and from any other network (mobile data, another Wi-Fi) through a **relay**, switching to a direct path when the networks allow it (like RustDesk). The relay only forwards encrypted packets. By default these are [iroh](https://iroh.computer)'s free public relays; DevCat → 📱 → **Reach from other networks** can point at your own [iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay) or turn relays off. Connection profiles and passwords stay on the computer; the phone only keeps its own key and the list of computers it paired with.
 
 ```

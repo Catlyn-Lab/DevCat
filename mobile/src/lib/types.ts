@@ -100,4 +100,6 @@ export type Route =
   | { s: "machine" }
   /** `root`: the project folder it was opened from (paths are copied relative to it). */
   | { s: "files"; dir: string; root?: string }
-  | { s: "file"; path: string; root?: string };
+  | { s: "file"; path: string; root?: string }
+  /** Changes, commit and push of the repository `cwd` is in; without it, the projects to pick from. */
+  | { s: "git"; cwd?: string };

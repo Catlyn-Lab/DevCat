@@ -2,7 +2,7 @@
 // PDFs, spreadsheets, Word) and edit text files, like the desktop's AI workspace file tree;
 // upload and download files, and copy paths to paste into an agent chat.
 import clsx from "clsx";
-import { ArrowUp, Copy, Download, Eye, EyeOff, File, FileCode, FileText, Folder, FolderGit2, FolderOpen, Home, Image as ImageIcon, MoreVertical, Pencil, RefreshCw, Save, Table2, Upload, WrapText, X } from "lucide-react";
+import { ArrowUp, Copy, Download, Eye, EyeOff, File, FileCode, FileText, Folder, FolderGit2, FolderOpen, GitBranch, Home, Image as ImageIcon, MoreVertical, Pencil, RefreshCw, Save, Table2, Upload, WrapText, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -228,6 +228,7 @@ export function Files({ dir, root }: { dir: string; root?: string }) {
     <Screen title={folderName(realDir) || realDir} sub={realDir}
       right={<>
         {!readonly && <IconBtn label="Upload files here" onClick={() => picker.current?.click()} className={up ? "pointer-events-none opacity-40" : undefined}><Upload className="size-4" /></IconBtn>}
+        <IconBtn label="Git: changes and commit" onClick={() => nav.push({ s: "git", cwd: realDir })}><GitBranch className="size-4" /></IconBtn>
         <IconBtn label={hidden ? "Hide ignored files" : "Show ignored files"} onClick={() => setHidden(!hidden)}>{hidden ? <EyeOff className="size-4" /> : <Eye className="size-4" />}</IconBtn>
         <IconBtn label="Refresh" onClick={list.reload}><RefreshCw className="size-4" /></IconBtn>
       </>}>

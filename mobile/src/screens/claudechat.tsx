@@ -5,7 +5,7 @@
 // `claude-msg`s. After a reconnect it reads the session's transcript again (missed messages aren't
 // replayed) and asks the run what's still waiting.
 import clsx from "clsx";
-import { ArrowDown, ArrowUp, Bot, ChevronDown, ClipboardList, FolderOpen, ImagePlus, MessageCircleQuestion, MoreVertical, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Bot, ChevronDown, ClipboardList, FolderOpen, GitBranch, ImagePlus, MessageCircleQuestion, MoreVertical, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, TriangleAlert, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { basename, editChanges, str, toBlocks } from "../../../src/features/agent/model";
 import type { AiProvider, ClaudeRunInfo } from "../../../src/lib/types";
@@ -349,6 +349,7 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
           {!!chat?.costUsd && <div className="flex justify-between gap-4"><span className="text-muted">This chat</span><span>${chat.costUsd.toFixed(2)}</span></div>}
         </div>
         <Row onClick={() => { setMenu(false); nav.push({ s: "files", dir: cwd, root: cwd }); }} icon={<FolderOpen className="size-4" />} title="Browse files" chevron />
+        <Row onClick={() => { setMenu(false); nav.push({ s: "git", cwd }); }} icon={<GitBranch className="size-4" />} title="Changes & commit" meta="Git: diffs, commit and push" chevron />
         {!watchOnly && <Row onClick={() => { setMenu(false); void asTerminal(); }} icon={<TerminalSquare className="size-4" />} title="Open as terminal" meta="The same session in Claude Code's own screen" chevron />}
         {!watchOnly && chat?.busy && <Row onClick={() => { setMenu(false); interrupt(); }} icon={<Square className="size-4" />} title="Stop the answer" />}
         {!watchOnly && !chat?.ended && <Row onClick={() => { setMenu(false); setEnd(true); }} icon={<X className="size-4 text-danger" />} title={<span className="text-danger">End chat</span>} />}

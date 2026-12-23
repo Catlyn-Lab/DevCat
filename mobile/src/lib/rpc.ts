@@ -62,6 +62,9 @@ export function errMsg(e: unknown): string {
   return JSON.stringify(e);
 }
 
+/** What a computer without a newer command says, in words that help. */
+export const tooOld = (e: unknown) => (errMsg(e).includes("available from a paired device") ? "DevCat on the computer is too old for this. Update it there." : e);
+
 type Handler = (payload: any, machineId: string) => void;
 const handlers = new Map<string, Set<Handler>>();
 type ConnHandler = (id: string, state: ConnState, error?: string | null, unpaired?: boolean) => void;

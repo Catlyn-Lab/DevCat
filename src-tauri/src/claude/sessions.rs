@@ -422,12 +422,28 @@ pub(crate) fn find_session_file(root: &Path, cwd: &str, session_id: &str) -> Opt
     })
 }
 
+/// A message the user typed while Claude worked, as the user message it is. Claude Code keeps it as an
+/// attachment of the running turn, like what other agents and finished tasks tell Claude (not kept here).
+fn queued_message(v: &Value) -> Option<Value> {
+    let a = v.get("attachment").filter(|_| v["type"] == "attachment")?;
+    if a["type"] != "queued_command" || a["origin"]["kind"] != "human" {
+        return None;
+    }
+    let mut out = v.clone();
+    let m = out.as_object_mut()?;
+    m.remove("attachment");
+    m.insert("type".into(), "user".into());
+    m.insert("message".into(), serde_json::json!({ "role": "user", "content": a["prompt"] }));
+    Some(out)
+}
+
 /// Raw lines needed to render history: non-sidechain user/assistant/system + titles, in file order.
 fn transcript_from(path: &Path) -> AppResult<Vec<Value>> {
     const KEEP: &[&str] = &["user", "assistant", "system", "ai-title", "summary"];
     let mut out = Vec::new();
     for raw in read_lines(path)? {
         let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
+        let v = queued_message(&v).unwrap_or(v);
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
         if KEEP.contains(&kind) && v.get("isSidechain").and_then(Value::as_bool) != Some(true) {
             out.push(v);
@@ -832,6 +848,30 @@ mod tests {
         let t = transcript_from(&f).unwrap();
         assert_eq!(t.len(), 7);
         assert!(t.iter().all(|v| v["isSidechain"] != true));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn messages_typed_while_claude_works_are_in_the_transcript() {
+        let root = temp_root();
+        let f = root.join("p").join("q.jsonl");
+        let queued = |kind: &str, text: &str| {
+            serde_json::json!({ "type": "attachment", "uuid": text, "isSidechain": false,
+                "attachment": { "type": "queued_command", "commandMode": "prompt", "origin": { "kind": kind }, "prompt": text } })
+        };
+        write_jsonl(
+            &f,
+            &[
+                user("/p", "2026-01-01T00:00:00.000Z", Value::String("first".into())),
+                queued("human", "also this"),
+                queued("peer", "from an agent"),
+                queued("task-notification", "a task ended"),
+                serde_json::json!({ "type": "attachment", "attachment": { "type": "todo" } }),
+            ],
+        );
+        let t = transcript_from(&f).unwrap();
+        assert_eq!(t.iter().map(|v| v["message"]["content"].as_str().unwrap()).collect::<Vec<_>>(), ["first", "also this"]);
+        assert_eq!((&t[1]["type"], &t[1]["uuid"], t[1].get("attachment")), (&Value::from("user"), &Value::from("also this"), None));
         let _ = std::fs::remove_dir_all(&root);
     }
 

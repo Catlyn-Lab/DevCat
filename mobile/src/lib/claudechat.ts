@@ -310,9 +310,20 @@ export const withSent = (c: ClaudeChatState, text: string): ClaudeChatState =>
 const sameText = (a: string, b: string) => { const plain = (t: string) => t.replace(/\[Image #\d+\]/g, "").replace(/\s+/g, " ").trim(); return plain(a) === plain(b); };
 
 /** After the transcript was read again: the messages of `old` sent from here that it doesn't have
- *  (Claude Code keeps one sent while it works somewhere the computer doesn't read). */
+ *  (a computer older than the Git page doesn't send the ones typed while Claude works). */
 export function keepSent(c: ClaudeChatState, old: ClaudeChatState | null): ClaudeChatState {
-  const left = (old?.items ?? []).filter((i) => i.kind === "user" && i.key.startsWith(SENT) && !c.items.some((x) => x.kind === "user" && sameText(x.text, i.text)));
+  const mine = (old?.items ?? []).filter((i) => i.kind === "user" && i.key.startsWith(SENT));
+  if (!mine.length) return c;
+  // only what came after the messages known before: an older "yes" isn't the one just sent
+  const words = (s: ClaudeChatState | null) => (s?.items ?? []).flatMap((i) => (i.kind === "user" && !i.key.startsWith(SENT) ? [i.text] : []));
+  const known = words(old), now = words(c);
+  const from = now.findIndex((_, at) => at + known.length <= now.length && known.every((t, n) => now[at + n] === t));
+  const arrived = from < 0 ? now : now.slice(from + known.length);
+  const left = mine.filter((i) => {
+    const n = arrived.findIndex((t) => i.kind === "user" && sameText(t, i.text));
+    if (n >= 0) arrived.splice(n, 1);
+    return n < 0;
+  });
   return left.length ? { ...c, items: [...c.items, ...left] } : c;
 }
 

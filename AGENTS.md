@@ -304,6 +304,19 @@ A Claude Code session in a **terminal** (the computer's own tabs too) shows as a
 its menus are read from the terminal's screen (`lib/screenmenu.ts`, `pnpm mobile:check-menu`). A button presses the
 option's number only if that menu is still on the screen. What can't be read as a menu stays reachable under **Screen**.
 
+## Git on the phone
+
+`remote/git.rs` (`git_repos`, `git_state`, `git_file_diff`, `git_commit`, `git_push`; `mobile/src/screens/git.tsx`). Keep:
+
+- Looking is for every paired device, like the files; `git_commit` and `git_push` are in `dispatch::WRITES`. None of them is
+  in `computers::CALLS`. SSH folders are refused, and `paths::check` runs on the folder, its repository and each file.
+- A commit takes the ticked files by the names `git_state` gave, never a folder, a pattern or "what is staged". `git_file_diff`
+  shows the same thing a commit of that file has (staged and unstaged parts, against the last commit).
+- A push is always `refs/heads/<branch>:refs/heads/<branch>` to one remote, never a plain `git push` (a branch made from
+  `origin/main` tracks it, and `push.default` may send it there). No force, no tags, no options from the phone.
+- Commit and push carry the branch the user saw; if an agent switched it since, nothing is done.
+- Nothing that loses work (discard, reset, checkout, force) without the owner's request.
+
 ## JDBC connections
 
 A `jdbc` connection (`src-tauri/src/db/jdbc.rs`) reaches a database through a driver jar the user supplies. DevCat has
