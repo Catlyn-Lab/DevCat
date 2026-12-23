@@ -1,5 +1,5 @@
 // `pnpm mobile:check-claude`: Claude Code's stream-json and transcript entries become chat items.
-import { applyClaude, emptyChat, fromTranscript, withRunInfo, type ClaudeChatState } from "./claudechat.ts";
+import { applyClaude, continueTranscript, emptyChat, fromTranscript, keepSent, withRunInfo, withSent, type ClaudeChatState } from "./claudechat.ts";
 
 function eq(a: unknown, b: unknown, what: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
@@ -87,5 +87,37 @@ eq(e.items.map((i) => i.kind === "answer" && i.text), ["Done"], "empty thinking 
 // reconnecting: the run's own state, with the prompts still waiting
 const r = withRunInfo(h, { sessionId: "S9", model: "opus", permissionMode: "plan", busy: true, pendingPermissions: { R2: { subtype: "can_use_tool", tool_name: "Write", input: { file_path: "/x" } } } });
 eq([r.model, r.mode, r.busy, r.asks.map((a) => a.tool)], ["opus", "plan", true, ["Write"]], "run info");
+
+// a session followed from its transcript: new entries go on from the items there, which keep their keys
+let live = fromTranscript([
+  { type: "user", message: { content: "Run the tests" } },
+  { type: "assistant", message: { id: "L1", content: [{ type: "tool_use", id: "LT", name: "Bash", input: { command: "npm test" } }] } },
+]);
+const before = live.items.map((i) => i.key);
+live = continueTranscript(live, [{ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "LT", content: "" }] } }]);
+eq(live.items.map((i) => i.key), before, "the same items");
+eq(live.items[1].kind === "tool" && live.items[1].status, "done", "the result finishes a call read earlier");
+// a message sent from the phone shows at once, and once when the transcript has it
+live = withSent(live, "And the docs");
+live = continueTranscript(live, [{ type: "assistant", message: { id: "L2", content: [{ type: "text", text: "Tests pass." }] } }]);
+eq(live.items.map((i) => i.kind), ["user", "tool", "user", "answer"], "sent message stays until it's written");
+live = continueTranscript(live, [{ type: "user", message: { content: "And the docs" } }]);
+eq(live.items.map((i) => (i.kind === "user" ? i.text : i.kind)), ["Run the tests", "tool", "answer", "And the docs"], "shown once");
+
+// the user's own words, without Claude Code's wrappers
+const said = (content: string) => fromTranscript([{ type: "user", message: { content } }]).items.map((i) => i.kind === "user" && i.text);
+eq(said('<pasted_content id="1">\nError: boom\n</pasted_content>\nfix this'), ["Error: boom\nfix this"], "pasted text shows");
+eq(said("<bash-input> git status</bash-input>"), ["! git status"], "a ! command");
+eq(said("<task-notification>\n<task-id>x</task-id></task-notification>"), [], "a notification isn't the user's");
+
+// sent with an image: the transcript's copy has its marker
+live = continueTranscript(withSent(emptyChat(), "fix this"), [{ type: "user", message: { content: [{ type: "text", text: "[Image #1] fix this" }, { type: "image" }] } }]);
+eq(live.items.length, 1, "once, with its image");
+// read again: what the transcript lacks stays, what it has isn't doubled
+const again = [{ type: "user", message: { content: "One" } }];
+eq(keepSent(fromTranscript(again), withSent(withSent(emptyChat(), "One"), "Two")).items.map((i) => i.kind === "user" && i.text), ["One", "Two"], "sent messages after reading again");
+const yes = [{ type: "user", message: { content: "yes" } }];
+eq(keepSent(fromTranscript([...again, ...yes]), withSent(fromTranscript(yes), "yes")).items.length, 3, "an older message with the same words isn't the one just sent");
+eq(keepSent(fromTranscript([...again, ...yes, ...yes]), withSent(fromTranscript(yes), "yes")).items.length, 3, "the one just sent arrived");
 
 console.log("Claude Code chat items OK");

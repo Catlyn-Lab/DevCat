@@ -84,17 +84,26 @@ function resultText(content: unknown): string {
   return arr(content).map((b) => (obj(b)?.type === "text" ? str(obj(b)!.text) : obj(b)?.type === "image" ? "[image]" : "")).filter(Boolean).join("\n");
 }
 
-/** What a user message says, without Claude Code's own wrappers (`<command-name>`, reminders). */
+/** The user's own words in a text: pasted text without its tags, a `!` command as it was typed, and
+ *  nothing for what Claude Code writes itself (`<command-name>`, reminders, task notifications). */
+function ownWords(raw: string): string {
+  const text = raw.replace(/<\/?pasted_content\b[^>]*>\n?/g, "").trim();
+  if (!text.startsWith("<")) return text;
+  const shell = /^<bash-input>([\s\S]*?)<\/bash-input>/.exec(text);
+  return shell ? `! ${shell[1].trim()}` : "";
+}
+
+/** What a user message says, without Claude Code's own wrappers. */
 function userText(content: unknown): { text: string; images: number } {
-  if (typeof content === "string") return { text: content.startsWith("<") ? "" : content, images: 0 };
+  if (typeof content === "string") return { text: ownWords(content), images: 0 };
   let images = 0;
   const parts: string[] = [];
   for (const b of arr(content)) {
     const o = obj(b);
     if (o?.type === "image") images++;
-    else if (o?.type === "text" && !str(o.text).startsWith("<")) parts.push(str(o.text));
+    else if (o?.type === "text") parts.push(ownWords(str(o.text)));
   }
-  return { text: parts.join("\n").trim(), images };
+  return { text: parts.filter(Boolean).join("\n").trim(), images };
 }
 
 const findTool = (items: Item[], id: string) => items.findIndex((i) => i.kind === "tool" && i.id === id);
@@ -271,9 +280,10 @@ export function askOf(requestId: string, r: Obj): ClaudeAsk {
   };
 }
 
-/** A resumed session's history: Claude Code's transcript entries (`claude_transcript`). */
-export function fromTranscript(entries: unknown[]): ClaudeChatState {
-  const c = emptyChat();
+/** A resumed session's history: Claude Code's transcript entries (`claude_transcript`). `base`: the
+ *  entries before them, already read (a session that goes on; its items keep their keys). */
+export function fromTranscript(entries: unknown[], base: ClaudeChatState = emptyChat()): ClaudeChatState {
+  const c = { ...base };
   for (const raw of entries) {
     const e = obj(raw);
     if (!e || e.isMeta || e.isSidechain) continue;
@@ -287,6 +297,45 @@ export function fromTranscript(entries: unknown[]): ClaudeChatState {
     if (str(e.sessionId)) c.sessionId = str(e.sessionId);
   }
   return c;
+}
+
+/** The key of a message sent from this phone that isn't in the transcript yet. */
+const SENT = "sent-";
+/** Show a message at once, before Claude Code writes it to the transcript. */
+export const withSent = (c: ClaudeChatState, text: string): ClaudeChatState =>
+  ({ ...c, items: [...c.items, { kind: "user", key: key(SENT), text, attachments: [] }] });
+
+/** Add the entries written since (`fromTranscript`). A message sent from here gives its place to
+ *  the transcript's own copy. */
+const sameText = (a: string, b: string) => { const plain = (t: string) => t.replace(/\[Image #\d+\]/g, "").replace(/\s+/g, " ").trim(); return plain(a) === plain(b); };
+
+/** After the transcript was read again: the messages of `old` sent from here that it doesn't have
+ *  (a computer older than the Git page doesn't send the ones typed while Claude works). */
+export function keepSent(c: ClaudeChatState, old: ClaudeChatState | null): ClaudeChatState {
+  const mine = (old?.items ?? []).filter((i) => i.kind === "user" && i.key.startsWith(SENT));
+  if (!mine.length) return c;
+  // only what came after the messages known before: an older "yes" isn't the one just sent
+  const words = (s: ClaudeChatState | null) => (s?.items ?? []).flatMap((i) => (i.kind === "user" && !i.key.startsWith(SENT) ? [i.text] : []));
+  const known = words(old), now = words(c);
+  const from = now.findIndex((_, at) => at + known.length <= now.length && known.every((t, n) => now[at + n] === t));
+  const arrived = from < 0 ? now : now.slice(from + known.length);
+  const left = mine.filter((i) => {
+    const n = arrived.findIndex((t) => i.kind === "user" && sameText(t, i.text));
+    if (n >= 0) arrived.splice(n, 1);
+    return n < 0;
+  });
+  return left.length ? { ...c, items: [...c.items, ...left] } : c;
+}
+
+export function continueTranscript(c: ClaudeChatState, entries: unknown[]): ClaudeChatState {
+  const next = fromTranscript(entries, c);
+  const known = new Set(c.items.map((i) => i.key));
+  const arrived = next.items.flatMap((i) => (i.kind === "user" && !known.has(i.key) ? [i.text.trim()] : []));
+  for (const text of arrived) {
+    const n = next.items.findIndex((i) => i.kind === "user" && i.key.startsWith(SENT) && sameText(i.text, text));
+    if (n >= 0) next.items = next.items.filter((_, i) => i !== n);
+  }
+  return next;
 }
 
 /** The run's state as `claude_run_info` reports it (on open, and after reconnecting). */

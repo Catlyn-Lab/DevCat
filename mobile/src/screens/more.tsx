@@ -1,6 +1,6 @@
 // More: this computer (address, access, keep awake), notifications, the activity log,
 // help, renaming this phone and unpairing.
-import { Bell, Boxes, ChevronRight, Coffee, Copy, Database, HelpCircle, History, Laptop, LogOut, Network, Pencil, Repeat, Server } from "lucide-react";
+import { Bell, Boxes, ChevronRight, Coffee, Copy, Database, GitBranch, HelpCircle, History, Laptop, LogOut, Network, Pencil, Repeat, Server } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { IS_WEB } from "../lib/env";
 import { setTheme, useTheme, type ThemeChoice } from "../lib/theme";
@@ -15,6 +15,7 @@ export function Tools() {
   const machine = useApp((s) => s.machines.find((m) => m.id === s.current));
   return (
     <Screen title="Tools" sub={machine?.name} tab="tools">
+      <Item icon={<GitBranch className="size-5" />} title="Git" meta="See what changed, commit and push" onClick={() => nav.push({ s: "git" })} chevron />
       <Item icon={<Database className="size-5" />} title="Data" meta="Databases and Redis: browse, query, edit" onClick={() => nav.push({ s: "data" })} chevron />
       <Item icon={<Network className="size-5" />} title="VPN & tunnels" meta="Connect, disconnect, logs" onClick={() => nav.push({ s: "network" })} chevron />
       <Item icon={<Boxes className="size-5" />} title="Cluster" meta="Kubernetes pods and logs" onClick={() => nav.push({ s: "cluster" })} chevron />

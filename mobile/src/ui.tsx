@@ -2,7 +2,7 @@
 // cards, buttons, toggles, segmented controls, sheets and confirm dialogs.
 import clsx from "clsx";
 import { ChevronLeft, ChevronRight, FileText, FolderOpen, Loader2, MessageCircle, MoreHorizontal, TerminalSquare, Wrench, X } from "lucide-react";
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type RefObject, type TextareaHTMLAttributes } from "react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref, type RefObject, type TextareaHTMLAttributes } from "react";
 import { holdBack, nav, openOffer, useApp, waitingCount } from "./lib/store";
 import type { TabRoot } from "./lib/types";
 
@@ -159,7 +159,7 @@ export function Seg<T extends string>({ value, options, onChange }: { value: T; 
   return (
     <div className="flex gap-1 rounded-xl border border-line bg-panel p-1">
       {options.map((o) => (
-        <button key={o.value} onClick={() => onChange(o.value)} className={clsx("min-w-0 flex-1 truncate rounded-lg px-2 py-1.5 text-[12.5px]", value === o.value ? "bg-hover font-semibold text-fg" : "text-muted")}>
+        <button key={o.value} onClick={() => onChange(o.value)} className={clsx("min-w-0 flex-1 truncate rounded-lg px-2 py-2 text-[13px]", value === o.value ? "bg-hover font-semibold text-fg" : "text-muted")}>
           {o.label}
         </button>
       ))}
@@ -173,7 +173,7 @@ export function Input({ className, ...p }: InputHTMLAttributes<HTMLInputElement>
   return <input autoCapitalize="off" autoCorrect="off" spellCheck={false} {...p} className={clsx(field, "h-11", className)} />;
 }
 
-export function TextArea({ className, ...p }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+export function TextArea({ className, ...p }: TextareaHTMLAttributes<HTMLTextAreaElement> & { ref?: Ref<HTMLTextAreaElement> }) {
   return <textarea autoCapitalize="off" autoCorrect="off" spellCheck={false} {...p} className={clsx(field, "py-2.5", className)} />;
 }
 

@@ -11,6 +11,7 @@ import { Btn, Empty, ErrorBox, Input, Loading, Screen, Section, Sheet, Spinner, 
 import { uploadPasteImage } from "../lib/transfer";
 import { termSize } from "./agents";
 import { ProjectBar } from "./focus";
+import { useTermTitles } from "../lib/titles";
 
 const KEY_FOLDER = "devcat.mobile.lastFolder";
 const KEY_AGENT = "devcat.mobile.lastAgent";
@@ -83,7 +84,7 @@ export function FolderSheet({ open, value, onClose, onPick, title = "Project fol
 
 /** "" = the built-in Claude Code; otherwise an AI provider of the computer. Claude Code (`kind` "claude":
  *  built-in or a connection with its own login) starts as a chat unless the phone prefers a terminal. */
-export type AgentChoice = { id: string; name: string; chat: boolean; kind?: AiProvider["kind"]; /** Claude Code: the account's email. */ login?: string | null; usage?: AiUsage };
+export type AgentChoice = { id: string; name: string; chat: boolean; kind?: AiProvider["kind"]; /** Claude Code: the account's email. */ login?: string | null; usage?: AiUsage; /** The connection's own arguments. */ args?: string[] };
 
 /** Every agent connection of the computer: DevCat Agent chats, Claude Code (the built-in login, then the
  *  connections with another account) and every other CLI agent (Antigravity, Codex, Command Code…). */
@@ -96,7 +97,7 @@ export function useAgentChoices(): AgentChoice[] {
     const of = (id: string) => (usage.data ?? []).find((u) => u.providerId === id);
     const agent = list.filter((p) => p.kind === "agent").map((p) => ({ id: p.id, name: p.name, chat: true, kind: p.kind }));
     const builtin = list.find((p) => p.id === "claude");
-    const others = list.filter((p) => p.kind !== "agent" && p.id !== "claude").map((p) => ({ id: p.id, name: p.name, chat: false, kind: p.kind, login: p.login, usage: of(p.id) }));
+    const others = list.filter((p) => p.kind !== "agent" && p.id !== "claude").map((p) => ({ id: p.id, name: p.name, chat: false, kind: p.kind, login: p.login, usage: of(p.id), args: p.args }));
     return [...agent, { id: "", name: "Claude Code", chat: false, kind: "claude" as const, login: builtin?.login, usage: of("claude") }, ...others];
   }, [providers.data, usage.data]);
 }
@@ -126,8 +127,8 @@ const usageClass = (u?: AiUsage) => (u?.percent == null ? "text-muted" : u.perce
 
 /** Start an agent: a DevCat Agent chat, or a terminal running Claude Code / another CLI agent.
  *  `images` go with the first message: attached in a chat; for a terminal agent saved on the
- *  computer (paste_dir) and their paths put after the message. */
-export async function startAgent(cwd: string, choice: AgentChoice, message: string, images: File[] = [], terminal = claudeAsTerminal()) {
+ *  computer (paste_dir) and their paths put after the message. `flags`: a terminal agent's permission flags. */
+export async function startAgent(cwd: string, choice: AgentChoice, message: string, images: File[] = [], terminal = claudeAsTerminal(), flags: string[] = []) {
   claim(cwd);
   if (choice.chat) {
     nav.push({ s: "agentchat", cwd, providerId: choice.id, sessionId: null, first: message || undefined, firstFiles: images.length ? images : undefined });
@@ -141,7 +142,11 @@ export async function startAgent(cwd: string, choice: AgentChoice, message: stri
   for (const f of images) paths.push(await uploadPasteImage(f));
   const prompt = [message, ...paths.map((p) => (p.includes(" ") ? `"${p}"` : p))].filter(Boolean).join(" ");
   const { cols, rows } = termSize();
-  const info = await host<PtyInfo>("pty_open", { cwd, program: choice.id ? null : "claude", args: prompt ? [prompt] : [], cols, rows, providerId: choice.id || null });
+  // its session is known from the start, so it opens as a chat (no randomUUID on a plain-HTTP page)
+  const resumes = choice.args?.some((a) => /^(-c|-r|--continue|--resume|--session-id)(=|$)/.test(a));
+  const session = choice.kind === "claude" && !resumes && typeof crypto.randomUUID === "function" ? ["--session-id", crypto.randomUUID()] : [];
+  const args = [...flags, ...session, ...(prompt ? [prompt] : [])];
+  const info = await host<PtyInfo>("pty_open", { cwd, program: choice.id ? null : "claude", args, cols, rows, providerId: choice.id || null });
   useApp.setState({ terms: [...useApp.getState().terms.filter((t) => t.id !== info.id), info] });
   nav.push({ s: "terminal", id: info.id });
 }
@@ -275,7 +280,7 @@ function Row({ icon, title, meta, right, onClick }: { icon: React.ReactNode; tit
   return (
     <button onClick={onClick} className="flex w-full items-center gap-3 rounded-xl px-2 py-2.5 text-left active:bg-hover">
       <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-raised">{icon}</span>
-      <span className="min-w-0 flex-1"><span className="block truncate text-[14.5px] font-semibold">{title}</span><span className="block truncate text-[12px] text-muted">{meta}</span></span>
+      <span className="min-w-0 flex-1"><span className="line-clamp-2 text-[14.5px] leading-snug font-semibold break-words">{title}</span><span className="block truncate text-[12px] text-muted">{meta}</span></span>
       {right && <span className="shrink-0 text-[11.5px] text-faint">{right}</span>}
       <ChevronRight className="size-4 shrink-0 text-faint" />
     </button>
@@ -310,6 +315,10 @@ export function Chats() {
     return () => { clearInterval(t); clearInterval(clock); };
   }, []);
   const online = conn?.state === "online";
+  const titles = useTermTitles();
+  const termTitle = (t: PtyInfo) => titles[t.id] ?? folderName(cwdOf(t, agents[t.id]));
+  /** The folder, under a row that shows a session's title. */
+  const inFolder = (t: PtyInfo) => (titles[t.id] ? `${folderName(cwdOf(t, agents[t.id]))} · ` : "");
 
   const g = useMemo(() => {
     const agentTerms = terms.filter((t) => t.agent);
@@ -355,7 +364,7 @@ export function Chats() {
             <NeedsYou key={c.runId} title={folderName(c.cwd)} who="Claude Code" text={c.waiting ?? ""} onOpen={() => openClaude(c)} />
           ))}
           {g.waitingTerms.map((t) => (
-            <NeedsYou key={t.id} title={folderName(cwdOf(t, agents[t.id]))} who={t.program} text={agents[t.id]?.message ?? "Waiting for you"} onOpen={() => openTerm(t)} />
+            <NeedsYou key={t.id} title={termTitle(t)} who={t.program} text={agents[t.id]?.message ?? "Waiting for you"} onOpen={() => openTerm(t)} />
           ))}
         </div>
       )}
@@ -373,7 +382,7 @@ export function Chats() {
               <Row key={c.runId} onClick={() => openClaude(c)} icon={<Spinner className="size-4 text-warn" />} title={c.title || folderName(c.cwd)} meta={claudeMeta(c)} right={duration(Date.now() - c.since)} />
             ) })),
             ...g.workingTerms.map((t) => ({ at: agents[t.id]?.since ?? t.startedAt, row: (
-              <Row key={t.id} onClick={() => openTerm(t)} icon={<Spinner className="size-4 text-warn" />} title={folderName(cwdOf(t, agents[t.id]))} meta={`${t.program} · ${by(t.origin)}`} right={duration(Date.now() - (agents[t.id]?.since ?? t.startedAt))} />
+              <Row key={t.id} onClick={() => openTerm(t)} icon={<Spinner className="size-4 text-warn" />} title={termTitle(t)} meta={`${inFolder(t)}${t.program} · ${by(t.origin)}`} right={duration(Date.now() - (agents[t.id]?.since ?? t.startedAt))} />
             ) })),
           ])}
         </div>
@@ -392,8 +401,8 @@ export function Chats() {
             ...g.doneTerms.map((t) => {
               const a = agents[t.id];
               return { at: a?.since ?? t.startedAt, row: (
-                <Row key={t.id} onClick={() => openTerm(t)} icon={a ? <CheckCircle2 className="size-4 text-ok" /> : <Clock className="size-4 text-muted" />} title={folderName(cwdOf(t, a))}
-                  meta={a?.lastTurnMs ? `${t.program} · took ${duration(a.lastTurnMs)}` : `${t.program} · ${by(t.origin)}`} right={ago(a?.since ?? t.startedAt)} />
+                <Row key={t.id} onClick={() => openTerm(t)} icon={a ? <CheckCircle2 className="size-4 text-ok" /> : <Clock className="size-4 text-muted" />} title={termTitle(t)}
+                  meta={`${inFolder(t)}${a?.lastTurnMs ? `${t.program} · took ${duration(a.lastTurnMs)}` : `${t.program} · ${by(t.origin)}`}`} right={ago(a?.since ?? t.startedAt)} />
               ) };
             }),
           ])}
@@ -441,7 +450,7 @@ function NeedsYou({ title, who, text, onOpen }: { title: string; who: string; te
     <button onClick={onOpen} className="block w-full rounded-2xl border border-warn/50 bg-warn/[0.08] p-3 text-left active:bg-warn/15">
       <div className="flex items-center gap-2">
         <AlertTriangle className="size-4 shrink-0 text-warn" />
-        <b className="min-w-0 flex-1 truncate">{title} needs you</b>
+        <b className="line-clamp-2 min-w-0 flex-1 leading-snug break-words">{title} needs you</b>
         <span className="shrink-0 text-[11px] text-muted">{who}</span>
       </div>
       <div className="mt-1 line-clamp-2 text-[13px]">{text}</div>

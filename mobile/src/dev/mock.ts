@@ -18,15 +18,19 @@ function emit(event: string, payload: unknown) {
 const fromComputer = (event: string, payload: unknown) => emit("m-event", { id: MACHINE, event, payload });
 
 const terminals = [
-  { id: "T1", cwd: P("storefront"), program: "claude", agent: true, origin: "desktop", startedAt: NOW - 40 * 60_000, cols: 60, rows: 30 },
+  { id: "T1", cwd: P("storefront"), program: "claude", agent: true, origin: "phone:Mock phone", startedAt: NOW - 40 * 60_000, cols: 60, rows: 30 },
   { id: "T2", cwd: P("api-gateway"), program: "claude", agent: true, origin: "phone:Pixel 9", startedAt: NOW - 12 * 60_000, cols: 60, rows: 30 },
   { id: "T3", cwd: P("ui"), program: "claude", agent: true, origin: "desktop", startedAt: NOW - 3 * 3_600_000, cols: 60, rows: 30 },
   { id: "T4", cwd: P("api-gateway"), program: "zsh", agent: false, origin: "desktop", startedAt: NOW - 5 * 3_600_000, cols: 60, rows: 30 },
+  { id: "T5", cwd: P("storefront"), program: "codex", agent: false, origin: "phone:Mock phone", startedAt: NOW - 4 * 3_600_000, cols: 60, rows: 30 },
+  // a wide window on the computer, with a question that has descriptions
+  { id: "T6", cwd: P("storefront"), program: "claude", agent: true, origin: "desktop", startedAt: NOW - 30 * 60_000, cols: 190, rows: 40 },
 ];
 const statuses = [
   { ptyId: "T1", cwd: P("storefront"), sessionId: "s1", status: "waiting", since: NOW - 60_000, message: "Claude needs your permission to use Bash" },
-  { ptyId: "T2", cwd: P("api-gateway"), status: "working", since: NOW - 2 * 60_000 - 14_000 },
+  { ptyId: "T2", cwd: P("api-gateway"), sessionId: "s2", status: "working", since: NOW - 2 * 60_000 - 14_000 },
   { ptyId: "T3", cwd: P("ui"), status: "idle", since: NOW - 7 * 60_000, lastTurnMs: 192_000 },
+  { ptyId: "T6", cwd: P("storefront"), sessionId: "s3", status: "waiting", since: NOW - 20_000, message: "Claude has a question" },
 ];
 const chats = [
   { sessionId: "demo-chat", cwd: P("storefront"), title: "Refunds in the last 30 days", providerId: "devcat-agent", providerName: "DevCat Agent", origin: "desktop", busy: false, waiting: null, since: NOW - 2 * 60_000 },
@@ -48,6 +52,16 @@ const SCREEN = [
   "╰──────────────────────────────────────────╯\r\n",
 ].join("");
 
+const RULE = "─".repeat(190);
+const QUESTION = [
+  HISTORY, "⏺ There are two ways to keep the cart between visits.\r\n", RULE, "\r\n←  ☐ Storage  ☐ Tests  ✔ Submit  →\r\n\r\n",
+  "\x1b[1mWhere should the cart be kept for visitors who aren't signed in?\x1b[0m\r\n\r\n",
+  "\x1b[36m❯ 1. In the browser (Recommended)\x1b[0m\r\n     No server changes. The cart is lost when the visitor clears their browser or changes device.\r\n",
+  "  2. On the server\r\n     A guest cart in the database, found again by a cookie. Needs a migration and a clean-up job.\r\n",
+  "  3. Type something.\r\n", RULE, "\r\n  4. Chat about this\r\n\r\nEnter to select · Tab/Arrow keys to navigate · Esc to cancel\r\n",
+].join("");
+const WORKING = [HISTORY, "⏺ Adding the Apple Pay button to the payment sheet.\r\n\r\n✻ Working… (2m 14s)\r\n\r\n", "─".repeat(58), "\r\n❯ \r\n", "─".repeat(58), "\r\n  bypass permissions on\r\n"].join("");
+
 const projects = ["storefront", "api-gateway", "ui", "payments-worker"].map((n, i) => ({ cwd: P(n), sessionCount: 14 - i * 3, lastActive: new Date(NOW - i * 3_600_000).toISOString() }));
 
 // a Claude Code chat this phone started, waiting for an OK
@@ -66,9 +80,42 @@ function files(dir: string) {
   return [f("src", true), f("tests", true), f("README.md", false, 2_310), f("package.json", false, 1_204, "modified"), f("tsconfig.json", false, 512)];
 }
 
+const PATCH = [
+  "diff --git a/src/checkout/Cart.tsx b/src/checkout/Cart.tsx", "index 1f2..9ab 100644", "--- a/src/checkout/Cart.tsx", "+++ b/src/checkout/Cart.tsx",
+  "@@ -12,7 +12,8 @@ export function Cart({ items }: Props) {", "   const { currency } = useStore();", "-  const total = sum(items);", "+  const total = useMemo(() => sum(items), [items]);", "+  const shipping = useShipping(items, { cache: true });", "   return (", "     <section className=\"cart\">", "-      <Total value={total} currency={currency} />", "+      <Total value={total + shipping} currency={currency} aria-live=\"polite\" data-testid=\"cart-total-with-shipping\" />", "     </section>", "",
+].join("\n");
+const repo = {
+  root: P("storefront"), branch: "fix/checkout", head: "4be1c02".padEnd(40, "0"), operation: null, total: 5,
+  files: [
+    { path: "src/checkout/Cart.tsx", oldPath: null, kind: "modified", additions: 3, deletions: 2 },
+    { path: "src/checkout/useShipping.ts", oldPath: null, kind: "new", additions: null, deletions: null },
+    { path: "src/lib/money.ts", oldPath: "src/lib/currency.ts", kind: "renamed", additions: 1, deletions: 1 },
+    { path: "tests/cart.old.test.tsx", oldPath: null, kind: "deleted", additions: 0, deletions: 48 },
+    { path: "public/logo.png", oldPath: null, kind: "modified", additions: null, deletions: null },
+  ],
+  push: { remote: "origin", branch: "fix/checkout", exists: false, ahead: 1, behind: 0, commits: [{ short: "4be1c02", subject: "Cache the shipping quote per cart" }] },
+};
+function gitCall(cmd: string, args: Record<string, unknown>): unknown {
+  switch (cmd) {
+    case "git_repos": return [{ path: P("storefront"), name: "storefront", rel: "storefront", branch: repo.branch, changes: repo.total, ahead: 1 }, { path: P("ui"), name: "ui", rel: "ui", branch: "main", changes: 0, ahead: 0 }];
+    case "git_state": return args.cwd === HOME || args.cwd === P("api-gateway") ? null : { ...structuredClone(repo), files: repo.files.map((f) => ({ ...f, seen: `1-${f.path.length}` })) };
+    case "git_file_diff": return { text: args.path === "public/logo.png" ? "Binary files a/public/logo.png and b/public/logo.png differ\n" : PATCH, cut: false };
+    case "git_commit":
+      repo.files = repo.files.filter((f) => !(args.files as { path: string }[]).some((x) => x.path === f.path));
+      repo.total = repo.files.length;
+      repo.push.ahead++;
+      repo.push.commits.unshift({ short: "77aa012", subject: String(args.message).split("\n")[0] });
+      return (repo.head = "77aa012".padEnd(40, "0"));
+    default:
+      Object.assign(repo.push, { ahead: 0, exists: true, commits: [] });
+      return "";
+  }
+}
+
 function phone(cmd: string, args: Record<string, unknown>): unknown {
   switch (cmd) {
     case "agents": return { terminals, agents: statuses, chats, claude: [claudeRun] };
+    case "git_repos": case "git_state": case "git_file_diff": case "git_commit": case "git_push": return gitCall(cmd, args);
     case "claude_runs": return [{ runId: claudeRun.runId, mine: true, info: runInfo }];
     case "claude_attach": case "claude_run_info": return runInfo;
     case "claude_detach": case "claude_permission": case "claude_send": return null;
@@ -80,6 +127,7 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
     case "claude_sessions": return [
       { id: "s1", title: "Fix the failing checkout tests", messageCount: 38, updatedAt: new Date(NOW - 40 * 60_000).toISOString(), gitBranch: "fix/checkout", costUsd: 1.42 },
       { id: "s2", title: "Add Apple Pay to the payment sheet", messageCount: 112, updatedAt: new Date(NOW - 26 * 3_600_000).toISOString(), gitBranch: "feat/apple-pay", costUsd: 4.1 },
+      { id: "s3", title: "Keep the cart for visitors who aren't signed in", messageCount: 9, updatedAt: new Date(NOW - 60_000).toISOString(), gitBranch: "feat/guest-cart" },
     ];
     case "ai_sessions": return {
       sessions: [
@@ -94,10 +142,12 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
       const entries = [
       ...Array.from({ length: 6 }, (_, i) => [
         { type: "user", message: { role: "user", content: `Step ${i + 1}: look at the checkout flow and tell me what's slow` } },
-        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Here's what I found in step ${i + 1}:\n\n- The **cart total** is computed twice per render\n- \`getShipping()\` calls the API without a cache\n- Images load at full size on mobile` }, { type: "tool_use", name: "Read", input: { file_path: "src/checkout/Cart.tsx" } }] } },
+        { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Here's what I found in step ${i + 1}:\n\n- The **cart total** is computed twice per render\n- \`getShipping()\` calls the API without a cache\n- Images load at full size on mobile` }, { type: "tool_use", id: `read-${i}`, name: "Read", input: { file_path: "src/checkout/Cart.tsx" } }] } },
+        { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: `read-${i}`, content: "" }] } },
       ]).flat(),
       { type: "user", message: { role: "user", content: "Run the checkout tests and fix what fails" } },
-      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "I'll run the test suite first." }, { type: "tool_use", name: "Bash", input: { command: "npm test -- checkout" } }] } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "I'll run the test suite first." }, { type: "tool_use", id: "edit-1", name: "Edit", input: { file_path: `${P("storefront")}/src/checkout/Cart.tsx`, old_string: "const total = sum(items);", new_string: "const total = useMemo(() => sum(items), [items]);" } }, { type: "tool_use", id: "bash-1", name: "Bash", input: { command: "npm test -- checkout" } }] } },
+      { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "edit-1", content: "" }] } },
     ];
       return args.from == null ? entries : { total: entries.length, entries: entries.slice(Number(args.from)) };
     }
@@ -105,7 +155,7 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
     case "fs_list": return files(String(args.dir ?? HOME));
     case "pty_attach": {
       const info = terminals.find((t) => t.id === args.id) ?? terminals[0];
-      return { info, data: btoa(unescape(encodeURIComponent(info.program === "zsh" ? "ava@macbook api-gateway % " : SCREEN))) };
+      return { info, data: btoa(unescape(encodeURIComponent(info.program === "zsh" ? "ava@macbook api-gateway % " : info.id === "T6" ? QUESTION : info.id === "T2" || info.id === "T3" ? WORKING : SCREEN))) };
     }
     case "pty_detach": case "pty_write": return null;
     case "pty_resize": return { resized: true };
@@ -157,7 +207,7 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
 }
 
 function call(cmd: string, args: Record<string, unknown>): unknown {
-  calls.push(cmd);
+  calls.push(/^git_(commit|push)$/.test(cmd) ? `${cmd} ${JSON.stringify(args)}` : cmd === "pty_write" || cmd === "pty_open" ? `${cmd} ${JSON.stringify(args.data ?? args.args)}` : cmd);
   if (fail.has(cmd)) throw `Mock: ${cmd} failed`;
   const mine = phone(cmd, args);
   if (mine !== undefined) return mine;

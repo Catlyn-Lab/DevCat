@@ -1,0 +1,140 @@
+// A Claude Code session that runs in a terminal on the computer, as a chat: its transcript is read
+// as Claude Code writes it, and drawn like the other chats (claudechat.tsx). The terminal itself
+// stays as it is; agents.tsx Terminal types into it and shows its menus as buttons.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { continueTranscript, emptyChat, fromTranscript, keepSent, withSent, type ClaudeChatState } from "../lib/claudechat";
+import { errMsg } from "../lib/rpc";
+import { host } from "../lib/store";
+
+/** Entries read at first, and with each "Show earlier": a long session has tens of thousands. */
+const PAGE = 300;
+/** At most one read in this time while Claude Code writes. */
+const EVERY = 1500;
+
+interface Page { total: number; entries: unknown[] }
+/** The entries after the first `from` (a computer too old for `from` sends them all). */
+async function readFrom(cwd: string, sessionId: string, from: number): Promise<Page> {
+  const r = await host<Page | unknown[]>("claude_transcript", { cwd, sessionId, from });
+  return Array.isArray(r) ? { total: r.length, entries: r.slice(from) } : r;
+}
+
+export interface SessionChat {
+  chat: ClaudeChatState | null;
+  error: string | null;
+  /** There's more above what's shown. */
+  earlier: boolean;
+  loadingEarlier: boolean;
+  showEarlier: () => void;
+  /** The terminal printed something: there may be new entries. */
+  poke: () => void;
+  /** Show a message just sent. */
+  sent: (text: string) => void;
+}
+
+export function useSessionChat(cwd: string, sessionId: string | null, on: boolean): SessionChat {
+  const [chat, setChat] = useState<ClaudeChatState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [start, setStart] = useState(0);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  /** What's read of this session: entries `start`..`total`. A new object for another session. */
+  const at = useRef<{ start: number; total: number } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const busy = useRef(false);
+  const again = useRef(false);
+  const wait = useRef(EVERY);
+  const live = useRef({ cwd, sessionId, on });
+  live.current = { cwd, sessionId, on };
+
+  const read = useCallback(async () => {
+    const { cwd, sessionId, on } = live.current;
+    if (!on || !sessionId) return;
+    if (busy.current) { again.current = true; return; }
+    busy.current = true;
+    const began = Date.now();
+    const before = at.current;
+    // still the same session, and nothing else read it meanwhile ("Show earlier")
+    const mine = () => live.current.sessionId === sessionId && at.current === before;
+    try {
+      let have = before;
+      if (!have) {
+        // how long it is, without its entries; then only the last page
+        const { total } = await readFrom(cwd, sessionId, Number.MAX_SAFE_INTEGER);
+        have = { start: Math.max(0, total - PAGE), total: -1 };
+      }
+      const from = have.total < 0 ? have.start : have.total;
+      const p = await readFrom(cwd, sessionId, from);
+      if (!mine()) { again.current = true; return; }
+      if (p.total < from) {
+        at.current = null; // the file was written anew: from the top
+        again.current = true;
+        return;
+      }
+      const first = have.total < 0;
+      at.current = { start: have.start, total: p.total };
+      if (first) {
+        setStart(have.start);
+        setChat((c) => keepSent(fromTranscript(p.entries), c));
+      } else if (p.entries.length) {
+        setChat((c) => continueTranscript(c ?? emptyChat(), p.entries));
+      }
+      setError(null);
+    } catch (e) {
+      if (!mine()) return;
+      // no transcript until the first message
+      if (/not found/i.test(errMsg(e))) setChat((c) => c ?? emptyChat());
+      else setError(errMsg(e));
+    } finally {
+      busy.current = false;
+      // the computer reads the whole file each time: a big session is asked for less often
+      wait.current = Math.min(15_000, Math.max(EVERY, (Date.now() - began) * 5));
+      const other = live.current.sessionId !== sessionId;
+      if (again.current || other) { again.current = false; schedule(other ? 0 : wait.current); }
+    }
+  }, []);
+  const schedule = (ms: number) => {
+    if (timer.current !== undefined) return;
+    timer.current = setTimeout(() => { timer.current = undefined; if (!document.hidden) void read(); }, ms);
+  };
+  const poke = useCallback(() => schedule(wait.current), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    at.current = null;
+    setStart(0);
+    setError(null);
+    setChat(sessionId ? null : emptyChat());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
+  useEffect(() => {
+    if (!on) return;
+    void read();
+    const onVis = () => { if (!document.hidden) void read(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      clearTimeout(timer.current);
+      timer.current = undefined;
+    };
+  }, [cwd, sessionId, on, read]);
+
+  const showEarlier = async () => {
+    const have = at.current;
+    const id = sessionId;
+    if (!have || !id || loadingEarlier) return;
+    setLoadingEarlier(true);
+    try {
+      const from = Math.max(0, have.start - 2 * PAGE);
+      const p = await readFrom(cwd, id, from);
+      if (live.current.sessionId !== id) return;
+      at.current = { start: from, total: p.total };
+      setStart(from);
+      setChat((c) => keepSent(fromTranscript(p.entries), c));
+      poke();
+    } catch (e) {
+      setError(errMsg(e));
+    } finally {
+      setLoadingEarlier(false);
+    }
+  };
+
+  return { chat, error, earlier: start > 0, loadingEarlier, showEarlier: () => void showEarlier(), poke, sent: (text) => setChat((c) => withSent(c ?? emptyChat(), text)) };
+}

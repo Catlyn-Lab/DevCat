@@ -1,10 +1,13 @@
 // Terminal (the second tab): every terminal on the computer, agents and plain shells, and new
 // ones: a shell or an agent (Claude Code, Antigravity…) in a project folder. Opening one shows it live (agents.tsx Terminal).
 import { CheckCircle2, ChevronRight, Laptop, Plus, Smartphone, Sparkles, TerminalSquare } from "lucide-react";
+import clsx from "clsx";
 import { useEffect, useState } from "react";
+import { launchModeArgs, launchModes } from "../../../src/features/computers/running";
+import { useTermTitles } from "../lib/titles";
 import { host, nav, refreshAgents, toastErr, useApp } from "../lib/store";
 import type { PtyInfo } from "../lib/types";
-import { Empty, Loading, Screen, Section, Sheet, Spinner, ago, duration, folderName } from "../ui";
+import { Confirm, Empty, Loading, Screen, Section, Sheet, Spinner, ago, duration, folderName } from "../ui";
 import { termSize } from "./agents";
 import { AgentRows, FolderSheet, cwdOf, startAgent, useAgentChoices, useProjects, type AgentChoice } from "./chats";
 import { ProjectBar } from "./focus";
@@ -24,6 +27,11 @@ export function Terminals() {
   const [agentIn, setAgentIn] = useState<string | null>(null);
   const choices = useAgentChoices();
   const [busy, setBusy] = useState(false);
+  const titles = useTermTitles();
+  /** What a new agent may do without asking (`launchModes`); chosen each time, never remembered. */
+  const [mode, setMode] = useState("");
+  const [askBypass, setAskBypass] = useState(false);
+  const allows = (c: AgentChoice) => !mode || launchModes(c.kind ?? "").some((m) => m.value === mode);
   useEffect(() => {
     void refreshAgents();
     const t = setInterval(() => { if (!document.hidden) void refreshAgents(); }, 15_000);
@@ -51,7 +59,7 @@ export function Terminals() {
     setAgentIn(null);
     setBusy(true);
     try {
-      await startAgent(cwd, c, "", [], true); // the Terminal tab opens terminals
+      await startAgent(cwd, c, "", [], true, launchModeArgs({ kind: c.kind ?? "custom", args: c.args ?? [] }, mode)); // the Terminal tab opens terminals
     } catch (e) {
       toastErr(e);
     } finally {
@@ -76,14 +84,15 @@ export function Terminals() {
 
       {shells.length > 0 && <Section>Shells</Section>}
       {shells.map((t) => (
-        <TermRow key={t.id} t={t} title={folderName(t.cwd) || t.cwd} meta={`${t.program} · ${t.cwd}`} right={ago(t.startedAt)} />
+        <TermRow key={t.id} t={t} title={titles[t.id] ?? (folderName(t.cwd) || t.cwd)} meta={`${t.program} · ${titles[t.id] ? folderName(t.cwd) : t.cwd}`} right={ago(t.startedAt)} />
       ))}
 
       {agentTerms.length > 0 && <Section>Agents</Section>}
       {agentTerms.map((t) => {
         const a = agents[t.id];
         const state = a?.status === "waiting" ? <span className="text-warn">needs you</span> : a?.status === "working" ? <span className="text-warn">working {duration(Date.now() - a.since)}</span> : a ? <span className="text-ok">done</span> : t.program;
-        return <TermRow key={t.id} t={t} title={folderName(cwdOf(t, a))} meta={<>{t.program} · {state}</>} right={ago(t.startedAt)} done={a?.status === "idle"} />;
+        const dir = folderName(cwdOf(t, a));
+        return <TermRow key={t.id} t={t} title={titles[t.id] ?? dir} meta={<>{state} · {titles[t.id] ? dir : t.program}</>} right={ago(t.startedAt)} done={a?.status === "idle"} />;
       })}
 
       {online && !loaded && <Loading />}
@@ -93,10 +102,25 @@ export function Terminals() {
       {readonly && <div className="rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted">Read-only access: you can watch terminals but not open or type in them.</div>}
 
       <FolderSheet open={pick !== null} value={focusFolders()[0] ?? projects.sorted[0]?.cwd ?? ""} title={pick === "agent" ? "Start an agent in" : "Open a terminal in"}
-        onClose={() => setPick(null)} onPick={(cwd) => { if (pick === "agent") setAgentIn(cwd); else void open(cwd); }} />
-      <Sheet open={agentIn !== null} onClose={() => setAgentIn(null)} title="Agent">
-        <AgentRows choices={choices} onPick={(c) => void startIn(agentIn ?? "", c)} />
+        onClose={() => setPick(null)} onPick={(cwd) => { if (pick === "agent") { setMode(""); setAgentIn(cwd); } else void open(cwd); }} />
+      <Sheet open={agentIn !== null} onClose={() => setAgentIn(null)} title={`New agent in ${folderName(agentIn)}`}>
+        <Section>Permissions</Section>
+        <div className="grid grid-cols-2 gap-2">
+          {launchModes("claude").map((m) => (
+            <button key={m.value} aria-pressed={mode === m.value} onClick={() => (m.value === "bypass" && mode !== "bypass" ? setAskBypass(true) : setMode(m.value))}
+              className={clsx("min-h-11 rounded-xl border px-3 py-2 text-[13.5px] font-semibold active:bg-hover", mode !== m.value ? "border-line bg-raised text-muted" : m.value === "bypass" ? "border-warn bg-warn/15 text-warn" : "border-accent bg-accent/10 text-accent", m.value === "bypass" && "col-span-2")}>
+              {m.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-[12px] text-muted">{mode === "bypass" ? "It never asks: edits and commands run right away." : mode === "acceptEdits" ? "It edits files without asking, and asks before commands." : mode === "plan" ? "It proposes a plan first; nothing changes until you approve it." : mode === "auto" ? "It decides itself which steps are safe to run without asking." : "The agent's own setting on the computer applies."}</p>
+        <Section>Start</Section>
+        <AgentRows choices={choices.filter((c) => !c.chat && allows(c))} onPick={(c) => void startIn(agentIn ?? "", c)} />
+        {!mode && <AgentRows choices={choices.filter((c) => c.chat)} onPick={(c) => void startIn(agentIn ?? "", c)} />}
       </Sheet>
+      <Confirm open={askBypass} danger title="Bypass permissions?" confirm="Bypass permissions" onCancel={() => setAskBypass(false)} onConfirm={() => { setAskBypass(false); setMode("bypass"); }}>
+        The agent will edit files and run commands on the computer without asking, until it ends.
+      </Confirm>
     </Screen>
   );
 }
@@ -115,7 +139,7 @@ function TermRow({ t, title, meta, right, done }: { t: PtyInfo; title: React.Rea
   return (
     <button onClick={() => nav.push({ s: "terminal", id: t.id })} className="flex w-full items-center gap-3 rounded-xl bg-raised px-3 py-2.5 text-left active:bg-hover">
       <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-term font-mono text-[12px] text-ok">{done ? <CheckCircle2 className="size-4" /> : "›_"}</span>
-      <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{title}</span><span className="block truncate text-[12px] text-muted">{meta}</span></span>
+      <span className="min-w-0 flex-1"><span className="line-clamp-2 leading-snug font-semibold break-words">{title}</span><span className="block truncate text-[12px] text-muted">{meta}</span></span>
       <span className="flex shrink-0 items-center gap-1 text-[11px] text-faint">{t.origin.startsWith("phone:") ? <Smartphone className="size-3" /> : <Laptop className="size-3" />}{right}</span>
       <ChevronRight className="size-4 shrink-0 text-faint" />
     </button>

@@ -4,13 +4,13 @@
 // Turning the session into items is shared with the desktop (src/features/agent/model.ts).
 import clsx from "clsx";
 import {
-  ArrowDown, ArrowUp, Ban, BookOpen, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, File as FileIcon, FilePen, FileText, FolderOpen, Layers, MessageCircleQuestion, MoreVertical, Paperclip, Plug,
+  ArrowDown, ArrowUp, Ban, BookOpen, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, File as FileIcon, FilePen, FileText, FolderOpen, GitBranch, Layers, MessageCircleQuestion, MoreVertical, Paperclip, Plug,
   ClipboardList, Ghost, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, SquareTerminal, TriangleAlert, Webhook, X,
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, planOutcome, planStart, retryLabel, shellsLabel, str, summarize, toBlocks, whyAsks, writing,
-  type ChatView, type Item, type ToolItem, type ToolStatus,
+  type ChatView, type Item, type ToolItem, type ToolStatus, rel,
 } from "../../../src/features/agent/model";
 import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPlanAnswer, AgentPolicy } from "../../../src/lib/types";
 import { errMsg, onEvent } from "../lib/rpc";
@@ -308,6 +308,7 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
       <Sheet open={menu} onClose={() => setMenu(false)} title={folderName(cwd)}>
         {chat && <ContextDetails chat={chat} models={models} />}
         {!ghost && <Row onClick={() => { setMenu(false); nav.push({ s: "files", dir: cwd, root: cwd }); }} icon={<FolderOpen className="size-4" />} title="Browse files" chevron />}
+        {!ghost && <Row onClick={() => { setMenu(false); nav.push({ s: "git", cwd }); }} icon={<GitBranch className="size-4" />} title="Changes & commit" meta="Git: diffs, commit and push" chevron />}
         {!readonly && !ghost && <Row onClick={() => { setMenu(false); void openTerminal(); }} icon={<TerminalSquare className="size-4" />} title="Open a terminal here" meta={cwd} chevron />}
         {!readonly && chat?.busy && <Row onClick={() => { setMenu(false); stop(); }} icon={<Square className="size-4" />} title="Stop the agent" />}
         {!readonly && fromPhone && <Row onClick={() => { setMenu(false); setEnd(true); }} icon={<X className="size-4 text-danger" />} title={<span className="text-danger">End chat</span>} />}
@@ -831,21 +832,46 @@ function TurnEnd({ item }: { item: Extract<Item, { kind: "end" }> }) {
   return <div className="border-b border-line/60 pb-3 text-[11.5px] text-faint">{parts.join(" · ")}</div>;
 }
 
-/** Files this chat changed; tap to browse the project. */
-export function EditedFiles({ items, cwd }: { items: Item[]; cwd: string }) {
+/** The files this chat changed; a tap shows what it changed in each. */
+export function EditedFiles({ items, cwd, partial = false }: { items: Item[]; cwd: string; /** Earlier messages aren't loaded. */ partial?: boolean }) {
   const files = useMemo(() => editedFiles(items), [items]);
+  const [open, setOpen] = useState(false);
+  const [file, setFile] = useState<string | null>(null);
   if (!files.length) return null;
   const plus = files.reduce((n, [, f]) => n + f.plus, 0);
   const minus = files.reduce((n, [, f]) => n + f.minus, 0);
+  const count = (f: { plus: number; minus: number }) => <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{f.plus}</span> <span className="text-danger">−{f.minus}</span></span>;
   return (
     <div className="px-3 pt-1">
-      <button onClick={() => nav.push({ s: "files", dir: cwd, root: cwd })} className="flex w-full items-center gap-2 rounded-xl border border-line bg-panel/70 px-3 py-2 text-left text-[12.5px] active:bg-hover">
+      <button onClick={() => { setFile(files.length === 1 ? files[0][0] : null); setOpen(true); }} className="flex min-h-10 w-full items-center gap-2 rounded-xl border border-line bg-panel/70 px-3 py-2 text-left text-[12.5px] active:bg-hover">
         <FilePen className="size-3.5 shrink-0 text-muted" />
         <span className="shrink-0">{files.length} file{files.length === 1 ? "" : "s"} changed</span>
-        <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{plus}</span> <span className="text-danger">−{minus}</span></span>
+        {count({ plus, minus })}
         <span className="min-w-0 truncate text-faint">{files.map(([p]) => basename(p)).join(", ")}</span>
         <ChevronRight className="ml-auto size-3.5 shrink-0 text-faint" />
       </button>
+      <Sheet open={open} onClose={() => setOpen(false)} title="Changed in this chat">
+        {partial && <p className="text-[12px] text-muted">In the messages loaded so far. "Show earlier messages" adds more.</p>}
+        {files.map(([path, f]) => (
+          <div key={path} className="rounded-xl bg-raised">
+            <button aria-expanded={file === path} onClick={() => setFile(file === path ? null : path)} className="flex min-h-12 w-full items-center gap-2 px-3 py-2 text-left">
+              <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{basename(path)}</span><span className="block truncate text-[11.5px] text-muted">{rel(path, cwd)}</span></span>
+              {count(f)}
+              <ChevronRight className={clsx("size-4 shrink-0 text-faint transition", file === path && "rotate-90")} />
+            </button>
+            {file === path && (
+              <div className="flex flex-col gap-1.5 px-2 pb-2">
+                <FileLink path={path} cwd={cwd} />
+                {items.map((it) => it.kind === "tool" && it.status === "done" && (it.name === "edit" || it.name === "write") && describe(it.name, it.input, it.status).target === path && (
+                  it.name === "write" ? <Diff key={it.key} before="" after={str(it.input?.content)} /> : editChanges(it.input).map((c, n) => <Diff key={`${it.key}-${n}`} before={c.before} after={c.after} />)
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+        <Row onClick={() => { setOpen(false); nav.push({ s: "git", cwd }); }} icon={<GitBranch className="size-4" />} title="Changes & commit" meta="Git: diffs, commit and push" chevron />
+        <Row onClick={() => { setOpen(false); nav.push({ s: "files", dir: cwd, root: cwd }); }} icon={<FolderOpen className="size-4" />} title="Browse files" chevron />
+      </Sheet>
     </div>
   );
 }

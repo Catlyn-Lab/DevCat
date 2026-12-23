@@ -298,6 +298,29 @@ DevCat Mobile drives Claude Code through the same stream-json runner as the desk
   screen only attaches when it opens; a process starts with the first message. Bypass can't be switched on mid-run (Claude
   Code refuses it unless launched in it): the phone stops the idle run and starts it again on the session with the mode.
 
+A Claude Code session in a **terminal** (the computer's own tabs too) shows as a chat as well (`agents.tsx` Terminal,
+`sessionchat.tsx`), but nothing else runs for it: the messages are its transcript, read a page at a time
+(`claude_transcript` with `from`; a session can be 180 MB, so never without it), what's typed goes into the terminal, and
+its menus are read from the terminal's screen (`lib/screenmenu.ts`, `pnpm mobile:check-menu`). A button presses the
+option's number only if that menu is still on the screen. What can't be read as a menu stays reachable under **Screen**.
+
+## Git on the phone
+
+`remote/git.rs` (`git_repos`, `git_state`, `git_file_diff`, `git_commit`, `git_push`; `mobile/src/screens/git.tsx`). Keep:
+
+- Looking is for every paired device, like the files; `git_commit` and `git_push` are in `dispatch::WRITES`. None of them is
+  in `computers::CALLS`. SSH folders are refused, and `paths::check` runs on the folder, its repository and each file.
+- A commit takes the ticked files by the names `git_state` gave, never a folder, a pattern or "what is staged". `git_file_diff`
+  shows the same thing a commit of that file has (staged and unstaged parts, against the last commit). It's made in an index
+  of its own with `update-index` (exact paths); never `git add` / `commit --only`, which take whatever a path matches: a
+  `.env` removed from Git but kept on the disk would be committed again. The repository's `index.lock` is held from before
+  the commit until its index has the commit too: with an old index, the next commit there would undo this one.
+- A push always goes to the branch of the same name on one remote, never a plain `git push` (a branch made from
+  `origin/main` tracks it, and `push.default` may send it there). No force, no tags, no options from the phone.
+- Commit and push carry the branch and commit the user saw, and a commit each file's size and time (`seen`); if an agent
+  switched, committed or edited since, nothing is done. A push sends that commit, not the branch.
+- Nothing that loses work (discard, reset, checkout, force) without the owner's request.
+
 ## JDBC connections
 
 A `jdbc` connection (`src-tauri/src/db/jdbc.rs`) reaches a database through a driver jar the user supplies. DevCat has

@@ -13,6 +13,7 @@ import { ClaudeChat } from "./screens/claudechat";
 import { Browse, Data, Query, RedisKey, Row, Rows } from "./screens/data";
 import { Activity, Help, MachineSettings, More, Notify, Tools } from "./screens/more";
 import { FileView, Files, FilesHome } from "./screens/files";
+import { Git, GitHome } from "./screens/git";
 import { Cluster, NetLog, Network, Pod } from "./screens/ops";
 import { IS_MOCK, IS_WEB, isPairLink } from "./lib/env";
 import { Computers, Pairing, Paste, Scan, WebLanding, Welcome, prefersApp } from "./screens/setup";
@@ -57,6 +58,7 @@ function screen(r: Route) {
     case "fileshome": return <FilesHome />;
     case "files": return <Files key={r.dir} dir={r.dir} root={r.root} />;
     case "file": return <FileView key={r.path} path={r.path} root={r.root} />;
+    case "git": return r.cwd ? <Git key={r.cwd} cwd={r.cwd} /> : <GitHome />;
   }
 }
 

@@ -4,6 +4,8 @@ A remote control for DevCat on your computer: watch AI agents (and get told when
 
 Files (the **Files** tab, or **Browse files** in an agent's menu) uploads and downloads files, and copies a file's path relative to the project (⋯ menu) to paste into an agent's chat. It can't open folders with keys or credentials (`~/.ssh`, `~/.aws`, `~/.kube`, …) or DevCat's own data.
 
+Git (**Tools → Git**, the branch button in **Files**, or **Changes & commit** in an agent's menu) shows what changed in a project with each file's diff, commits the files you tick, and pushes the branch to the branch of the same name. It never forces a push and never discards changes. DevCat on the computer must have the Git page's commands (the release after 0.41.0).
+
 There's no DevCat server and no account. The phone talks to DevCat on your computer, encrypted end to end with keys created when you pair: **directly** on the same network, and from any other network (mobile data, another Wi-Fi) through a **relay**, switching to a direct path when the networks allow it (like RustDesk). The relay only forwards encrypted packets. By default these are [iroh](https://iroh.computer)'s free public relays; DevCat → 📱 → **Reach from other networks** can point at your own [iroh-relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay) or turn relays off. Connection profiles and passwords stay on the computer; the phone only keeps its own key and the list of computers it paired with.
 
 ```
@@ -43,6 +45,12 @@ Both apps have a **Help** section for the usual problems (offline computer, fire
 
 Nothing to do with relays on (the default): pair and use it anywhere. Without relays, forward the port shown in DevCat → 📱 (47100 by default; **UDP** for the app, **TCP** for browsers) on your router to the computer, enter your public IP or host name as **Public address** there, and pair again (or add the address in the app under More → Computer settings). Only paired phones are let in.
 
+### Claude Code sessions
+
+A Claude Code session in a terminal opens as a chat, read from its transcript; **Screen** shows the terminal. A message
+sent while Claude Code works shows on the phone that sent it until that chat is closed: Claude Code keeps it in a part of
+the transcript that the computer doesn't send.
+
 ## Building
 
 The frontend is `mobile/src` (React, built by `mobile/vite.config.ts`); the native side is `mobile/src-tauri` (Tauri 2). Both share the wire protocol in `crates/remote-proto` with the desktop app (`src-tauri/src/remote`).
@@ -64,6 +72,18 @@ scripts/android-setup.sh        # after each init: launcher icon, release build 
 pnpm tauri android dev         # on a connected phone or emulator
 pnpm tauri android build --apk # release APK (sign it; see .github/workflows/mobile.yml)
 ```
+
+**Updates keep the pairing.** Android updates an app only with an APK signed with the same key; with another key the old
+app has to be uninstalled first, which deletes its pairings. So build and install with:
+
+```sh
+scripts/android-install.sh             # builds, signs and updates the app on the connected phone (USB or Wi-Fi)
+scripts/android-install.sh --no-build  # the APK built before
+```
+
+It signs with one key, `~/.android/devcat-mobile.jks` (made the first time, its password in `devcat-mobile.pass` beside
+it), and never uninstalls. Keep both files. For CI builds that update the same app, set the repository secrets
+`ANDROID_KEYSTORE` (the `.jks` in base64), `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` (`devcat`) to that key.
 
 CI (`.github/workflows/mobile.yml`) builds an APK when it's run by hand from the Actions tab (releases don't build it for now; run it on a tag to attach the APK to that release). To install it: download `DevCat-Mobile.apk` (the workflow artifact, or the release asset) on the phone, open it, and allow "install unknown apps" for your browser once.
 
