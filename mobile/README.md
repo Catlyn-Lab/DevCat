@@ -65,6 +65,18 @@ pnpm tauri android dev         # on a connected phone or emulator
 pnpm tauri android build --apk # release APK (sign it; see .github/workflows/mobile.yml)
 ```
 
+**Updates keep the pairing.** Android updates an app only with an APK signed with the same key; with another key the old
+app has to be uninstalled first, which deletes its pairings. So build and install with:
+
+```sh
+scripts/android-install.sh             # builds, signs and updates the app on the connected phone (USB or Wi-Fi)
+scripts/android-install.sh --no-build  # the APK built before
+```
+
+It signs with one key, `~/.android/devcat-mobile.jks` (made the first time, its password in `devcat-mobile.pass` beside
+it), and never uninstalls. Keep both files. For CI builds that update the same app, set the repository secrets
+`ANDROID_KEYSTORE` (the `.jks` in base64), `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` (`devcat`) to that key.
+
 CI (`.github/workflows/mobile.yml`) builds an APK when it's run by hand from the Actions tab (releases don't build it for now; run it on a tag to attach the APK to that release). To install it: download `DevCat-Mobile.apk` (the workflow artifact, or the release asset) on the phone, open it, and allow "install unknown apps" for your browser once.
 
 ### iPhone

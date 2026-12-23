@@ -6,7 +6,7 @@
 // replayed) and asks the run what's still waiting.
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Bot, ChevronDown, ClipboardList, FolderOpen, ImagePlus, MessageCircleQuestion, MoreVertical, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, TriangleAlert, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { basename, editChanges, str, toBlocks } from "../../../src/features/agent/model";
 import type { AiProvider, ClaudeRunInfo } from "../../../src/lib/types";
 import { CLAUDE_MODES, applyClaude, emptyChat, fromTranscript, questionsOf, withRunInfo, type ClaudeAsk, type ClaudeChatState } from "../lib/claudechat";
@@ -301,13 +301,14 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
   };
 
   const asks = chat?.asks ?? [];
+  const title = useApp((s) => s.claudeRuns.find((r) => (runId && r.runId === runId) || (!!chat?.sessionId && r.sessionId === chat.sessionId))?.title);
   const sub = !chat ? accountName
     : asks.length ? <span className="text-warn">⚠ needs you · {folderName(cwd)}</span>
     : chat.busy ? <span className="text-warn">◐ working · {folderName(cwd)}</span>
     : chat.ended ? `stopped · ${accountName}` : accountName;
 
   return (
-    <Screen title={folderName(cwd) || "Claude Code"} sub={sub} scroll={false} className="flex flex-col"
+    <Screen title={title || folderName(cwd) || "Claude Code"} sub={sub} scroll={false} className="flex flex-col"
       right={<button aria-label="Chat menu" className="flex size-9 items-center justify-center text-muted" onClick={() => setMenu(true)}><MoreVertical className="size-5" /></button>}>
       <OfflineNote className="mx-3 mt-2" />
       {!chat ? (
@@ -368,16 +369,26 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
 const NO_DECIDE: ItemCtx["onDecide"] = () => {};
 const NO_REPLY: ItemCtx["onReply"] = () => {};
 
-function Conversation({ chat, cwd, watchOnly, onAnswer, onSend }: {
+export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: above, whole = false }: {
   chat: ClaudeChatState; cwd: string; watchOnly: boolean; onAnswer: (a: ClaudeAsk, d: Record<string, unknown>) => void; onSend: (t: string) => void;
+  /** Above the first message ("Show earlier"). */
+  top?: ReactNode;
+  /** Its text comes a message at a time (a transcript), so "Working" shows until the turn ends. */
+  whole?: boolean;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const touching = useRef(false);
   const [away, setAway] = useState(false);
+  const shown = useRef<{ first?: string; height: number }>({ height: 0 });
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && stick.current && !touching.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const first = chat.items[0]?.key;
+    if (stick.current && !touching.current) el.scrollTop = el.scrollHeight;
+    // earlier messages came in above: what's being read stays where it is
+    else if (shown.current.first && first !== shown.current.first) el.scrollTop += el.scrollHeight - shown.current.height;
+    shown.current = { first, height: el.scrollHeight };
   }, [chat.items, chat.asks]);
   // the keyboard opens: the newest text and its Allow / Deny stay in view
   const height = useRef(0);
@@ -411,6 +422,7 @@ function Conversation({ chat, cwd, watchOnly, onAnswer, onSend }: {
         onTouchStart={() => { touching.current = true; stick.current = false; }}
         onTouchEnd={() => { touching.current = false; onScroll(); }} onTouchCancel={() => { touching.current = false; onScroll(); }}>
         <div className="flex flex-col gap-3 px-3.5 pt-4 pb-3">
+          {above}
           {chat.items.length === 0 ? (
             <Welcome cwd={cwd} model={chat.model} onSend={watchOnly ? undefined : onSend} />
           ) : (
@@ -419,7 +431,9 @@ function Conversation({ chat, cwd, watchOnly, onAnswer, onSend }: {
               : <ItemView key={b.item.key} item={b.item} ctx={ctx} working={chat.busy && b.n > lastUser} />)
           )}
           {chat.asks.map((a) => <AskCard key={a.requestId} ask={a} cwd={cwd} watchOnly={watchOnly} onAnswer={onAnswer} />)}
-          {chat.busy && !chat.asks.length && blocks[blocks.length - 1]?.kind !== "steps" && <Working items={chat.items} />}
+          {chat.busy && !chat.asks.length && (whole && blocks[blocks.length - 1]?.kind !== "steps"
+            ? <div role="status" className="flex items-center gap-2 text-[12.5px] text-muted"><Spinner className="size-3.5" />Working…</div>
+            : blocks[blocks.length - 1]?.kind !== "steps" && <Working items={chat.items} />)}
           {chat.ended?.error && <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] whitespace-pre-wrap text-danger">{chat.ended.error}</div>}
           {chat.ended && !chat.ended.error && chat.items.length > 0 && <div className="text-center text-[11.5px] text-faint">Claude Code isn't running: your next message resumes this session.</div>}
         </div>

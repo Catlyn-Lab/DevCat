@@ -16,6 +16,8 @@ export interface PtyInfo {
   startedAt: number;
   cols: number;
   rows: number;
+  /** The agent's session it was started on, if its arguments name one (DevCat since 0.40). */
+  session?: string | null;
 }
 
 export interface AgentStatus {

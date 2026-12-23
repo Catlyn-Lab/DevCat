@@ -100,7 +100,7 @@ export function Network() {
                 {t.length > 1 && <Bars samples={t} />}
               </div>
             )}
-            <button className="mt-1.5 text-[12px] font-semibold text-accent" onClick={() => nav.push({ s: "netlog", id: p.id, name: p.name })}>View log ›</button>
+            <button className="-mb-1.5 flex min-h-10 items-center pr-4 text-[12.5px] font-semibold text-accent" onClick={() => nav.push({ s: "netlog", id: p.id, name: p.name })}>View log ›</button>
           </Card>
         );
       })}

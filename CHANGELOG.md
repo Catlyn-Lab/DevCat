@@ -12,6 +12,16 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **DevCat Mobile**:
+  - **Claude Code sessions of the computer's terminals show as a chat**: messages, answers in Markdown, folded steps and
+    the files changed. Your messages go to the same session. **Screen** shows the terminal itself.
+  - What Claude Code asks shows as large buttons, with the question, what each option means, and checkboxes.
+  - Terminals and chats are listed by **what they work on** (the session's title), with the folder under it.
+  - **New agent** has a **Permissions** choice, with **Bypass permissions**.
+  - **Files changed** in a chat opens the changes of each file.
+  - A past session opens at its newest messages, formatted, and long ones open fast.
+  - Letters no longer run into each other in a wide terminal.
+
 ## 0.41.0 - 2026-12-23
 
 - **Computers**: a **Permissions** choice for new chats and resumed sessions on another computer, with **Bypass permissions**.

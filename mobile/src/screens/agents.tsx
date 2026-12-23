@@ -4,18 +4,22 @@ import { loadUnicode } from "../../../src/lib/xtermUnicode";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import clsx from "clsx";
-import { Bot, ChevronDown, ChevronUp, ChevronsDown, Copy, FolderOpen, History, ImagePlus, Keyboard, MoreVertical, Send, Square } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
+import { Bot, Check, ChevronDown, ChevronUp, ChevronsDown, Copy, FolderOpen, History, ImagePlus, Keyboard, MoreVertical, Send, Square, TriangleAlert } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { onEvent } from "../lib/rpc";
 import { host, nav, toast, toastErr, top, useApp, useKept } from "../lib/store";
 import { copyText, uploadPasteImage } from "../lib/transfer";
 import { connectionFor, KIND_LABEL } from "../../../src/features/claude/history";
 import type { AgentStatus, AiConversation, AiProvider, AiSession, AiSessions, ClaudeProject, PtyInfo, SessionMeta } from "../lib/types";
-import { Btn, Confirm, Empty, ErrorBox, Field, Input, Item, Loading, OfflineNote, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad, useResize } from "../ui";
+import { Btn, Confirm, Empty, ErrorBox, Field, IconBtn, Input, Item, Loading, OfflineNote, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad, useResize } from "../ui";
 import { useFocus, useInFocus } from "../lib/focus";
 import { claudeAsTerminal, type AgentChoice } from "./chats";
 import { termTheme, useTheme } from "../lib/theme";
-import { ResumeSheet } from "./claudechat";
+import { Conversation as ChatView, ResumeSheet } from "./claudechat";
+import { useSessionChat, type SessionChat } from "./sessionchat";
+import { EditedFiles } from "./agentchat";
+import { readMenu, sameMenu, takesText, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
+import { useTermTitles } from "../lib/titles";
 import { Markdown } from "./files";
 
 
@@ -31,8 +35,10 @@ function b64ToBytes(s: string): Uint8Array {
 const fromPhone = (t: PtyInfo, own: string | undefined) => !!own && t.origin === `phone:${own}`;
 /** The device that started a terminal (a phone, or another computer's DevCat: "computer:"), or "" for the computer's window. */
 const startedFrom = (t: PtyInfo) => /^(phone|computer):/.exec(t.origin) ? t.origin.replace(/^(phone|computer):/, "") || "a device" : "";
-/** The smallest text a terminal of another size is shrunk to; below it, it scrolls sideways. */
-const MIN_FONT = 5;
+/** The smallest text a terminal of another size is shrunk to; below it, it scrolls sideways. Android
+ *  draws no text smaller than 8 px: in a terminal with smaller cells the letters ran into each other. */
+const MIN_FONT = 8;
+const KEY_VIEW = "devcat.mobile.claudeView";
 /** The project folder: where Claude says it works (hooks), else where the terminal started. */
 const cwdOf = (t: PtyInfo | undefined, a: AgentStatus | undefined) => a?.cwd || t?.cwd || "";
 // ------------------------------------------------------------------ terminal
@@ -68,26 +74,10 @@ function setKeys(t: XTerm, on: boolean) {
   if (on) t.focus(); else ta.blur();
 }
 
-/** A numbered menu on screen (Claude Code's "❯ 1. Yes  2. No …"): the options, or none. */
-type Choice = { n: string; label: string; current: boolean };
-const OPTION = /^[\s│|]*(❯|›|>)?\s*(\d{1,2})[.)]\s+(.+?)[\s│|]*$/;
-function scanChoices(t: XTerm): Choice[] {
+/** The numbered menu open on the terminal's screen (Claude Code's "❯ 1. Yes  2. No …"), or null. */
+function scanMenu(t: XTerm): ScreenMenu | null {
   const b = t.buffer.active;
-  const found: Choice[] = [];
-  for (let y = b.baseY; y < b.baseY + t.rows; y++) {
-    const line = b.getLine(y)?.translateToString(true) ?? "";
-    const m = OPTION.exec(line);
-    if (!m) {
-      // a prompt further down: what was above is the chat's text, not an open menu
-      if (/^[\s│|]*[❯›>](\s|$)/.test(line)) found.length = 0;
-      continue;
-    }
-    // A "1." starts a new list: keep only the last one on screen.
-    if (m[2] === "1") found.length = 0;
-    if (Number(m[2]) === found.length + 1) found.push({ n: m[2], label: m[3], current: !!m[1] });
-  }
-  // Only a menu with the selection marker, not a numbered list in the agent's answer.
-  return found.length >= 2 && found.some((c) => c.current) ? found : [];
+  return readMenu(Array.from({ length: t.rows }, (_, y) => b.getLine(b.baseY + y)?.translateToString(true) ?? ""));
 }
 
 export function Terminal({ id }: { id: string }) {
@@ -151,7 +141,30 @@ export function Terminal({ id }: { id: string }) {
     if (xt.current === t) t.resize(want.cols, want.rows);
     return true;
   };
-  const [choices, setChoices] = useState<Choice[]>([]);
+  /** The menu the program shows, as buttons. */
+  const [asked, setAsked] = useState<ScreenMenu | null>(null);
+  const rescanRef = useRef(() => {});
+  /** Just answered: the computer still says "waiting" for a moment. */
+  const [answered, setAnswered] = useState(false);
+  /** Claude Code: the session as a chat, or its own screen. */
+  const [view, setViewState] = useState<"chat" | "screen">(() => (localStorage.getItem(KEY_VIEW) === "screen" ? "screen" : "chat"));
+  const setView = (v: "chat" | "screen") => {
+    setViewState(v);
+    localStorage.setItem(KEY_VIEW, v);
+    if (v === "chat") { if (xt.current) setKeys(xt.current, false); setKeyboard(false); }
+    else requestAnimationFrame(() => { applyRef.current(); toNewest(); });
+  };
+  const claude = !!(term ?? info)?.agent;
+  const asChat = claude && view === "chat";
+  const cwd = cwdOf(term ?? info ?? undefined, agent);
+  const session = useSessionChat(term?.cwd || cwd, agent?.sessionId || (term ?? info)?.session || null, asChat && online);
+  const pokeRef = useRef(session.poke);
+  pokeRef.current = session.poke;
+  const title = useTermTitles()[id];
+  const working = agent?.status === "working" && !exited;
+  const chat = useMemo(() => session.chat && { ...session.chat, busy: working && !asked }, [session.chat, working, asked]);
+  // a turn that ended or stopped to ask: what it wrote last
+  useEffect(() => { pokeRef.current(); }, [agent?.status]);
   /** Typing straight into the terminal; off, tapping it only scrolls (no keyboard popping up). */
   const [keyboard, setKeyboard] = useState(false);
   /** The terminal is scrolled up from its newest line. */
@@ -203,9 +216,10 @@ export function Terminal({ id }: { id: string }) {
     let scan: ReturnType<typeof setTimeout> | null = null;
     const rescan = () => {
       if (scan) clearTimeout(scan);
-      scan = setTimeout(() => { if (!disposed) setChoices(scanChoices(t)); }, 150);
+      scan = setTimeout(() => { if (!disposed) setAsked(scanMenu(t)); }, 150);
     };
-    const offOut = onEvent<{ id: string; data: string }>("pty-output", (p) => { if (p.id === id) t.write(b64ToBytes(p.data), rescan); });
+    rescanRef.current = rescan;
+    const offOut = onEvent<{ id: string; data: string }>("pty-output", (p) => { if (p.id === id) { t.write(b64ToBytes(p.data), rescan); pokeRef.current(); } });
     const offLag = onEvent<{ id: string }>("pty-lagged", (p) => { if (p.id === id) void attach(); });
     // the computer (or the computer that shows it) gave it another size: draw at that size
     const offSize = onEvent<{ id: string; cols: number; rows: number }>("pty-resize", (p) => {
@@ -342,25 +356,46 @@ export function Terminal({ id }: { id: string }) {
     if (!online) return; // what's typed stays for when it's back
     // an empty Send presses Enter, which would approve what a permission menu has selected
     if (!text) {
-      if (choices.length || (xt.current && scanChoices(xt.current).length)) toast("Pick a choice, or press ⏎ in the key row.");
+      if (asked || (xt.current && scanMenu(xt.current))) toast(asChat ? "Pick a choice first." : "Pick a choice, or press ⏎ in the key row.");
       else write("\r");
       return;
     }
     // Enter after the text would answer a menu with what it has selected, unless that choice takes text
-    const menu = xt.current ? scanChoices(xt.current) : choices;
-    const picked = menu.find((c) => c.current);
-    if (picked && !/\b(tell|type)\b/i.test(picked.label)) {
+    const open = xt.current ? scanMenu(xt.current) : asked;
+    if (open && !takesText(open)) {
       toast("A menu is open. Pick a choice first, then send your text.");
       return;
     }
     write(text);
     // A separate Enter, so the program doesn't treat it as part of a paste.
     setTimeout(() => write("\r"), 60);
+    if (asChat && !open) session.sent(text.trim());
     setText("");
+  };
+
+  /** Pick an option of the menu, if it's still the one on the program's screen. */
+  const choose = (c: MenuOption) => {
+    const now = xt.current ? scanMenu(xt.current) : null;
+    if (!sameMenu(now, asked)) {
+      setAsked(now);
+      toast("The menu changed. Pick again.");
+      return;
+    }
+    press(c.n);
+    // a tick keeps the menu open; any other answer closes it (or brings the next one)
+    if (c.checked === null) { setAsked(null); setAnswered(true); setTimeout(() => setAnswered(false), 4000); }
+    setTimeout(() => rescanRef.current(), 500);
   };
 
   // images: sent to the computer, then their path pasted in (Claude Code shows it as [Image #n])
   const picker = useRef<HTMLInputElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = composer.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight + 2, 160)}px`;
+  }, [text]);
   const [sending, setSending] = useState(0);
   const attach = async (files: Blob[]) => {
     let added = 0;
@@ -399,14 +434,24 @@ export function Terminal({ id }: { id: string }) {
   const sub = exited ? "exited" : st === "waiting" ? <span className="text-warn">⚠ {agent?.message ?? "waiting for you"}</span> : st === "working" ? <span className="text-warn">◐ working</span> : st === "idle" ? <span className="text-ok">✓ done</span> : (term?.program ?? info?.program ?? "");
 
   return (
-    <Screen title={folderName(cwdOf(term ?? info ?? undefined, agent)) || "Terminal"} sub={sub} scroll={false} className="flex flex-col gap-2 p-2"
+    <Screen title={title ?? (folderName(cwd) || "Terminal")} sub={title ? <>{sub} · {folderName(cwd)}</> : sub} scroll={false} className="flex flex-col gap-2 p-2"
       right={<button aria-label="Terminal menu" className="flex size-9 items-center justify-center text-muted" onClick={() => setMenu(true)}><MoreVertical className="size-5" /></button>}>
       <OfflineNote />
       {error && <ErrorBox error={error} />}
-      {/* one layout for every terminal and agent: the live terminal, keys, and the message box
-          (a Claude Code session's history is in the menu: "Open session transcript") */}
+      {claude && <Seg value={view} onChange={setView} options={[{ value: "chat", label: "Chat" }, { value: "screen", label: "Screen" }]} />}
+      {/* the live terminal, keys, and the message box. Claude Code shows as a chat over it: the
+          terminal stays there at its size, since its menus are read from it and answers typed into it */}
       <div className="relative min-h-0 flex-1">
-        <div className="h-full overflow-auto rounded-xl border border-line bg-term p-1" onPasteCapture={readonly ? undefined : pastedImages}>
+        {asChat && (
+          <div className="absolute inset-0 z-10 -mx-2 flex flex-col bg-app">
+            {session.error && <div className="px-3 pt-2"><ErrorBox error={session.error} onRetry={session.poke} /></div>}
+            {!chat ? !session.error && <Loading text="Opening the chat…" /> : (
+              <ChatView chat={chat} cwd={cwd} watchOnly={readonly} onAnswer={() => {}} onSend={setText}
+                whole top={<EarlierButton session={session} />} />
+            )}
+          </div>
+        )}
+        <div aria-hidden={asChat || undefined} className="h-full overflow-auto rounded-xl border border-line bg-term p-1" onPasteCapture={readonly ? undefined : pastedImages}>
           <div ref={box} className="h-full min-w-full" />
         </div>
         {/* scrolling without a wheel: a page up, and back to the newest */}
@@ -418,27 +463,27 @@ export function Terminal({ id }: { id: string }) {
           </button>
         </div>
       </div>
-      {!readonly && choices.length > 0 && (typing || keyboard ? (
-        <button onClick={() => { (document.activeElement as HTMLElement | null)?.blur(); if (xt.current) setKeys(xt.current, false); setKeyboard(false); setTyping(false); }}
-          className="flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-accent/50 bg-accent/10 py-1.5 text-[12.5px] font-semibold text-accent">
-          <ChevronUp className="size-4" />{choices.length} choices: tap to show
-        </button>
+      {asChat && chat && !asked && !typing && <div className="-mx-2 empty:hidden"><EditedFiles items={chat.items} cwd={cwd} /></div>}
+      {asked && (readonly || !(typing || keyboard) ? (
+        <MenuCard menu={asked} question={asChat} readonly={readonly} onPick={choose} onNext={() => press("\x1b[C")} onCancel={() => press("\x1b")} />
       ) : (
-        <div className="space-y-1.5">
-          {choices.map((c) => (
-            <button key={c.n} onClick={() => press(c.n)} className={clsx("flex w-full items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left active:bg-line", c.current ? "border-accent bg-accent/10" : "border-line bg-raised")}>
-              <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-hover font-mono text-[12px] font-bold">{c.n}</span>
-              <span className="min-w-0 flex-1 text-[13.5px] leading-snug">{c.label}</span>
-            </button>
-          ))}
-        </div>
+        <button onClick={() => { (document.activeElement as HTMLElement | null)?.blur(); if (xt.current) setKeys(xt.current, false); setKeyboard(false); setTyping(false); }}
+          className="flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-accent/50 bg-accent/10 py-1.5 text-[13px] font-semibold text-accent">
+          <ChevronUp className="size-4" />{asked.options.length} choices: tap to show
+        </button>
       ))}
+      {/* it waits for something the phone can't show as buttons */}
+      {asChat && !asked && !answered && st === "waiting" && (
+        <button onClick={() => setView("screen")} className="flex min-h-11 shrink-0 items-center gap-2 rounded-xl bg-warn/15 px-3 py-2 text-left text-[13px] font-semibold text-warn active:bg-warn/25">
+          <TriangleAlert className="size-4 shrink-0" /><span className="min-w-0 flex-1">{agent?.message ?? "Claude Code waits for you"}</span><span className="shrink-0 text-[12px] underline">Open its screen</span>
+        </button>
+      )}
       {exited && <div className="rounded-lg bg-hover px-3 py-1.5 text-center text-[12px] text-muted">The program exited.</div>}
       {readonly ? (
         <div className="rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted">Read-only access: you can watch but not type.</div>
       ) : (
         <>
-          <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+          {!asChat && <div className="flex gap-1.5 overflow-x-auto pb-0.5">
             <button aria-label={keyboard ? "Hide keyboard" : "Type in the terminal"} aria-pressed={keyboard} onClick={() => { if (xt.current) setKeys(xt.current, !keyboard); setKeyboard(!keyboard); }}
               className={clsx("flex h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border px-2", keyboard ? "border-accent bg-accent/15 text-accent" : "border-line bg-hover")}>
               <Keyboard className="size-4" />
@@ -446,30 +491,37 @@ export function Terminal({ id }: { id: string }) {
             {KEYS.map(([label, seq]) => (
               <button key={label} onClick={() => press(seq)} className="h-11 min-w-11 shrink-0 rounded-lg border border-line bg-hover px-2 font-mono text-[14px] font-semibold active:bg-line">{label}</button>
             ))}
-          </div>
+          </div>}
           <div className="flex items-end gap-2">
             <input ref={picker} type="file" accept="image/*" multiple hidden onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ""; void attach(fs); }} />
             <button aria-label="Add image" disabled={sending > 0} onClick={() => picker.current?.click()} className="flex size-11 shrink-0 items-center justify-center rounded-full border border-line bg-hover text-muted active:bg-line disabled:opacity-60">
               {sending > 0 ? <Spinner /> : <ImagePlus className="size-5" />}
             </button>
-            <TextArea onPaste={pastedImages} rows={1} className="max-h-28 min-h-11 flex-1 resize-none" placeholder={term?.agent ? "Message Claude…" : "Type a command…"} value={text}
+            <TextArea ref={composer} onPaste={pastedImages} rows={1} className="max-h-40 min-h-11 flex-1 resize-none" placeholder={term?.agent ? "Message Claude…" : "Type a command…"} value={text}
               onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}
-              onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
-            <button aria-label="Send" onClick={send} disabled={!online} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg active:brightness-90 disabled:opacity-40"><Send className="size-5" /></button>
+              onChange={(e) => setText(e.target.value)} onKeyDown={(e) => {
+                // in a chat Enter is a new line (a phone keyboard has no Shift+Enter); Ctrl / ⌘+Enter sends
+                if (e.key === "Enter" && (asChat ? e.metaKey || e.ctrlKey : !e.shiftKey)) { e.preventDefault(); send(); }
+              }} />
+            {asChat && working && !asked && !text.trim() ? (
+              <button aria-label="Stop the answer" onClick={() => press("\x1b")} disabled={!online} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-fg text-app active:opacity-85 disabled:opacity-40"><Square className="size-4 fill-current" /></button>
+            ) : (
+              <button aria-label="Send" onClick={send} disabled={!online || (asChat && !text.trim())} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg active:brightness-90 disabled:opacity-40"><Send className="size-5" /></button>
+            )}
           </div>
         </>
       )}
       <Sheet open={menu} onClose={() => setMenu(false)} title={folderName(cwdOf(term ?? info ?? undefined, agent))}>
         <div className="text-[12px] text-muted">{cwdOf(term ?? info ?? undefined, agent)} · {info?.program} · {info && (startedFrom(info) ? `started from ${startedFrom(info)}` : "started on the computer")}{info ? ` ${ago(info.startedAt)}` : ""}</div>
         {/* a terminal started elsewhere keeps the computer's size: its text fits the width, or scrolls */}
-        {!sizesIt.current && <Item onClick={() => { setFitWidth(!fitWidth); setMenu(false); }} title={fitWidth ? "Normal text size" : "Fit lines to the phone's width"}
+        {!asChat && !sizesIt.current && <Item onClick={() => { setFitWidth(!fitWidth); setMenu(false); }} title={fitWidth ? "Normal text size" : "Fit lines to the phone's width"}
           meta={fitWidth ? "Scroll sideways to read long lines" : "Smaller text, no sideways scrolling"} />}
-        <div className="flex items-center gap-2 rounded-xl bg-raised px-3 py-2">
+        {!asChat && <div className="flex items-center gap-2 rounded-xl bg-raised px-3 py-2">
           <span className="flex-1 font-semibold">Text size</span>
           <Btn size="sm" onClick={() => setFontSize((s) => Math.max(7, s - 1))}>A−</Btn>
           <span className="w-6 text-center tabular-nums">{fontSize}</span>
           <Btn size="sm" onClick={() => setFontSize((s) => Math.min(18, s + 1))}>A+</Btn>
-        </div>
+        </div>}
         <Item onClick={() => { setMenu(false); const dir = cwdOf(term ?? info ?? undefined, agent); nav.push({ s: "files", dir, root: dir }); }} icon={<FolderOpen className="size-4" />} title="Browse files" chevron />
         {agent?.sessionId && agent.cwd && (
           <Item onClick={() => { setMenu(false); nav.push({ s: "transcript", cwd: agent.cwd!, sessionId: agent.sessionId!, title: folderName(agent.cwd) }); }} icon={<History className="size-4" />} title="History" meta="The whole session, as a chat you can scroll" chevron />
@@ -482,6 +534,37 @@ export function Terminal({ id }: { id: string }) {
         {info && !startedFrom(info) ? <>It was started on the computer; it closes there too.</> : <>The program is ended on the computer.</>}
       </Confirm>
     </Screen>
+  );
+}
+
+function EarlierButton({ session: s }: { session: SessionChat }) {
+  if (!s.earlier) return null;
+  return <button disabled={s.loadingEarlier} onClick={s.showEarlier} className="flex min-h-11 items-center justify-center gap-2 text-[13px] font-semibold text-accent">{s.loadingEarlier && <Spinner className="size-3.5" />}Show earlier messages</button>;
+}
+
+/** A program's menu as buttons: what it asks, then each option with what it means. */
+function MenuCard({ menu, question, readonly, onPick, onNext, onCancel }: { menu: ScreenMenu; /** Show what it asks (the terminal under it doesn't). */ question: boolean; readonly: boolean; onPick: (o: MenuOption) => void; onNext: () => void; onCancel: () => void }) {
+  const ticks = menu.options.some((o) => o.checked !== null);
+  return (
+    <div className="flex max-h-[62vh] shrink-0 flex-col gap-2 rounded-2xl border border-accent/40 bg-panel p-2.5">
+      <div className="min-h-0 space-y-2 overflow-y-auto overscroll-contain">
+        {question && menu.question && <div className="selectable px-1 text-[14px] leading-snug break-words whitespace-pre-wrap">{menu.question}</div>}
+        {menu.options.map((o) => (
+          <button key={o.n} disabled={readonly} onClick={() => onPick(o)} className={clsx("flex min-h-12 w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left active:bg-line", o.current ? "border-accent bg-accent/10" : "border-line bg-raised")}>
+            {o.checked === null
+              ? <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-hover font-mono text-[12px] font-bold">{o.n}</span>
+              : <span className={clsx("flex size-6 shrink-0 items-center justify-center rounded-md border-2", o.checked ? "border-accent bg-accent text-accent-fg" : "border-faint")}>{o.checked && <Check className="size-4" />}</span>}
+            <span className="min-w-0 flex-1 pt-0.5"><span className="block text-[14.5px] leading-snug font-medium break-words">{o.label}</span>{o.description && <span className="mt-0.5 block text-[12.5px] leading-snug break-words text-muted">{o.description}</span>}</span>
+          </button>
+        ))}
+      </div>
+      {!readonly && (
+        <div className="flex shrink-0 gap-2">
+          <Btn size="sm" className="flex-1" onClick={onCancel}>Cancel</Btn>
+          {ticks && <Btn size="sm" className="flex-1" variant="primary" onClick={onNext}>Next</Btn>}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -623,13 +706,16 @@ export function Sessions({ cwd: initial }: { cwd?: string }) {
             meta={`${s.messages} message${s.messages === 1 ? "" : "s"}`} right={<span className="text-[11px] text-muted">{ago(s.updatedMs)}</span>} />
         ))
       ) : sessions.loading ? <Loading /> : sessions.error ? <ErrorBox error={sessions.error} /> : list.length === 0 ? <Empty title="No sessions here yet" /> : list.map((s) => (
-        <Item key={s.id} onClick={() => nav.push({ s: "transcript", cwd, sessionId: s.id, title: s.title })} title={s.title}
+        <Item key={s.id} onClick={() => nav.push({ s: "transcript", cwd, sessionId: s.id, title: s.title })} title={<TwoLines text={s.title} />}
           meta={`${s.messageCount} messages${s.gitBranch ? ` · ${s.gitBranch}` : ""}${s.costUsd ? ` · $${s.costUsd.toFixed(2)}` : ""}`}
           right={<span className="text-[11px] text-muted">{ago(s.updatedAt)}</span>} />
       ))}
     </Screen>
   );
 }
+
+/** A title that wraps once in a list row. */
+const TwoLines = ({ text }: { text: string }) => <span className="line-clamp-2 leading-snug break-words whitespace-normal">{text}</span>;
 
 type AiFolder = { cwd: string; lastActive?: string | null };
 
@@ -687,36 +773,9 @@ export function Conversation({ cwd, session: s }: { cwd: string; session: AiSess
 
 type AgentSession = { id: string; title: string; updatedMs: number; messages: number };
 
-type Block = { kind: "me" | "ai" | "tool"; text: string };
-
-function blocks(entries: any[]): Block[] {
-  const out: Block[] = [];
-  for (const e of entries) {
-    const role = e?.message?.role ?? e?.type;
-    const content = e?.message?.content;
-    if (role !== "user" && role !== "assistant") continue;
-    if (typeof content === "string") {
-      if (content.trim() && !content.startsWith("<")) out.push({ kind: role === "user" ? "me" : "ai", text: content });
-      continue;
-    }
-    for (const c of Array.isArray(content) ? content : []) {
-      if (c?.type === "text" && c.text?.trim()) {
-        if (role === "user" && c.text.startsWith("<")) continue; // command / system wrappers
-        out.push({ kind: role === "user" ? "me" : "ai", text: c.text });
-      } else if (c?.type === "tool_use") {
-        const input = c.input ?? {};
-        const arg = input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.description ?? "";
-        out.push({ kind: "tool", text: `${c.name}${arg ? ` ${String(arg).split("\n")[0].slice(0, 120)}` : ""}` });
-      }
-    }
-  }
-  return out;
-}
-
 export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: string; title: string }) {
-  const t = useLoad(() => host<unknown[]>("claude_transcript", { cwd, sessionId }), [cwd, sessionId]);
-  const list = useMemo(() => blocks(t.data ?? []), [t.data]);
-  const [mode, setMode] = useState<"all" | "chat">("all");
+  const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
+  const t = useSessionChat(cwd, sessionId, online);
   const [busy, setBusy] = useState(false);
   // Claude Code connections (the built-in login and the ones with another account): which one resumes it
   // Loaded here (no plan usage needed); Resume waits for it, so a quick tap or a failed load never
@@ -753,23 +812,13 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
     }
   };
   return (
-    <Screen title={title} sub={folderName(cwd)} right={<Btn size="sm" variant="primary" loading={busy || prov.loading} onClick={() => (prov.error ? toastErr(prov.error) : accounts.length > 1 ? setPickAccount(true) : claudeAsTerminal() ? void resume() : go(accounts[0]))}>Resume</Btn>}>
+    <Screen title={title} sub={folderName(cwd)} scroll={false} className="flex flex-col" right={<>{!readonly && <IconBtn label="Copy conversation" onClick={() => void copy()}><Copy className="size-5" /></IconBtn>}<Btn size="sm" variant="primary" loading={busy || prov.loading} onClick={() => (prov.error ? toastErr(prov.error) : accounts.length > 1 ? setPickAccount(true) : claudeAsTerminal() ? void resume() : go(accounts[0]))}>Resume</Btn></>}>
       <ResumeSheet open={pickAccount} onClose={() => setPickAccount(false)} accounts={accounts} cwd={cwd} sessionId={sessionId} onTerminal={(id) => void resume(id)} />
-      <Seg value={mode} onChange={setMode} options={[{ value: "all", label: "Everything" }, { value: "chat", label: "Messages only" }]} />
-      {!readonly && list.length > 0 && <Btn block onClick={() => void copy()}><Copy className="size-4" />Copy conversation</Btn>}
-      {t.loading ? <Loading /> : t.error ? <ErrorBox error={t.error} /> : list.length === 0 ? <Empty title="Nothing to show" /> : (
-        <div className="flex flex-col gap-2">
-          {list.filter((b) => mode === "all" || b.kind !== "tool").map((b, i) => b.kind === "tool" ? (
-            <div key={i} className="border-l-2 border-line py-0.5 pl-2.5 font-mono text-[11px] break-all text-muted">▸ {b.text}</div>
-          ) : (
-            <div key={i} className={clsx("selectable max-w-[92%] rounded-xl px-3 py-2 text-[13px] break-words whitespace-pre-wrap", b.kind === "me" ? "self-end bg-accent/15" : "bg-raised")}>
-              {b.text.length > 2500 ? `${b.text.slice(0, 2500)}…` : b.text}
-            </div>
-          ))}
-        </div>
+      {t.error && <div className="p-3"><ErrorBox error={t.error} onRetry={t.poke} /></div>}
+      {!t.chat ? !t.error && <Loading text="Opening the session…" /> : t.chat.items.length === 0 ? <Empty title="Nothing to show" /> : (
+        <ChatView chat={t.chat} cwd={cwd} watchOnly onAnswer={() => {}} onSend={() => {}} top={<EarlierButton session={t} />} />
       )}
-      <div className="h-2" />
-      {busy && <Spinner />}
+      {t.chat && <EditedFiles items={t.chat.items} cwd={cwd} />}
     </Screen>
   );
 }

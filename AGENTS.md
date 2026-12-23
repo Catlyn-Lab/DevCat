@@ -298,6 +298,12 @@ DevCat Mobile drives Claude Code through the same stream-json runner as the desk
   screen only attaches when it opens; a process starts with the first message. Bypass can't be switched on mid-run (Claude
   Code refuses it unless launched in it): the phone stops the idle run and starts it again on the session with the mode.
 
+A Claude Code session in a **terminal** (the computer's own tabs too) shows as a chat as well (`agents.tsx` Terminal,
+`sessionchat.tsx`), but nothing else runs for it: the messages are its transcript, read a page at a time
+(`claude_transcript` with `from`; a session can be 180 MB, so never without it), what's typed goes into the terminal, and
+its menus are read from the terminal's screen (`lib/screenmenu.ts`, `pnpm mobile:check-menu`). A button presses the
+option's number only if that menu is still on the screen. What can't be read as a menu stays reachable under **Screen**.
+
 ## JDBC connections
 
 A `jdbc` connection (`src-tauri/src/db/jdbc.rs`) reaches a database through a driver jar the user supplies. DevCat has
