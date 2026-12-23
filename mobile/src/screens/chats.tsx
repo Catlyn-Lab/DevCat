@@ -5,9 +5,9 @@ import clsx from "clsx";
 import { AlertTriangle, ArrowUp, Bot, Check, CheckCircle2, ChevronDown, ChevronRight, Clock, FolderOpen, Ghost, History, ImagePlus, Sparkles, TerminalSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { claim, focusFolders, focusedProject, useFocus, useInFocus } from "../lib/focus";
-import { host, nav, refreshAgents, toastErr, useApp } from "../lib/store";
-import type { AgentChatInfo, AgentStatus, AiProvider, AiUsage, ClaudeProject, PtyInfo } from "../lib/types";
-import { Btn, Empty, ErrorBox, Input, Screen, Section, Sheet, Spinner, TextArea, ago, duration, folderName, useLoad } from "../ui";
+import { host, nav, refreshAgents, toastErr, useApp, useKept } from "../lib/store";
+import type { AgentChatInfo, AgentStatus, AiProvider, AiUsage, ClaudeChatRow, ClaudeProject, PtyInfo } from "../lib/types";
+import { Btn, Empty, ErrorBox, Input, Loading, Screen, Section, Sheet, Spinner, TextArea, ago, duration, folderName, useLoad } from "../ui";
 import { uploadPasteImage } from "../lib/transfer";
 import { termSize } from "./agents";
 import { ProjectBar } from "./focus";
@@ -146,6 +146,8 @@ export async function startAgent(cwd: string, choice: AgentChoice, message: stri
   nav.push({ s: "terminal", id: info.id });
 }
 
+const NO_IMAGES: File[] = [];
+
 /** A picked image, small, with a button to take it out again. */
 function Thumb({ file, onRemove }: { file: File; onRemove: () => void }) {
   const [url, setUrl] = useState("");
@@ -169,15 +171,15 @@ function Composer({ readonly, offline }: { readonly: boolean; offline: boolean }
   const shown = useInFocus();
   const [cwd, setCwd] = useState(() => localStorage.getItem(KEY_FOLDER) ?? "");
   const [agentId, setAgentId] = useState<string | null>(() => localStorage.getItem(KEY_AGENT));
-  const [text, setText] = useState("");
+  const [text, setText] = useKept("new:text", "");
   const [sheet, setSheet] = useState<"folder" | "agent" | null>(null);
   const [busy, setBusy] = useState(false);
   /** Images to send with the first message. */
-  const [images, setImages] = useState<File[]>([]);
+  const [images, setImages] = useKept("new:images", NO_IMAGES);
   const picker = useRef<HTMLInputElement>(null);
   const addImages = (fs: File[]) => setImages((x) => [...x, ...fs.filter((f) => f.type.startsWith("image/"))]);
   /** A ghost chat: DevCat Agent in an empty scratch folder, keeping nothing (agent.rs). */
-  const [ghost, setGhost] = useState(false);
+  const [ghost, setGhost] = useKept("new:ghost", false);
   const [claudeTerm, setClaudeTerm] = useState(claudeAsTerminal);
   const asChat = (c?: AgentChoice) => !!c && (c.chat || (c.kind === "claude" && !claudeTerm));
   // a folder of the focused project, else the most recent one
@@ -221,7 +223,9 @@ function Composer({ readonly, offline }: { readonly: boolean; offline: boolean }
       <TextArea rows={2} value={text} disabled={offline}
         onPaste={(e) => { const fs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/")); if (fs.length) { e.preventDefault(); addImages(fs); } }} placeholder={offline ? "Connect to the computer to start an agent" : ghost ? "Ask anything. Nothing of this chat is kept…" : "Ask an agent to build, fix or explain…"}
         className="max-h-40 min-h-14 resize-none border-0 bg-transparent px-1 focus:border-0"
-        onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && (text.trim() || images.length)) { e.preventDefault(); void go(); } }} />
+        // Enter is a new line (a phone keyboard has no Shift+Enter); Ctrl / ⌘+Enter starts
+        onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && (text.trim() || images.length)) { e.preventDefault(); void go(); } }} />
+      {/* their own row: beside the buttons they were too narrow to read on a small phone */}
       <div className="mt-1 flex items-center gap-1.5">
         {ghost ? (
           <span className="flex h-8 min-w-0 items-center gap-1 rounded-full bg-hover/60 px-2.5 text-[12.5px] text-muted">No project · keeps nothing</span>
@@ -236,6 +240,8 @@ function Composer({ readonly, offline }: { readonly: boolean; offline: boolean }
             </button>
           </>
         )}
+      </div>
+      <div className="mt-1.5 flex items-center gap-1.5">
         <span className="flex-1" />
         <input ref={picker} type="file" accept="image/*" multiple hidden onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ""; addImages(fs); }} />
         <button aria-label="Add image" disabled={offline || busy} onClick={() => picker.current?.click()} className="flex size-9 shrink-0 items-center justify-center rounded-full text-muted active:bg-hover disabled:opacity-40">
@@ -281,11 +287,15 @@ const newestFirst = (rows: { at: number; row: React.ReactNode }[]) => [...rows].
 
 const openChat = (c: AgentChatInfo) => nav.push({ s: "agentchat", cwd: c.cwd, providerId: c.providerId, sessionId: c.sessionId });
 const openTerm = (t: PtyInfo) => nav.push({ s: "terminal", id: t.id });
+const openClaude = (c: ClaudeChatRow) => nav.push({ s: "claudechat", cwd: c.cwd, providerId: c.providerId, sessionId: c.sessionId ?? null, runId: c.runId });
+const claudeMeta = (c: ClaudeChatRow) => `${folderName(c.cwd)} · Claude Code${c.mine ? "" : c.waiting ? " · waits for another phone" : " · another phone"}`;
 
 export function Chats() {
   const terms = useApp((s) => s.terms);
   const agents = useApp((s) => s.agents);
   const chats = useApp((s) => s.chats);
+  const claude = useApp((s) => s.claudeRuns);
+  const loaded = useApp((s) => s.loaded);
   const conn = useApp((s) => s.conn[s.current ?? ""]);
   const machine = useApp((s) => s.machines.find((m) => m.id === s.current));
   const readonly = machine?.access === "readonly";
@@ -307,7 +317,12 @@ export function Chats() {
     // what needs you shows whatever the focus; the rest follows it
     const mine = agentTerms.filter((t) => shown(cwdOf(t, agents[t.id])));
     const myChats = chats.filter((c) => shown(c.cwd));
+    // only the phone that started a Claude Code chat can answer it
+    const myClaude = claude.filter((c) => shown(c.cwd) && !(c.mine && c.waiting));
     return {
+      waitingClaude: claude.filter((c) => c.mine && c.waiting),
+      workingClaude: myClaude.filter((c) => c.busy),
+      doneClaude: myClaude.filter((c) => !c.busy),
       waitingTerms: agentTerms.filter((t) => st(t) === "waiting"),
       waitingChats: chats.filter((c) => c.waiting),
       workingTerms: mine.filter((t) => st(t) === "working"),
@@ -316,10 +331,10 @@ export function Chats() {
       doneChats: myChats.filter((c) => !c.busy && !c.waiting),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [terms, agents, chats, shown]);
-  const needs = g.waitingTerms.length + g.waitingChats.length;
-  const running = g.workingTerms.length + g.workingChats.length;
-  const recent = g.doneTerms.length + g.doneChats.length;
+  }, [terms, agents, chats, claude, shown]);
+  const needs = g.waitingTerms.length + g.waitingChats.length + g.waitingClaude.length;
+  const running = g.workingTerms.length + g.workingChats.length + g.workingClaude.length;
+  const recent = g.doneTerms.length + g.doneChats.length + g.doneClaude.length;
 
   return (
     <Screen
@@ -336,6 +351,9 @@ export function Chats() {
           {g.waitingChats.map((c) => (
             <NeedsYou key={c.sessionId} title={folderName(c.cwd)} who={c.providerName} text={c.waiting ?? ""} onOpen={() => openChat(c)} />
           ))}
+          {g.waitingClaude.map((c) => (
+            <NeedsYou key={c.runId} title={folderName(c.cwd)} who="Claude Code" text={c.waiting ?? ""} onOpen={() => openClaude(c)} />
+          ))}
           {g.waitingTerms.map((t) => (
             <NeedsYou key={t.id} title={folderName(cwdOf(t, agents[t.id]))} who={t.program} text={agents[t.id]?.message ?? "Waiting for you"} onOpen={() => openTerm(t)} />
           ))}
@@ -351,6 +369,9 @@ export function Chats() {
             ...g.workingChats.map((c) => ({ at: c.since, row: (
               <Row key={c.sessionId} onClick={() => openChat(c)} icon={<Spinner className="size-4 text-warn" />} title={c.title || folderName(c.cwd)} meta={`${folderName(c.cwd)} · ${c.providerName}`} right={duration(Date.now() - c.since)} />
             ) })),
+            ...g.workingClaude.map((c) => ({ at: c.since, row: (
+              <Row key={c.runId} onClick={() => openClaude(c)} icon={<Spinner className="size-4 text-warn" />} title={c.title || folderName(c.cwd)} meta={claudeMeta(c)} right={duration(Date.now() - c.since)} />
+            ) })),
             ...g.workingTerms.map((t) => ({ at: agents[t.id]?.since ?? t.startedAt, row: (
               <Row key={t.id} onClick={() => openTerm(t)} icon={<Spinner className="size-4 text-warn" />} title={folderName(cwdOf(t, agents[t.id]))} meta={`${t.program} · ${by(t.origin)}`} right={duration(Date.now() - (agents[t.id]?.since ?? t.startedAt))} />
             ) })),
@@ -365,6 +386,9 @@ export function Chats() {
             ...g.doneChats.map((c) => ({ at: c.since, row: (
               <Row key={c.sessionId} onClick={() => openChat(c)} icon={<Bot className="size-4 text-ok" />} title={c.title || folderName(c.cwd)} meta={`${folderName(c.cwd)} · ${c.providerName}`} right={ago(c.since)} />
             ) })),
+            ...g.doneClaude.map((c) => ({ at: c.since, row: (
+              <Row key={c.runId} onClick={() => openClaude(c)} icon={<Bot className="size-4 text-ok" />} title={c.title || folderName(c.cwd)} meta={claudeMeta(c)} right={ago(c.since)} />
+            ) })),
             ...g.doneTerms.map((t) => {
               const a = agents[t.id];
               return { at: a?.since ?? t.startedAt, row: (
@@ -378,7 +402,8 @@ export function Chats() {
 
       <PastSessions />
 
-      {online && running + recent === 0 && (focusName || needs === 0) && (
+      {online && !loaded && <Loading />}
+      {online && loaded && running + recent === 0 && (focusName || needs === 0) && (
         focusName ? (
           <Empty icon={<Sparkles className="size-8" />} title={`Nothing running in ${focusName}`}>Chats and terminals in its folders show here. Ask something above: the folder you pick becomes part of {focusName}.</Empty>
         ) : (

@@ -10,6 +10,9 @@ import { useAgentActivity } from "../claude/activity";
 import { reopenTab } from "./closedTabs";
 import { nextAttention, stepTab, tabAt, tabKey, tabStatus, type TabKey } from "./logic";
 
+/** A dialog, or a view that covers the window: the tabs behind it take no shortcut. */
+const covered = () => dialogOpen() || !!document.querySelector("[data-overlay]");
+
 /** Give the keyboard to the tab just shown, so the next key doesn't go to the one that left. */
 function focusShown() {
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -22,14 +25,25 @@ function focusShown() {
   }));
 }
 
+let closedAt = 0;
 function closeActive() {
+  // a held key repeats through the menu too: one tab per press, and never the window with it
+  const now = Date.now();
+  const repeated = now - closedAt < 300;
+  closedAt = now;
+  if (repeated) return;
   const s = useTabs.getState();
   // a window with no tab left closes; one whose tabs focus mode hides keeps them
   if (!s.tabs.length) return void getCurrentWindow().close().catch(() => {});
   if (!s.activeId || s.hidden[s.activeId]) return;
-  // like the ✕, with its questions
-  s.close(s.activeId);
-  focusShown();
+  // like the ✕, with its questions. A cell being edited is kept by losing the focus, which a key
+  // doesn't do, so let it go first
+  const id = s.activeId;
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  requestAnimationFrame(() => {
+    useTabs.getState().close(id);
+    focusShown();
+  });
 }
 
 function run(k: TabKey) {
@@ -53,7 +67,7 @@ function run(k: TabKey) {
 export function installTabShortcuts(): () => void {
   const handle = (e: KeyboardEvent, close: boolean) => {
     // a key an editor took for itself stays its
-    if (e.defaultPrevented || dialogOpen()) return;
+    if (e.defaultPrevented || covered()) return;
     const k = tabKey(e, IS_MAC, !!(e.target as HTMLElement | null)?.closest?.(".xterm"));
     if (!k || (k.do === "close") !== close) return;
     e.preventDefault();
@@ -65,7 +79,7 @@ export function installTabShortcuts(): () => void {
   const late = (e: KeyboardEvent) => handle(e, true);
   window.addEventListener("keydown", early, true);
   window.addEventListener("keydown", late);
-  const menu = getCurrentWebviewWindow().listen("menu-close-tab", () => { if (!dialogOpen()) closeActive(); }).catch(() => null);
+  const menu = getCurrentWebviewWindow().listen("menu-close-tab", () => { if (!covered()) closeActive(); }).catch(() => null);
   return () => {
     window.removeEventListener("keydown", early, true);
     window.removeEventListener("keydown", late);

@@ -31,6 +31,9 @@ use tokio::sync::oneshot;
 const APPROVE_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long a phone's ghost chats wait for it to reconnect before they end.
 const PHONE_GHOST_GRACE: Duration = Duration::from_secs(10 * 60);
+/// How long a Claude Code chat no phone follows keeps waiting for a permission answer: long enough
+/// to see the notification and answer it.
+const ASKING_GRACE: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// App events mirrored to phones (the host filters per phone).
 const FORWARDED: &[&str] = &[
@@ -284,7 +287,7 @@ impl Backend for AppBackend {
         let r = dispatch::call(client, cmd, &args).await;
         if !ghost && !dispatch::NOT_AUDITED.contains(&cmd) {
             if let Some(rm) = REMOTE.get() {
-                let reads = ["fs_list", "list_connections", "list_projects", "open_connection_ids", "host_info", "claude_projects", "claude_sessions", "ai_providers_list", "ai_usage", "keep_awake_status", "net_list", "net_status", "db_children", "db_list_databases", "saved_queries_list", "history_list", "k8s_connect", "k8s_namespaces", "k8s_list", "k8s_cluster_overview", "k8s_metrics", "db_table_structure"];
+                let reads = ["ai_folders", "fs_list", "list_connections", "list_projects", "open_connection_ids", "host_info", "claude_projects", "claude_sessions", "ai_providers_list", "ai_usage", "keep_awake_status", "net_list", "net_status", "db_children", "db_list_databases", "saved_queries_list", "history_list", "k8s_connect", "k8s_namespaces", "k8s_list", "k8s_cluster_overview", "k8s_metrics", "db_table_structure"];
                 // Log changes and data reads, not the background refreshes.
                 if (!reads.contains(&cmd) && !dispatch::audit_skip(cmd, &args)) || r.is_err() {
                     rm.host.store.audit(&AuditEntry {
@@ -373,26 +376,35 @@ impl Backend for AppBackend {
 }
 
 /// Stop a phone's Claude Code chat run that no phone follows any more, once it's idle: after
-/// `grace`, then as soon as it's not working, or after `PHONE_GHOST_GRACE` more if it waits for a
-/// permission answer nobody gives. Ends early when a phone attaches again (or it ended anyway).
+/// `grace`, then as soon as it's not working. One that waits for a permission answer stays for
+/// `ASKING_GRACE` (not at all once its phone is unpaired). Ends early when a phone attaches again
+/// (or it ended anyway).
 pub(crate) fn reap_claude_run(run_id: String, grace: Duration) {
     crate::rt::spawn(async move {
         tokio::time::sleep(grace).await;
-        let mut waited = Duration::ZERO;
+        let mut asked_for = Duration::ZERO;
         loop {
             let followed = REMOTE.get().is_some_and(|rm| rm.host.clients().iter().any(|c| c.is_attached(&run_id)));
             let Some((busy, asking)) = crate::claude::runner::run_activity(&run_id) else { return };
             if followed {
                 return;
             }
-            if !busy || (asking && waited >= PHONE_GHOST_GRACE) {
+            let owner = crate::claude::runner::owner_of(&run_id).flatten();
+            // a phone made read-only can't answer either
+            let paired = REMOTE.get().is_none_or(|rm| rm.host.store.devices().iter().any(|d| d.access == "full" && Some(crate::claude::runner::phone_owner(&d.id)) == owner));
+            if reap_now(busy, asking, asked_for, paired) {
                 let _ = crate::claude::runner::claude_stop(run_id).await;
                 return;
             }
             tokio::time::sleep(Duration::from_secs(5)).await;
-            waited += Duration::from_secs(5);
+            asked_for = if asking { asked_for + Duration::from_secs(5) } else { Duration::ZERO };
         }
     });
+}
+
+/// Whether a run nobody follows stops now. `asked_for`: how long it has waited for an answer.
+fn reap_now(busy: bool, asking: bool, asked_for: Duration, paired: bool) -> bool {
+    if asking { !paired || asked_for >= ASKING_GRACE } else { !busy }
 }
 
 /// Debug builds only: `DEVCAT_REMOTE_TEST=<port>` turns remote access on at that port, approves
@@ -416,6 +428,8 @@ pub fn init(data_dir: std::path::PathBuf) {
         if FORWARDED.contains(&event) && !r.host.clients().is_empty() {
             r.host.broadcast(event, payload);
         }
+        // the phones' Claude Code chats in their lists, and "needs you" (also with no phone connected)
+        claude_chat::on_event(event, payload);
     });
     if crate::events::headless() {
         return;
@@ -672,6 +686,20 @@ pub async fn remote_reset_identity() -> AppResult<RemoteStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_that_asks_waits_for_its_answer() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        // idle: stops; working: stays
+        assert!(reap_now(false, false, min(0), true));
+        assert!(!reap_now(true, false, min(0), true));
+        // asking: far beyond the ten minutes it takes to notice the notification
+        assert!(!reap_now(true, true, min(30), true));
+        assert!(!reap_now(false, true, min(30), true));
+        assert!(reap_now(true, true, ASKING_GRACE, true));
+        // nobody can answer once its phone is unpaired
+        assert!(reap_now(true, true, min(0), false));
+    }
 
     #[test]
     fn addresses() {

@@ -5,6 +5,7 @@
 import clsx from "clsx";
 import { Bot, Brain, Cable, Check, CheckCircle2, Circle, Copy, FolderOpen, Smartphone } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { toast } from "sonner";
 import { Button, Spinner } from "../../components/ui";
 import { AiTerminalIcon } from "../../components/ui/AppIcons";
@@ -29,6 +30,8 @@ const CONN_KINDS = Object.keys(KIND_META) as ConnectionKind[];
 export function Setup() {
   const open = useOnboarding((s) => s.setup);
   const [step, setStep] = useState(0);
+  // the footer's right side: the agent step puts its own buttons there, so they never scroll away
+  const [actions, setActions] = useState<HTMLDivElement | null>(null);
   useEffect(() => { if (open) { setStep(0); void loadProviders(); void detectProviders(true); } }, [open]);
   if (!open) return null;
   const next = () => setStep((s) => Math.min(s + 1, STEPS.length - 1));
@@ -36,14 +39,15 @@ export function Setup() {
 
   return (
     // under the dialogs it opens (they start at z-50)
-    <div className="fixed inset-0 z-40 flex flex-col bg-app">
+    <div data-overlay className="fixed inset-0 z-40 flex flex-col bg-app">
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-5">
         <img src="/icon.png" alt="" className="size-6" />
         <span className="font-semibold">Set up DevCat</span>
         <div className="ml-6 flex items-center gap-1.5">
           {STEPS.map((s, n) => (
             <button key={s} onClick={() => setStep(n)} className={clsx("flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px]", n === step ? "bg-accent/15 text-accent" : n < step ? "text-fg/80 hover:bg-hover" : "text-faint hover:bg-hover")}>
-              {n < step ? <Check className="size-3" /> : <span className="text-[10px] tabular-nums">{n + 1}</span>}{s}
+              {/* numbered like the steps' own headings ("Step 1" is the agent); Welcome and Ready have none */}
+              {n < step ? <Check className="size-3" /> : n > 0 && n < STEPS.length - 1 && <span className="text-[10px] tabular-nums">{n}</span>}{s}
             </button>
           ))}
         </div>
@@ -54,7 +58,7 @@ export function Setup() {
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="mx-auto max-w-3xl px-8 py-12">
           {step === 0 && <WelcomeStep onNext={next} />}
-          {step === 1 && <AgentStep onNext={next} />}
+          {step === 1 && <AgentStep onNext={next} actions={actions} />}
           {step === 2 && <FolderStep />}
           {step === 3 && <ConnectStep />}
           {step === 4 && <AnywhereStep />}
@@ -66,8 +70,12 @@ export function Setup() {
         <div className="flex h-14 shrink-0 items-center gap-2 border-t border-line px-5">
           <Button variant="ghost" onClick={back}>Back</Button>
           <div className="flex-1" />
-          {step !== 1 && <Button variant="ghost" onClick={next}>Skip this step</Button>}
-          {step !== 1 && <Button variant="primary" onClick={next}>Continue</Button>}
+          {step === 1 ? <div ref={setActions} className="flex items-center gap-2" /> : (
+            <>
+              <Button variant="ghost" onClick={next}>Skip this step</Button>
+              <Button variant="primary" onClick={next}>Continue</Button>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -109,7 +117,7 @@ function CopyCode({ code }: { code: string }) {
   );
 }
 
-function AgentStep({ onNext }: { onNext: () => void }) {
+function AgentStep({ onNext, actions }: { onNext: () => void; actions: HTMLDivElement | null }) {
   const providers = useProviders((s) => s.providers);
   const detect = useProviders((s) => s.detect);
   const detecting = useProviders((s) => s.detecting);
@@ -187,13 +195,15 @@ function AgentStep({ onNext }: { onNext: () => void }) {
         )}
       </div>
 
-      <div className="mt-6 flex items-center gap-2">
-        <div className="flex-1" />
-        <Button variant="ghost" onClick={onNext}>Skip this step</Button>
-        <Button variant="primary" loading={busy} disabled={pick === "agent" && !agentProvider} onClick={() => void use()}>
-          Use {KINDS[pick].label}
-        </Button>
-      </div>
+      {actions && createPortal(
+        <>
+          <Button variant="ghost" onClick={onNext}>Skip this step</Button>
+          <Button variant="primary" loading={busy} disabled={pick === "agent" && !agentProvider} onClick={() => void use()}>
+            Use {KINDS[pick].label}
+          </Button>
+        </>,
+        actions,
+      )}
     </>
   );
 }

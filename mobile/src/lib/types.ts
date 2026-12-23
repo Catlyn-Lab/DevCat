@@ -41,6 +41,23 @@ export interface K8sObject {
   status?: any;
 }
 
+/** A Claude Code chat a phone started (the computer's remote/claude_chat.rs), in the `agents` answer
+ *  and in `claude-chat` events. An older computer has none. */
+export interface ClaudeChatRow {
+  runId: string;
+  sessionId?: string | null;
+  cwd: string;
+  providerId: string;
+  /** The first message sent to it. */
+  title: string;
+  busy: boolean;
+  /** What it asks, while it waits for a permission answer. */
+  waiting?: string | null;
+  since: number;
+  /** This phone started it: only it can answer. */
+  mine: boolean;
+}
+
 /** The bottom tabs: Chats ("agents"), Terminal, Files, Tools, More. */
 export type TabRoot = "agents" | "terminals" | "fileshome" | "tools" | "more";
 
@@ -64,10 +81,10 @@ export type Route =
   | { s: "conversation"; cwd: string; session: AiSession }
   /** A DevCat Agent chat: `sessionId` null = a new one; `first` = a message to send right away;
    *  `ghost`: a ghost chat (no project, keeps nothing, ends when this screen closes). */
-  | { s: "agentchat"; cwd: string; providerId: string; sessionId: string | null; first?: string; firstFiles?: File[]; ghost?: boolean }
+  | { s: "agentchat"; cwd: string; providerId: string; sessionId: string | null; first?: string; firstFiles?: File[]; ghost?: boolean; /** A new chat that has its id now. */ started?: boolean }
   /** Claude Code as a chat (claudechat.tsx): `providerId` "" = the built-in Claude Code, else a
    *  Claude Code connection (its own login); `sessionId` = the session to resume, null = a new one. */
-  | { s: "claudechat"; cwd: string; providerId: string; sessionId: string | null; first?: string; firstFiles?: File[] }
+  | { s: "claudechat"; cwd: string; providerId: string; sessionId: string | null; /** A run to follow (from the list): it may have no session id yet. */ runId?: string; first?: string; firstFiles?: File[] }
   | { s: "browse"; connId: string; path: string[]; title: string }
   | { s: "rows"; connId: string; table: TableRef }
   | { s: "row"; connId: string; table: TableRef; row: Record<string, CellValue> | null; pk: string[] }

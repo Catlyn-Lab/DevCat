@@ -100,7 +100,7 @@ export function Tour() {
   }
 
   return (
-    <div className="fixed inset-0" style={{ zIndex: 70 }} role="dialog" aria-modal="true" aria-label={`Tour: ${step.title}`}>
+    <div data-overlay className="fixed inset-0" style={{ zIndex: 70 }} role="dialog" aria-modal="true" aria-label={`Tour: ${step.title}`}>
       {/* catches clicks: the tour is a look around, not a click-through */}
       <div className="absolute inset-0" onMouseDown={(e) => e.preventDefault()} />
       {rect ? (

@@ -1,6 +1,6 @@
 // Theme presets: the colors behind DevCat's design tokens (src/index.css), plus the matching
 // terminal (xterm) and editor (Monaco) themes. Dark presets share the text colors; each has its
-// own surfaces (tinted) and accent.
+// own surfaces (tinted) and accent. `faint` keeps 4.5:1 on every surface of its theme, `muted` more.
 
 export interface Palette {
   id: string;
@@ -22,7 +22,7 @@ export interface Palette {
   info: string;
 }
 
-const DARK_TEXT = { fg: "#e6e8ec", muted: "#8b93a3", faint: "#5c6370", ok: "#4ade80", warn: "#fbbf24", danger: "#f87171", info: "#60a5fa", dark: true };
+const DARK_TEXT = { fg: "#e6e8ec", muted: "#a3a9b6", faint: "#8f949e", ok: "#4ade80", warn: "#fbbf24", danger: "#f87171", info: "#60a5fa", dark: true };
 const LIGHT_TEXT = { ok: "#15803d", warn: "#b45309", danger: "#dc2626", info: "#2563eb", accentFg: "#ffffff", dark: false };
 
 const d = (id: string, name: string, [app, panel, raised, hover, line]: string[], accent: string, accentFg = "#1a1205"): Palette =>
@@ -43,9 +43,9 @@ const l = (id: string, name: string, [app, panel, raised, hover, line]: string[]
   ({ id, name, app, panel, raised, hover, line, fg, muted, faint, accent, ...LIGHT_TEXT });
 
 export const LIGHT_PRESETS: Palette[] = [
-  l("light", "Light", ["#eef0f3", "#fbfbfc", "#eceef2", "#e2e5ea", "#d5d9e0"], ["#1b1f27", "#5b6372", "#8c93a1"], "#c2410c"),
-  l("paper", "Paper", ["#efebe2", "#faf8f3", "#ece7dc", "#e2dccd", "#d5ccb9"], ["#2a2620", "#6b6457", "#9a927f"], "#b45309"),
-  l("cloud", "Cloud", ["#e9eef5", "#f8fafc", "#e6ecf3", "#dae2ec", "#cbd5e1"], ["#152033", "#53617a", "#8592a8"], "#2563eb"),
+  l("light", "Light", ["#eef0f3", "#fbfbfc", "#eceef2", "#e2e5ea", "#d5d9e0"], ["#1b1f27", "#4e5563", "#606671"], "#c2410c"),
+  l("paper", "Paper", ["#efebe2", "#faf8f3", "#ece7dc", "#e2dccd", "#d5ccb9"], ["#2a2620", "#554f44", "#666053"], "#b45309"),
+  l("cloud", "Cloud", ["#e9eef5", "#f8fafc", "#e6ecf3", "#dae2ec", "#cbd5e1"], ["#152033", "#46536b", "#586479"], "#2563eb"),
 ];
 
 export function findPreset(id: string, dark: boolean): Palette {

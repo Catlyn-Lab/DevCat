@@ -906,6 +906,89 @@ fn agent_files(dir: &Path) -> Vec<PathBuf> {
 
 // ---------------------------------------------------------------- all of them
 
+/// A folder with past sessions of an agent.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiFolder {
+    pub cwd: String,
+    pub last_active: Option<String>,
+}
+
+/// The most folders [`folders_for_device`] lists.
+const MAX_FOLDERS: usize = 100;
+
+/// The folder a session file says it is of, in its first lines.
+fn head_cwd(path: &Path, pick: fn(&Value) -> Option<&str>) -> Option<String> {
+    lines(path).take(5).find_map(|l| serde_json::from_str::<Value>(&l).ok().and_then(|v| pick(&v).map(String::from)))
+}
+
+/// (folder, when) of the sessions kept in files.
+fn file_folders(places: &Places, agent_dir: Option<&Path>) -> Vec<(String, Option<String>)> {
+    let codex: fn(&Value) -> Option<&str> = |v| {
+        let p = &v["payload"];
+        (v["type"] == "session_meta" && p["thread_source"] != "subagent" && p["source"].get("subagent").is_none()).then(|| p["cwd"].as_str()).flatten()
+    };
+    let cmd: fn(&Value) -> Option<&str> = |v| (v["type"] == "session").then(|| v["cwd"].as_str()).flatten();
+    let copilot: fn(&Value) -> Option<&str> = |v| (v["type"] == "session.start").then(|| v.pointer("/data/context/cwd").and_then(Value::as_str)).flatten();
+    let agent: fn(&Value) -> Option<&str> = |v| (v["event"] == "meta").then(|| v["cwd"].as_str()).flatten();
+    let mut files: Vec<(PathBuf, fn(&Value) -> Option<&str>)> = codex_files(&places.codex).into_iter().map(|f| (f, codex)).collect();
+    files.extend(cmd_files(&places.commandcode).into_iter().map(|f| (f, cmd)));
+    files.extend(dirs_in(&places.copilot.join("session-state")).iter().map(|d| (d.join("events.jsonl"), copilot)));
+    files.extend(agent_dir.map(agent_files).unwrap_or_default().into_iter().map(|f| (f, agent)));
+    let mut out: Vec<_> = files.iter().filter_map(|(f, pick)| Some((head_cwd(f, *pick)?, mtime_iso(f)))).collect();
+    out.extend(gemini_files(&places.gemini).into_iter().map(|(f, cwd)| (cwd, mtime_iso(&f))));
+    out
+}
+
+/// The folders any agent but Claude Code has past sessions in, newest first (Claude Code's are
+/// `claude_projects`; Aider keeps its history in the folder itself, so it can't be searched for).
+/// Only folders that exist here and that a paired device may read.
+async fn folders(places: Places, agent_dir: Option<PathBuf>) -> AppResult<Vec<AiFolder>> {
+    let mut found: Vec<(String, Option<String>)> = Vec::new();
+    // one CLI's broken or newer store doesn't hide the others
+    for (_, root) in &places.antigravity {
+        found.extend(agy_rows(root, None).await.unwrap_or_default().into_iter().map(|c| (c.cwd, c.updated)));
+    }
+    for (db, sql) in [
+        (places.opencode.join("opencode.db"), "SELECT directory AS cwd, max(time_updated) / 1000.0 AS at FROM session WHERE parent_id IS NULL AND time_archived IS NULL GROUP BY directory"),
+        (places.hermes.join("state.db"), "SELECT coalesce(cwd, '') AS cwd, max(coalesce(last_activity_at, ended_at, started_at)) AS at FROM sessions WHERE archived = 0 AND hidden = 0 AND source <> 'subagent' GROUP BY cwd"),
+    ] {
+        if !db.is_file() {
+            continue;
+        }
+        let Ok(mut conn) = open_db(&db).await else { continue };
+        for r in sqlx::query(sql).fetch_all(&mut conn).await.unwrap_or_default() {
+            let at = r.try_get::<f64, _>("at").ok().and_then(|s| iso_ms((s * 1000.0) as i64));
+            found.push((r.try_get("cwd").unwrap_or_default(), at));
+        }
+        let _ = conn.close().await;
+    }
+    blocking(move || {
+        found.extend(file_folders(&places, agent_dir.as_deref()));
+        let mut by: HashMap<String, Option<String>> = HashMap::new();
+        for (cwd, at) in found {
+            let cwd = if cwd.len() > 1 { cwd.trim_end_matches(['/', '\\']).to_string() } else { cwd };
+            let e = by.entry(cwd).or_default();
+            *e = e.take().max(at);
+        }
+        let mut out: Vec<AiFolder> = by.into_iter().map(|(cwd, last_active)| AiFolder { cwd, last_active }).filter(|f| shareable(&f.cwd)).collect();
+        out.sort_by(|a, b| b.last_active.cmp(&a.last_active).then_with(|| a.cwd.cmp(&b.cwd)));
+        out.truncate(MAX_FOLDERS);
+        out
+    })
+    .await
+}
+
+/// A folder on this computer that a paired device may hear of: not an SSH host's, not a private place.
+fn shareable(cwd: &str) -> bool {
+    crate::claude::remote::Target::parse(cwd).is_none() && Path::new(cwd).is_absolute() && Path::new(cwd).is_dir() && crate::remote::paths::check(cwd).is_ok()
+}
+
+/// [`folders`] of this computer, for a paired device (full access only, `dispatch::FULL_ONLY`).
+pub async fn folders_for_device() -> AppResult<Vec<AiFolder>> {
+    folders(Places::here(), crate::agent::dir().ok().cloned()).await
+}
+
 /// Where each CLI keeps its sessions on this computer.
 struct Places {
     codex: PathBuf,
@@ -1460,5 +1543,28 @@ mod tests {
             assert!(!s.meta.title.is_empty() && s.meta.updated_at.is_some());
             println!("{:?} messages {} read {} user {} updated {:?}", s.kind, s.meta.message_count, c.turns.len(), c.turns.iter().filter(|t| t.user).count(), s.meta.updated_at);
         }
+    }
+
+    #[tokio::test]
+    async fn folders_of_every_agent_that_a_device_may_hear_of() {
+        let d = Dir::new();
+        let project = |n: &str| {
+            let p = d.0.join("work").join(n);
+            std::fs::create_dir_all(&p).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let (a, b, c) = (project("a"), project("b"), project("c"));
+        d.write("codex/sessions/2026/12/20/rollout-x1.jsonl", &format!("{}\n", json!({ "type": "session_meta", "payload": { "id": "x1", "cwd": a } })));
+        d.write("commandcode/projects/p/s1.jsonl", &format!("{}\n", json!({ "type": "session", "id": "s1", "cwd": b })));
+        d.write("copilot/session-state/s2/events.jsonl", &format!("{}\n", json!({ "type": "session.start", "data": { "context": { "cwd": c } } })));
+        // a folder that's gone, and one on an SSH host: not listed
+        d.write("agent/gone.jsonl", &format!("{}\n", json!({ "event": "meta", "id": "g", "cwd": d.0.join("gone").to_string_lossy() })));
+        d.write("agent/ssh.jsonl", &format!("{}\n", json!({ "event": "meta", "id": "h", "cwd": "ssh://devbox/srv/app" })));
+        d.write("agent/twice.jsonl", &format!("{}\n", json!({ "event": "meta", "id": "t", "cwd": format!("{a}/") })));
+        let at = |n: &str| d.0.join(n);
+        let places = Places { codex: at("codex"), gemini: at(".gemini"), antigravity: vec![], opencode: at("opencode"), commandcode: at("commandcode"), copilot: at("copilot"), hermes: at("hermes") };
+        let mut got: Vec<String> = folders(places, Some(at("agent"))).await.unwrap().into_iter().map(|f| f.cwd).collect();
+        got.sort();
+        assert_eq!(got, [a, b, c]);
     }
 }

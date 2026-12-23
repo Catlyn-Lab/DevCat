@@ -2,10 +2,12 @@
 // State lives in tree/store.ts; rows are flattened in tree/rows.ts and virtualized here.
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
-import { Cable, ChevronsDownUp, FolderMinus, FolderPlus, Plus, RefreshCw, Search, Star, X } from "lucide-react";
+import { Cable, ChevronsDownUp, FolderMinus, FolderPlus, Plus, RefreshCw, Search, SquareTerminal, Star, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { Button, Empty, IconButton } from "../../components/ui";
+import { KindIcon } from "../../components/ui/KindIcon";
 import { api } from "../../lib/api";
+import type { ConnectionConfig } from "../../lib/types";
 import { IS_MAIN_WINDOW } from "../../lib/windows";
 import { useConnections } from "../../store/connections";
 import { useUi } from "../../store/ui";
@@ -16,10 +18,14 @@ import { useContextMenu } from "./ContextMenu";
 import { activateConnection, activateNode, refreshAll, toggleConnection, toggleNode } from "./tree/actions";
 import { backgroundMenu, rowMenu } from "./tree/menus";
 import { openMcpSync, suggestMcpSync } from "./mcp/McpSyncDialog";
+import { openQuery } from "./openers";
 import { createProject, DRAG_MIME, moveConnections, newConnectionIn } from "./tree/projectActions";
 import { buildRows, isExpandable, isExpanded, isInfra, type Row, type SelectableRow } from "./tree/rows";
 import { nodeKey, useTree } from "./tree/store";
 import { ROW_H, TreeRow } from "./tree/TreeRow";
+
+/** Has something to type a query into (a cluster, a Docker engine, a broker or an SSH session hasn't). */
+const canQuery = (c: ConnectionConfig) => !isInfra(c) && c.kind !== "ssh";
 
 const selectable = (r: Row): r is SelectableRow => r.type !== "error" && r.type !== "empty";
 
@@ -208,6 +214,21 @@ export default function ConnectionTree() {
     virt.scrollToIndex(i, { align: "auto" });
   };
 
+  // "New query": on the selected row's connection (and database / schema), else the only one there is,
+  // else ask which.
+  const queryable = connections.filter(canQuery);
+  const newQuery = (e: MouseEvent) => {
+    const row = rows[indexOf(selected)];
+    if (row && "conn" in row && row.conn && canQuery(row.conn)) {
+      const at = row.type === "node" ? row.ctx : row.type === "bookmark" ? row.bookmark.table : null;
+      openQuery(row.conn.id, { database: at?.database ?? row.conn.database, schema: at?.schema });
+    } else if (queryable.length === 1) openQuery(queryable[0].id, { database: queryable[0].database });
+    else {
+      const r = e.currentTarget.getBoundingClientRect();
+      showMenu({ clientX: r.left, clientY: r.bottom + 2 }, queryable.map((c) => ({ label: c.name, icon: <KindIcon kind={c.kind} className="size-3.5" />, onClick: () => openQuery(c.id, { database: c.database }) })));
+    }
+  };
+
   const onKeyDown = (e: KeyboardEvent) => {
     const idx = indexOf(selected);
     const row = rows[idx];
@@ -281,8 +302,9 @@ export default function ConnectionTree() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 py-1.5">
-        <div className="relative min-w-0 flex-1">
+      {/* the filter has its own line, so its placeholder isn't cut; the actions wrap under it */}
+      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line px-2 py-1.5">
+        <div className="relative min-w-0 basis-full">
           <Search className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-faint" />
           <input
             ref={searchRef}
@@ -307,6 +329,9 @@ export default function ConnectionTree() {
             </button>
           )}
         </div>
+        <Button size="sm" className="mr-auto" disabled={!queryable.length} title="New query on the selected connection, database or schema" onClick={newQuery}>
+          <SquareTerminal className="size-3.5" />New query
+        </Button>
         <IconButton title="New project" onClick={() => void createProject()}><FolderPlus className="size-3.5" /></IconButton>
         <IconButton title="Sync MCP: let Claude Code, Codex, Cursor and Gemini use these connections" onClick={openMcpSync}><Cable className="size-3.5" /></IconButton>
         <IconButton title="Show only bookmarked" active={bookmarksOnly} onClick={() => useTree.getState().setBookmarksOnly(!bookmarksOnly)}>
@@ -319,7 +344,7 @@ export default function ConnectionTree() {
       <div
         ref={scrollRef}
         tabIndex={0}
-        className="min-h-0 flex-1 overflow-auto py-1 outline-none focus-visible:outline-none"
+        className="kb-ring min-h-0 flex-1 overflow-auto py-1 outline-none focus-visible:outline-none"
         onKeyDown={onKeyDown}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}

@@ -4,7 +4,7 @@ import { CheckCircle2, ChevronRight, Laptop, Plus, Smartphone, Sparkles, Termina
 import { useEffect, useState } from "react";
 import { host, nav, refreshAgents, toastErr, useApp } from "../lib/store";
 import type { PtyInfo } from "../lib/types";
-import { Empty, Screen, Section, Sheet, Spinner, ago, duration, folderName } from "../ui";
+import { Empty, Loading, Screen, Section, Sheet, Spinner, ago, duration, folderName } from "../ui";
 import { termSize } from "./agents";
 import { AgentRows, FolderSheet, cwdOf, startAgent, useAgentChoices, useProjects, type AgentChoice } from "./chats";
 import { ProjectBar } from "./focus";
@@ -12,6 +12,7 @@ import { claim, focusFolders, focusedProject, useFocus, useInFocus } from "../li
 
 export function Terminals() {
   const terms = useApp((s) => s.terms);
+  const loaded = useApp((s) => s.loaded);
   const agents = useApp((s) => s.agents);
   const conn = useApp((s) => s.conn[s.current ?? ""]);
   const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
@@ -85,7 +86,8 @@ export function Terminals() {
         return <TermRow key={t.id} t={t} title={folderName(cwdOf(t, a))} meta={<>{t.program} · {state}</>} right={ago(t.startedAt)} done={a?.status === "idle"} />;
       })}
 
-      {online && shells.length + agentTerms.length === 0 && (
+      {online && !loaded && <Loading />}
+      {online && loaded && shells.length + agentTerms.length === 0 && (
         <Empty icon={<TerminalSquare className="size-8" />} title={focusName ? `No terminals in ${focusName}` : "No terminals open"}>{focusName ? `Terminals in its folders show here. The folder you open one in becomes part of ${focusName}.` : "Open a shell or an agent in one of your projects. It keeps running on the computer when you close this app."}</Empty>
       )}
       {readonly && <div className="rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted">Read-only access: you can watch terminals but not open or type in them.</div>}

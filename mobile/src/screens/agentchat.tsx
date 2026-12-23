@@ -15,8 +15,8 @@ import {
 import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPlanAnswer, AgentPolicy } from "../../../src/lib/types";
 import { errMsg, onEvent } from "../lib/rpc";
 import { asAgentImage } from "../lib/transfer";
-import { host, nav, openPath, toastErr, useApp } from "../lib/store";
-import { Btn, Confirm, Empty, ErrorBox, Item as Row, Loading, Screen, Sheet, Spinner, folderName } from "../ui";
+import { host, nav, openPath, toastErr, top, useApp, useKept } from "../lib/store";
+import { Btn, Confirm, Empty, ErrorBox, Item as Row, Loading, OfflineNote, Screen, Sheet, Spinner, folderName, useResize } from "../ui";
 import { Markdown } from "./files";
 import { termSize } from "./agents";
 import type { PtyInfo } from "../lib/types";
@@ -36,6 +36,8 @@ function savedPolicy(): AgentPolicy {
     return "ask";
   }
 }
+
+const NO_PATHS: string[] = [];
 
 /** What was just sent shows at once (`echo-` items); the computer's own copy replaces it. */
 const ECHO = "echo-";
@@ -125,7 +127,12 @@ function useChat(cwd: string, providerId: string, initial: string | null, ghost:
   }, [cwd, providerId, online]);
 
   // A ghost chat ends when its screen closes (and nothing of it is kept, agent.rs).
-  useEffect(() => () => { if (ghost && id.current) void host("agent_close", { sessionId: id.current }).catch(() => {}); }, [ghost]);
+  useEffect(() => () => {
+    if (!ghost) return;
+    // nothing of it is kept, what was typed neither
+    useApp.setState({ drafts: Object.fromEntries(Object.entries(useApp.getState().drafts).filter(([k]) => !k.includes("/ghost:"))) });
+    if (id.current) void host("agent_close", { sessionId: id.current }).catch(() => {});
+  }, [ghost]);
 
   return { chat, setChat, error, setError };
 }
@@ -140,8 +147,23 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
   const [models, setModels] = useState<AgentModel[]>([]);
   const [menu, setMenu] = useState(false);
   const [end, setEnd] = useState(false);
-  const [composed, setAttachments] = useState<string[]>([]);
+  // what's typed stays when this screen is left (a ghost chat's goes with it)
+  const self = useRef(top());
+  const draft = ghost ? "ghost" : `agent:${sessionId ?? chat?.sessionId ?? "new"}`;
+  const [composed, setAttachments] = useKept(`${draft}:files`, NO_PATHS);
   const sent = useRef(false);
+  // this screen's place in the stack learns a new chat's id and forgets the first message, so coming
+  // back finds the same chat instead of starting another one
+  useEffect(() => {
+    const r = self.current;
+    if (r.s !== "agentchat" || ghost || !chat?.sessionId) return;
+    if (!r.sessionId) {
+      r.sessionId = chat.sessionId;
+      r.started = true;
+    }
+    r.first = undefined;
+    r.firstFiles = undefined;
+  }, [chat?.sessionId, ghost]);
 
   useEffect(() => { void host<AgentModel[]>("agent_models", { providerId: info?.providerId || providerId }).then(setModels).catch(() => {}); }, [providerId, info?.providerId]);
 
@@ -195,15 +217,24 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat?.sessionId]);
 
+  /** Show an answer as given at once; if it didn't get there, the card comes back (a result that
+   *  did arrive stays). */
+  const answerNow = (toolUseId: string, status: ToolStatus, call: Promise<unknown>) => {
+    const before = chat?.items.find((i): i is ToolItem => i.kind === "tool" && i.id === toolUseId);
+    const set = (from: ToolStatus, change: Partial<ToolItem>) => setChat((c) => c && { ...c, items: c.items.map((i) => (i.kind === "tool" && i.id === toolUseId && i.status === from ? { ...i, ...change } : i)) });
+    if (before) set(before.status, { status, request: null, question: null });
+    void call.catch((e) => {
+      if (before) set(status, { status: before.status, request: before.request, question: before.question });
+      setError(errMsg(e));
+    });
+  };
   const decide = (toolUseId: string, decision: AgentDecision) => {
     if (!chat) return;
-    setChat((c) => c && { ...c, items: c.items.map((i) => (i.kind === "tool" && i.id === toolUseId ? { ...i, request: null, status: decision.decision === "deny" ? "denied" : "running" } : i)) });
-    void host("agent_approve", { sessionId: chat.sessionId, toolUseId, decision }).catch((e) => setError(errMsg(e)));
+    answerNow(toolUseId, decision.decision === "deny" ? "denied" : "running", host("agent_approve", { sessionId: chat.sessionId, toolUseId, decision }));
   };
   const reply = (toolUseId: string, text: string) => {
     if (!chat || !text.trim()) return;
-    setChat((c) => c && { ...c, items: c.items.map((i) => (i.kind === "tool" && i.id === toolUseId ? { ...i, status: "running", question: null } : i)) });
-    void host("agent_answer", { sessionId: chat.sessionId, toolUseId, answer: text.trim() }).catch((e) => setError(errMsg(e)));
+    answerNow(toolUseId, "running", host("agent_answer", { sessionId: chat.sessionId, toolUseId, answer: text.trim() }));
   };
   const answerPlan = (toolUseId: string, answer: AgentPlanAnswer) => {
     if (!chat) return;
@@ -221,7 +252,7 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
   const waiting = chat?.items.some((i) => i.kind === "tool" && ((i.status === "approval" && i.request) || (i.status === "question" && i.question) || i.status === "plan"));
   const where = ghost ? "keeps nothing · ends when you leave" : `${folderName(cwd)} · ${chat?.providerName ?? "DevCat Agent"}`;
   const sub = !chat ? where : waiting ? <span className="text-warn">⚠ needs you · {folderName(cwd)}</span> : chat.busy ? <span className="text-warn">◐ working · {folderName(cwd)}</span> : where;
-  const fromPhone = info?.origin.startsWith("phone:") ?? !sessionId;
+  const fromPhone = info?.origin.startsWith("phone:") ?? (!sessionId || (self.current.s === "agentchat" && !!self.current.started));
   /** A shell in the chat's folder, in the Terminal screen. */
   const openTerminal = async () => {
     try {
@@ -237,6 +268,7 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
   return (
     <Screen title={ghost ? <span className="flex items-center gap-1.5"><Ghost className="size-4" />Ghost chat</span> : chat?.title || folderName(cwd) || "Chat"} sub={sub} scroll={false} className="flex flex-col"
       right={chat && <button aria-label="Chat menu" className="flex size-9 items-center justify-center text-muted" onClick={() => setMenu(true)}><MoreVertical className="size-5" /></button>}>
+      <OfflineNote className="mx-3 mt-2" />
       {!chat ? (
         error ? <div className="p-3"><Empty icon={<Bot className="size-8" />} title="DevCat Agent couldn't start"><span className="text-danger">{error}</span></Empty></div> : <Loading text="Opening the chat…" />
       ) : (
@@ -266,9 +298,9 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
             </div>
           )}
           {readonly ? (
-            <div className="mx-3 mb-2 rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted" style={{ marginBottom: "max(8px, env(safe-area-inset-bottom))" }}>Read-only access: you can watch but not reply.</div>
+            <div className="mx-3 mb-2 rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted">Read-only access: you can watch but not reply.</div>
           ) : (
-            <Composer chat={chat} models={models} policy={policy} onPolicy={setPolicy} onModel={(m) => setChat((c) => c && { ...c, model: m })}
+            <Composer draft={`${draft}:text`} chat={chat} models={models} policy={policy} onPolicy={setPolicy} onModel={(m) => setChat((c) => c && { ...c, model: m })}
               attachments={composed} setAttachments={setAttachments} onSend={send} onStop={stop} onError={setError} />
           )}
         </>
@@ -304,9 +336,18 @@ function Conversation({ chat, cwd, ghost, readonly, policy, onSend, onDecide, on
     const el = scroller.current;
     if (el && stick.current && !touching.current) el.scrollTop = el.scrollHeight;
   }, [chat.items]);
-  const onScroll = () => {
+  // the keyboard opens: the newest text and its Allow / Deny stay in view
+  const height = useRef(0);
+  useResize(scroller, () => {
     const el = scroller.current;
     if (!el) return;
+    height.current = el.clientHeight;
+    if (stick.current && !touching.current) el.scrollTop = el.scrollHeight;
+  });
+  const onScroll = () => {
+    const el = scroller.current;
+    // a scroll that comes of the list's new height isn't the user's (the observer follows it)
+    if (!el || (height.current && el.clientHeight !== height.current)) return;
     const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     stick.current = atEnd;
     setAway(!atEnd);
@@ -841,11 +882,11 @@ function ContextDetails({ chat, models }: { chat: Chat; models: AgentModel[] }) 
   );
 }
 
-function Composer({ chat, models, policy, onPolicy, onModel, attachments, setAttachments, onSend, onStop, onError }: {
-  chat: Chat; models: AgentModel[]; policy: AgentPolicy; onPolicy: (p: AgentPolicy) => void; onModel: (m: string) => void;
+function Composer({ draft, chat, models, policy, onPolicy, onModel, attachments, setAttachments, onSend, onStop, onError }: {
+  draft: string; chat: Chat; models: AgentModel[]; policy: AgentPolicy; onPolicy: (p: AgentPolicy) => void; onModel: (m: string) => void;
   attachments: string[]; setAttachments: (f: (a: string[]) => string[]) => void; onSend: (t: string) => Promise<boolean>; onStop: () => void; onError: (e: string) => void;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useKept(draft, "");
   const [uploading, setUploading] = useState(0);
   const box = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -884,7 +925,7 @@ function Composer({ chat, models, policy, onPolicy, onModel, attachments, setAtt
   const { pct } = usedPct(chat, models);
   const r = 6, circ = 2 * Math.PI * r;
   return (
-    <div className="px-3 pt-2" style={{ paddingBottom: "max(10px, env(safe-area-inset-bottom))" }}>
+    <div className="px-3 pt-2 pb-2.5">
       {running !== null && chat.model !== running && <div role="status" className="mb-1.5 text-center text-[12px] text-muted">The new model counts after this turn</div>}
       <div className="rounded-2xl border border-line bg-panel transition-colors focus-within:border-accent/60">
         {attachments.length > 0 && (

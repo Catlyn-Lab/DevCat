@@ -292,6 +292,18 @@ pub(crate) async fn job(title: &str, message: &str, needs_you: bool) {
     send(who, crate::integrations::Note { title: title.into(), body: message.into(), needs_you, cwd: None, skip_links: vec![], url: None, open: None }).await;
 }
 
+/// An agent in `cwd` waits for the user (`body`: what it asks), as the settings want it: a phone's
+/// Claude Code chat (remote/claude_chat.rs); `open`: what tapping the notification opens.
+pub(crate) async fn needs_you(cwd: &str, body: String, open: Value) {
+    let s = load();
+    let who = audience_now(&s);
+    if !s.on_input || who == Audience::Nobody {
+        return;
+    }
+    let title = format!("{}: needs you", project_name(Some(cwd)));
+    send(who, crate::integrations::Note { title, body, needs_you: true, cwd: Some(cwd.to_string()), skip_links: vec![], url: None, open: Some(open) }).await;
+}
+
 pub(crate) async fn on_change(status: &hooks::AgentStatus, change: hooks::Change) {
     let s = load();
     let who = audience_now(&s);

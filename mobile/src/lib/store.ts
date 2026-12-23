@@ -3,7 +3,7 @@
 import { create } from "zustand";
 import { call, errMsg, onConn, onEvent, onPath, phone, type ConnPath, type ConnState, type Machine, type PhoneInfo } from "./rpc";
 import { resolvePath } from "./filepaths";
-import type { AgentChatInfo, AgentStatus, PtyInfo, Route, TabRoot } from "./types";
+import type { AgentChatInfo, AgentStatus, ClaudeChatRow, PtyInfo, Route, TabRoot } from "./types";
 
 export interface Toast { id: number; text: string; tone: "ok" | "err" | "info" }
 /** A file an agent opened with `devcat_open_file` on a computer: a banner with Open (`phone-open-file`). */
@@ -19,6 +19,12 @@ interface State {
   agents: Record<string, AgentStatus>;
   /** DevCat Agent chats open on the current computer. */
   chats: AgentChatInfo[];
+  /** Claude Code chats phones started on the current computer. */
+  claudeRuns: ClaudeChatRow[];
+  /** The lists above came from the current computer at least once. */
+  loaded: boolean;
+  /** What was typed or filtered on a screen, kept while the app runs (`useKept`). */
+  drafts: Record<string, unknown>;
   stack: Route[];
   toasts: Toast[];
   offer: FileOffer | null;
@@ -34,6 +40,9 @@ export const useApp = create<State>(() => ({
   terms: [],
   agents: {},
   chats: [],
+  claudeRuns: [],
+  loaded: false,
+  drafts: {},
   stack: [{ s: "loading" }],
   toasts: [],
   offer: null,
@@ -44,21 +53,67 @@ const set = useApp.setState;
 
 // ------------------------------------------------------------------ navigation
 
-let ignorePops = 0;
+// The browser history is kept as deep as the screens plus the open sheets, so the system back
+// button closes a sheet first, then goes back a screen. Changes only say what they want; the history
+// follows in one go (a sheet that closes as a screen opens then leaves it as it was).
+const sheets: { close: () => void }[] = [];
+let traveling = false;
+let scheduled = false;
+const depth = () => (history.state as { d?: number } | null)?.d ?? 0;
+const wanted = () => get().stack.length - 1 + sheets.length;
+// a reloaded page starts over: the depth written before it counts for nothing now
+if (depth() > 0) history.replaceState(null, "");
+
+function syncHistory() {
+  if (scheduled) return;
+  scheduled = true;
+  setTimeout(() => {
+    scheduled = false;
+    if (traveling) return; // its popstate syncs again
+    const have = depth();
+    const want = wanted();
+    for (let d = have + 1; d <= want; d++) history.pushState({ d }, "");
+    if (want < have) {
+      traveling = true;
+      history.go(want - have);
+    }
+  }, 0);
+}
+
 window.addEventListener("popstate", () => {
-  if (ignorePops > 0) { ignorePops--; return; }
-  const st = get().stack;
-  if (st.length > 1) set({ stack: st.slice(0, -1) });
+  if (traveling) traveling = false;
+  else if (depth() < wanted()) {
+    // the user went back
+    const sheet = sheets[sheets.length - 1];
+    const st = get().stack;
+    if (sheet) sheet.close();
+    else if (st.length > 1) set({ stack: st.slice(0, -1) });
+  }
+  syncHistory();
 });
+
+/** Let the system back button call `close` (an open sheet). Returns how to give that up. */
+export function holdBack(close: () => void): () => void {
+  const sheet = { close };
+  sheets.push(sheet);
+  syncHistory();
+  return () => {
+    const n = sheets.indexOf(sheet);
+    if (n >= 0) sheets.splice(n, 1);
+    syncHistory();
+  };
+}
 
 export const nav = {
   push(r: Route) {
-    history.pushState(null, "");
     set({ stack: [...get().stack, r] });
+    syncHistory();
   },
   /** Back one screen (same as the system back button). */
   back() {
-    if (get().stack.length > 1) history.back();
+    const st = get().stack;
+    if (st.length > 1) set({ stack: st.slice(0, -1) });
+    syncHistory();
   },
   replace(r: Route) {
     const st = get().stack;
@@ -66,16 +121,34 @@ export const nav = {
   },
   /** Start over with this stack (history follows). */
   reset(stack: Route[]) {
-    const diff = stack.length - get().stack.length;
-    if (diff > 0) for (let i = 0; i < diff; i++) history.pushState(null, "");
-    else if (diff < 0) { ignorePops++; history.go(diff); }
     set({ stack });
+    syncHistory();
   },
   /** Switch the bottom tab: Computers › tab root. */
   tab(t: TabRoot) {
     nav.reset([{ s: "computers" }, { s: t }]);
   },
 };
+
+/** State that survives leaving a screen (back, another tab) while the app runs: drafts and filters,
+ *  per computer. */
+export function useKept<T>(key: string, initial: T): [T, (v: T | ((prev: T) => T)) => void] {
+  const full = `${useApp((s) => s.current)}/${key}`;
+  const kept = useApp((s) => s.drafts[full]) as T | undefined;
+  const setValue = (v: T | ((prev: T) => T)) => {
+    const drafts = get().drafts;
+    const prev = full in drafts ? (drafts[full] as T) : initial;
+    set({ drafts: { ...drafts, [full]: typeof v === "function" ? (v as (p: T) => T)(prev) : v } });
+  };
+  return [kept === undefined ? initial : kept, setValue];
+}
+
+/** A new chat learned its session id: what was typed moves along. */
+export function moveKept(from: string, to: string) {
+  const m = get().current;
+  const { [`${m}/${from}`]: value, ...rest } = get().drafts;
+  if (value !== undefined && from !== to) set({ drafts: { ...rest, [`${m}/${to}`]: value } });
+}
 
 export const top = (): Route => { const s = get().stack; return s[s.length - 1]; };
 
@@ -112,7 +185,7 @@ export async function loadMachines(): Promise<Machine[]> {
 
 export function selectMachine(id: string) {
   localStorage.setItem(LAST, id);
-  set({ current: id, terms: [], agents: {}, chats: [] });
+  set({ current: id, terms: [], agents: {}, chats: [], claudeRuns: [], loaded: false });
   void refreshAgents();
 }
 
@@ -130,25 +203,29 @@ export function host<T>(cmd: string, args: Record<string, unknown> = {}): Promis
 
 /** The `agents` call in flight: screens asking at the same time share it instead of queuing
  *  more on the connection. */
-let agentsCall: Promise<void> | null = null;
+let agentsCall: { id: string; done: Promise<void> } | null = null;
 export function refreshAgents(): Promise<void> {
   const id = get().current;
   if (!id) return Promise.resolve();
-  agentsCall ??= (async () => {
+  if (agentsCall?.id === id) return agentsCall.done;
+  const mine = { id, done: Promise.resolve() };
+  agentsCall = mine;
+  mine.done = (async () => {
     try {
-      const r = await call<{ terminals: PtyInfo[]; agents: AgentStatus[]; chats?: AgentChatInfo[] }>(id, "agents");
+      const r = await call<{ terminals: PtyInfo[]; agents: AgentStatus[]; chats?: AgentChatInfo[]; claude?: ClaudeChatRow[] }>(id, "agents");
       if (get().current !== id) return;
-      set({ terms: r.terminals, agents: Object.fromEntries(r.agents.map((a) => [a.ptyId, a])), chats: r.chats ?? [] });
+      set({ terms: r.terminals, agents: Object.fromEntries(r.agents.map((a) => [a.ptyId, a])), chats: r.chats ?? [], claudeRuns: r.claude ?? [], loaded: true });
     } catch { /* offline: the connection state shows it */ } finally {
-      agentsCall = null;
+      if (agentsCall === mine) agentsCall = null;
     }
   })();
-  return agentsCall;
+  return mine.done;
 }
 
 /** How many agents wait for the user on the selected computer. */
 export function waitingCount(s: State = get()): number {
-  return Object.values(s.agents).filter((a) => a.status === "waiting" && s.terms.some((t) => t.id === a.ptyId)).length + s.chats.filter((c) => c.waiting).length;
+  return Object.values(s.agents).filter((a) => a.status === "waiting" && s.terms.some((t) => t.id === a.ptyId)).length + s.chats.filter((c) => c.waiting).length
+    + s.claudeRuns.filter((c) => c.mine && c.waiting).length;
 }
 
 // ------------------------------------------------------------------ events
@@ -208,6 +285,21 @@ export function startStateEvents() {
   onEvent<{ sessionId: string }>("agent-chat-gone", (p, mid) => {
     if (mid !== get().current) return;
     set({ chats: get().chats.filter((c) => c.sessionId !== p.sessionId) });
+  });
+  // Claude Code chats phones started: the same, for the ones this phone may answer
+  onEvent<ClaudeChatRow>("claude-chat", (c, mid) => {
+    if (mid !== get().current) return;
+    const prev = get().claudeRuns.find((x) => x.runId === c.runId);
+    set({ claudeRuns: [c, ...get().claudeRuns.filter((x) => x.runId !== c.runId)] });
+    const watching = (() => { const r = top(); return r.s === "claudechat" && (r.runId === c.runId || (!!c.sessionId && r.sessionId === c.sessionId)); })();
+    if (!c.mine || watching || document.hidden) return;
+    const name = folder(c.cwd);
+    if (c.waiting && c.waiting !== prev?.waiting) toast(`${name}: ${c.waiting}`, "info");
+    else if (!c.busy && prev?.busy) toast(`${name} finished`, "ok");
+  });
+  onEvent<{ runId: string }>("claude-chat-gone", (p, mid) => {
+    if (mid !== get().current) return;
+    set({ claudeRuns: get().claudeRuns.filter((c) => c.runId !== p.runId) });
   });
   onEvent<{ id: string }>("pty-exit", (p, mid) => {
     if (mid !== get().current) return;

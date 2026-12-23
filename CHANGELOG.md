@@ -21,9 +21,34 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   the next tab that needs you, else one that finished; ⇧⌘] / ⇧⌘[ or Ctrl+Tab and ⌘1–⌘9 switch tabs.
 - **macOS: ⌘W no longer closes the window** and ends its terminals. **Close Window** is ⇧⌘W.
 - **Closing a window or quitting asks first** while agents work, terminals run or tabs have unsaved edits. Updates and
-  their restart don't ask.
+  their restart don't ask, and neither do the Dock's Quit and logging out on macOS.
 - **Without the main window** (it closed, or was replaced after not answering), another window takes over the update
   checks, remote computers' notes and room mentions.
+- **DevCat Mobile: Claude Code chats say when they need you**: a chat you started on the phone now shows on the Chats
+  tab while it runs, with "needs you" (card, badge and notification) when it asks for a permission. It waits 12 hours
+  for your answer, not 10 minutes. Update DevCat on the computer too.
+- **DevCat Mobile: easier to use** (the computer can stay as it is, but for the History folders):
+  - An empty **Send** in a terminal no longer presses Enter while a menu is on screen, which approved it.
+  - An **Allow** or **Deny** that doesn't get through brings its card back with the error.
+  - With the keyboard open, the newest text and its buttons stay in view; a terminal's choices fold away while you type.
+  - A terminal attaches again after a reconnect, and terminals and chats say when you're offline.
+  - **Enter** adds a new line in the Chats tab's box. The folder and agent chips are readable on small phones.
+  - The system back button closes an open sheet. What you typed, and the History filters, stay when you go elsewhere.
+  - **Session history** also lists the folders of your projects and of other agents (those: full access only).
+  - The key row starts with ↑ ↓ ⏎ ^C, in bigger buttons. No more "No agents running" while it loads.
+- **Light themes: terminals are readable again**: a terminal no longer draws dark text on a black background.
+- **Setup guide**: **Use …** and **Skip this step** stay in the bottom bar on smaller screens, and the step numbers in
+  the header match the headings.
+- **New query** is now a button: in the Connections sidebar and in a table's toolbar.
+- **AI workspace**: the sessions list starts taller and keeps the height you give it. Each session has a **⋯** button
+  for its right-click actions, and the search box says what it searches.
+- **DevCat Agent**: the model's name is no longer cut short. The cache share and estimated cost are in the context
+  meter's tooltip.
+- **Welcome**: recent folders, and the connect buttons higher up.
+- **Settings** has **AI connections** and **Keyboard shortcuts**.
+- **Easier to read and use with the keyboard**: brighter faint and muted text in every theme, Tab stays inside an open
+  dialog, the window behind it can't be used, and no orange box around Welcome at startup. The connection filter's
+  hint is no longer cut, and Tickets has its own icon.
 - **Rooms: Hermes Agent as your room agent** (#217): **Room settings → AI connection** also lists your Hermes Agent
   connections, so a free model can answer in a room. Hermes gets only the room's tools: no shell, files, web, browser,
   memory or skills, and none of your Hermes setup but its login and model. The first answer with a new Hermes version

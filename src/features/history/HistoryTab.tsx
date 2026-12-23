@@ -239,7 +239,7 @@ function VirtualTable<T extends { id: string }>({ rows, cols, headers, selected,
       {rows.length === 0 ? (
         <div className="min-h-0 flex-1">{empty}</div>
       ) : (
-        <div ref={scrollRef} tabIndex={0} onKeyDown={onKeyDown} className="min-h-0 flex-1 overflow-auto focus:outline-none">
+        <div ref={scrollRef} tabIndex={0} onKeyDown={onKeyDown} className="kb-ring min-h-0 flex-1 overflow-auto focus:outline-none">
           <div className="relative w-full" style={{ height: v.getTotalSize() }}>
             {v.getVirtualItems().map((vi) => {
               const row = rows[vi.index];

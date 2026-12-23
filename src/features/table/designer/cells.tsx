@@ -14,7 +14,7 @@ export function CellInput({ row, field, className, ...p }: InputHTMLAttributes<H
       data-field={field}
       {...p}
       className={clsx(
-        "h-[26px] w-full min-w-0 bg-transparent px-1.5 font-mono text-[12px] text-inherit placeholder:text-faint outline-none",
+        "h-[26px] w-full min-w-0 bg-transparent px-1.5 font-mono text-[12px] text-inherit placeholder:text-faint outline-none focus:shadow-[inset_0_0_0_1px_var(--color-accent)]",
         "focus:bg-app focus:shadow-[inset_0_0_0_1px_var(--color-accent)] disabled:text-faint",
         className,
       )}

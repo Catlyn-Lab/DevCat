@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Button, Dialog, Empty, IconButton, Input, Select, Spinner, Spin } from "../../components/ui";
+import { Button, Dialog, Empty, IconButton, Input, Select, Spinner, Spin, dialogOpen } from "../../components/ui";
 import type { AiProvider, ClaudePermissionMode } from "../../lib/types";
 import { useContextMenu } from "../connections/ContextMenu";
 import { confirmDialog, useCloseConfirm } from "../connections/dialogs";
@@ -381,7 +381,7 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
   useEffect(() => {
     if (!focused) return;
     const h = (e: KeyboardEvent) => {
-      if (!e.altKey || !e.shiftKey || !(e.metaKey || e.ctrlKey)) return;
+      if (!e.altKey || !e.shiftKey || !(e.metaKey || e.ctrlKey) || dialogOpen()) return;
       if (e.code === "KeyT") {
         e.preventDefault();
         openTerminal(tab.cwd);
