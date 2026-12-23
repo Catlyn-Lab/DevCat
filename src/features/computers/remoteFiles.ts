@@ -4,7 +4,7 @@
 // notification from there ("computer-note-open") shows that terminal.
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "sonner";
-import { IS_MAIN_WINDOW } from "../../lib/windows";
+import { isFallbackWindow } from "../../lib/windows";
 import { openTab, useTabs } from "../../store/tabs";
 import { findRemoteTab } from "../terminal/ptyBackend";
 import { callError, computersApi, type RemoteCopy } from "./api";
@@ -52,13 +52,15 @@ async function openNoted(computer: string, open: { kind?: string; ptyId?: string
 }
 
 let started = false;
-/** Subscribe once, in the main window (the events go to every window). */
+/** Subscribe once. The events go to every window: the main one, or the one that stands in for it,
+ *  takes them. */
 export function startRemoteFiles() {
-  if (started || !IS_MAIN_WINDOW) return;
+  if (started) return;
   started = true;
-  void listen<{ computer: string; path: string; error: string }>("computer-open-failed", (e) => {
+  void listen<{ computer: string; path: string; error: string }>("computer-open-failed", async (e) => {
+    if (!(await isFallbackWindow())) return;
     const name = useComputers.getState().computers.find((c) => c.id === e.payload.computer)?.name ?? "the other computer";
     toast.error(`${baseName(e.payload.path)} from ${name} didn't open: ${e.payload.error}`);
   });
-  void listen<{ computer: string; open: { kind?: string; ptyId?: string } | null }>("computer-note-open", (e) => void openNoted(e.payload.computer, e.payload.open));
+  void listen<{ computer: string; open: { kind?: string; ptyId?: string } | null }>("computer-note-open", (e) => void isFallbackWindow().then((yes) => { if (yes) void openNoted(e.payload.computer, e.payload.open); }));
 }

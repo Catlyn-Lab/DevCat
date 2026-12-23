@@ -19,6 +19,14 @@ const GROUPS: [string, [string, string][]][] = [
     [NEW_WINDOW_SHORTCUT, "New window"],
     [`${MOD}= / ${MOD}- / ${MOD}0`, "Zoom in, out, reset (in a terminal: its font size)"],
   ]],
+  ["Tabs", [
+    [`${MOD}W`, "Close the tab"],
+    [`Ctrl+Tab / Ctrl+${SHIFT}Tab`, "Next or previous tab"],
+    [`${MOD}1 – ${MOD}9`, "Go to tab 1 to 8, or the last one (9)"],
+    ...(IS_MAC ? [["⇧⌘W", "Close the window"] as [string, string]] : []),
+    [`${MOD}${SHIFT}T`, "Reopen the closed tab"],
+    [`${MOD}${SHIFT}J`, "Go to the tab that needs you"],
+  ]],
   ["Panes", [
     [SPLIT_RIGHT_SHORTCUT, "Split right"],
     [SPLIT_DOWN_SHORTCUT, "Split down"],

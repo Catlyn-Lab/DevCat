@@ -1,5 +1,6 @@
 // The window of a ghost chat (features/agent/ghost.ts): only the chat, like Claude Code in a
 // terminal: no sidebar, tabs or workspace header. Closing the window deletes the chat.
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Ghost } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -7,6 +8,7 @@ import { Toaster } from "sonner";
 import { Empty, Spinner } from "../../components/ui";
 import { takeLaunchTab } from "../../lib/windows";
 import { openTab } from "../../store/tabs";
+import { startAttention } from "../attention/report";
 import { useIsDark } from "../appearance/store";
 import { findProvider, loadProviders, useProviders } from "../claude/providers";
 import AgentChat from "./AgentChat";
@@ -32,6 +34,12 @@ export default function GhostWindow() {
   const providers = useProviders((s) => s.providers);
   const loaded = useProviders((s) => s.loaded);
   useEffect(() => { void loadProviders(); }, []);
+  // closing this window deletes the chat: it asks while the chat works; ⌘W closes it
+  useEffect(() => startAttention(), []);
+  useEffect(() => {
+    const off = getCurrentWebviewWindow().listen("menu-close-tab", () => void getCurrentWindow().close()).catch(() => null);
+    return () => void off.then((f) => f?.());
+  }, []);
   useEffect(() => {
     if (tab) void getCurrentWindow().setTitle("Ghost chat").catch(() => {});
   }, [tab]);

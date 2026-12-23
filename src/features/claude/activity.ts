@@ -4,8 +4,14 @@
 // user's typing (or a resize redraw) counts as activity; a quiet terminal is idle.
 // When a run ends while the user isn't looking, the tab is marked done, the Dock icon bounces
 // (taskbar flashes on Windows) and the Dock badge counts the finished tabs.
+// A tab that waits for the user (Claude Code's hooks, a DevCat Agent card) says so until answered.
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { create } from "zustand";
+import { useTabs } from "../../store/tabs";
+import { tabTitle } from "../../tabs/types";
+import { answersPrompt } from "../attention/logic";
 
 /** Output within this long after a keystroke / resize is treated as its echo / redraw. */
 const ECHO_MS = 350;
@@ -15,11 +21,16 @@ const START_MS = 900;
 const IDLE_MS = 2500;
 /** Runs shorter than this don't notify when they finish. */
 const NOTIFY_MIN_MS = 4000;
+/** A permission prompt idles the title before its hook says "waiting": a finished run is announced
+ *  only if nothing else happened by then. */
+const SETTLE_MS = 1500;
 
 export interface AgentActivity {
   working: boolean;
   /** Finished while the user wasn't looking at the tab. */
   done: boolean;
+  /** It asks the user something. */
+  waiting: boolean;
   /** When the current run started (working) or the last one ended. */
   since: number;
 }
@@ -30,7 +41,7 @@ interface ActivityStore {
 
 export const useAgentActivity = create<ActivityStore>(() => ({ tabs: {} }));
 
-const IDLE: AgentActivity = { working: false, done: false, since: 0 };
+const IDLE: AgentActivity = { working: false, done: false, waiting: false, since: 0 };
 
 function patch(tabId: string, p: Partial<AgentActivity>) {
   useAgentActivity.setState((s) => ({ tabs: { ...s.tabs, [tabId]: { ...(s.tabs[tabId] ?? IDLE), ...p } } }));
@@ -65,23 +76,109 @@ export function forgetTab(tabId: string) {
 }
 
 async function syncBadge() {
-  const n = Object.values(useAgentActivity.getState().tabs).filter((t) => t.done).length;
+  const n = Object.values(useAgentActivity.getState().tabs).filter((t) => t.done || t.waiting).length;
   try {
     await getCurrentWindow().setBadgeCount(n || undefined);
   } catch { /* not supported on this platform */ }
 }
 
+/** Dock bounce (macOS) / taskbar flash (Windows) until the app is activated. */
+function bounce() {
+  try {
+    void getCurrentWindow().requestUserAttention(UserAttentionType.Critical).catch(() => {});
+  } catch { /* not supported */ }
+}
+
+/** A system notification with the tab's title and nothing else of it (notify/mod.rs `notify_tab`
+ *  applies the settings). Another computer's terminal has notes of its own. */
+function notify(tabId: string, needsYou: boolean, ranMs: number) {
+  if (document.hasFocus()) return;
+  const tab = useTabs.getState().tabs.find((t) => t.id === tabId);
+  if (!tab || (tab.type === "terminal" && tab.computer) || (tab.type === "claude" && tab.ghost)) return;
+  void invoke("notify_tab", { title: tabTitle(tab), needsYou, ranMs: Math.round(ranMs) }).catch(() => {});
+}
+
+/** Counts a tab's finished runs: only the latest is announced. */
+const runs = new Map<string, number>();
+
 function finished(tabId: string, ranMs: number) {
+  const now = useAgentActivity.getState().tabs[tabId];
+  // stopped to ask, not finished
+  if (now?.waiting) return patch(tabId, { working: false, since: Date.now() });
   const seen = visibleTabs.has(tabId) && document.hasFocus();
+  const run = (runs.get(tabId) ?? 0) + 1;
+  runs.set(tabId, run);
   patch(tabId, { working: false, done: !seen, since: Date.now() });
-  if (seen || ranMs < NOTIFY_MIN_MS) return;
+  if (seen) return;
+  setTimeout(() => {
+    const later = useAgentActivity.getState().tabs[tabId];
+    if (later && !later.working && !later.waiting && runs.get(tabId) === run) notify(tabId, false, ranMs);
+  }, SETTLE_MS);
+  if (ranMs < NOTIFY_MIN_MS) return;
   void syncBadge();
-  if (!document.hasFocus()) {
-    // Dock bounce (macOS) / taskbar flash (Windows) until the app is activated.
-    try {
-      void getCurrentWindow().requestUserAttention(UserAttentionType.Critical).catch(() => {});
-    } catch { /* not supported */ }
+  if (!document.hasFocus()) bounce();
+}
+
+export function setWaiting(tabId: string, waiting: boolean) {
+  if (!!useAgentActivity.getState().tabs[tabId]?.waiting === waiting) return;
+  patch(tabId, waiting ? { waiting, done: false } : { waiting });
+  void syncBadge();
+  if (!waiting) return;
+  notify(tabId, true, 0);
+  if (!document.hasFocus()) bounce();
+}
+
+/** A DevCat Agent chat's state (it has no terminal to read it from). `finishes`: false when a turn
+ *  that stopped isn't one that finished (the tab went on to another chat). */
+const chatStarted = new Map<string, number>();
+export function setChatState(tabId: string, s: { working: boolean; waiting: boolean }, finishes: boolean) {
+  const started = chatStarted.get(tabId);
+  if (s.working || s.waiting) {
+    if (started === undefined) chatStarted.set(tabId, Date.now());
+    setWaiting(tabId, s.waiting);
+    const now = useAgentActivity.getState().tabs[tabId];
+    if (!!now?.working !== s.working) patch(tabId, s.working ? { working: true, done: false, since: Date.now() } : { working: false });
+    return;
   }
+  chatStarted.delete(tabId);
+  setWaiting(tabId, false);
+  if (started === undefined) return;
+  if (finishes) finished(tabId, Date.now() - started);
+  else patch(tabId, { working: false });
+}
+
+// Claude Code's hooks (notify/hooks.rs) say which terminal waits for the user.
+interface HookStatus { ptyId: string; status: "working" | "idle" | "waiting"; lastTurnMs?: number | null }
+const byPty = new Map<string, { tabId: string; quiet: boolean; inTurn: boolean }>();
+
+function hook(s: HookStatus) {
+  const t = byPty.get(s.ptyId);
+  if (!t) return;
+  setWaiting(t.tabId, s.status === "waiting");
+  // a terminal tab isn't marked finished by its output: a turn the hooks followed marks it
+  if (t.quiet && t.inTurn && s.status === "idle") finished(t.tabId, s.lastTurnMs ?? 0);
+  t.inTurn = s.status !== "idle";
+}
+
+let listening = false;
+/** Tab `tabId` shows terminal `ptyId` of this computer. `quiet`: its output doesn't mark it finished.
+ *  Returns the cleanup. */
+export function followPty(tabId: string, ptyId: string, quiet = false): () => void {
+  if (!listening) {
+    listening = true;
+    void listen<HookStatus>("agent-status", (e) => hook(e.payload)).catch(() => {});
+  }
+  const entry = { tabId, quiet, inTurn: false };
+  byPty.set(ptyId, entry);
+  // already waiting (the page was loaded again)
+  void invoke<HookStatus[]>("agents_status")
+    .then((all) => { const s = all.find((x) => x.ptyId === ptyId); if (s && byPty.get(ptyId) === entry) hook(s); })
+    .catch(() => {});
+  return () => {
+    if (byPty.get(ptyId) !== entry) return;
+    byPty.delete(ptyId);
+    setWaiting(tabId, false);
+  };
 }
 
 // Coming back to the window clears "done" on the tab being shown.
@@ -103,7 +200,10 @@ export class ActivityDetector {
   /** `quiet`: only say whether it works; a finished run isn't marked or announced. */
   constructor(private tabId: string, private quiet = false) {}
 
-  input() { this.lastInput = Date.now(); }
+  input(data = "") {
+    this.lastInput = Date.now();
+    if (answersPrompt(data)) setWaiting(this.tabId, false);
+  }
   resize() { this.lastInput = Date.now(); }
 
   output(bytes: number) {
@@ -146,7 +246,7 @@ export class ActivityDetector {
   private start(now: number) {
     this.working = true;
     this.workStart = now;
-    patch(this.tabId, { working: true, done: false, since: now });
+    patch(this.tabId, { working: true, done: false, waiting: false, since: now });
     void syncBadge();
   }
 

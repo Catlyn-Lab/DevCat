@@ -124,7 +124,7 @@ function Palette() {
 
   const folder = root?.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
   return (
-    <div className="fixed inset-0 z-[80] flex justify-center bg-black/30 pt-[12vh]" onMouseDown={close}>
+    <div data-overlay className="fixed inset-0 z-[80] flex justify-center bg-black/30 pt-[12vh]" onMouseDown={close}>
       <div className="flex h-fit max-h-[60vh] w-[640px] max-w-[92vw] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-line px-3">
           <Search className="size-4 shrink-0 text-muted" />

@@ -31,7 +31,7 @@ import {
   agentLaunchArgs, detectSession, ensureTab, loadInfo, newSession, pasteToClaude, refreshGit, restartClaude, sendToAgent, setLaunchOptions, setPty,
   setTabAgent, startReview, useClaude, type CursorMode, type Finding,
 } from "./store";
-import { setTabVisible, useTabActivity } from "./activity";
+import { followPty, setTabVisible, useTabActivity } from "./activity";
 import { copyTabConversation } from "./conversation";
 import { TerminalPane } from "./TerminalPane";
 import { basename, contextHint, fmtTokens, LARGE_CONTEXT, modelOptions, PERMISSION_MODES } from "./util";
@@ -335,6 +335,9 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
   useCloseConfirm(tabId, working || shells > 0, working
     ? { title: "Close while it's working?", message: `Closing the tab stops the agent in the middle of its work${shells ? ", and its background commands" : ""}.`, confirmLabel: "Stop & close", danger: true }
     : { title: "Close with commands running?", message: `${shells === 1 ? "A command runs" : `${shells} commands run`} in the background of this chat. Closing the tab stops ${shells === 1 ? "it" : "them"}.`, confirmLabel: "Stop & close", danger: true });
+  // Claude Code's hooks say when its terminal waits for the user
+  const ptyId = useClaude((s) => s.tabs[tabId]?.ptyId ?? null);
+  useEffect(() => (ptyId ? followPty(tabId, ptyId) : undefined), [tabId, ptyId]);
   // "Seen" = the tab is shown in a focused window; clears the finished marker / Dock badge.
   useEffect(() => {
     setTabVisible(tabId, active);

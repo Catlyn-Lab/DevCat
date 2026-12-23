@@ -26,11 +26,13 @@ pub struct NotifySettings {
     pub min_seconds: u32,
     /// Skip notifications while a DevCat window is the active app.
     pub only_when_away: bool,
+    /// A notification of this computer's OS for a tab of a window that isn't focused (`notify_tab`).
+    pub desktop: bool,
 }
 
 impl Default for NotifySettings {
     fn default() -> Self {
-        Self { on_done: true, on_input: true, min_seconds: 30, only_when_away: true }
+        Self { on_done: true, on_input: true, min_seconds: 30, only_when_away: true, desktop: true }
     }
 }
 
@@ -176,6 +178,33 @@ pub fn message_for(s: &NotifySettings, status: &hooks::AgentStatus, change: &hoo
         hooks::Change::NeedsInput { message } if s.on_input => Some((format!("{project}: needs you"), message.clone())),
         _ => None,
     }
+}
+
+/// What a tab's system notification says: the tab's title and that it needs the user or finished,
+/// nothing else of the tab. None: the settings don't want it.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub fn tab_note(s: &NotifySettings, title: &str, needs_you: bool, ran_ms: i64) -> Option<(String, String)> {
+    let wanted = if needs_you { s.on_input } else { s.on_done && ran_ms >= i64::from(s.min_seconds) * 1000 };
+    if !s.desktop || !wanted {
+        return None;
+    }
+    // (a terminal's title comes from its program: one line, not too long)
+    let title: String = title.chars().map(|c| if c.is_control() { ' ' } else { c }).take(120).collect();
+    Some((title, if needs_you { "Needs you" } else { "Finished" }.into()))
+}
+
+/// A tab of the calling window needs the user or finished while its page had no focus.
+#[cfg(feature = "gui")]
+#[tauri::command]
+pub async fn notify_tab(window: tauri::Window, title: String, needs_you: bool, ran_ms: i64) -> AppResult<()> {
+    use tauri::Manager;
+    let s = load();
+    // (`windows`, not `app_focused`: that one misses a window with a Review page in it)
+    let here = window.is_focused().unwrap_or(false) || (s.only_when_away && window.app_handle().windows().values().any(|w| w.is_focused().unwrap_or(false)));
+    if let Some((title, body)) = tab_note(&s, &title, needs_you, ran_ms).filter(|_| !here) {
+        desktop::show(title, body, json!({ "window": window.label() }));
+    }
+    Ok(())
 }
 
 /// A notification as phones get it (event `agent-notify`, and `recent`).
@@ -343,6 +372,19 @@ mod tests {
         let off = NotifySettings { on_input: false, ..s };
         assert!(message_for(&off, &st, &hooks::Change::NeedsInput { message: "x".into() }).is_none());
         assert!(message_for(&off, &st, &hooks::Change::Other).is_none());
+    }
+
+    #[test]
+    fn a_tab_note_has_the_title_and_follows_the_settings() {
+        let s = NotifySettings::default();
+        assert_eq!(tab_note(&s, "api\ntests", true, 0), Some(("api tests".into(), "Needs you".into())));
+        assert_eq!(tab_note(&s, "api", false, 30_000).map(|n| n.1), Some("Finished".into()));
+        assert_eq!(tab_note(&s, "api", false, 29_000), None, "a short turn");
+        assert_eq!(tab_note(&NotifySettings { desktop: false, ..s.clone() }, "api", true, 0), None);
+        assert_eq!(tab_note(&NotifySettings { on_input: false, ..s.clone() }, "api", true, 0), None);
+        assert_eq!(tab_note(&NotifySettings { on_done: false, ..s }, "api", false, 90_000), None);
+        let old: NotifySettings = serde_json::from_value(json!({ "onDone": true })).unwrap();
+        assert!(old.desktop, "on for settings saved before the switch");
     }
 
     #[test]

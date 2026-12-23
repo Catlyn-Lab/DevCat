@@ -112,6 +112,8 @@ export interface NotifySettings {
   onInput: boolean;
   minSeconds: number;
   onlyWhenAway: boolean;
+  /** A system notification on this computer for a tab of a window that isn't focused. */
+  desktop: boolean;
 }
 
 export interface PtyInfo {

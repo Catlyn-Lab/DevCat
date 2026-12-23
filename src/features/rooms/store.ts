@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { toast } from "sonner";
 import { create } from "zustand";
-import { IS_MAIN_WINDOW } from "../../lib/windows";
+import { isFallbackWindow } from "../../lib/windows";
 import { isTabVisible, openTab, useTabs } from "../../store/tabs";
 import { errMsg } from "../../lib/api";
 import { confirmDialog } from "../connections/dialogs";
@@ -150,16 +150,17 @@ export function startRooms() {
   void rooms.githubPending().then((g) => useRooms.setState({ github: g })).catch(() => {});
   void listen<GithubPublish>("room-github-confirm", (e) => {
     useRooms.setState((s) => ({ github: [...s.github.filter((p) => p.id !== e.payload.id), e.payload] }));
-    if (IS_MAIN_WINDOW && !document.hasFocus()) void getCurrentWindow().requestUserAttention(UserAttentionType.Critical).catch(() => {});
+    void isFallbackWindow().then((yes) => { if (yes && !document.hasFocus()) void getCurrentWindow().requestUserAttention(UserAttentionType.Critical).catch(() => {}); });
   });
   void listen<{ id: string }>("room-github-resolved", (e) => useRooms.setState((s) => ({ github: s.github.filter((p) => p.id !== e.payload.id) })));
-  void listen<{ room: string; roomName: string; message: Message }>("room-mention", (e) => {
+  void listen<{ room: string; roomName: string; message: Message }>("room-mention", async (e) => {
     const { room, roomName, message } = e.payload;
     // the room on screen: seen as it arrives
     const onScreen = useTabs.getState().tabs.some((t) => t.type === "room" && t.roomId === room && isTabVisible(t.id));
     if (onScreen && document.hasFocus()) return;
     useRooms.setState((s) => ({ mentions: { ...s.mentions, [room]: (s.mentions[room] ?? 0) + 1 } }));
-    if (!IS_MAIN_WINDOW) return;
+    // one window says it
+    if (!(await isFallbackWindow())) return;
     const text = message.text.length > 140 ? `${message.text.slice(0, 140)}…` : message.text;
     toast(`${label(message.author)} in ${roomName}`, { description: text, duration: 15000, action: { label: "Open", onClick: () => openRoom({ id: room, name: roomName }) } });
     if (!document.hasFocus()) void getCurrentWindow().requestUserAttention(UserAttentionType.Informational).catch(() => {});

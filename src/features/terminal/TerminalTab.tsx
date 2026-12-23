@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTabVisible, useTabs } from "../../store/tabs";
 import { tabTitle, type Tab } from "../../tabs/types";
 import { TerminalPane } from "../claude/TerminalPane";
-import { useTabActivity } from "../claude/activity";
+import { followPty, setTabVisible, useTabActivity } from "../claude/activity";
 import { useCloseConfirm } from "../connections/dialogs";
 import clsx from "clsx";
 import { Monitor } from "lucide-react";
@@ -39,6 +39,12 @@ export default function TerminalTab({ tab }: { tab: TerminalTabT }) {
   // closing ends the program (not one it is only attached to): ask while it's printing
   const working = useTabActivity(tab.id).working;
   useCloseConfirm(tab.id, working && (!tab.attach || !!tab.own) && !tab.computer, { title: "Close while it's working?", message: "Closing the tab ends the program running in this terminal.", confirmLabel: "End & close", danger: true });
+  // an agent run by hand in this shell: its hooks mark the tab when it asks or finishes
+  useEffect(() => (pty && !tab.computer ? followPty(tab.id, pty, true) : undefined), [tab.id, tab.computer, pty]);
+  useEffect(() => {
+    setTabVisible(tab.id, visible);
+    return () => setTabVisible(tab.id, false);
+  }, [tab.id, visible]);
   // on another computer: ended there, or asked about first (it works, or isn't this computer's own)
   const shown = pty ?? (starting ? tab.attach ?? null : null);
   const own = !tab.attach || tab.mine === true;

@@ -39,7 +39,7 @@ export function Setup() {
 
   return (
     // under the dialogs it opens (they start at z-50)
-    <div className="fixed inset-0 z-40 flex flex-col bg-app">
+    <div data-overlay className="fixed inset-0 z-40 flex flex-col bg-app">
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-line px-5">
         <img src="/icon.png" alt="" className="size-6" />
         <span className="font-semibold">Set up DevCat</span>

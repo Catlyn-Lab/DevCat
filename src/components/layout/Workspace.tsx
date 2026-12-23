@@ -15,6 +15,7 @@ import { useContextMenu, type MenuItem } from "../../features/connections/Contex
 import { confirmDialog } from "../../features/connections/dialogs";
 import { detectSession } from "../../features/claude/store";
 import { useTabActivity } from "../../features/claude/activity";
+import { tabStatus } from "../../features/attention/logic";
 import { TabTint, tabColorMenu } from "../../features/claude/TabTint";
 import { useQuickCommands } from "../../features/terminal/quickCommands";
 import { freshRemote } from "../../features/computers/open";
@@ -383,7 +384,7 @@ function TabBar({ pane }: { pane: string }) {
           <TabIcon tab={t} />
           {renaming === t.id
             ? <TabNameInput tab={t} />
-            : t.type === "claude" ? <AgentTabTitle tabId={t.id} title={tabTitle(t)} /> : <span className="truncate" title={tabTitle(t)}>{tabTitle(t)}</span>}
+            : t.type === "claude" || t.type === "terminal" ? <AgentTabTitle tabId={t.id} title={tabTitle(t)} quiet={t.type === "terminal"} /> : <span className="truncate" title={tabTitle(t)}>{tabTitle(t)}</span>}
           {t.dirty && <span className="size-1.5 rounded-full bg-accent" />}
           <button
             aria-label="Close tab"
@@ -479,7 +480,6 @@ function tabMenuItems(t: Tab): MenuItem[] {
   ];
 }
 
-/** AI workspace tab title: pulsing "working" while the agent runs, a dot when it finished unseen. */
 /** Editing a tab's name in place: Enter or leaving the field keeps it, Escape doesn't, and an
  *  empty name goes back to the tab's own title. */
 function TabNameInput({ tab }: { tab: Tab }) {
@@ -512,16 +512,22 @@ function TabNameInput({ tab }: { tab: Tab }) {
   );
 }
 
-function AgentTabTitle({ tabId, title }: { tabId: string; title: string }) {
-  const { working, done } = useTabActivity(tabId);
+/** AI workspace tab title: pulsing "working" while the agent runs, an amber "needs you" while it
+ *  asks, a dot when it finished unseen. `quiet`: a terminal tab, which shows no "working". */
+function AgentTabTitle({ tabId, title, quiet }: { tabId: string; title: string; quiet?: boolean }) {
+  const activity = useTabActivity(tabId);
+  const status = tabStatus(activity);
+  const working = status === "working" && !quiet;
   return (
     <>
       {working && <Spin icon={Sparkle} className="size-3 shrink-0 text-accent [animation-duration:2.4s]" />}
       <span className="flex min-w-0 flex-col leading-tight">
         <span className="truncate">{title}</span>
         {working && <span className="working-text text-[10px] font-medium">working</span>}
+        {status === "waiting" && <span className="text-[10px] font-medium text-warn">needs you</span>}
       </span>
-      {done && !working && <span className="size-1.5 shrink-0 rounded-full bg-ok" title="Finished" />}
+      {status === "waiting" && <span className="size-2 shrink-0 rounded-full bg-warn" title="Needs you" />}
+      {activity.done && status !== "waiting" && !working && <span className="size-1.5 shrink-0 rounded-full bg-ok" title="Finished" />}
     </>
   );
 }
