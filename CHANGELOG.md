@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.40.0 - 2026-12-23
+
 - **Tabs say when they need you**: an amber **needs you** on an AI workspace, DevCat Agent or terminal tab while the
   agent waits for a permission, an answer or your OK for a plan (terminal agents: Claude Code on macOS and Linux). DevCat
   Agent tabs also show **working** and finished now.
