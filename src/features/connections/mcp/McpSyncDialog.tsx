@@ -17,6 +17,7 @@ import { useConnections } from "../../../store/connections";
 import { confirmDialog } from "../dialogs";
 import { AGENTS } from "./agents";
 import { openMcpActivity } from "./McpActivityDialog";
+import { setMcpPaused, useMcpPaused } from "./paused";
 
 const useMcpSync = create<{ open: boolean }>(() => ({ open: false }));
 
@@ -71,17 +72,15 @@ function SyncView({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const [paused, setPaused] = useState(false);
+  const paused = useMcpPaused((s) => s.paused);
   useEffect(() => {
     void preview();
-    void api.mcpPaused().then(setPaused, () => {});
   }, []);
 
   /** Pause or resume every agent's use of DevCat, at once (no Sync needed). */
   const pause = async (on: boolean) => {
     try {
-      await api.mcpSetPaused(on);
-      setPaused(on);
+      await setMcpPaused(on);
     } catch (e) {
       setError(errMsg(e));
     }

@@ -143,7 +143,7 @@ fn focused<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::Window<R>> {
 /// (Quit from the Dock and a log-out don't pass through the menu.)
 #[cfg(target_os = "macos")]
 pub fn install_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, WINDOW_SUBMENU_ID};
+    use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, WINDOW_SUBMENU_ID};
     let menu = Menu::default(app)?;
     let submenus: Vec<_> = menu.items()?.into_iter().filter_map(|i| i.as_submenu().cloned()).collect();
     // the last item of a submenu of `Menu::default`, and `extra` separators above it
@@ -161,6 +161,8 @@ pub fn install_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         let item = MenuItem::with_id(app, CHECK_UPDATES_MENU_ID, "Check for Updates…", true, None::<&str>)?;
         app_menu.insert(&item, 1)?;
         app_menu.insert(&PredefinedMenuItem::separator(app)?, 2)?;
+        app_menu.insert(&CheckMenuItem::with_id(app, PAUSE_AI_MENU_ID, "Pause AI Access", true, crate::mcp_gate::paused(), None::<&str>)?, 3)?;
+        app_menu.insert(&PredefinedMenuItem::separator(app)?, 4)?;
         drop_last(app_menu, 0)?;
         app_menu.append(&MenuItem::with_id(app, QUIT_MENU_ID, "Quit DevCat", true, Some("CmdOrCtrl+Q"))?)?;
     }
@@ -201,6 +203,14 @@ pub fn install_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             if let Some(w) = focused(app) {
                 let _ = w.close();
             }
+        } else if e.id() == PAUSE_AI_MENU_ID {
+            // the click changed the tick already: do what it shows now
+            if let Some(on) = pause_item(app).and_then(|i| i.is_checked().ok())
+                && let Err(err) = crate::mcp_gate::set_paused(on)
+            {
+                eprintln!("pausing AI access failed: {err}");
+                show_paused(app, crate::mcp_gate::paused());
+            }
         } else if e.id() == QUIT_MENU_ID {
             crate::close_guard::quit(app);
         }
@@ -208,6 +218,22 @@ pub fn install_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn pause_item<R: Runtime>(app: &AppHandle<R>) -> Option<tauri::menu::CheckMenuItem<R>> {
+    let app_menu = app.menu()?.items().ok()?.first()?.as_submenu()?.clone();
+    app_menu.get(PAUSE_AI_MENU_ID)?.as_check_menuitem().cloned()
+}
+
+/// The app menu's "Pause AI Access" shows `on`.
+#[cfg(target_os = "macos")]
+pub fn show_paused<R: Runtime>(app: &AppHandle<R>, on: bool) {
+    if let Some(i) = pause_item(app) {
+        let _ = i.set_checked(on);
+    }
+}
+
+#[cfg(target_os = "macos")]
+const PAUSE_AI_MENU_ID: &str = "devcat-pause-ai";
 #[cfg(target_os = "macos")]
 const NEW_WINDOW_MENU_ID: &str = "devcat-new-window";
 #[cfg(target_os = "macos")]

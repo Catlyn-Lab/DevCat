@@ -49,8 +49,9 @@ For any other agent, or the Cline extension and VS Code's own `mcp.json`, pick i
 
 ## Pause AI access
 
-Tick **Pause AI access** in the Sync MCP dialog, or run `devcat mcp off`: every DevCat tool an agent calls is
-refused at once, until you untick it or run `devcat mcp on`.
+Pick **Pause AI access** in the ⚙️ Settings menu (on macOS also in the **DevCat** menu), tick it in the Sync MCP
+dialog, or run `devcat mcp off`: every DevCat tool an agent calls is
+refused at once, until you resume it there or run `devcat mcp on`. The Settings icon has an amber dot while it's paused.
 
 An agent that already ran when DevCat was updated from a version without the pause still uses the old server. That
 one obeys neither the pause nor **Ask me before an agent changes data**: restart such agents once.
@@ -58,8 +59,11 @@ one obeys neither the pause nor **Ask me before an agent changes data**: restart
 ## Ask before a change
 
 A connection with AI access **Full** has **Ask me before an agent changes data**. Each change an agent over MCP asks
-for then waits for your answer in DevCat's window, which shows the agent, the connection and exactly what would run.
-No answer within 45 seconds, or no window (`devcat serve`, DevCat closed), and it's refused.
+for then waits for your answer in DevCat's window, or in DevCat Mobile on a phone or browser paired with **full
+access**. Both show the agent, the connection and exactly what would run; the first answer counts. No answer within
+45 seconds, or neither of them connected (DevCat closed), and it's refused.
+
+A phone paired read-only doesn't see these questions. A change on an SSH session is answered on the computer only.
 
 ## From a terminal
 

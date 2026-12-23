@@ -238,6 +238,8 @@ pub fn run() {
                 tauri::WindowEvent::CloseRequested { api, .. } if page_crash::on_close(window) => api.prevent_close(),
                 // A closed window takes its terminals, Claude runs and k8s streams with it.
                 tauri::WindowEvent::Destroyed => windows::on_destroyed(window.label()),
+                // back from a terminal where `devcat mcp off` ran
+                tauri::WindowEvent::Focused(true) => mcp_gate::show_paused(),
                 _ => {}
             }
         })

@@ -124,8 +124,12 @@ board's clone whose shared settings changed since its job started (`shared_setup
 
 Over MCP the user holds three more things (`mcp_gate.rs`, `models.rs`). **Pause AI access** refuses every tool call.
 **Ask me before an agent changes data** (`ConnectionConfig::mcp_confirm`): every tool that changes data calls
-`mcp_gate::ask_first` after its other checks, so a new one must too; it refuses with no window or in an unattended run,
-and the answer is a window command only, never an agent's, a phone's or a chat app's. A project can be mapped to git
+`mcp_gate::ask_first` after its other checks, so a new one must too; it refuses in an unattended run, and with neither a
+window nor a phone that may answer. **One exception** to "the window only": a phone or browser paired with **full**
+access may answer (`mcp_approval_pending`, `mcp_approval_answer`; `mcp_gate::may_answer`, `dispatch::FULL_ONLY` and
+`WRITES`). It shows the whole statement; one too long for that can only be refused there. Never an agent, a read-only
+device, another computer or a chat app (its note names neither the connection nor the change), and a change on an SSH
+session never leaves the window (`Ask::at_computer`). The test `only_a_phone_with_full_access_answers` guards it. A project can be mapped to git
 remotes: a clone counts as a code folder once the user allowed that folder (`project_clones.rs`, by path, `origin` and
 project; the answer is a window command only), because a folder's `.git/config` can claim any remote. It
 can be limited to some agents (`Project::agents`, applied by `projects_for`): that goes by the name an agent gives itself, so it isn't a security boundary.

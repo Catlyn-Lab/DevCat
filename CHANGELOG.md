@@ -12,6 +12,13 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Agents over MCP**:
+  - **Pause AI access** is in the ⚙️ Settings menu, and in the **DevCat** menu on macOS. While it's paused, the Settings
+    icon has an amber dot.
+  - DevCat Mobile can answer **Ask me before an agent changes data**: a phone or browser paired with full access shows
+    exactly what would run, with **Run it** and **Don't allow**. A read-only one can't, and changes on an SSH session
+    are answered on the computer. It works with `devcat serve` too. Update DevCat Mobile and the computer.
+  - An agent hears when its list of connection resources changed.
 - **Page review on macOS**:
   - The page no longer covers the Review tab's toolbar.
   - A page that doesn't load (its server is down) no longer quits DevCat when an agent looks at it. **Reload** loads it once

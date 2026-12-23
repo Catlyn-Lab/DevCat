@@ -9,6 +9,9 @@ export interface Toast { id: number; text: string; tone: "ok" | "err" | "info" }
 /** A file an agent opened with `devcat_open_file` on a computer: a banner with Open (`phone-open-file`). */
 export interface FileOffer { machine: string; path: string; name: string; size: number }
 
+/** A change an agent on a computer waits to make (the computer's src-tauri/src/mcp_gate.rs). */
+export interface McpAsk { machine: string; id: string; agent: string; connection: string; tool: string; statement: string; tooLong?: boolean }
+
 interface State {
   info: PhoneInfo | null;
   machines: Machine[];
@@ -28,6 +31,8 @@ interface State {
   stack: Route[];
   toasts: Toast[];
   offer: FileOffer | null;
+  /** Of every connected computer that gave this phone full access. */
+  asks: McpAsk[];
 }
 
 const LAST = "devcat.mobile.current";
@@ -46,6 +51,7 @@ export const useApp = create<State>(() => ({
   stack: [{ s: "loading" }],
   toasts: [],
   offer: null,
+  asks: [],
 }));
 
 const get = useApp.getState;
@@ -173,6 +179,32 @@ export function openOffer(o: FileOffer) {
   nav.push({ s: "file", path: o.path });
 }
 
+// ------------------------------------------------------------------ changes agents ask to make
+
+/** Read what waits on a computer (after connecting, or back on screen: events may have been missed). */
+export async function loadAsks(machine: string) {
+  if (get().machines.find((m) => m.id === machine)?.access !== "full") return;
+  try {
+    const l = await call<Omit<McpAsk, "machine">[]>(machine, "mcp_approval_pending");
+    set({ asks: [...get().asks.filter((a) => a.machine !== machine), ...l.map((a) => ({ ...a, machine }))] });
+  } catch { /* an older DevCat there, or offline */ }
+}
+
+export const hideAsk = (id: string) => set({ asks: get().asks.filter((a) => a.id !== id) });
+
+/** Fails when the answer didn't get through and the question still waits. */
+export async function answerAsk(a: McpAsk, ok: boolean) {
+  try {
+    await call(a.machine, "mcp_approval_answer", { id: a.id, ok });
+  } catch (e) {
+    await loadAsks(a.machine);
+    if (get().asks.some((x) => x.id === a.id)) throw e;
+    if (ok) toastErr(e);
+    return;
+  }
+  hideAsk(a.id);
+}
+
 export const toastErr = (e: unknown) => toast(errMsg(e), "err");
 
 // ------------------------------------------------------------------ computers
@@ -243,7 +275,9 @@ export function startStateEvents() {
   onConn((id, state, error, unpaired) => {
     set({ conn: { ...get().conn, [id]: { state, error, path: state === "offline" ? null : get().conn[id]?.path } } });
     if (state === "online" && id === get().current) void refreshAgents();
-    if (state === "online") void loadMachines();
+    if (state === "online") void loadMachines().then(() => loadAsks(id));
+    // nothing here can be answered now; what still waits comes back with the connection
+    if (state === "offline") set({ asks: get().asks.filter((a) => a.machine !== id) });
     // Browser: the computer no longer knows this pairing, which is now forgotten. Back to pairing.
     if (unpaired) {
       void loadMachines().then((rest) => {
@@ -309,6 +343,13 @@ export function startStateEvents() {
   onEvent<{ path?: string; name?: string; size?: number }>("phone-open-file", (p, mid) => {
     if (!p.path) return;
     set({ offer: { machine: mid, path: p.path, name: p.name || p.path.split(/[\\/]/).pop() || p.path, size: p.size ?? 0 } });
+  });
+  onEvent<Omit<McpAsk, "machine">>("mcp-approval", (a, machine) => {
+    set({ asks: [...get().asks.filter((x) => x.id !== a.id), { ...a, machine }] });
+  });
+  onEvent<{ id: string }>("mcp-approval-resolved", (p) => hideAsk(p.id));
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) for (const m of get().machines) if (get().conn[m.id]?.state === "online") void loadAsks(m.id);
   });
   onEvent<PtyInfo>("remote-pty-opened", (p, mid) => {
     if (mid !== get().current) return;
