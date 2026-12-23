@@ -37,8 +37,10 @@ pub async fn update_check(app: AppHandle) -> AppResult<Option<UpdateInfo>> {
     let updater = app
         .updater_builder()
         .on_before_exit(move || {
-            crate::claude::host::quit();
-            crate::claude::host::ends();
+            crate::rt::may_block(|| {
+                crate::claude::host::quit();
+                crate::claude::host::ends();
+            });
             exiting.cleanup_before_exit();
         })
         .build();

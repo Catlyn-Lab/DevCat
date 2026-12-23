@@ -82,7 +82,8 @@ async fn app(data: PathBuf) {
             // in the host, and why not
             "hosted" => json!(client::hosted_for_test()),
             "quit" => {
-                tokio::task::spawn_blocking(pty::shutdown_all).await.unwrap();
+                // on a runtime worker, as an update does
+                tokio::spawn(async { pty::shutdown_all() }).await.unwrap();
                 println!("\n= null");
                 std::process::exit(0);
             }

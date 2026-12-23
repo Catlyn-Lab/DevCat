@@ -807,6 +807,11 @@ pub fn close_owned_by(label: &str) {
 /// End every terminal (app exit): the Claude Code ones are asked to exit, all together, and get
 /// the same time to before everything is killed, with what every terminal started.
 pub fn shutdown_all() {
+    // (an update runs this on a runtime worker, and the host is told by a task)
+    crate::rt::may_block(end_all);
+}
+
+fn end_all() {
     // The terminal host does the same with its own, at the same time.
     host::quit();
     let (hosted, all): (Vec<Arc<Pty>>, Vec<Arc<Pty>>) = PTYS.lock().drain().map(|(_, p)| p).partition(|p| p.close.is_some());
