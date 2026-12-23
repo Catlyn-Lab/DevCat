@@ -495,6 +495,7 @@ async fn something_else_that_listens_there_gets_nothing() {
     let e = client::meet_for_test(&run).await.unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
     assert!(fake.await.unwrap(), "not told anything after that");
+    os::remove_endpoint(&run.endpoint);
     std::fs::remove_dir_all(d).unwrap();
 }
 
