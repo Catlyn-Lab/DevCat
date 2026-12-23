@@ -5,7 +5,7 @@
 import clsx from "clsx";
 import { useEffect } from "react";
 import { toast } from "sonner";
-import { AppWindow, ArrowUpCircle, Bot, Brain, Compass, FileDown, FileUp, Keyboard, MousePointerClick, Palette, Pause, Play, Plug, Settings, Smartphone, Wand2 } from "lucide-react";
+import { AppWindow, ArrowUpCircle, Bot, Brain, Compass, FileDown, FileUp, Keyboard, MousePointerClick, Palette, Pause, Play, Plug, Settings, Smartphone, SquareTerminal, Wand2 } from "lucide-react";
 import { openSetup, startTour } from "../../features/onboarding/store";
 import { openIntegrations } from "../../features/integrations/store";
 import { openAppearance } from "../../features/appearance/AppearanceDialog";
@@ -17,6 +17,7 @@ import { KeepAwakeButton, useKeepAwake } from "../../features/keepawake/KeepAwak
 import { openMemory } from "../../features/memory/MemoryDialog";
 import { useMobile } from "../../features/mobile/store";
 import { openReviewDialog } from "../../features/review/ReviewUrlDialog";
+import { openTerminalHost } from "../../features/terminal/TerminalHostDialog";
 import { openSetupExport, openSetupImport } from "../../features/setupTransfer/SetupTransferDialog";
 import { useUpdate } from "../../features/update/store";
 import { errMsg } from "../../lib/api";
@@ -47,6 +48,7 @@ export function SettingsMenu() {
       { label: "Appearance…", icon: <Palette className="size-3.5" />, onClick: openAppearance },
       { label: "AI connections…", icon: <Plug className="size-3.5" />, onClick: () => openManageProviders() },
       { label: "AI memory…", icon: <Brain className="size-3.5" />, onClick: () => openMemory() },
+      { label: "Terminals…", icon: <SquareTerminal className="size-3.5" />, onClick: openTerminalHost },
       { label: "Agent bots…", icon: <Bot className="size-3.5" />, onClick: openIntegrations },
       paused
         ? { label: "Resume AI access", icon: <Play className="size-3.5" />, onClick: () => void pause(false) }

@@ -86,6 +86,11 @@ pub fn vpn_helper_main(args: &[String]) -> i32 {
     network::helper::cli_main(args)
 }
 
+/// `devcat --terminal-host <folder>`: the process that keeps the terminals when DevCat dies (claude/host).
+pub fn terminal_host_main(dir: &std::path::Path) -> i32 {
+    claude::host::main(dir)
+}
+
 /// The app's identifier: its data folder, keychain entries and single-instance lock. Dev builds
 /// (`pnpm tauri dev`, `cargo run`) are "DevCat Dev" with their own, so they run next to an installed
 /// DevCat without handing off to it or sharing its data (src-tauri/tauri.dev.conf.json gives them
@@ -209,6 +214,7 @@ pub fn run() {
             review::channel::add_capability(app.handle())?;
             review::set_data_dir(dir.clone());
             init_backend(dir.clone());
+            claude::host::init(&dir);
             // images of reviews no note names any more (a closed review, a deleted note)
             let notes_dir = dir.clone();
             std::thread::spawn(move || review::commands::prune_images(&notes::NoteStore::new(notes_dir)));
@@ -430,11 +436,14 @@ pub fn run() {
             claude::pty::pty_ack,
             claude::pty::pty_hidden,
             page_crash::page_recover,
+            page_crash::page_adopted,
             close_guard::window_busy,
             memory_guard::memory_guard_end,
             claude::pty::pty_write,
             claude::pty::pty_resize,
             claude::pty::pty_close,
+            claude::host::client::terminal_host_status,
+            claude::host::client::terminal_host_set,
             claude::review::claude_review,
             claude::sessions::claude_projects,
             claude::sessions::claude_sessions,
