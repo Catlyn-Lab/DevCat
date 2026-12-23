@@ -307,12 +307,21 @@ export const withSent = (c: ClaudeChatState, text: string): ClaudeChatState =>
 
 /** Add the entries written since (`fromTranscript`). A message sent from here gives its place to
  *  the transcript's own copy. */
+const sameText = (a: string, b: string) => { const plain = (t: string) => t.replace(/\[Image #\d+\]/g, "").replace(/\s+/g, " ").trim(); return plain(a) === plain(b); };
+
+/** After the transcript was read again: the messages of `old` sent from here that it doesn't have
+ *  (Claude Code keeps one sent while it works somewhere the computer doesn't read). */
+export function keepSent(c: ClaudeChatState, old: ClaudeChatState | null): ClaudeChatState {
+  const left = (old?.items ?? []).filter((i) => i.kind === "user" && i.key.startsWith(SENT) && !c.items.some((x) => x.kind === "user" && sameText(x.text, i.text)));
+  return left.length ? { ...c, items: [...c.items, ...left] } : c;
+}
+
 export function continueTranscript(c: ClaudeChatState, entries: unknown[]): ClaudeChatState {
   const next = fromTranscript(entries, c);
   const known = new Set(c.items.map((i) => i.key));
   const arrived = next.items.flatMap((i) => (i.kind === "user" && !known.has(i.key) ? [i.text.trim()] : []));
   for (const text of arrived) {
-    const n = next.items.findIndex((i) => i.kind === "user" && i.key.startsWith(SENT) && i.text.trim() === text);
+    const n = next.items.findIndex((i) => i.kind === "user" && i.key.startsWith(SENT) && sameText(i.text, text));
     if (n >= 0) next.items = next.items.filter((_, i) => i !== n);
   }
   return next;

@@ -17,17 +17,22 @@ export interface ScreenMenu {
   /** What the program asks: the lines above the options. */
   question: string;
   options: MenuOption[];
+  /** The question may go on above what could be read: the screen has to be looked at before answering. */
+  cut: boolean;
 }
 
 const OPTION = /^[\s│|]*(❯|›|>)?\s*(\d{1,2})[.)]\s+(.+?)[\s│|]*$/;
 const PROMPT = /^[\s│|]*[❯›>](\s|$)/;
-const RULE = /^[\s╭╰├]*[─━═╌]{8,}/;
+/** Where a dialog or the message box starts. Not the dashed line (╌) around a diff inside a dialog. */
+const RULE = /^[\s╭╰├]*[─━═]{8,}/;
+const DASHES = /^[\s│|]*╌{8,}/;
 const BOX = /^\[\s*([^\]\s]?)\s*\]\s*/;
 /** The hint under a menu ("Enter to select · Esc to cancel"). */
 const HINT = /\b(enter to|esc to|tab to|to navigate|to cancel|to amend)\b/i;
 /** The steps of several questions ("←  ☐ Auth  ✔ Submit  →"). */
 const STEPS = /^←.*→$/;
-const QUESTION_LINES = 14;
+/** Without the line that starts a dialog, what's above is the chat too: only this much of it. */
+const LOOSE_LINES = 14;
 
 const bare = (l: string) => l.replace(/^[\s│|]+|[\s│|]+$/g, "");
 const indent = (l: string) => l.length - l.replace(/^[\s│|]+/, "").length;
@@ -52,7 +57,7 @@ export function readMenu(lines: string[]): ScreenMenu | null {
     // a prompt further down: what was above is the chat's text, not an open menu
     if (!m && PROMPT.test(line)) { found = []; return; }
     const text = bare(line);
-    if (!text || RULE.test(line) || HINT.test(text)) { column = Infinity; return; }
+    if (!text || RULE.test(line) || DASHES.test(line) || HINT.test(text)) { column = Infinity; return; }
     if (indent(line) >= column) {
       const o = found[found.length - 1];
       o.description = o.description ? `${o.description} ${text}` : text;
@@ -60,18 +65,31 @@ export function readMenu(lines: string[]): ScreenMenu | null {
   });
   // Only a menu with the selection marker, not a numbered list in the agent's answer.
   if (found.length < 2 || !found.some((o) => o.current)) return null;
-  const above: string[] = [];
-  for (let y = first - 1; y >= 0 && above.length < QUESTION_LINES; y--) {
-    if (RULE.test(lines[y])) break;
-    const text = bare(lines[y]);
-    if (!STEPS.test(text)) above.unshift(text);
-  }
-  return { question: above.join("\n").replace(/\n{3,}/g, "\n\n").trim(), options: found };
+  let top = first - 1;
+  while (top >= 0 && !RULE.test(lines[top])) top--;
+  const cut = top < 0;
+  const above = lines.slice(cut ? Math.max(0, first - LOOSE_LINES) : top + 1, first).filter((l) => !DASHES.test(l)).map(bare).filter((t) => !STEPS.test(t));
+  return { question: above.join("\n").replace(/\n{3,}/g, "\n\n").trim(), options: found, cut };
 }
+
+/** The program's message box is open: what's typed goes there, not into a menu. It has a line right
+ *  above it (an earlier message in the chat hasn't), and no selected option under it. */
+export function hasPrompt(lines: string[]): boolean {
+  let open = false;
+  lines.forEach((line, y) => {
+    const option = OPTION.exec(line);
+    if (option?.[1] && !(y > 0 && RULE.test(lines[y - 1]))) open = false;
+    else if (PROMPT.test(line) && y > 0 && RULE.test(lines[y - 1])) open = true;
+  });
+  return open;
+}
+
+/** An option is selected on the screen, whether or not its menu could be read (its top may be cut off). */
+export const hasSelection = (lines: string[]) => lines.some((l) => !!OPTION.exec(l)?.[1]);
 
 /** The same menu on screen (whatever is selected or ticked in it). */
 export const sameMenu = (a: ScreenMenu | null, b: ScreenMenu | null) =>
   !!a && !!b && a.question === b.question && a.options.map((o) => o.label).join("\n") === b.options.map((o) => o.label).join("\n");
 
 /** Whether the selected option takes text ("Type something", "No, and tell Claude what to do"). */
-export const takesText = (m: ScreenMenu) => m.options.some((o) => o.current && /\b(tell|type)\b/i.test(o.label));
+export const takesText = (m: ScreenMenu) => m.options.some((o) => o.current && /^type (something|your|here)\b|\btell claude\b/i.test(o.label));

@@ -142,7 +142,11 @@ export async function startAgent(cwd: string, choice: AgentChoice, message: stri
   for (const f of images) paths.push(await uploadPasteImage(f));
   const prompt = [message, ...paths.map((p) => (p.includes(" ") ? `"${p}"` : p))].filter(Boolean).join(" ");
   const { cols, rows } = termSize();
-  const info = await host<PtyInfo>("pty_open", { cwd, program: choice.id ? null : "claude", args: prompt ? [...flags, prompt] : flags, cols, rows, providerId: choice.id || null });
+  // its session is known from the start, so it opens as a chat (no randomUUID on a plain-HTTP page)
+  const resumes = choice.args?.some((a) => /^(-c|-r|--continue|--resume|--session-id)(=|$)/.test(a));
+  const session = choice.kind === "claude" && !resumes && typeof crypto.randomUUID === "function" ? ["--session-id", crypto.randomUUID()] : [];
+  const args = [...flags, ...session, ...(prompt ? [prompt] : [])];
+  const info = await host<PtyInfo>("pty_open", { cwd, program: choice.id ? null : "claude", args, cols, rows, providerId: choice.id || null });
   useApp.setState({ terms: [...useApp.getState().terms.filter((t) => t.id !== info.id), info] });
   nav.push({ s: "terminal", id: info.id });
 }

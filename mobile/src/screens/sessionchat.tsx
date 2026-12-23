@@ -2,7 +2,7 @@
 // as Claude Code writes it, and drawn like the other chats (claudechat.tsx). The terminal itself
 // stays as it is; agents.tsx Terminal types into it and shows its menus as buttons.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { continueTranscript, emptyChat, fromTranscript, withSent, type ClaudeChatState } from "../lib/claudechat";
+import { continueTranscript, emptyChat, fromTranscript, keepSent, withSent, type ClaudeChatState } from "../lib/claudechat";
 import { errMsg } from "../lib/rpc";
 import { host } from "../lib/store";
 
@@ -51,9 +51,11 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
     if (busy.current) { again.current = true; return; }
     busy.current = true;
     const began = Date.now();
-    const mine = () => live.current.sessionId === sessionId;
+    const before = at.current;
+    // still the same session, and nothing else read it meanwhile ("Show earlier")
+    const mine = () => live.current.sessionId === sessionId && at.current === before;
     try {
-      let have = at.current;
+      let have = before;
       if (!have) {
         // how long it is, without its entries; then only the last page
         const { total } = await readFrom(cwd, sessionId, Number.MAX_SAFE_INTEGER);
@@ -61,7 +63,7 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
       }
       const from = have.total < 0 ? have.start : have.total;
       const p = await readFrom(cwd, sessionId, from);
-      if (!mine()) return;
+      if (!mine()) { again.current = true; return; }
       if (p.total < from) {
         at.current = null; // the file was written anew: from the top
         again.current = true;
@@ -71,7 +73,7 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
       at.current = { start: have.start, total: p.total };
       if (first) {
         setStart(have.start);
-        setChat((c) => continueTranscript({ ...emptyChat(), items: (c?.items ?? []).filter((i) => i.key.startsWith("sent-")) }, p.entries));
+        setChat((c) => keepSent(fromTranscript(p.entries), c));
       } else if (p.entries.length) {
         setChat((c) => continueTranscript(c ?? emptyChat(), p.entries));
       }
@@ -85,7 +87,8 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
       busy.current = false;
       // the computer reads the whole file each time: a big session is asked for less often
       wait.current = Math.min(15_000, Math.max(EVERY, (Date.now() - began) * 5));
-      if (again.current || !mine()) { again.current = false; schedule(mine() ? wait.current : 0); }
+      const other = live.current.sessionId !== sessionId;
+      if (again.current || other) { again.current = false; schedule(other ? 0 : wait.current); }
     }
   }, []);
   const schedule = (ms: number) => {
@@ -124,7 +127,8 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
       if (live.current.sessionId !== id) return;
       at.current = { start: from, total: p.total };
       setStart(from);
-      setChat(fromTranscript(p.entries));
+      setChat((c) => keepSent(fromTranscript(p.entries), c));
+      poke();
     } catch (e) {
       setError(errMsg(e));
     } finally {

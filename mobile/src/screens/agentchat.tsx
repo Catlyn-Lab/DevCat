@@ -832,7 +832,7 @@ function TurnEnd({ item }: { item: Extract<Item, { kind: "end" }> }) {
 }
 
 /** The files this chat changed; a tap shows what it changed in each. */
-export function EditedFiles({ items, cwd }: { items: Item[]; cwd: string }) {
+export function EditedFiles({ items, cwd, partial = false }: { items: Item[]; cwd: string; /** Earlier messages aren't loaded. */ partial?: boolean }) {
   const files = useMemo(() => editedFiles(items), [items]);
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<string | null>(null);
@@ -850,6 +850,7 @@ export function EditedFiles({ items, cwd }: { items: Item[]; cwd: string }) {
         <ChevronRight className="ml-auto size-3.5 shrink-0 text-faint" />
       </button>
       <Sheet open={open} onClose={() => setOpen(false)} title="Changed in this chat">
+        {partial && <p className="text-[12px] text-muted">In the messages loaded so far. "Show earlier messages" adds more.</p>}
         {files.map(([path, f]) => (
           <div key={path} className="rounded-xl bg-raised">
             <button aria-expanded={file === path} onClick={() => setFile(file === path ? null : path)} className="flex min-h-12 w-full items-center gap-2 px-3 py-2 text-left">

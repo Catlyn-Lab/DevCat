@@ -43,6 +43,12 @@ Both apps have a **Help** section for the usual problems (offline computer, fire
 
 Nothing to do with relays on (the default): pair and use it anywhere. Without relays, forward the port shown in DevCat → 📱 (47100 by default; **UDP** for the app, **TCP** for browsers) on your router to the computer, enter your public IP or host name as **Public address** there, and pair again (or add the address in the app under More → Computer settings). Only paired phones are let in.
 
+### Claude Code sessions
+
+A Claude Code session in a terminal opens as a chat, read from its transcript; **Screen** shows the terminal. A message
+sent while Claude Code works shows on the phone that sent it until that chat is closed: Claude Code keeps it in a part of
+the transcript that the computer doesn't send.
+
 ## Building
 
 The frontend is `mobile/src` (React, built by `mobile/vite.config.ts`); the native side is `mobile/src-tauri` (Tauri 2). Both share the wire protocol in `crates/remote-proto` with the desktop app (`src-tauri/src/remote`).

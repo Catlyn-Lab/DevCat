@@ -30,8 +30,10 @@ if [ "${1:-}" != "--no-build" ]; then
   if [ ! -e "$key" ] || [ ! -e "$pass" ]; then
     # one without the other: don't replace a key that installed apps depend on
     [ ! -e "$key" ] && [ ! -e "$pass" ] || fail "Only one of $key and its .pass is there. Restore the other one."
-    (umask 077; mkdir -p "$HOME/.android"; openssl rand -hex 24 | tr -d '\n' > "$pass"
-      "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$key" -storetype PKCS12 -storepass:file "$pass" -alias devcat -keyalg RSA -keysize 3072 -validity 10950 -dname "CN=DevCat Mobile" 2>/dev/null)
+    # both files or none: they're put in place once the key is made
+    (umask 077; mkdir -p "$HOME/.android"; rm -f "$key.new" "$pass.new"; openssl rand -hex 24 | tr -d '\n' > "$pass.new"
+      "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$key.new" -storetype PKCS12 -storepass:file "$pass.new" -alias devcat -keyalg RSA -keysize 3072 -validity 10950 -dname "CN=DevCat Mobile"
+      mv "$pass.new" "$pass"; mv "$key.new" "$key") || fail "Couldn't make the signing key."
     echo "Made the signing key $key. Keep it, with its .pass: updates need it."
   fi
   if [ ! -d src-tauri/gen/android ]; then

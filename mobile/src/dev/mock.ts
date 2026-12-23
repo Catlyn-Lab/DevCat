@@ -18,7 +18,7 @@ function emit(event: string, payload: unknown) {
 const fromComputer = (event: string, payload: unknown) => emit("m-event", { id: MACHINE, event, payload });
 
 const terminals = [
-  { id: "T1", cwd: P("storefront"), program: "claude", agent: true, origin: "desktop", startedAt: NOW - 40 * 60_000, cols: 60, rows: 30 },
+  { id: "T1", cwd: P("storefront"), program: "claude", agent: true, origin: "phone:Mock phone", startedAt: NOW - 40 * 60_000, cols: 60, rows: 30 },
   { id: "T2", cwd: P("api-gateway"), program: "claude", agent: true, origin: "phone:Pixel 9", startedAt: NOW - 12 * 60_000, cols: 60, rows: 30 },
   { id: "T3", cwd: P("ui"), program: "claude", agent: true, origin: "desktop", startedAt: NOW - 3 * 3_600_000, cols: 60, rows: 30 },
   { id: "T4", cwd: P("api-gateway"), program: "zsh", agent: false, origin: "desktop", startedAt: NOW - 5 * 3_600_000, cols: 60, rows: 30 },
@@ -174,7 +174,7 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
 }
 
 function call(cmd: string, args: Record<string, unknown>): unknown {
-  calls.push(cmd);
+  calls.push(cmd === "pty_write" || cmd === "pty_open" ? `${cmd} ${JSON.stringify(args.data ?? args.args)}` : cmd);
   if (fail.has(cmd)) throw `Mock: ${cmd} failed`;
   const mine = phone(cmd, args);
   if (mine !== undefined) return mine;

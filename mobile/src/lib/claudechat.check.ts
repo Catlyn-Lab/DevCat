@@ -1,5 +1,5 @@
 // `pnpm mobile:check-claude`: Claude Code's stream-json and transcript entries become chat items.
-import { applyClaude, continueTranscript, emptyChat, fromTranscript, withRunInfo, withSent, type ClaudeChatState } from "./claudechat.ts";
+import { applyClaude, continueTranscript, emptyChat, fromTranscript, keepSent, withRunInfo, withSent, type ClaudeChatState } from "./claudechat.ts";
 
 function eq(a: unknown, b: unknown, what: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
@@ -109,5 +109,12 @@ const said = (content: string) => fromTranscript([{ type: "user", message: { con
 eq(said('<pasted_content id="1">\nError: boom\n</pasted_content>\nfix this'), ["Error: boom\nfix this"], "pasted text shows");
 eq(said("<bash-input> git status</bash-input>"), ["! git status"], "a ! command");
 eq(said("<task-notification>\n<task-id>x</task-id></task-notification>"), [], "a notification isn't the user's");
+
+// sent with an image: the transcript's copy has its marker
+live = continueTranscript(withSent(emptyChat(), "fix this"), [{ type: "user", message: { content: [{ type: "text", text: "[Image #1] fix this" }, { type: "image" }] } }]);
+eq(live.items.length, 1, "once, with its image");
+// read again: what the transcript lacks stays, what it has isn't doubled
+const again = [{ type: "user", message: { content: "One" } }];
+eq(keepSent(fromTranscript(again), withSent(withSent(emptyChat(), "One"), "Two")).items.map((i) => i.kind === "user" && i.text), ["One", "Two"], "sent messages after reading again");
 
 console.log("Claude Code chat items OK");

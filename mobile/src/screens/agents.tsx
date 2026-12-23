@@ -18,7 +18,7 @@ import { termTheme, useTheme } from "../lib/theme";
 import { Conversation as ChatView, ResumeSheet } from "./claudechat";
 import { useSessionChat, type SessionChat } from "./sessionchat";
 import { EditedFiles } from "./agentchat";
-import { readMenu, sameMenu, takesText, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
+import { hasPrompt, hasSelection, readMenu, sameMenu, takesText, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
 import { useTermTitles } from "../lib/titles";
 import { Markdown } from "./files";
 
@@ -75,10 +75,13 @@ function setKeys(t: XTerm, on: boolean) {
 }
 
 /** The numbered menu open on the terminal's screen (Claude Code's "❯ 1. Yes  2. No …"), or null. */
-function scanMenu(t: XTerm): ScreenMenu | null {
+function screenLines(t: XTerm): string[] {
   const b = t.buffer.active;
-  return readMenu(Array.from({ length: t.rows }, (_, y) => b.getLine(b.baseY + y)?.translateToString(true) ?? ""));
+  return Array.from({ length: t.rows }, (_, y) => b.getLine(b.baseY + y)?.translateToString(true) ?? "");
 }
+const scanMenu = (t: XTerm) => readMenu(screenLines(t));
+/** How long an answered menu that's still on the screen stays away (the answer is on its way). */
+const ANSWER_MS = 5000;
 
 export function Terminal({ id }: { id: string }) {
   const term = useApp((s) => s.terms.find((t) => t.id === id));
@@ -143,8 +146,14 @@ export function Terminal({ id }: { id: string }) {
   };
   /** The menu the program shows, as buttons. */
   const [asked, setAsked] = useState<ScreenMenu | null>(null);
+  const askedRef = useRef(asked);
+  askedRef.current = asked;
+  /** The message box is on the program's screen: what's typed goes there. */
+  const [prompt, setPrompt] = useState(true);
   const rescanRef = useRef(() => {});
-  /** Just answered: the computer still says "waiting" for a moment. */
+  /** The menu just answered. */
+  const answeredMenu = useRef<{ menu: ScreenMenu; at: number } | null>(null);
+  /** Just answered: the computer says "waiting" until the step it allowed is done. */
   const [answered, setAnswered] = useState(false);
   /** Claude Code: the session as a chat, or its own screen. */
   const [view, setViewState] = useState<"chat" | "screen">(() => (localStorage.getItem(KEY_VIEW) === "screen" ? "screen" : "chat"));
@@ -155,16 +164,29 @@ export function Terminal({ id }: { id: string }) {
     else requestAnimationFrame(() => { applyRef.current(); toNewest(); });
   };
   const claude = !!(term ?? info)?.agent;
-  const asChat = claude && view === "chat";
+  const sessionId = agent?.sessionId || (term ?? info)?.session || null;
+  // without its session there's nothing to show as a chat, though the terminal may hold a long one
+  const asChat = claude && view === "chat" && !!sessionId;
+  const asChatRef = useRef(asChat);
+  asChatRef.current = asChat;
   const cwd = cwdOf(term ?? info ?? undefined, agent);
-  const session = useSessionChat(term?.cwd || cwd, agent?.sessionId || (term ?? info)?.session || null, asChat && online);
+  const session = useSessionChat(term?.cwd || cwd, sessionId, asChat && online);
   const pokeRef = useRef(session.poke);
   pokeRef.current = session.poke;
   const title = useTermTitles()[id];
-  const working = agent?.status === "working" && !exited;
+  const working = (agent?.status === "working" || (agent?.status === "waiting" && answered)) && !exited;
   const chat = useMemo(() => session.chat && { ...session.chat, busy: working && !asked }, [session.chat, working, asked]);
   // a turn that ended or stopped to ask: what it wrote last
   useEffect(() => { pokeRef.current(); }, [agent?.status]);
+  useEffect(() => { setAnswered(false); }, [agent?.status, agent?.since, agent?.message, asked]);
+  // This phone's terminal takes the screen's size only while that shows without a menu over it: the
+  // menu's card took room, the smaller screen cut the menu off, the card went, and so on.
+  useEffect(() => {
+    if (asChat || asked) return;
+    const t = setTimeout(() => { applyRef.current(); toNewest(); }, 300);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asChat, !asked]);
   /** Typing straight into the terminal; off, tapping it only scrolls (no keyboard popping up). */
   const [keyboard, setKeyboard] = useState(false);
   /** The terminal is scrolled up from its newest line. */
@@ -208,15 +230,25 @@ export function Terminal({ id }: { id: string }) {
         setKeys(t, keyboardRef.current);
         fitView(t);
         const size = box.current ? phoneSize(box.current, fontRef.current) : null;
-        if (size && sizesIt.current && (size.cols !== t.cols || size.rows !== t.rows)) void resizeTo(t, size);
+        if (size && sizesIt.current && !asChatRef.current && !askedRef.current && (size.cols !== t.cols || size.rows !== t.rows)) void resizeTo(t, size);
       } catch (e) {
         if (!disposed) setError(typeof e === "string" ? e : String(e));
       }
     };
     let scan: ReturnType<typeof setTimeout> | null = null;
+    // while output keeps coming too: a menu that's gone mustn't stay as buttons
     const rescan = () => {
-      if (scan) clearTimeout(scan);
-      scan = setTimeout(() => { if (!disposed) setAsked(scanMenu(t)); }, 150);
+      scan ??= setTimeout(() => {
+        scan = null;
+        if (disposed) return;
+        const lines = screenLines(t);
+        const now = readMenu(lines);
+        const a = answeredMenu.current;
+        if (a && sameMenu(now, a.menu) && Date.now() - a.at < ANSWER_MS) return;
+        answeredMenu.current = null;
+        setAsked(now);
+        setPrompt(hasPrompt(lines));
+      }, 150);
     };
     rescanRef.current = rescan;
     const offOut = onEvent<{ id: string; data: string }>("pty-output", (p) => { if (p.id === id) { t.write(b64ToBytes(p.data), rescan); pokeRef.current(); } });
@@ -316,6 +348,7 @@ export function Terminal({ id }: { id: string }) {
     if (!t || !info || !el) return;
     const apply = () => {
       if (!sizesIt.current) return fitView(t);
+      if (asChatRef.current || askedRef.current) return;
       t.options.fontSize = fontSize;
       if (el.clientWidth === 0) return;
       const want = phoneSize(el, fontSize);
@@ -354,10 +387,16 @@ export function Terminal({ id }: { id: string }) {
 
   const send = () => {
     if (!online) return; // what's typed stays for when it's back
+    const lines = xt.current ? screenLines(xt.current) : [];
+    // It asks something that can't be read as a menu: Enter would pick what it has selected, unseen
+    if (asChat && !readMenu(lines) && !hasPrompt(lines) && (st === "waiting" || hasSelection(lines))) {
+      toast("Claude Code asks something on its screen. Open Screen to answer it first.");
+      return;
+    }
     // an empty Send presses Enter, which would approve what a permission menu has selected
     if (!text) {
       if (asked || (xt.current && scanMenu(xt.current))) toast(asChat ? "Pick a choice first." : "Pick a choice, or press ⏎ in the key row.");
-      else write("\r");
+      else if (!asChat || attached) { write("\r"); setAttached(false); }
       return;
     }
     // Enter after the text would answer a menu with what it has selected, unless that choice takes text
@@ -369,23 +408,31 @@ export function Terminal({ id }: { id: string }) {
     write(text);
     // A separate Enter, so the program doesn't treat it as part of a paste.
     setTimeout(() => write("\r"), 60);
-    if (asChat && !open) session.sent(text.trim());
+    // a command isn't written to the transcript as it was typed
+    if (asChat && !open && !text.trim().startsWith("/")) session.sent(text.trim());
+    setAttached(false);
     setText("");
   };
 
-  /** Pick an option of the menu, if it's still the one on the program's screen. */
-  const choose = (c: MenuOption) => {
+  /** Answer the menu with a key, if it's still the one on the program's screen. `closes`: it goes away
+   *  (or the next one comes); a tick keeps it open. */
+  const answerMenu = (seq: string, closes: boolean) => {
+    if (!online) return;
     const now = xt.current ? scanMenu(xt.current) : null;
-    if (!sameMenu(now, asked)) {
+    if (!now || !sameMenu(now, asked)) {
       setAsked(now);
-      toast("The menu changed. Pick again.");
+      toast(now ? "The menu changed. Pick again." : "The menu is gone.");
       return;
     }
-    press(c.n);
-    // a tick keeps the menu open; any other answer closes it (or brings the next one)
-    if (c.checked === null) { setAsked(null); setAnswered(true); setTimeout(() => setAnswered(false), 4000); }
-    setTimeout(() => rescanRef.current(), 500);
+    press(seq);
+    if (!closes) return;
+    answeredMenu.current = { menu: now, at: Date.now() };
+    setAsked(null);
+    setTimeout(() => setAnswered(true), 0);
+    // still there after a while: the key got lost
+    setTimeout(() => rescanRef.current(), ANSWER_MS + 100);
   };
+  const choose = (c: MenuOption) => answerMenu(c.n, c.checked === null);
 
   // images: sent to the computer, then their path pasted in (Claude Code shows it as [Image #n])
   const picker = useRef<HTMLInputElement>(null);
@@ -397,6 +444,8 @@ export function Terminal({ id }: { id: string }) {
     el.style.height = `${Math.min(el.scrollHeight + 2, 160)}px`;
   }, [text]);
   const [sending, setSending] = useState(0);
+  /** An image is in the program's message box, so it can be sent without text. */
+  const [attached, setAttached] = useState(false);
   const attach = async (files: Blob[]) => {
     let added = 0;
     for (const f of files) {
@@ -412,6 +461,7 @@ export function Terminal({ id }: { id: string }) {
         setSending((n) => n - 1);
       }
     }
+    if (added) setAttached(true);
     if (added) toast(added > 1 ? `${added} images added` : "Image added", "ok");
   };
   const pastedImages = (e: ClipboardEvent) => {
@@ -438,7 +488,8 @@ export function Terminal({ id }: { id: string }) {
       right={<button aria-label="Terminal menu" className="flex size-9 items-center justify-center text-muted" onClick={() => setMenu(true)}><MoreVertical className="size-5" /></button>}>
       <OfflineNote />
       {error && <ErrorBox error={error} />}
-      {claude && <Seg value={view} onChange={setView} options={[{ value: "chat", label: "Chat" }, { value: "screen", label: "Screen" }]} />}
+      {claude && !sessionId && view === "chat" && <div className="shrink-0 rounded-lg bg-hover px-3 py-2 text-[12.5px] text-muted">This is Claude Code's own screen. The chat shows once the computer knows its session, usually after your next message.</div>}
+      {claude && !!sessionId && <Seg value={view} onChange={setView} options={[{ value: "chat", label: "Chat" }, { value: "screen", label: "Screen" }]} />}
       {/* the live terminal, keys, and the message box. Claude Code shows as a chat over it: the
           terminal stays there at its size, since its menus are read from it and answers typed into it */}
       <div className="relative min-h-0 flex-1">
@@ -463,9 +514,9 @@ export function Terminal({ id }: { id: string }) {
           </button>
         </div>
       </div>
-      {asChat && chat && !asked && !typing && <div className="-mx-2 empty:hidden"><EditedFiles items={chat.items} cwd={cwd} /></div>}
+      {asChat && chat && !asked && !typing && <div className="-mx-2 empty:hidden"><EditedFiles items={chat.items} cwd={cwd} partial={session.earlier} /></div>}
       {asked && (readonly || !(typing || keyboard) ? (
-        <MenuCard menu={asked} question={asChat} readonly={readonly} onPick={choose} onNext={() => press("\x1b[C")} onCancel={() => press("\x1b")} />
+        <MenuCard menu={asked} question={asChat} readonly={readonly} onPick={choose} onNext={() => answerMenu("\x1b[C", true)} onCancel={() => answerMenu("\x1b", true)} onScreen={asChat ? () => setView("screen") : undefined} />
       ) : (
         <button onClick={() => { (document.activeElement as HTMLElement | null)?.blur(); if (xt.current) setKeys(xt.current, false); setKeyboard(false); setTyping(false); }}
           className="flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-accent/50 bg-accent/10 py-1.5 text-[13px] font-semibold text-accent">
@@ -473,7 +524,7 @@ export function Terminal({ id }: { id: string }) {
         </button>
       ))}
       {/* it waits for something the phone can't show as buttons */}
-      {asChat && !asked && !answered && st === "waiting" && (
+      {asChat && !asked && !answered && !prompt && st === "waiting" && (
         <button onClick={() => setView("screen")} className="flex min-h-11 shrink-0 items-center gap-2 rounded-xl bg-warn/15 px-3 py-2 text-left text-[13px] font-semibold text-warn active:bg-warn/25">
           <TriangleAlert className="size-4 shrink-0" /><span className="min-w-0 flex-1">{agent?.message ?? "Claude Code waits for you"}</span><span className="shrink-0 text-[12px] underline">Open its screen</span>
         </button>
@@ -503,10 +554,10 @@ export function Terminal({ id }: { id: string }) {
                 // in a chat Enter is a new line (a phone keyboard has no Shift+Enter); Ctrl / ⌘+Enter sends
                 if (e.key === "Enter" && (asChat ? e.metaKey || e.ctrlKey : !e.shiftKey)) { e.preventDefault(); send(); }
               }} />
-            {asChat && working && !asked && !text.trim() ? (
+            {asChat && working && !asked && !text.trim() && !attached ? (
               <button aria-label="Stop the answer" onClick={() => press("\x1b")} disabled={!online} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-fg text-app active:opacity-85 disabled:opacity-40"><Square className="size-4 fill-current" /></button>
             ) : (
-              <button aria-label="Send" onClick={send} disabled={!online || (asChat && !text.trim())} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg active:brightness-90 disabled:opacity-40"><Send className="size-5" /></button>
+              <button aria-label="Send" onClick={send} disabled={!online || (asChat && !text.trim() && !attached)} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg active:brightness-90 disabled:opacity-40"><Send className="size-5" /></button>
             )}
           </div>
         </>
@@ -543,12 +594,13 @@ function EarlierButton({ session: s }: { session: SessionChat }) {
 }
 
 /** A program's menu as buttons: what it asks, then each option with what it means. */
-function MenuCard({ menu, question, readonly, onPick, onNext, onCancel }: { menu: ScreenMenu; /** Show what it asks (the terminal under it doesn't). */ question: boolean; readonly: boolean; onPick: (o: MenuOption) => void; onNext: () => void; onCancel: () => void }) {
+function MenuCard({ menu, question, readonly, onPick, onNext, onCancel, onScreen }: { menu: ScreenMenu; /** Show what it asks (the terminal under it doesn't). */ question: boolean; readonly: boolean; onPick: (o: MenuOption) => void; onNext: () => void; onCancel: () => void; /** Show the program's own screen. */ onScreen?: () => void }) {
   const ticks = menu.options.some((o) => o.checked !== null);
   return (
     <div className="flex max-h-[62vh] shrink-0 flex-col gap-2 rounded-2xl border border-accent/40 bg-panel p-2.5">
       <div className="min-h-0 space-y-2 overflow-y-auto overscroll-contain">
-        {question && menu.question && <div className="selectable px-1 text-[14px] leading-snug break-words whitespace-pre-wrap">{menu.question}</div>}
+        {question && menu.question && <div className="selectable max-h-[28vh] overflow-y-auto px-1 text-[14px] leading-snug break-words whitespace-pre-wrap">{menu.question}</div>}
+        {menu.cut && onScreen && <button onClick={onScreen} className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-warn/15 px-3 py-2 text-left text-[13px] font-semibold text-warn"><TriangleAlert className="size-4 shrink-0" /><span className="flex-1">Part of the question may not show here</span><span className="shrink-0 text-[12px] underline">Open its screen</span></button>}
         {menu.options.map((o) => (
           <button key={o.n} disabled={readonly} onClick={() => onPick(o)} className={clsx("flex min-h-12 w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left active:bg-line", o.current ? "border-accent bg-accent/10" : "border-line bg-raised")}>
             {o.checked === null
@@ -818,7 +870,7 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
       {!t.chat ? !t.error && <Loading text="Opening the session…" /> : t.chat.items.length === 0 ? <Empty title="Nothing to show" /> : (
         <ChatView chat={t.chat} cwd={cwd} watchOnly onAnswer={() => {}} onSend={() => {}} top={<EarlierButton session={t} />} />
       )}
-      {t.chat && <EditedFiles items={t.chat.items} cwd={cwd} />}
+      {t.chat && <EditedFiles items={t.chat.items} cwd={cwd} partial={t.earlier} />}
     </Screen>
   );
 }

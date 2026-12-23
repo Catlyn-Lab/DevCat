@@ -1,5 +1,5 @@
 // `pnpm mobile:check-menu`: a terminal's screen becomes the menu's question and options.
-import { readMenu, sameMenu, takesText } from "./screenmenu.ts";
+import { hasPrompt, hasSelection, readMenu, sameMenu, takesText } from "./screenmenu.ts";
 
 function eq(a: unknown, b: unknown, what: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
@@ -35,4 +35,21 @@ eq(readMenu([]), null, "nothing");
 // a list in the answer above the menu isn't mixed in
 m = readMenu(["  1. Build", "  2. Test", rule, "Ready?", "❯ 1. Yes", "  2. No"]);
 eq([m?.question, m?.options.length], ["Ready?", 2], "only the last list");
+// a long command is shown whole; a dashed line inside a dialog doesn't end it
+const long = Array.from({ length: 20 }, (_, n) => `   step ${n + 1}`);
+m = readMenu([rule, " Bash command", "", "   rm -rf ./data", ...long, "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No"]);
+eq([m?.question.includes("rm -rf ./data"), m?.cut], [true, false], "all of a long command");
+m = readMenu([...long, " Do you want to proceed?", " ❯ 1. Yes", "   2. No"]);
+eq(m?.cut, true, "the start isn't on the screen");
+const edit = (line: string) => readMenu([rule, " Edit file", " Cart.tsx", "╌".repeat(60), `  1 - ${line}`, "╌".repeat(60), " Make this edit?", " ❯ 1. Yes", "   2. No"]);
+eq(edit("a")?.question, "Edit file\nCart.tsx\n1 - a\nMake this edit?", "the diff shows");
+eq(sameMenu(edit("a"), edit("b")), false, "another edit is another menu");
+
+// where typed text goes
+const box = [rule, "❯ ", rule, "  bypass permissions on"];
+eq(hasPrompt(["❯ earlier message", "", "⏺ Done.", "", ...box]), true, "the message box");
+eq(hasPrompt(["❯ earlier message", "", rule, " Pick one", " ❯ 2. No"]), false, "a menu whose top is cut off");
+eq(hasSelection([" ❯ 2. No"]), true, "its selected option");
+eq(takesText({ question: "", cut: false, options: [{ n: "1", label: "Fix the type error", description: "", current: true, checked: null }] }), false, "not a text field");
+
 console.log("screenmenu: ok");
