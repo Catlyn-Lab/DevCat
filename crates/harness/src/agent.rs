@@ -969,7 +969,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
     /// or the danger floor makes ask in every mode; a deny rule refuses it. The user's hooks are
     /// about what the agent does, so they don't run. The next message brings the output to the model.
     pub async fn user_command(&mut self, session: &mut Session, command: &str, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<()> {
-        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone(), live: Default::default() };
+        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone(), live: Default::default(), away: false };
         let id = format!("user-{}", uuid::Uuid::new_v4().simple());
         on(AgentEvent::UserCommand { id: id.clone(), command: command.to_string() });
         // (as long as a command may take: the user has a Stop button)
@@ -1013,7 +1013,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
     }
 
     async fn run(&mut self, session: &mut Session, cancel: &Cancel, on: &mut (dyn FnMut(AgentEvent) + Send)) -> Result<TurnEnd> {
-        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone(), live: Default::default() };
+        let ctx = ToolCtx { cwd: session.cwd.clone().into(), sandbox: self.sandbox, rules: self.rules.clone(), live: Default::default(), away: false };
         // what stops a model that's stuck (see `guard.rs`)
         let mut guard = crate::guard::Guard::default();
         // a Stop hook already sent the agent back to work this turn
@@ -2029,6 +2029,7 @@ Go on from the step marked [>] and keep the list up to date with `todo_write`.")
         }
         let path = input.get("path").and_then(Value::as_str).map(|p| crate::tools::resolve(ctx, p));
         let after = foreign_fields(id, name, &input, ctx);
+        let ctx = &ToolCtx { away: self.policy.mode().away, ..ctx.clone() };
         let mut out = run_live(ctx, id, name, &*tool, input, cancel, on).await;
         // 4. PostToolUse hooks (PostToolUseFailure when it failed) see the whole output, and may
         // replace it or add feedback for the model

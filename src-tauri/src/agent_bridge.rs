@@ -65,6 +65,9 @@ struct Call {
     /// room's agent tools.
     #[serde(default)]
     room: Option<String>,
+    /// A phone started this agent ([`AWAY`]): `ToolCtx::away`.
+    #[serde(default)]
+    away: bool,
     /// The agent, as memories record it.
     client: String,
     /// Where relative paths start (the agent's folder).
@@ -82,6 +85,9 @@ struct Reply {
     #[serde(default)]
     unknown: bool,
 }
+
+/// Set for a Claude Code a phone starts (`claude::runner`), so that the `devcat mcp` it starts knows.
+pub const AWAY: &str = "DEVCAT_AWAY";
 
 /// What this DevCat serves: the file and its token (to remove the file only if it's still ours).
 static SERVING: OnceCell<(PathBuf, String)> = OnceCell::new();
@@ -202,7 +208,7 @@ async fn run(call: Call) -> Reply {
     let scope = Scope { project: call.project, folder: call.folder, mcp: true, unattended, room: call.room, ssh: !unattended, review: !unattended, agent: Some(call.client.clone()) };
     let tool = crate::mcp_server::tools_for(&scope, &call.client, true).into_iter().find(|t| t.spec().name == call.tool);
     let Some(tool) = tool else { return Reply::unknown() };
-    let ctx = ToolCtx::at(call.cwd);
+    let ctx = ToolCtx { away: call.away, ..ToolCtx::at(call.cwd) };
     let limit = crate::mcp_gate::limit(tool.as_ref(), &call.input);
     let out = match tokio::time::timeout(limit, tool.run(call.input, &ctx)).await {
         Ok(o) => o,
@@ -238,6 +244,7 @@ async fn call_at(dir: &Path, scope: &Scope, client: &str, name: &str, input: &Va
         folder: scope.folder.clone(),
         unattended: scope.unattended,
         room: scope.room.clone(),
+        away: std::env::var_os(AWAY).is_some(),
         client: client.to_string(),
         cwd: cwd.to_path_buf(),
     };

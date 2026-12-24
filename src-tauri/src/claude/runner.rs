@@ -567,6 +567,9 @@ pub async fn start(cwd: &str, opts: StartOptions, owner: &str) -> AppResult<Stri
         spec.extra_args = without_permission_args(l.args);
         spec.other_login = true;
     }
+    if owner.starts_with("phone:") {
+        spec.env.push((crate::agent_bridge::AWAY.into(), "1".into()));
+    }
     let id = spawn_run(crate::events::sink(), cwd, spec).await?;
     set_owner(&id, owner);
     Ok(id)
