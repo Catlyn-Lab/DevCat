@@ -11,7 +11,7 @@ import type {
   TodoChange, TodoList, TodoSummary,
   Note, ConnectionConfig, ExecOptions, NetKind, NetProfile, NetProfileFull, NetHelperStatus, NetStatus, NetTools, Project, McpSyncPlan, McpApproval, ProjectClone, ProjectClones, McpAuditEntry, Memory, MemoryKind, MemoryPlace, PlaceMemories, ClaudeImportPlan, MemorySyncReport, MemoryPeer, MemoryPeersStatus, MemoryTicket, MemoryPeerReport, MemorySyncActivity, SshConfigHost, ForwardStatus, TrafficSample, HistoryEntry, NodeKind, QueryResult, RowChange,
   SavedQuery, SchemaSnapshot, TableDataPage, TableDataRequest, TableRef, TableStructure, TreeNode, Bookmark,
-  ReviewDoc, ReviewInfo, ReviewLogPart, ReviewRendered, ReviewRequestDetail, GithubImageAsk, GithubImageSource,
+  ReviewDoc, ReviewInfo, ReviewLogPart, ReviewRendered, ReviewRequestDetail, GithubImageAlways, GithubImageAsk, GithubImageSource,
 } from "./types";
 
 export const api = {
@@ -77,7 +77,13 @@ export const api = {
   /** Pictures for GitHub (github_images.rs): the uploads waiting for this user's yes, and their own. */
   githubImagePending: () => invoke<GithubImageAsk[]>("github_image_pending"),
   githubImagePicture: (id: string) => invoke<string>("github_image_picture", { id }),
-  githubImageAnswer: (id: string, ok: boolean) => invoke<void>("github_image_answer", { id, ok }),
+  githubImageAnswer: (id: string, ok: boolean, always: boolean) => invoke<void>("github_image_answer", { id, ok, always }),
+  /** Takes one that went up without a question off the branch. */
+  githubImageRemove: (id: string) => invoke<void>("github_image_remove", { id }),
+  /** The repositories with "Always upload to this repository" on. */
+  githubImageAlways: () => invoke<GithubImageAlways[]>("github_image_always"),
+  githubImageAlwaysOn: (repo: string) => invoke<GithubImageAlways[]>("github_image_always_on", { repo }),
+  githubImageAlwaysOff: (host: string, repo: string) => invoke<GithubImageAlways[]>("github_image_always_off", { host, repo }),
   githubImageRepo: (source: GithubImageSource) => invoke<string | null>("github_image_repo", { source }),
   githubImageLink: (source: GithubImageSource, repo: string, number: number | null, name: string | null) =>
     invoke<{ markdown: string; url: string; existed: boolean }>("github_image_link", { source, repo, number, name }),

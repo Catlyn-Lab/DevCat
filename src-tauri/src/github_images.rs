@@ -5,10 +5,14 @@
 //! Markdown image line that shows for everyone who can see the repository.
 //!
 //! This publishes data, so:
-//! - **DevCat asks the user in its window every time** ([`ask`], event `github-image-confirm`),
-//!   with the picture, the repository, whether it's public and the path. Nothing else answers: no
-//!   approval mode, rule, hook or earlier "always allow", no phone and no chat app. With no window,
-//!   or no answer within [`CONFIRM`], nothing is uploaded;
+//! - **DevCat asks the user in its window** ([`ask`], event `github-image-confirm`), with the
+//!   picture, the repository, whether it's public and the path. Nothing else answers: no approval
+//!   mode, rule, hook or earlier "always allow", no phone and no chat app. With no window, or no
+//!   answer within [`CONFIRM`], nothing is uploaded;
+//! - the one way without that question: the user chose "Always upload to this repository" there or
+//!   in Settings (`always.rs`), and GitHub says at this very upload that it's that repository and
+//!   private ([`send`]). The window then shows what went up, with a way to remove it
+//!   ([`github_image_remove`]). What a phone or a chat app started is asked about all the same;
 //! - the tool is there only for chats of this computer's window and agents on this computer
 //!   (`Scope::review`), never for an unattended run (a ticket's, a job's), a room's or a ghost chat;
 //! - an agent's file is one inside its folder (links resolved), or the last screenshot of a review
@@ -38,6 +42,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+pub mod always;
 pub mod clean;
 
 /// The branch the pictures are on.
@@ -47,6 +52,8 @@ const MAX: usize = 10 * 1024 * 1024;
 const CONFIRM: Duration = Duration::from_secs(10 * 60);
 /// Uploads that may wait for the user at once (each holds its picture).
 const WAITING_MAX: usize = 5;
+/// Uploads without a question whose picture is kept for the window to show.
+const SHOWN_MAX: usize = 5;
 const README: &str = "# Images\n\nPictures in this repository's issues and pull requests, added with DevCat. Deleting this branch breaks them.\n";
 /// A screenshot's name, as the user sees it.
 const SHOT: &str = "screenshot";
@@ -66,12 +73,19 @@ struct Job {
     data: Vec<u8>,
     number: Option<u64>,
     name: Option<String>,
+    /// Over MCP: "Pause AI access" refuses it.
+    mcp: bool,
+    /// A phone or a chat app started it (`ToolCtx::away`): always asked about.
+    away: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Link {
     pub markdown: String,
     pub url: String,
+    /// Where it is on the branch.
+    #[serde(skip)]
+    pub path: String,
     /// The same picture was there already: nothing was uploaded.
     pub existed: bool,
 }
@@ -261,6 +275,7 @@ async fn gh_token(host: &str) -> Option<String> {
 
 // ------------------------------------------------------------------ GitHub
 
+#[derive(Clone)]
 struct Client {
     http: reqwest::Client,
     account: Account,
@@ -354,6 +369,8 @@ pub struct Ask {
     pub repo: String,
     pub host: String,
     pub public: bool,
+    /// "Always upload to this repository" can be chosen: it's surely private.
+    pub always: bool,
     /// The issue or pull request, and its title when it could be read.
     pub number: Option<u64>,
     pub title: Option<String>,
@@ -365,17 +382,16 @@ pub struct Ask {
 
 struct Ready {
     ask: Ask,
+    place: always::Repo,
+    mcp: bool,
+    away: bool,
     media_type: &'static str,
     data: Vec<u8>,
     client: Client,
 }
 
-/// Everything there is to know before the user is asked. Only reads.
-async fn prepare(job: Job, host: &str, repo: &str, accounts: Vec<Account>) -> Result<Ready, String> {
-    if job.data.len() > MAX {
-        return Err(too_big());
-    }
-    let (format, data) = clean::clean(&job.data)?;
+/// The first of `accounts` that may write to the repository, and what GitHub says about that.
+async fn find(host: &str, repo: &str, accounts: Vec<Account>) -> Result<(Client, Value), String> {
     let mut tried = vec![];
     let mut found = None;
     for a in accounts {
@@ -401,8 +417,35 @@ async fn prepare(job: Job, host: &str, repo: &str, accounts: Vec<Account>) -> Re
         ));
     };
     // the name as GitHub has it
-    let repo = v["full_name"].as_str().filter(|r| is_repo(r)).unwrap_or(repo).to_string();
-    client.repo = repo.clone();
+    if let Some(name) = v["full_name"].as_str().filter(|r| is_repo(r)) {
+        client.repo = name.into();
+    }
+    Ok((client, v))
+}
+
+/// The repository `v` (GitHub's answer) is about, and whether it's surely private: an Enterprise's
+/// `internal` one, which all its members see, says `private` too.
+fn known(host: &str, client: &Client, v: &Value) -> (always::Repo, bool) {
+    let id = v["id"].as_u64();
+    let named = v["full_name"].as_str() == Some(&client.repo);
+    (always::Repo { host: host.into(), repo: client.repo.clone(), id: id.unwrap_or(0) }, v["private"] == true && v["visibility"] == "private" && named && id.is_some())
+}
+
+impl Ready {
+    /// As a data URL.
+    fn picture(&self) -> String {
+        format!("data:{};base64,{}", self.media_type, B64.encode(&self.data))
+    }
+}
+
+/// Everything there is to know before the user is asked. Only reads.
+async fn prepare(job: Job, host: &str, repo: &str, accounts: Vec<Account>) -> Result<Ready, String> {
+    if job.data.len() > MAX {
+        return Err(too_big());
+    }
+    let (format, data) = clean::clean(&job.data)?;
+    let (client, v) = find(host, repo, accounts).await?;
+    let (place, private) = known(host, &client, &v);
     let title = match job.number {
         Some(n) => client.repo(Method::GET, &format!("/issues/{n}"), None).await.ok().and_then(|i| i["title"].as_str().map(|t| crate::integrations::text::clip(t, 200))),
         None => None,
@@ -416,25 +459,26 @@ async fn prepare(job: Job, host: &str, repo: &str, accounts: Vec<Account>) -> Re
         host: host.into(),
         // (what isn't surely private counts as public)
         public: v["private"] != true,
+        always: private,
         number: job.number,
         title,
         branch: BRANCH.into(),
         path: path_for(job.number, &chrono::Local::now().format("%Y-%m-%d").to_string(), &name, format.ext()),
         account: client.account.from.clone(),
         file: job.file,
-        repo,
+        repo: client.repo.clone(),
     };
-    Ok(Ready { ask, media_type: format.media_type(), data, client })
+    Ok(Ready { ask, place, mcp: job.mcp, away: job.away, media_type: format.media_type(), data, client })
 }
 
-/// Puts the picture on the branch, after the user's yes.
+/// Puts the picture on the branch, after the user's yes (to it, or to all for this repository).
 async fn upload(r: &Ready) -> Result<Link, String> {
     let link = |path: &str, existed: bool| {
         let url = format!("https://{}/{}/blob/{BRANCH}/{path}?raw=true", r.ask.host, r.client.repo);
         let file = stem(path.rsplit('/').next().unwrap_or(path));
         // (the date in front of the name isn't part of what it shows)
         let alt = file.get(11..).filter(|a| !a.is_empty()).unwrap_or(file);
-        Link { markdown: format!("![{alt}]({url})"), url, existed }
+        Link { markdown: format!("![{alt}]({url})"), url, path: path.into(), existed }
     };
     // a path of someone else's making isn't put in Markdown as it is
     let plain = |p: &str| p.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c));
@@ -464,6 +508,7 @@ async fn upload(r: &Ready) -> Result<Link, String> {
 
 struct Waiting {
     ask: Ask,
+    place: always::Repo,
     picture: String,
     answer: oneshot::Sender<bool>,
 }
@@ -488,8 +533,7 @@ async fn ask(r: &Ready) -> Result<bool, String> {
         if w.len() >= WAITING_MAX {
             return Err("Several pictures wait for the user's answer in DevCat already: wait for those first.".into());
         }
-        let picture = format!("data:{};base64,{}", r.media_type, B64.encode(&r.data));
-        w.insert(r.ask.id.clone(), Waiting { ask: r.ask.clone(), picture, answer: tx });
+        w.insert(r.ask.id.clone(), Waiting { ask: r.ask.clone(), place: r.place.clone(), picture: r.picture(), answer: tx });
     }
     let _asked = Asked(r.ask.id.clone());
     crate::events::emit("github-image-confirm", &r.ask);
@@ -499,19 +543,65 @@ async fn ask(r: &Ready) -> Result<bool, String> {
 /// The whole way: look, ask, upload.
 async fn attach(job: Job) -> Result<Link, String> {
     if crate::events::headless() {
-        return Err("DevCat asks the user in its window before it uploads a picture: open DevCat and try again.".into());
+        return Err("DevCat uploads a picture only while its window is open, where the user sees it: open DevCat and try again.".into());
     }
     let boards = boards();
     let (site, repo) = place(job.repo.as_deref(), job.folder.as_deref().and_then(origin_of), &boards)?;
     let accounts = accounts(&site, &repo, &boards).await?;
-    let ready = prepare(job, &web_host(&site), &repo, accounts).await?;
-    if !ask(&ready).await? {
-        return Err(DECLINED.into());
-    }
-    upload(&ready).await
+    send(prepare(job, &web_host(&site), &repo, accounts).await?).await
 }
 
 const DECLINED: &str = "Not uploaded: the user didn't allow it.";
+
+/// Uploads it on the user's yes, or without a question where they turned that on; the window then
+/// shows it.
+async fn send(r: Ready) -> Result<Link, String> {
+    // (looked up for one from a phone too: that takes a repository that isn't private off the list)
+    if !always::is_on(&r.place, r.ask.always) || r.away {
+        return if ask(&r).await? { upload(&r).await } else { Err(DECLINED.into()) };
+    }
+    // paused since the call came in: nobody is asked here, so that has to count
+    if r.mcp && crate::mcp_gate::paused() {
+        return Err(crate::mcp_gate::PAUSED.into());
+    }
+    // (to its end also when the agent's turn stops meanwhile: nothing goes up that isn't shown)
+    crate::rt::spawn(async move {
+        let link = upload(&r).await?;
+        shown(r, &link);
+        Ok(link)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Tells the window about an upload nobody was asked about.
+fn shown(r: Ready, link: &Link) {
+    let event = json!({ "id": r.ask.id, "by": r.ask.by, "host": r.ask.host, "repo": r.ask.repo, "number": r.ask.number, "existed": link.existed });
+    {
+        let mut all = UPLOADED.lock();
+        all.push(Uploaded { id: r.ask.id.clone(), picture: r.picture(), sha: blob_sha(&r.data), path: link.path.clone(), existed: link.existed, removed: false, client: r.client });
+        let old = all.len().saturating_sub(SHOWN_MAX);
+        all[..old].iter_mut().for_each(|u| u.picture = String::new());
+    }
+    crate::events::emit("github-image-uploaded", event);
+}
+
+/// An upload of this run that nobody was asked about.
+#[derive(Clone)]
+struct Uploaded {
+    id: String,
+    /// Empty: too long ago ([`SHOWN_MAX`]).
+    picture: String,
+    path: String,
+    sha: String,
+    existed: bool,
+    removed: bool,
+    client: Client,
+}
+
+static UPLOADED: Mutex<Vec<Uploaded>> = Mutex::new(Vec::new());
+/// Removals go one at a time: a second click, or another window's, finds the first one's done.
+static REMOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Uploads waiting for the user (a window that opens later shows them).
 #[cfg_attr(feature = "gui", tauri::command)]
@@ -522,14 +612,72 @@ pub async fn github_image_pending() -> AppResult<Vec<Ask>> {
 /// The picture of one, as a data URL: what is uploaded, byte for byte.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn github_image_picture(id: String) -> AppResult<String> {
-    WAITING.lock().get(&id).map(|w| w.picture.clone()).ok_or_else(gone)
+    if let Some(w) = WAITING.lock().get(&id) {
+        return Ok(w.picture.clone());
+    }
+    UPLOADED.lock().iter().find(|u| u.id == id && !u.picture.is_empty()).map(|u| u.picture.clone()).ok_or_else(gone)
 }
 
-/// The user's answer (`ok`: upload it, as shown).
+/// The user's answer (`ok`: upload it, as shown). `always`: and the next ones for this repository
+/// without a question; it counts only with a yes that came in time.
 #[cfg_attr(feature = "gui", tauri::command)]
-pub async fn github_image_answer(id: String, ok: bool) -> AppResult<()> {
+pub async fn github_image_answer(id: String, ok: bool, always: bool) -> AppResult<()> {
     let waiting = WAITING.lock().remove(&id).ok_or_else(gone)?;
-    waiting.answer.send(ok).map_err(|_| gone())
+    waiting.answer.send(ok).map_err(|_| gone())?;
+    if ok && always && waiting.ask.always {
+        always::turn_on(waiting.place).map_err(|e| AppError::msg(format!("This image goes up, but \"Always upload to this repository\" couldn't be saved: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Takes a picture that went up without a question off the branch again (its history keeps it).
+/// Only one this DevCat added since it started: one that was there before may show in another issue.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn github_image_remove(id: String) -> AppResult<()> {
+    let _one = REMOVING.lock().await;
+    let up = UPLOADED.lock().iter().find(|u| u.id == id).cloned().ok_or_else(|| AppError::msg("DevCat didn't upload that image since it started: remove it on GitHub."))?;
+    if up.existed {
+        return Err(AppError::msg("That image was on the branch already, so another issue may show it: remove it on GitHub."));
+    }
+    if !up.removed {
+        // (`sha`: GitHub refuses when another file is there now)
+        let body = json!({ "message": format!("Remove {}", up.path), "sha": up.sha, "branch": BRANCH });
+        up.client.repo(Method::DELETE, &format!("/contents/{}", up.path), Some(body)).await.map_err(|e| AppError::msg(format!("Couldn't remove the image from {}. {}", up.client.repo, e.text)))?;
+        UPLOADED.lock().iter_mut().filter(|u| u.id == id).for_each(|u| u.removed = true);
+    }
+    crate::events::emit("github-image-removed", json!({ "id": id }));
+    Ok(())
+}
+
+/// The repositories with "Always upload to this repository" on.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn github_image_always() -> AppResult<Vec<always::Repo>> {
+    Ok(always::list())
+}
+
+/// Turns it on in Settings for `repo` (owner/name), once GitHub says it's private.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn github_image_always_on(repo: String) -> AppResult<Vec<always::Repo>> {
+    if repo.trim().is_empty() {
+        return Err(AppError::msg("Give the repository as owner/name."));
+    }
+    let boards = boards();
+    let (site, repo) = place(Some(&repo), None, &boards).map_err(AppError::msg)?;
+    let accounts = accounts(&site, &repo, &boards).await.map_err(AppError::msg)?;
+    always::turn_on(private_repo(&web_host(&site), &repo, accounts).await.map_err(AppError::msg)?)
+}
+
+async fn private_repo(host: &str, repo: &str, accounts: Vec<Account>) -> Result<always::Repo, String> {
+    let (client, v) = find(host, repo, accounts).await?;
+    match known(host, &client, &v) {
+        (r, true) => Ok(r),
+        (r, false) => Err(format!("{} isn't a private repository on {host}, so DevCat asks about every image for it.", r.repo)),
+    }
+}
+
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn github_image_always_off(host: String, repo: String) -> AppResult<Vec<always::Repo>> {
+    always::turn_off(&host, &repo)
 }
 
 fn gone() -> AppError {
@@ -577,7 +725,7 @@ pub async fn github_image_link(source: Source, repo: Option<String>, number: Opt
         Source::File { path, .. } => (path.clone(), read_file(Path::new(path)).map_err(AppError::msg)?),
         Source::Review { review } => (SHOT.to_string(), crate::review::review_store().shot(review).ok_or_else(|| AppError::msg("The page has no screenshot yet"))?.data),
     };
-    attach(Job { by: "You".into(), repo, folder: source.folder(), file, data, number, name }).await.map_err(AppError::msg)
+    attach(Job { by: "You".into(), repo, folder: source.folder(), file, data, number, name, mcp: false, away: false }).await.map_err(AppError::msg)
 }
 
 // ------------------------------------------------------------------ by an agent
@@ -623,7 +771,7 @@ impl AttachImage {
         };
         // (the page's address doesn't belong in the link)
         let name = text(input, "name").or_else(|| which.map(|_| SHOT.into()));
-        Ok(Job { by: self.by.clone(), repo: text(input, "repo"), folder: self.scope.folder.clone(), file, data, number, name })
+        Ok(Job { by: self.by.clone(), repo: text(input, "repo"), folder: self.scope.folder.clone(), file, data, number, name, mcp: self.scope.mcp, away: ctx.away })
     }
 }
 
@@ -632,7 +780,7 @@ impl Tool for AttachImage {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "github_attach_image".into(),
-            description: "Put an image where a GitHub issue, pull request or comment can show it, and get the Markdown line for it: `![name](url)`. For a screenshot of a bug or of a finished UI change: this posts nothing, so write the text with that line yourself (with `gh`). The image goes on the repository's `devcat-assets` branch: everyone who can see the repository can see it. The user is shown the image in DevCat and allows or declines it, every time; it waits for them (up to 10 minutes). If they decline, don't ask again.".into(),
+            description: "Put an image where a GitHub issue, pull request or comment can show it, and get the Markdown line for it: `![name](url)`. For a screenshot of a bug or of a finished UI change: this posts nothing, so write the text with that line yourself (with `gh`). The image goes on the repository's `devcat-assets` branch: everyone who can see the repository can see it. So look at it first: no names or data that aren't theirs to see. The user is shown the image in DevCat and allows or declines it; it waits for them (up to 10 minutes). It goes up at once only where they chose that for a private repository. If they decline, don't ask again.".into(),
             input_schema: json!({ "type": "object", "properties": {
                 "image": { "type": "string", "description": "A PNG, JPEG, GIF or WebP file in the project (up to 10 MB), or `review:last` / `review:<id>` for the last review_screenshot of a Review tab" },
                 "repo": { "type": "string", "description": "owner/name (default: the folder's origin)" },
@@ -645,7 +793,7 @@ impl Tool for AttachImage {
     fn kind(&self, _: &Value, _: &ToolCtx) -> Kind {
         Kind::Exec
     }
-    /// DevCat's own question ([`ask`]) is the approval, every time.
+    /// DevCat's own question ([`ask`]) is the approval, or the user's choice there ([`send`]).
     fn asks_itself(&self) -> bool {
         true
     }

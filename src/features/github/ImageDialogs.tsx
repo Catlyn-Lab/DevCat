@@ -1,20 +1,21 @@
 // Pictures for GitHub issues and pull requests (src-tauri/src/github_images.rs): the question
-// before every upload, an agent's or the user's own (the picture, the repository, who can see it),
-// and "Copy as GitHub image link…" of the image viewer and the Review tab. Both are mounted once,
-// in AppShell.
+// before an upload, an agent's or the user's own (the picture, the repository, who can see it), what
+// went up without one ("Always upload to this repository": UploadedToast.tsx), and "Copy
+// as GitHub image link…" of the image viewer and the Review tab. Both are mounted once, in AppShell.
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { ImageUp } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
-import { Badge, Button, Dialog, Field, Input } from "../../components/ui";
+import { Badge, Button, Checkbox, Dialog, Field, Input } from "../../components/ui";
 import { api, errMsg } from "../../lib/api";
 import { writeClipboard } from "../../lib/terminalKeys";
-import type { GithubImageAsk, GithubImageSource } from "../../lib/types";
+import type { GithubImageAsk, GithubImageSource, GithubImageUploaded } from "../../lib/types";
 import { IS_MAIN_WINDOW } from "../../lib/windows";
 import { FRESH_MS, leftOver, settled } from "../agent/keys";
 import { fmtSize } from "../files/format";
+import { showUploaded } from "./UploadedToast";
 
 const useAsks = create<{ asks: GithubImageAsk[] }>(() => ({ asks: [] }));
 const without = (id: string) => useAsks.setState((s) => ({ asks: s.asks.filter((a) => a.id !== id) }));
@@ -31,6 +32,9 @@ export function GithubImagePrompt() {
         if (IS_MAIN_WINDOW && !document.hasFocus()) void getCurrentWindow().requestUserAttention(UserAttentionType.Critical).catch(() => {});
       }),
       listen<{ id: string }>("github-image-resolved", (e) => without(e.payload.id)),
+      listen<GithubImageUploaded>("github-image-uploaded", (e) => showUploaded(e.payload)),
+      // (removed in this window or another)
+      listen<{ id: string }>("github-image-removed", (e) => { toast.dismiss(e.payload.id); }),
     ];
     // (a window that opens later)
     void Promise.all(offs).then(() => api.githubImagePending()).then((l) => l.forEach(add)).catch(() => {});
@@ -42,6 +46,7 @@ export function GithubImagePrompt() {
 
 function Prompt({ ask, more }: { ask: GithubImageAsk; more: number }) {
   const [busy, setBusy] = useState(false);
+  const [always, setAlways] = useState(false);
   const [picture, setPicture] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // what was typed or clicked for something else as this came up answers nothing: Upload waits until
@@ -61,7 +66,7 @@ function Prompt({ ask, more }: { ask: GithubImageAsk; more: number }) {
   const answer = async (ok: boolean) => {
     setBusy(true);
     try {
-      await api.githubImageAnswer(ask.id, ok);
+      await api.githubImageAnswer(ask.id, ok, ok && always);
     } catch (e) {
       if (ok) toast.error(errMsg(e));
     } finally {
@@ -102,6 +107,12 @@ function Prompt({ ask, more }: { ask: GithubImageAsk; more: number }) {
         {ask.public
           ? <p className="flex items-start gap-1.5 text-[12px] text-warn"><Badge tone="warn">Public</Badge><span>This repository is public: anyone on the internet can see the image. Check it for names, addresses and data that aren't theirs to see.</span></p>
           : <p className="text-[12px] text-muted">Everyone who can see the repository can see the image, and it stays in the branch's history.</p>}
+        {ask.always && (
+          <div>
+            <Checkbox label="Always upload to this repository" checked={always} onChange={(on) => { if (ready) setAlways(on); }} />
+            <p className="mt-0.5 pl-5 text-[12px] text-warn">Later images then go up before anyone looks at them, so names or client data in a screenshot become visible to everyone who can see the repository.</p>
+          </div>
+        )}
       </div>
     </Dialog>
   );
@@ -149,7 +160,7 @@ export function GithubImageDialog() {
       footer={<Button variant="primary" loading={busy} disabled={!ready} onClick={() => void go()}>Continue</Button>}
     >
       <div className="space-y-3" onKeyDown={enter}>
-        <p className="text-[12px] text-muted">Uploads {form.what} to the repository's <span className="font-mono">devcat-assets</span> branch and copies the Markdown that shows it in an issue, pull request or comment. DevCat shows you the image before it's uploaded.</p>
+        <p className="text-[12px] text-muted">Uploads {form.what} to the repository's <span className="font-mono">devcat-assets</span> branch and copies the Markdown that shows it in an issue, pull request or comment. DevCat shows you the image before it's uploaded, unless you chose to always upload to that repository.</p>
         <Field label="Repository (owner/name)"><Input autoFocus value={form.repo} onChange={(e) => set({ repo: e.target.value })} spellCheck={false} /></Field>
         <Field label="Issue or pull request (optional)" hint={bad ? "A number, like 212." : undefined}><Input value={form.number} onChange={(e) => set({ number: e.target.value })} placeholder="#212" /></Field>
         <Field label="Name"><Input value={form.name} onChange={(e) => set({ name: e.target.value })} spellCheck={false} /></Field>

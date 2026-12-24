@@ -56,6 +56,10 @@ pub struct Gh {
     pub base: String,
     /// The repository is public (else private, as `GET /repos/{o}/{r}` says).
     pub public: bool,
+    /// ... or `internal`, as an Enterprise's can be: GitHub says `private` for it too.
+    pub internal: bool,
+    /// GitHub's id of the repository.
+    pub id: u64,
     /// The repository can't have draft pull requests (a private one on GitHub Free): opening one
     /// is refused with 422.
     pub no_drafts: bool,
@@ -262,7 +266,7 @@ fn answer(gh: &mut Gh, method: &str, target: &str, body: &str) -> (u16, Value) {
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     let num = |s: &str| s.parse::<u64>().ok();
     match (method, parts.as_slice()) {
-        ("GET", []) => (200, json!({ "full_name": gh.repo, "default_branch": gh.default_branch, "private": !gh.public, "has_issues": true,
+        ("GET", []) => (200, json!({ "id": gh.id, "full_name": gh.repo, "default_branch": gh.default_branch, "private": !gh.public, "visibility": if gh.public { "public" } else if gh.internal { "internal" } else { "private" }, "has_issues": true,
             "permissions": { "admin": false, "maintain": false, "push": gh.push, "triage": gh.push, "pull": true } })),
         // a branch of its own, and files on it
         ("POST", ["git", "trees"]) => (201, json!({ "sha": "7ee0" })),
@@ -292,6 +296,17 @@ fn answer(gh: &mut Gh, method: &str, target: &str, body: &str) -> (u16, Value) {
             let data = base64::engine::general_purpose::STANDARD.decode(body["content"].as_str().unwrap_or_default()).unwrap();
             gh.files.push((branch, path, data));
             (201, json!({ "commit": { "sha": "c0118" } }))
+        }
+        ("DELETE", ["contents", path @ ..]) => {
+            use sha1::Digest;
+            let path = path.join("/");
+            let Some(i) = gh.files.iter().position(|(b, p, _)| *b == body["branch"] && *p == path) else { return not_found() };
+            let d = &gh.files[i].2;
+            if body["sha"] != hex::encode(sha1::Sha1::digest([format!("blob {}\0", d.len()).as_bytes(), d].concat())) {
+                return (409, json!({ "message": format!("{path} does not match {}", body["sha"]) }));
+            }
+            gh.files.remove(i);
+            (200, json!({ "commit": { "sha": "c0119" } }))
         }
         ("GET", ["labels"]) => (200, if page > 1 { json!([]) } else { json!(gh.labels.iter().map(|l| json!({ "name": l, "color": "ededed" })).collect::<Vec<_>>()) }),
         ("POST", ["labels"]) => {
