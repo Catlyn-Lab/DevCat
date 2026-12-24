@@ -724,8 +724,8 @@ untrusted**: anyone's code can run in it. Keep these rules:
   at that very upload, and only while its `visibility` is `private`. An agent's also needs the project folder's
   `origin` to be that repository (against mistakes: an agent that can edit the folder's git config can change it);
   the user's own "Copy as GitHub image link…" doesn't. It needs the user at the computer (`ToolCtx::away` false): a
-  DevCat Agent turn that a phone or a chat app sent a message to, or answered a question or plan of
-  (`agent::answer_from_away`, `plan_from_away`), asks, and `devcat mcp` asks unless its agent carries
+  DevCat Agent turn that a phone or a chat app sent a message to, or answered a question, plan or approval of
+  (`agent::answer_from_away`, `plan_from_away`, `approve_from_away`), asks, and `devcat mcp` asks unless its agent carries
   `DEVCAT_AT_COMPUTER` (`agent_bridge::AT_COMPUTER`: set only by `claude::pty::open` from the window and
   `claude::runner::start` for a window, removed everywhere else). So an agent in a terminal outside DevCat, or behind
   an MCP client that doesn't pass the variable on (Codex), always asks. What a phone types into a terminal of the window

@@ -160,7 +160,7 @@ async fn press(t: &Arc<dyn Transport>, l: &Link, from: &Sender, ack: &Ack, token
                 return;
             }
             let decision = if allow { Decision::Allow } else { Decision::Deny { reason: Some(format!("Denied from {} by {}", t.kind().label(), from.name)) } };
-            let done = match agent::agent_approve(session, tool_use_id, decision).await {
+            let done = match agent::approve_from_away(session, tool_use_id, decision).await {
                 Ok(()) if allow => format!("✅ Allowed by {}", from.name),
                 Ok(()) => format!("❌ Denied by {}", from.name),
                 Err(_) => "(Already answered, or the chat is closed.)".into(),
