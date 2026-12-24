@@ -20,6 +20,7 @@ const githubImage = () => emit("github-image-confirm", {
   id: "gi-ask", by: "Claude Code", file: "shots/login-500.png", size: 48_213, repo: "acme/shop", host: "github.com", public: false, always: true,
   number: 212, title: "Login answers 500", branch: "devcat-assets", path: "issues/212/2026-12-24-login-500.png", account: "the `gh` command",
 });
-const githubUploaded = () => emit("github-image-uploaded", { id: "gi-up", by: "Claude Code", host: "github.com", repo: "acme/shop", number: 212, existed: false });
+let uploads = 0;
+const githubUploaded = () => emit("github-image-uploaded", { id: `gi-up-${++uploads}`, by: "Claude Code", host: "github.com", repo: "acme/shop", number: 211 + uploads, existed: false });
 
 window.__demo = { useTabs, useUi, useConnections, useNotes, useWorkspace, useMobile, openTab, openClaudeWorkspace, openGitRepo, openNote, openIntegrations, openMemory, openSetup, startTour, githubImage, githubUploaded };

@@ -52,8 +52,9 @@ pub fn turn_off(host: &str, repo: &str) -> AppResult<Vec<Repo>> {
     change(|x| !x.named(host, repo), None)
 }
 
-/// Whether pictures for `r`, as GitHub answered just now, go up without a question. One that isn't
-/// surely `private` any more, or another repository under the same name, is taken off the list.
+/// Whether `r`, as GitHub answered just now, is on the list (an upload without a question needs more:
+/// `send`). One that isn't surely `private` any more, or another repository under the same name, is
+/// taken off.
 pub fn is_on(r: &Repo, private: bool) -> bool {
     let is = |x: &Repo| x.named(&r.host, &r.repo) && x.id == r.id;
     let of = |x: &Repo| x.named(&r.host, &r.repo) || (x.host.eq_ignore_ascii_case(&r.host) && x.id == r.id);

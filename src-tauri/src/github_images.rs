@@ -7,12 +7,14 @@
 //! This publishes data, so:
 //! - **DevCat asks the user in its window** ([`ask`], event `github-image-confirm`), with the
 //!   picture, the repository, whether it's public and the path. Nothing else answers: no approval
-//!   mode, rule, hook or earlier "always allow", no phone and no chat app. With no window, or no
-//!   answer within [`CONFIRM`], nothing is uploaded;
+//!   mode, rule, hook or earlier "always allow", no phone and no chat app. With no window that can
+//!   show it, or no answer within [`CONFIRM`], nothing is uploaded;
 //! - the one way without that question: the user chose "Always upload to this repository" there or
 //!   in Settings (`always.rs`), and GitHub says at this very upload that it's that repository and
-//!   private ([`send`]). The window then shows what went up, with a way to remove it
-//!   ([`github_image_remove`]). What a phone or a chat app started is asked about all the same;
+//!   private ([`send`]). It still asks for an agent whose folder's `origin` isn't that repository,
+//!   for one that isn't surely at the computer (`ToolCtx::away`), and with [`UNSEEN_MAX`] such
+//!   uploads not yet seen. The window lists what went up, with a way to remove it
+//!   ([`github_image_remove`]);
 //! - the tool is there only for chats of this computer's window and agents on this computer
 //!   (`Scope::review`), never for an unattended run (a ticket's, a job's), a room's or a ghost chat;
 //! - an agent's file is one inside its folder (links resolved), or the last screenshot of a review
@@ -36,9 +38,10 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
@@ -52,8 +55,9 @@ const MAX: usize = 10 * 1024 * 1024;
 const CONFIRM: Duration = Duration::from_secs(10 * 60);
 /// Uploads that may wait for the user at once (each holds its picture).
 const WAITING_MAX: usize = 5;
-/// Uploads without a question whose picture is kept for the window to show.
-const SHOWN_MAX: usize = 5;
+/// Uploads without a question that the user hasn't closed yet (each keeps its picture): with this
+/// many, the next one asks.
+const UNSEEN_MAX: usize = 20;
 const README: &str = "# Images\n\nPictures in this repository's issues and pull requests, added with DevCat. Deleting this branch breaks them.\n";
 /// A screenshot's name, as the user sees it.
 const SHOT: &str = "screenshot";
@@ -75,8 +79,10 @@ struct Job {
     name: Option<String>,
     /// Over MCP: "Pause AI access" refuses it.
     mcp: bool,
-    /// A phone or a chat app started it (`ToolCtx::away`): always asked about.
+    /// The user may not be at the computer (`ToolCtx::away`): always asked about.
     away: bool,
+    /// The user's own "Copy as GitHub image link…", not an agent's.
+    own: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -383,6 +389,11 @@ pub struct Ask {
 struct Ready {
     ask: Ask,
     place: always::Repo,
+    /// GitHub says it's surely private ([`known`]).
+    private: bool,
+    /// "Always upload to this repository" counts for it: the user's own, or an agent whose folder's
+    /// `origin` is that repository. (Against mistakes: an agent can edit a folder's git config.)
+    counts: bool,
     mcp: bool,
     away: bool,
     media_type: &'static str,
@@ -446,6 +457,7 @@ async fn prepare(job: Job, host: &str, repo: &str, accounts: Vec<Account>) -> Re
     let (format, data) = clean::clean(&job.data)?;
     let (client, v) = find(host, repo, accounts).await?;
     let (place, private) = known(host, &client, &v);
+    let counts = job.own || job.folder.as_deref().and_then(origin_of).is_some_and(|(site, r)| web_host(&site).eq_ignore_ascii_case(host) && r.eq_ignore_ascii_case(&client.repo));
     let title = match job.number {
         Some(n) => client.repo(Method::GET, &format!("/issues/{n}"), None).await.ok().and_then(|i| i["title"].as_str().map(|t| crate::integrations::text::clip(t, 200))),
         None => None,
@@ -459,7 +471,7 @@ async fn prepare(job: Job, host: &str, repo: &str, accounts: Vec<Account>) -> Re
         host: host.into(),
         // (what isn't surely private counts as public)
         public: v["private"] != true,
-        always: private,
+        always: private && counts,
         number: job.number,
         title,
         branch: BRANCH.into(),
@@ -468,7 +480,7 @@ async fn prepare(job: Job, host: &str, repo: &str, accounts: Vec<Account>) -> Re
         file: job.file,
         repo: client.repo.clone(),
     };
-    Ok(Ready { ask, place, mcp: job.mcp, away: job.away, media_type: format.media_type(), data, client })
+    Ok(Ready { ask, place, private, counts, mcp: job.mcp, away: job.away, media_type: format.media_type(), data, client })
 }
 
 /// Puts the picture on the branch, after the user's yes (to it, or to all for this repository).
@@ -483,11 +495,15 @@ async fn upload(r: &Ready) -> Result<Link, String> {
     // a path of someone else's making isn't put in Markdown as it is
     let plain = |p: &str| p.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c));
     r.client.branch().await?;
+    // (not while a removal goes on: the file found here must stay)
+    let _branch = ON_BRANCH.read().await;
+    let at = |path: &str| (r.ask.host.clone(), r.client.repo.clone(), path.to_string());
     let sha = blob_sha(&r.data);
     let mut last = String::new();
     for _ in 0..3 {
         let files = r.client.files().await?;
         if let Some((path, _)) = files.iter().find(|(p, s)| *s == sha && plain(p)) {
+            REUSED.lock().insert(at(path));
             return Ok(link(path, true));
         }
         let taken = |p: &str| files.iter().any(|(f, _)| f.eq_ignore_ascii_case(p));
@@ -495,7 +511,10 @@ async fn upload(r: &Ready) -> Result<Link, String> {
         let path = std::iter::once(r.ask.path.clone()).chain((2..).map(|n| format!("{base}-{n}.{ext}"))).find(|p| !taken(p)).unwrap_or_default();
         let body = json!({ "message": format!("Add {path}"), "content": B64.encode(&r.data), "branch": BRANCH });
         match r.client.repo(Method::PUT, &format!("/contents/{path}"), Some(body)).await {
-            Ok(_) => return Ok(link(&path, false)),
+            Ok(_) => {
+                REUSED.lock().remove(&at(&path));
+                return Ok(link(&path, false));
+            }
             // another picture was added at the same moment: look again
             Err(e) if e.status == 409 => last = e.text,
             Err(e) => return Err(format!("Couldn't add the picture to {} with {}. {}", r.client.repo, r.ask.account, e.text)),
@@ -540,9 +559,18 @@ async fn ask(r: &Ready) -> Result<bool, String> {
     Ok(matches!(tokio::time::timeout(CONFIRM, rx).await, Ok(Ok(true))))
 }
 
+/// Is there a window that can show the question and what went up (a ghost chat's shows neither)? A
+/// hidden or minimised one counts.
+fn window_shows() -> bool {
+    #[cfg(feature = "gui")]
+    return crate::events::app().is_some_and(crate::windows::shows_app);
+    #[cfg(not(feature = "gui"))]
+    false
+}
+
 /// The whole way: look, ask, upload.
 async fn attach(job: Job) -> Result<Link, String> {
-    if crate::events::headless() {
+    if !window_shows() {
         return Err("DevCat uploads a picture only while its window is open, where the user sees it: open DevCat and try again.".into());
     }
     let boards = boards();
@@ -556,10 +584,11 @@ const DECLINED: &str = "Not uploaded: the user didn't allow it.";
 /// Uploads it on the user's yes, or without a question where they turned that on; the window then
 /// shows it.
 async fn send(r: Ready) -> Result<Link, String> {
-    // (looked up for one from a phone too: that takes a repository that isn't private off the list)
-    if !always::is_on(&r.place, r.ask.always) || r.away {
+    // (looked up also for one that asks anyway: that takes a repository that isn't private off the list)
+    let on = always::is_on(&r.place, r.private);
+    let Some(going) = (on && r.counts && !r.away).then(Going::start).flatten() else {
         return if ask(&r).await? { upload(&r).await } else { Err(DECLINED.into()) };
-    }
+    };
     // paused since the call came in: nobody is asked here, so that has to count
     if r.mcp && crate::mcp_gate::paused() {
         return Err(crate::mcp_gate::PAUSED.into());
@@ -568,40 +597,72 @@ async fn send(r: Ready) -> Result<Link, String> {
     crate::rt::spawn(async move {
         let link = upload(&r).await?;
         shown(r, &link);
+        drop(going);
         Ok(link)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// Tells the window about an upload nobody was asked about.
-fn shown(r: Ready, link: &Link) {
-    let event = json!({ "id": r.ask.id, "by": r.ask.by, "host": r.ask.host, "repo": r.ask.repo, "number": r.ask.number, "existed": link.existed });
-    {
-        let mut all = UPLOADED.lock();
-        all.push(Uploaded { id: r.ask.id.clone(), picture: r.picture(), sha: blob_sha(&r.data), path: link.path.clone(), existed: link.existed, removed: false, client: r.client });
-        let old = all.len().saturating_sub(SHOWN_MAX);
-        all[..old].iter_mut().for_each(|u| u.picture = String::new());
-    }
-    crate::events::emit("github-image-uploaded", event);
+/// An upload nobody was asked about, as the window lists it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Shown {
+    pub id: String,
+    pub by: String,
+    pub host: String,
+    pub repo: String,
+    pub number: Option<u64>,
+    /// The same picture was there already: nothing to remove.
+    pub existed: bool,
 }
 
-/// An upload of this run that nobody was asked about.
+/// One of this run of DevCat.
 #[derive(Clone)]
 struct Uploaded {
-    id: String,
-    /// Empty: too long ago ([`SHOWN_MAX`]).
-    picture: String,
+    shown: Shown,
+    /// Kept until the user closed the list, or removed the picture: then they've seen it.
+    picture: Option<String>,
     path: String,
     sha: String,
-    existed: bool,
     removed: bool,
     client: Client,
 }
 
 static UPLOADED: Mutex<Vec<Uploaded>> = Mutex::new(Vec::new());
-/// Removals go one at a time: a second click, or another window's, finds the first one's done.
-static REMOVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Uploads without a question that are on their way.
+static GOING: AtomicUsize = AtomicUsize::new(0);
+/// Files (host, repository, path) that a later upload got as they were there: a removal would break
+/// its link.
+static REUSED: Mutex<BTreeSet<(String, String, String)>> = Mutex::new(BTreeSet::new());
+/// An upload reads it while it picks or adds its file, a removal (one at a time) writes it.
+static ON_BRANCH: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// The place of an upload without a question, among [`UNSEEN_MAX`].
+struct Going;
+
+impl Going {
+    fn start() -> Option<Going> {
+        let all = UPLOADED.lock();
+        let unseen = all.iter().filter(|u| u.picture.is_some()).count();
+        (unseen + GOING.load(Ordering::SeqCst) < UNSEEN_MAX).then(|| {
+            GOING.fetch_add(1, Ordering::SeqCst);
+            Going
+        })
+    }
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        GOING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Tells the window about an upload nobody was asked about.
+fn shown(r: Ready, link: &Link) {
+    let shown = Shown { id: r.ask.id.clone(), by: r.ask.by.clone(), host: r.ask.host.clone(), repo: r.ask.repo.clone(), number: r.ask.number, existed: link.existed };
+    UPLOADED.lock().push(Uploaded { shown: shown.clone(), picture: Some(r.picture()), sha: blob_sha(&r.data), path: link.path.clone(), removed: false, client: r.client });
+    crate::events::emit("github-image-uploaded", shown);
+}
 
 /// Uploads waiting for the user (a window that opens later shows them).
 #[cfg_attr(feature = "gui", tauri::command)]
@@ -615,7 +676,22 @@ pub async fn github_image_picture(id: String) -> AppResult<String> {
     if let Some(w) = WAITING.lock().get(&id) {
         return Ok(w.picture.clone());
     }
-    UPLOADED.lock().iter().find(|u| u.id == id && !u.picture.is_empty()).map(|u| u.picture.clone()).ok_or_else(gone)
+    UPLOADED.lock().iter().find(|u| u.shown.id == id).and_then(|u| u.picture.clone()).ok_or_else(gone)
+}
+
+/// What went up without a question and the user hasn't closed yet, newest first (for a window that
+/// opens later).
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn github_image_uploads() -> AppResult<Vec<Shown>> {
+    Ok(UPLOADED.lock().iter().rev().filter(|u| u.picture.is_some()).map(|u| u.shown.clone()).collect())
+}
+
+/// The user closed the list: the ones it showed are seen, in every window.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn github_image_seen(ids: Vec<String>) -> AppResult<()> {
+    UPLOADED.lock().iter_mut().filter(|u| ids.contains(&u.shown.id)).for_each(|u| u.picture = None);
+    crate::events::emit("github-image-seen", json!({ "ids": ids }));
+    Ok(())
 }
 
 /// The user's answer (`ok`: upload it, as shown). `always`: and the next ones for this repository
@@ -631,19 +707,23 @@ pub async fn github_image_answer(id: String, ok: bool, always: bool) -> AppResul
 }
 
 /// Takes a picture that went up without a question off the branch again (its history keeps it).
-/// Only one this DevCat added since it started: one that was there before may show in another issue.
+/// Only one this DevCat added since it started, and didn't give to a later upload: another issue or
+/// pull request may show it.
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn github_image_remove(id: String) -> AppResult<()> {
-    let _one = REMOVING.lock().await;
-    let up = UPLOADED.lock().iter().find(|u| u.id == id).cloned().ok_or_else(|| AppError::msg("DevCat didn't upload that image since it started: remove it on GitHub."))?;
-    if up.existed {
+    let _one = ON_BRANCH.write().await;
+    let up = UPLOADED.lock().iter().find(|u| u.shown.id == id).cloned().ok_or_else(|| AppError::msg("DevCat didn't upload that image since it started: remove it on GitHub."))?;
+    if up.shown.existed {
         return Err(AppError::msg("That image was on the branch already, so another issue may show it: remove it on GitHub."));
     }
     if !up.removed {
+        if REUSED.lock().contains(&(up.shown.host.clone(), up.client.repo.clone(), up.path.clone())) {
+            return Err(AppError::msg("A later upload got this same image, so another issue may show it: remove it on GitHub."));
+        }
         // (`sha`: GitHub refuses when another file is there now)
         let body = json!({ "message": format!("Remove {}", up.path), "sha": up.sha, "branch": BRANCH });
         up.client.repo(Method::DELETE, &format!("/contents/{}", up.path), Some(body)).await.map_err(|e| AppError::msg(format!("Couldn't remove the image from {}. {}", up.client.repo, e.text)))?;
-        UPLOADED.lock().iter_mut().filter(|u| u.id == id).for_each(|u| u.removed = true);
+        UPLOADED.lock().iter_mut().filter(|u| u.shown.id == id).for_each(|u| (u.removed, u.picture) = (true, None));
     }
     crate::events::emit("github-image-removed", json!({ "id": id }));
     Ok(())
@@ -725,7 +805,7 @@ pub async fn github_image_link(source: Source, repo: Option<String>, number: Opt
         Source::File { path, .. } => (path.clone(), read_file(Path::new(path)).map_err(AppError::msg)?),
         Source::Review { review } => (SHOT.to_string(), crate::review::review_store().shot(review).ok_or_else(|| AppError::msg("The page has no screenshot yet"))?.data),
     };
-    attach(Job { by: "You".into(), repo, folder: source.folder(), file, data, number, name, mcp: false, away: false }).await.map_err(AppError::msg)
+    attach(Job { by: "You".into(), repo, folder: source.folder(), file, data, number, name, mcp: false, away: false, own: true }).await.map_err(AppError::msg)
 }
 
 // ------------------------------------------------------------------ by an agent
@@ -771,7 +851,7 @@ impl AttachImage {
         };
         // (the page's address doesn't belong in the link)
         let name = text(input, "name").or_else(|| which.map(|_| SHOT.into()));
-        Ok(Job { by: self.by.clone(), repo: text(input, "repo"), folder: self.scope.folder.clone(), file, data, number, name, mcp: self.scope.mcp, away: ctx.away })
+        Ok(Job { by: self.by.clone(), repo: text(input, "repo"), folder: self.scope.folder.clone(), file, data, number, name, mcp: self.scope.mcp, away: ctx.away, own: false })
     }
 }
 
@@ -780,7 +860,7 @@ impl Tool for AttachImage {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "github_attach_image".into(),
-            description: "Put an image where a GitHub issue, pull request or comment can show it, and get the Markdown line for it: `![name](url)`. For a screenshot of a bug or of a finished UI change: this posts nothing, so write the text with that line yourself (with `gh`). The image goes on the repository's `devcat-assets` branch: everyone who can see the repository can see it. So look at it first: no names or data that aren't theirs to see. The user is shown the image in DevCat and allows or declines it; it waits for them (up to 10 minutes). It goes up at once only where they chose that for a private repository. If they decline, don't ask again.".into(),
+            description: "Put an image where a GitHub issue, pull request or comment can show it, and get the Markdown line for it: `![name](url)`. For a screenshot of a bug or of a finished UI change: this posts nothing, so write the text with that line yourself (with `gh`). The image goes on the repository's `devcat-assets` branch: everyone who can see the repository can see it. So look at it first: no names or data that aren't theirs to see. The user is shown the image in DevCat and allows or declines it; it waits for them (up to 10 minutes). It goes up without that question only if they turned that on for this private repository and it's your project folder's origin. If they decline, don't ask again.".into(),
             input_schema: json!({ "type": "object", "properties": {
                 "image": { "type": "string", "description": "A PNG, JPEG, GIF or WebP file in the project (up to 10 MB), or `review:last` / `review:<id>` for the last review_screenshot of a Review tab" },
                 "repo": { "type": "string", "description": "owner/name (default: the folder's origin)" },

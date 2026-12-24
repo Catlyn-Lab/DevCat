@@ -11,7 +11,7 @@ import type {
   TodoChange, TodoList, TodoSummary,
   Note, ConnectionConfig, ExecOptions, NetKind, NetProfile, NetProfileFull, NetHelperStatus, NetStatus, NetTools, Project, McpSyncPlan, McpApproval, ProjectClone, ProjectClones, McpAuditEntry, Memory, MemoryKind, MemoryPlace, PlaceMemories, ClaudeImportPlan, MemorySyncReport, MemoryPeer, MemoryPeersStatus, MemoryTicket, MemoryPeerReport, MemorySyncActivity, SshConfigHost, ForwardStatus, TrafficSample, HistoryEntry, NodeKind, QueryResult, RowChange,
   SavedQuery, SchemaSnapshot, TableDataPage, TableDataRequest, TableRef, TableStructure, TreeNode, Bookmark,
-  ReviewDoc, ReviewInfo, ReviewLogPart, ReviewRendered, ReviewRequestDetail, GithubImageAlways, GithubImageAsk, GithubImageSource,
+  ReviewDoc, ReviewInfo, ReviewLogPart, ReviewRendered, ReviewRequestDetail, GithubImageAlways, GithubImageAsk, GithubImageSource, GithubImageUploaded,
 } from "./types";
 
 export const api = {
@@ -78,7 +78,10 @@ export const api = {
   githubImagePending: () => invoke<GithubImageAsk[]>("github_image_pending"),
   githubImagePicture: (id: string) => invoke<string>("github_image_picture", { id }),
   githubImageAnswer: (id: string, ok: boolean, always: boolean) => invoke<void>("github_image_answer", { id, ok, always }),
-  /** Takes one that went up without a question off the branch. */
+  /** What went up without a question and isn't closed yet, newest first; closing marks it seen. */
+  githubImageUploads: () => invoke<GithubImageUploaded[]>("github_image_uploads"),
+  githubImageSeen: (ids: string[]) => invoke<void>("github_image_seen", { ids }),
+  /** Takes one of those off the branch. */
   githubImageRemove: (id: string) => invoke<void>("github_image_remove", { id }),
   /** The repositories with "Always upload to this repository" on. */
   githubImageAlways: () => invoke<GithubImageAlways[]>("github_image_always"),

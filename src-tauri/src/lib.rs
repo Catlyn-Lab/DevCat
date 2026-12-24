@@ -564,6 +564,8 @@ pub fn run() {
             github_images::github_image_answer,
             github_images::github_image_repo,
             github_images::github_image_link,
+            github_images::github_image_uploads,
+            github_images::github_image_seen,
             github_images::github_image_remove,
             github_images::github_image_always,
             github_images::github_image_always_on,

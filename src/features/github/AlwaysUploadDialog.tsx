@@ -48,7 +48,8 @@ export function AlwaysUploadDialog() {
           <p className="text-muted">
             DevCat asks you before an image goes to GitHub. For the private repositories here it doesn't: images go up
             before anyone looks at them, so names or client data in a screenshot become visible to everyone who can see
-            the repository. DevCat then shows you what went up.
+            the repository. DevCat then shows you what went up. It still asks for an agent that works in another
+            folder.
           </p>
           {list.length > 0 ? (
             <ul className="divide-y divide-line rounded-md border border-line">

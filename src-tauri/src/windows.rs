@@ -21,6 +21,11 @@ fn pick_fallback<'a>(labels: impl Iterator<Item = &'a str>, ghosts: &HashSet<Str
     labels.filter(|l| !ghosts.contains(*l)).min_by_key(|l| (*l != "main", *l))
 }
 
+/// Is there a window that shows the app (not only ghost chats'), hidden and minimised ones too?
+pub(crate) fn shows_app<R: Runtime>(app: &AppHandle<R>) -> bool {
+    pick_fallback(app.windows().keys().map(String::as_str), &GHOSTS.lock()).is_some()
+}
+
 /// The window that takes what belongs to none in particular (a phone's terminal or chat, the memory
 /// warning for one). `main` may be gone: closed, or replaced after its web view died.
 #[cfg_attr(feature = "gui", tauri::command)]

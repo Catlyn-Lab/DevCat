@@ -477,8 +477,10 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
     case "mcp_paused": return false;
     case "mcp_set_paused": return null;
     case "mcp_approval_pending": return [];
-    // (`window.__demo.githubImage()` brings up the question, `.githubUploaded()` the message)
+    // (`window.__demo.githubImage()` brings up the question, `.githubUploaded()` adds one to the list)
     case "github_image_pending": return [];
+    case "github_image_uploads": return [];
+    case "github_image_seen": setTimeout(() => emit("github-image-seen", { ids: args.ids }), 30); return null;
     case "github_image_picture": return githubPicture;
     case "github_image_answer":
       if (args.ok && args.always) githubAlways = [...githubAlways, { host: "github.com", repo: "acme/shop", id: 3 }];

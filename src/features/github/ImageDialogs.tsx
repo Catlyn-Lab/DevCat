@@ -1,7 +1,7 @@
 // Pictures for GitHub issues and pull requests (src-tauri/src/github_images.rs): the question
 // before an upload, an agent's or the user's own (the picture, the repository, who can see it), what
-// went up without one ("Always upload to this repository": UploadedToast.tsx), and "Copy
-// as GitHub image link…" of the image viewer and the Review tab. Both are mounted once, in AppShell.
+// went up without one ("Always upload to this repository": UploadedToast.tsx), and "Copy as GitHub
+// image link…" of the image viewer and the Review tab. Both are mounted once, in AppShell.
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { ImageUp } from "lucide-react";
@@ -15,7 +15,7 @@ import type { GithubImageAsk, GithubImageSource, GithubImageUploaded } from "../
 import { IS_MAIN_WINDOW } from "../../lib/windows";
 import { FRESH_MS, leftOver, settled } from "../agent/keys";
 import { fmtSize } from "../files/format";
-import { showUploaded } from "./UploadedToast";
+import { uploaded, uploadedBefore, uploadsGone } from "./UploadedToast";
 
 const useAsks = create<{ asks: GithubImageAsk[] }>(() => ({ asks: [] }));
 const without = (id: string) => useAsks.setState((s) => ({ asks: s.asks.filter((a) => a.id !== id) }));
@@ -32,12 +32,16 @@ export function GithubImagePrompt() {
         if (IS_MAIN_WINDOW && !document.hasFocus()) void getCurrentWindow().requestUserAttention(UserAttentionType.Critical).catch(() => {});
       }),
       listen<{ id: string }>("github-image-resolved", (e) => without(e.payload.id)),
-      listen<GithubImageUploaded>("github-image-uploaded", (e) => showUploaded(e.payload)),
-      // (removed in this window or another)
-      listen<{ id: string }>("github-image-removed", (e) => { toast.dismiss(e.payload.id); }),
+      listen<GithubImageUploaded>("github-image-uploaded", (e) => uploaded(e.payload)),
+      // (removed, or the list closed, in this window or another)
+      listen<{ id: string }>("github-image-removed", (e) => uploadsGone([e.payload.id])),
+      listen<{ ids: string[] }>("github-image-seen", (e) => uploadsGone(e.payload.ids)),
     ];
-    // (a window that opens later)
-    void Promise.all(offs).then(() => api.githubImagePending()).then((l) => l.forEach(add)).catch(() => {});
+    // (a window that opens or reloads later)
+    void Promise.all(offs).then(() => {
+      api.githubImagePending().then((l) => l.forEach(add)).catch(() => {});
+      api.githubImageUploads().then(uploadedBefore).catch(() => {});
+    }).catch(() => {});
     return () => offs.forEach((off) => void off.then((f) => f()).catch(() => {}));
   }, []);
   // a new question is a new dialog: nothing of the last one (its picture) stays
@@ -94,9 +98,10 @@ function Prompt({ ask, more }: { ask: GithubImageAsk; more: number }) {
           {mine ? "This image goes" : <><b>{ask.by}</b> wants to put this image</>} in <span className="font-mono">{ask.repo}</span> on {ask.host}
           {ask.number != null && <>, for <b>#{ask.number}</b>{ask.title ? ` ${ask.title}` : ""}</>}.
         </p>
-        <div className="flex max-h-[42vh] min-h-24 items-center justify-center overflow-hidden rounded-md border border-line bg-raised p-2">
+        {/* (lower on a short window: what's below it, the checkbox's warning last, shows without a scroll) */}
+        <div className="flex max-h-[min(42vh,calc(88vh-400px))] min-h-24 items-center justify-center overflow-hidden rounded-md border border-line bg-raised p-2">
           {picture && !error
-            ? <img src={picture} alt={ask.file} className="max-h-[40vh] max-w-full object-contain" onLoad={() => setSeen(true)} onError={() => setError("This isn't an image DevCat can show, so it can't be uploaded.")} />
+            ? <img src={picture} alt={ask.file} className="max-h-[max(78px,min(40vh,calc(88vh-418px)))] max-w-full object-contain" onLoad={() => setSeen(true)} onError={() => setError("This isn't an image DevCat can show, so it can't be uploaded.")} />
             : <span className="text-[12px] text-muted">{error ?? "Loading the image…"}</span>}
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">

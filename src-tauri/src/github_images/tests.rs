@@ -9,8 +9,19 @@ fn picture() -> Vec<u8> {
     clean::tests::a_png("HOME-ADDRESS")
 }
 
+/// A folder whose git `origin` is `url` (empty: it has none).
+fn folder(name: &str, url: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("devcat-gh-origin-{name}"));
+    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    let origin = if url.is_empty() { String::new() } else { format!("[remote \"origin\"]\n\turl = {url}\n") };
+    std::fs::write(dir.join(".git/config"), origin).unwrap();
+    dir
+}
+
+/// An agent's, working in a folder of acme/app.
 fn job(number: Option<u64>, name: &str) -> Job {
-    Job { by: "Claude Code".into(), repo: None, folder: None, file: "shots/Login 500.png".into(), data: picture(), number, name: Some(name.into()).filter(|n: &String| !n.is_empty()), mcp: true, away: false }
+    static APP: Lazy<PathBuf> = Lazy::new(|| folder("app", "git@github.com:acme/app.git"));
+    Job { by: "Claude Code".into(), repo: None, folder: Some(APP.clone()), file: "shots/Login 500.png".into(), data: picture(), number, name: Some(name.into()).filter(|n: &String| !n.is_empty()), mcp: true, away: false, own: false }
 }
 
 async fn ready(gh: &MockGithub, j: Job) -> Ready {
@@ -135,6 +146,8 @@ async fn alone() -> tokio::sync::MutexGuard<'static, ()> {
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let g = ONE.lock().await;
     crate::secrets::delete(always::KEY);
+    UPLOADED.lock().clear();
+    REUSED.lock().clear();
     g
 }
 
@@ -237,25 +250,89 @@ async fn without_a_readable_list_or_a_window_nothing_goes_up_by_itself() {
 }
 
 #[tokio::test]
+async fn an_agent_is_asked_unless_its_folder_is_that_repository() {
+    let _g = alone().await;
+    let gh = MockGithub::start(Gh { id: 7, ..mock() }).await;
+    always::turn_on(at("acme/app", 7)).unwrap();
+    for (name, url, there) in [
+        ("same", "https://github.com/Acme/App.git", true),
+        ("another", "git@github.com:acme/site.git", false),
+        ("host", "git@ghe.acme.com:acme/app.git", false),
+        ("none", "", false),
+    ] {
+        let dir = folder(name, url);
+        let r = ready(&gh, Job { folder: Some(dir.clone()), ..job(None, "x") }).await;
+        assert_eq!(r.ask.always, there, "{name}: the choice is offered where it counts");
+        assert_eq!(sent(r, false, false).await.0, !there, "{name}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    assert!(sent(ready(&gh, Job { folder: None, ..job(None, "x") }).await, false, false).await.0, "no folder");
+    assert_eq!(always::list(), [at("acme/app", 7)], "asking doesn't turn it off");
+    // the user's own isn't tied to a folder
+    assert!(!sent(ready(&gh, Job { folder: None, own: true, ..job(None, "x") }).await, false, false).await.0);
+}
+
+#[tokio::test]
+async fn with_twenty_not_closed_the_next_one_asks() {
+    let _g = alone().await;
+    let gh = MockGithub::start(Gh { id: 7, ..mock() }).await;
+    always::turn_on(at("acme/app", 7)).unwrap();
+    // does the next one go up by itself?
+    let next = async || {
+        let r = ready(&gh, job(None, "x")).await;
+        let id = r.ask.id.clone();
+        (!sent(r, false, false).await.0, id)
+    };
+    let listed = async || github_image_uploads().await.unwrap().into_iter().map(|u| u.id).collect::<Vec<_>>();
+    let mut ids = vec![];
+    for _ in 0..UNSEEN_MAX {
+        let (by_itself, id) = next().await;
+        assert!(by_itself);
+        ids.insert(0, id);
+    }
+    assert_eq!((ids.len(), listed().await), (20, ids.clone()), "all of them, newest first");
+    let oldest = ids.pop().unwrap();
+    assert!(github_image_picture(oldest.clone()).await.is_ok(), "each keeps its picture");
+    assert!(!next().await.0);
+    // one seen: its picture goes, and the next goes up by itself again
+    github_image_seen(vec![oldest.clone()]).await.unwrap();
+    assert!(github_image_picture(oldest).await.is_err());
+    assert_eq!(listed().await, ids);
+    // one on its way has its place too
+    let going = Going::start().unwrap();
+    assert!(!next().await.0);
+    drop(going);
+    assert!(next().await.0 && !next().await.0);
+}
+
+#[tokio::test]
 async fn remove_takes_away_only_what_this_devcat_added() {
     let _g = alone().await;
     let gh = MockGithub::start(Gh { id: 7, ..mock() }).await;
     always::turn_on(at("acme/app", 7)).unwrap();
-    let up = async |name: &str| {
-        let r = ready(&gh, job(None, name)).await;
+    // (a picture of its own for each `n`)
+    let of = |n: u8, name: &str| Job { data: [&b"GIF89a"[..], &[n, 0, 1, 0, 0, 0, 0, b';']].concat(), ..job(None, name) };
+    let up = async |n: u8, name: &str| {
+        let r = ready(&gh, of(n, name)).await;
         let id = r.ask.id.clone();
         (id, sent(r, false, false).await.1.unwrap())
     };
     let deleted = || gh.sent("DELETE ").len();
-    let (id, link) = up("first").await;
-    assert!(github_image_picture(id.clone()).await.unwrap().starts_with("data:image/png;base64,"));
-    // the same picture again: it isn't this upload's to remove
-    let (again, same) = up("second").await;
+    let (first, _) = up(1, "first").await;
+    assert!(github_image_picture(first.clone()).await.unwrap().starts_with("data:image/gif;base64,"));
+    // the same picture again: not that upload's to remove, and the first one's file is in use twice
+    let (again, same) = up(1, "second").await;
     assert!(same.existed && github_image_remove(again).await.is_err());
+    assert!(github_image_remove(first).await.unwrap_err().to_string().contains("A later upload got this same image"));
+    // also when the user was asked about the later one
+    let (second, _) = up(2, "second").await;
+    assert!(upload(&ready(&gh, of(2, "for another issue")).await).await.unwrap().existed);
+    assert!(github_image_remove(second).await.is_err());
     assert!(github_image_remove("other".into()).await.is_err());
     assert_eq!(deleted(), 0);
 
     // GitHub refuses: it says so, and can be tried again
+    let (id, link) = up(3, "third").await;
     let at = format!("DELETE /repos/acme/app/contents/{}", link.path);
     gh.gh.lock().canned.push((at, 403, json!({ "message": "Protected branch" })));
     let e = github_image_remove(id.clone()).await.unwrap_err().to_string();
@@ -263,12 +340,13 @@ async fn remove_takes_away_only_what_this_devcat_added() {
     gh.gh.lock().canned.clear();
     // two windows at once: one removal, and both are told it's gone
     let before = deleted();
-    let (a, b) = tokio::join!(github_image_remove(id.clone()), github_image_remove(id));
+    let (a, b) = tokio::join!(github_image_remove(id.clone()), github_image_remove(id.clone()));
     assert!(a.is_ok() && b.is_ok());
-    assert_eq!((deleted() - before, gh.gh.lock().files.len()), (1, 0));
+    assert_eq!(deleted() - before, 1);
+    assert!(github_image_picture(id.clone()).await.is_err() && !github_image_uploads().await.unwrap().iter().any(|u| u.id == id));
 
     // another file under that path since: not ours
-    let (id, link) = up("first").await;
+    let (id, link) = up(3, "third").await;
     gh.gh.lock().files = vec![(BRANCH.into(), link.path, b"theirs".to_vec())];
     assert!(github_image_remove(id).await.unwrap_err().to_string().contains("does not match"));
     assert_eq!(gh.gh.lock().files.len(), 1);
