@@ -50,8 +50,8 @@ Nothing to do with relays on (the default): pair and use it anywhere. Without re
 A Claude Code session in a terminal opens as a chat, read from its transcript; **Screen** shows the terminal. A step that
 runs shows how long, and while Claude Code works its status line and newest lines from the terminal show under the chat:
 the transcript only gets a message or a result once it's complete. A message
-sent while Claude Code works shows on the phone that sent it until that chat is closed: Claude Code keeps it in a part of
-the transcript that the computer doesn't send.
+sent while Claude Code works shows at once on the phone that sent it, and as part of the session once Claude Code has
+read it (a computer with an older DevCat doesn't send it: it's then only on that phone, until the chat is closed).
 
 ## Building
 

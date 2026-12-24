@@ -308,11 +308,17 @@ The transcript gets a message or a tool result only once it's complete, so a lon
 that it goes on (`pnpm mobile:check-live`):
 
 - A running step shows how long (`lib/steptime.ts`: the entry's `timestamp`, or when the phone first saw it if that
-  can't be right by the phone's clock). Not while a permission is asked or the computer is away.
+  can't be right by the phone's clock). Not while a permission is asked or the computer is away. A permission's wait
+  doesn't count for the step that waited, and doesn't restart a helper's (`countsFrom`). A step left by a killed run is
+  never part of a new turn: a message is `during` the turn only while Claude Code works (`sentDuring`).
 - Under the last item: Claude Code's status line and newest lines, read from the terminal's screen (`lib/livescreen.ts`,
-  no command of its own). Only while it works; what can't be read shows nothing, and what the chat has already is left
-  out. It redraws by itself (`LivePart`), isn't a live region, and follows Claude Code's screen: check it against a real
-  one when that changes.
+  no command of its own). Only while it works (`terminalWorks`: the hooks say "working", or "waiting" with a status line
+  and no menu, as after a permission allowed at the computer); what can't be read shows nothing. Only the lines after
+  the last one the chat has are shown, and a line of a few letters counts only as a whole (`newLines`). It redraws by
+  itself (`LivePart`), isn't a live region, and moves the list only when it grew.
+- It follows Claude Code's screen: check it against a real one when that changes. In 2.1.358, a message typed while it
+  works sits above the status line (only the last of several says "Queued"), and the status line goes away while a long
+  answer is written, so nothing shows under the chat then.
 
 `claude_transcript` with `from` reads only what was written since the last call (`sessions.rs` `PageIndex`: offsets per
 file, never entries). Its answer must be the whole read's, so it reads all again whenever the file may have been
