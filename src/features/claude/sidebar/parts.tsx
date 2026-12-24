@@ -3,11 +3,13 @@ import clsx from "clsx";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 
-/** Runs `fn` every `ms` while the window is visible (and once when it becomes visible again). */
+/** Runs `fn` every `ms` while the window is visible (and once when it becomes visible again).
+ *  `ms` 0: off. */
 export function useVisibleInterval(fn: () => void, ms: number) {
   const ref = useRef(fn);
   ref.current = fn;
   useEffect(() => {
+    if (!ms) return;
     const t = setInterval(() => { if (!document.hidden) ref.current(); }, ms);
     const vis = () => { if (!document.hidden) ref.current(); };
     document.addEventListener("visibilitychange", vis);

@@ -44,6 +44,7 @@ import { useRunningShells } from "../agent/Shells";
 import { openTerminal } from "../terminal/open";
 import { QuickBar } from "../terminal/QuickBar";
 import { openReviewDialogFor } from "../review/ReviewUrlDialog";
+import { useVisibleInterval } from "./sidebar/parts";
 
 type ClaudeTabT = Extract<Tab, { type: "claude" }>;
 
@@ -369,13 +370,9 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
 
   const setView = useCallback((v: ClaudeView) => useTabs.getState().update(tabId, { view: v } as never), [tabId]);
 
-  // Git status: poll every 5s while this tab is visible.
-  useEffect(() => {
-    if (!active) return;
-    void refreshGit(tabId);
-    const t = setInterval(() => void refreshGit(tabId), 5000);
-    return () => clearInterval(t);
-  }, [active, tabId]);
+  // Git status: poll every 5s while this tab is visible, and the window too.
+  useEffect(() => { if (active) void refreshGit(tabId); }, [active, tabId]);
+  useVisibleInterval(() => void refreshGit(tabId), active ? 5000 : 0);
 
   // ⌥⇧⌘1/2/3 (Ctrl+Alt+Shift elsewhere) — only for the tab the user is in.
   useEffect(() => {
