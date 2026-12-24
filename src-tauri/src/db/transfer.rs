@@ -659,7 +659,7 @@ impl XlsxSink {
             std::fs::create_dir_all(dir)?;
         }
         let mut workbook = rust_xlsxwriter::Workbook::new();
-        let mut sheet = workbook.new_worksheet_with_constant_memory();
+        let mut sheet = workbook.new_worksheet_with_constant_memory().map_err(xlsx_err)?;
         let name: String = o.str("sheetName").unwrap_or("Sheet1").chars().filter(|c| !"[]:*?/\\".contains(*c)).take(31).collect();
         sheet.set_name(if name.is_empty() { "Sheet1" } else { &name }).map_err(xlsx_err)?;
         Ok(Self { path: path.to_path_buf(), workbook, sheet, header: vec![], write_header: o.bool("header", true), row: 0 })

@@ -225,12 +225,11 @@ pub(crate) async fn connect_session(ssh: &SshConfig) -> AppResult<SshSession> {
     if ssh.host.is_empty() {
         return Err(ssh_err("SSH host is empty"));
     }
-    let config = Arc::new(client::Config {
-        nodelay: true,
-        inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(30)),
-        ..Default::default()
-    });
+    let mut config = client::Config::default();
+    config.nodelay = true;
+    config.inactivity_timeout = None;
+    config.keepalive_interval = Some(Duration::from_secs(30));
+    let config = Arc::new(config);
     let ssh_port = if ssh.port == 0 { 22 } else { ssh.port };
     let refused = Arc::new(std::sync::Mutex::new(None));
     let handler = TunnelHandler { host: ssh.host.trim().to_string(), port: ssh_port, refused: refused.clone() };
