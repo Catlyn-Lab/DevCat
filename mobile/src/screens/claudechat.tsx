@@ -6,10 +6,10 @@
 // replayed) and asks the run what's still waiting.
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Bot, ChevronDown, ClipboardList, FolderOpen, GitBranch, ImagePlus, MessageCircleQuestion, MoreVertical, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, TriangleAlert, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { basename, editChanges, str, toBlocks } from "../../../src/features/agent/model";
 import type { AiProvider, ClaudeRunInfo } from "../../../src/lib/types";
-import { CLAUDE_MODES, applyClaude, emptyChat, fromTranscript, questionsOf, withRunInfo, type ClaudeAsk, type ClaudeChatState } from "../lib/claudechat";
+import { CLAUDE_MODES, applyClaude, emptyChat, fromTranscript, questionsOf, stepRuns, withRunInfo, type ClaudeAsk, type ClaudeChatState } from "../lib/claudechat";
 import { errMsg, onEvent } from "../lib/rpc";
 import { host, moveKept, nav, toastErr, top, useApp, useKept } from "../lib/store";
 import { uploadPasteImage } from "../lib/transfer";
@@ -199,7 +199,7 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
   const send = async (text: string, paths: string[] = images): Promise<boolean> => {
     if (!chat || (!text.trim() && !paths.length)) return false;
     const echo = `me-${Date.now()}`;
-    setChat((c) => c && { ...c, busy: true, ended: null, items: [...c.items, { kind: "user", key: echo, text: text.trim(), attachments: paths }] });
+    setChat((c) => c && { ...c, busy: true, ended: null, items: [...c.items, { kind: "user", key: echo, text: text.trim(), attachments: paths, during: stepRuns(c.items) }] });
     try {
       const runId = await live();
       await host("claude_send", { runId, text: text.trim(), images: paths });
@@ -370,12 +370,26 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
 const NO_DECIDE: ItemCtx["onDecide"] = () => {};
 const NO_REPLY: ItemCtx["onReply"] = () => {};
 
-export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: above, whole = false }: {
+/** When a permission was last waited for (0: never): a step it held back counts from then. */
+export function useWaitedUntil(waiting: boolean): number {
+  const [at, setAt] = useState(0);
+  useEffect(() => {
+    if (waiting) return () => setAt(Date.now());
+  }, [waiting]);
+  return at;
+}
+
+export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: above, whole = false, live, waitedUntil }: {
   chat: ClaudeChatState; cwd: string; watchOnly: boolean; onAnswer: (a: ClaudeAsk, d: Record<string, unknown>) => void; onSend: (t: string) => void;
   /** Above the first message ("Show earlier"). */
   top?: ReactNode;
   /** Its text comes a message at a time (a transcript), so "Working" shows until the turn ends. */
   whole?: boolean;
+  /** What's below the last item instead of `idle` (the "Working…" line): the terminal's own words.
+   *  `grown`: its height changed. */
+  live?: (idle: ReactNode, grown: () => void) => ReactNode;
+  /** [`useWaitedUntil`] of a chat whose permissions aren't in `chat.asks`. */
+  waitedUntil?: number;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -414,9 +428,21 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
     setAway(false);
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
-  const lastUser = chat.items.map((i) => i.kind).lastIndexOf("user");
+  // the turn that runs starts at the user's last message (not one sent while a step ran)
+  const lastUser = chat.items.map((i) => i.kind === "user" && !i.during).lastIndexOf(true);
   const blocks = useMemo(() => toBlocks(chat.items), [chat.items]);
-  const ctx: ItemCtx = { cwd, readonly: watchOnly, onDecide: NO_DECIDE, onReply: NO_REPLY };
+  const asked = useWaitedUntil(chat.asks.length > 0);
+  // nor is a step's time known to run while the computer is away
+  const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
+  const ctx: ItemCtx = { cwd, readonly: watchOnly, onDecide: NO_DECIDE, onReply: NO_REPLY, held: chat.asks.length > 0 || !online, notBefore: Math.max(asked, waitedUntil ?? 0) };
+  // what's below the items grew: whoever is at the end stays there
+  const follow = useCallback(() => {
+    const el = scroller.current;
+    if (el && stick.current && !touching.current) el.scrollTop = el.scrollHeight;
+  }, []);
+  const idle = chat.busy && !chat.asks.length && (whole && blocks[blocks.length - 1]?.kind !== "steps"
+    ? <div role="status" className="flex items-center gap-2 text-[12.5px] text-muted"><Spinner className="size-3.5" />Working…</div>
+    : blocks[blocks.length - 1]?.kind !== "steps" && <Working items={chat.items} />);
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
@@ -432,9 +458,7 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
               : <ItemView key={b.item.key} item={b.item} ctx={ctx} working={chat.busy && b.n > lastUser} />)
           )}
           {chat.asks.map((a) => <AskCard key={a.requestId} ask={a} cwd={cwd} watchOnly={watchOnly} onAnswer={onAnswer} />)}
-          {chat.busy && !chat.asks.length && (whole && blocks[blocks.length - 1]?.kind !== "steps"
-            ? <div role="status" className="flex items-center gap-2 text-[12.5px] text-muted"><Spinner className="size-3.5" />Working…</div>
-            : blocks[blocks.length - 1]?.kind !== "steps" && <Working items={chat.items} />)}
+          {live ? live(idle, follow) : idle}
           {chat.ended?.error && <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] whitespace-pre-wrap text-danger">{chat.ended.error}</div>}
           {chat.ended && !chat.ended.error && chat.items.length > 0 && <div className="text-center text-[11.5px] text-faint">Claude Code isn't running: your next message resumes this session.</div>}
         </div>

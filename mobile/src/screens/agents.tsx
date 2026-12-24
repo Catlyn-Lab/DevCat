@@ -13,10 +13,12 @@ import { connectionFor, KIND_LABEL } from "../../../src/features/claude/history"
 import type { AgentStatus, AiConversation, AiProvider, AiSession, AiSessions, ClaudeProject, PtyInfo, SessionMeta } from "../lib/types";
 import { Btn, Confirm, Empty, ErrorBox, Field, IconBtn, Input, Item, Loading, OfflineNote, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad, useResize } from "../ui";
 import { useFocus, useInFocus } from "../lib/focus";
+import { createStore } from "zustand";
+import { readLive, type LiveScreen } from "../lib/livescreen";
 import { claudeAsTerminal, type AgentChoice } from "./chats";
 import { termTheme, useTheme } from "../lib/theme";
-import { Conversation as ChatView, ResumeSheet } from "./claudechat";
-import { useSessionChat, type SessionChat } from "./sessionchat";
+import { Conversation as ChatView, ResumeSheet, useWaitedUntil } from "./claudechat";
+import { LivePart, useSessionChat, type SessionChat } from "./sessionchat";
 import { EditedFiles } from "./agentchat";
 import { hasPrompt, hasSelection, readMenu, sameMenu, takesText, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
 import { useTermTitles } from "../lib/titles";
@@ -151,6 +153,8 @@ export function Terminal({ id }: { id: string }) {
   /** The message box is on the program's screen: what's typed goes there. */
   const [prompt, setPrompt] = useState(true);
   const rescanRef = useRef(() => {});
+  /** What Claude Code says on its screen while it works (`LivePart` draws it). */
+  const [live] = useState(() => createStore<LiveScreen | null>(() => null));
   /** The menu just answered. */
   const answeredMenu = useRef<{ menu: ScreenMenu; at: number } | null>(null);
   /** Just answered: the computer says "waiting" until the step it allowed is done ("on"), or for a
@@ -176,6 +180,7 @@ export function Terminal({ id }: { id: string }) {
   const title = useTermTitles()[id];
   const working = (agent?.status === "working" || (agent?.status === "waiting" && answered === "on")) && !exited;
   const chat = useMemo(() => session.chat && { ...session.chat, busy: working && !asked }, [session.chat, working, asked]);
+  const waitedUntil = useWaitedUntil(!!asked || (agent?.status === "waiting" && !answered));
   // a turn that ended or stopped to ask: what it wrote last
   useEffect(() => { pokeRef.current(); }, [agent?.status]);
   useEffect(() => { setAnswered(null); }, [agent?.status, agent?.since, agent?.message, asked]);
@@ -224,7 +229,7 @@ export function Terminal({ id }: { id: string }) {
         t.resize(r.info.cols, r.info.rows);
         if (!t.element && box.current) t.open(box.current);
         t.reset();
-        t.write(b64ToBytes(r.data), rescan);
+        t.write(b64ToBytes(r.data), printed);
         t.scrollToBottom();
         setError(null);
         setKeys(t, keyboardRef.current);
@@ -251,7 +256,18 @@ export function Terminal({ id }: { id: string }) {
       }, 150);
     };
     rescanRef.current = rescan;
-    const offOut = onEvent<{ id: string; data: string }>("pty-output", (p) => { if (p.id === id) { t.write(b64ToBytes(p.data), rescan); pokeRef.current(); } });
+    // the working screen changes many times a second: it's read twice a second at most
+    let scanLive: ReturnType<typeof setTimeout> | null = null;
+    const printed = () => {
+      rescan();
+      scanLive ??= setTimeout(() => {
+        scanLive = null;
+        if (disposed) return;
+        const now = readLive(screenLines(t));
+        if (JSON.stringify(now) !== JSON.stringify(live.getState())) live.setState(now, true);
+      }, 500);
+    };
+    const offOut = onEvent<{ id: string; data: string }>("pty-output", (p) => { if (p.id === id) { t.write(b64ToBytes(p.data), printed); pokeRef.current(); } });
     const offLag = onEvent<{ id: string }>("pty-lagged", (p) => { if (p.id === id) void attach(); });
     // the computer (or the computer that shows it) gave it another size: draw at that size
     const offSize = onEvent<{ id: string; cols: number; rows: number }>("pty-resize", (p) => {
@@ -262,7 +278,7 @@ export function Terminal({ id }: { id: string }) {
     const offExit = onEvent<{ id: string }>("pty-exit", (p) => { if (p.id === id) setExited(true); });
     void attach();
     reattach.current = () => void attach();
-    const onVis = () => { if (!document.hidden) void attach(); };
+    const onVis = () => { live.setState(null, true); if (!document.hidden) void attach(); };
     document.addEventListener("visibilitychange", onVis);
     // Touch scrolling: xterm scrolls its history with a wheel only, so a finger dragged up or down
     // over the terminal scrolls it here (sideways stays with the page, for "normal text size").
@@ -305,6 +321,7 @@ export function Terminal({ id }: { id: string }) {
       disposed = true;
       unTheme();
       if (scan) clearTimeout(scan);
+      if (scanLive) clearTimeout(scanLive);
       offOut(); offLag(); offExit(); offSize();
       document.removeEventListener("visibilitychange", onVis);
       area?.removeEventListener("touchstart", onTouchStart);
@@ -323,9 +340,11 @@ export function Terminal({ id }: { id: string }) {
     if (!online) wasOffline.current = true;
     else if (wasOffline.current) {
       wasOffline.current = false;
+      // what was read of the screen is old: nothing shows until it's here again
+      live.setState(null, true);
       reattach.current();
     }
-  }, [online]);
+  }, [online, live]);
 
   // keyboard on/off: xterm types through a hidden textarea; read-only, focusing it shows no keyboard
   const keyboardRef = useRef(keyboard);
@@ -504,7 +523,8 @@ export function Terminal({ id }: { id: string }) {
             {session.error && <div className="px-3 pt-2"><ErrorBox error={session.error} onRetry={session.poke} /></div>}
             {!chat ? !session.error && <Loading text="Opening the chat…" /> : (
               <ChatView chat={chat} cwd={cwd} watchOnly={readonly} onAnswer={() => {}} onSend={setText}
-                whole top={<EarlierButton session={session} />} />
+                whole top={<EarlierButton session={session} />} waitedUntil={waitedUntil}
+                live={working && !asked && online ? (idle, grown) => <LivePart screen={live} items={chat.items} idle={idle} grown={grown} /> : undefined} />
             )}
           </div>
         )}

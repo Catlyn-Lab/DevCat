@@ -3,8 +3,9 @@
 // session's history) become the items the DevCat Agent chat draws (src/features/agent/model.ts).
 // Claude Code's tools get the DevCat Agent's names where they do the same thing (Bash → shell,
 // Read → read…), so the rows, folded steps and edited-files list read the same.
-// No runtime imports: `pnpm mobile:check-claude` runs claudechat.check.ts with plain node.
+// No runtime imports but steptime.ts: `pnpm mobile:check-claude` runs claudechat.check.ts with plain node.
 import type { HelperStep, Item, ToolItem } from "../../../src/features/agent/model";
+import { stepSince } from "./steptime.ts";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : null);
@@ -114,7 +115,7 @@ function setItem(c: ClaudeChatState, n: number, it: Item) {
 }
 
 /** Add an assistant message's blocks (live or from the transcript). */
-function addAssistant(c: ClaudeChatState, m: Obj, parent: string | null) {
+function addAssistant(c: ClaudeChatState, m: Obj, parent: string | null, at?: unknown) {
   const msgId = str(m.id) || key("m");
   const blocks = arr(m.content).map(obj).filter((b): b is Obj => !!b);
   if (parent) {
@@ -160,7 +161,7 @@ function addAssistant(c: ClaudeChatState, m: Obj, parent: string | null) {
       const id = str(b.id);
       if (findTool(c.items, id) >= 0) continue;
       const t = asAgentTool(str(b.name), obj(b.input) ?? {});
-      c.items = [...c.items, { kind: "tool", key: key(), id, name: t.name, input: t.input, status: "running", output: "", request: null }];
+      c.items = [...c.items, { kind: "tool", key: key(), id, name: t.name, input: t.input, status: "running", output: "", request: null, since: stepSince(id, at) }];
     }
   }
 }
@@ -292,7 +293,7 @@ export function fromTranscript(entries: unknown[], base: ClaudeChatState = empty
       c.items = [...c.items, { kind: "compacted", key: key(), state: "done", summary: "", tokensBefore: 0 }];
       continue;
     }
-    if (e.type === "assistant" && m) addAssistant(c, m, null);
+    if (e.type === "assistant" && m) addAssistant(c, m, null, e.timestamp);
     else if (e.type === "user" && m) addUser(c, m, null, true);
     if (str(e.sessionId)) c.sessionId = str(e.sessionId);
   }
@@ -301,9 +302,14 @@ export function fromTranscript(entries: unknown[], base: ClaudeChatState = empty
 
 /** The key of a message sent from this phone that isn't in the transcript yet. */
 const SENT = "sent-";
+/** A message sent now is read `during` the turn when a step runs: it doesn't start a new one. */
+export const stepRuns = (items: Item[]) => {
+  const last = items[items.length - 1];
+  return last?.kind === "tool" && last.status === "running";
+};
 /** Show a message at once, before Claude Code writes it to the transcript. */
 export const withSent = (c: ClaudeChatState, text: string): ClaudeChatState =>
-  ({ ...c, items: [...c.items, { kind: "user", key: key(SENT), text, attachments: [] }] });
+  ({ ...c, items: [...c.items, { kind: "user", key: key(SENT), text, attachments: [], during: stepRuns(c.items) }] });
 
 /** Add the entries written since (`fromTranscript`). A message sent from here gives its place to
  *  the transcript's own copy. */

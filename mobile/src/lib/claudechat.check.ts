@@ -120,4 +120,14 @@ const yes = [{ type: "user", message: { content: "yes" } }];
 eq(keepSent(fromTranscript([...again, ...yes]), withSent(fromTranscript(yes), "yes")).items.length, 3, "an older message with the same words isn't the one just sent");
 eq(keepSent(fromTranscript([...again, ...yes, ...yes]), withSent(fromTranscript(yes), "yes")).items.length, 3, "the one just sent arrived");
 
+// a call's time is its entry's, to show how long it runs
+const at = new Date(Date.now() - 60_000).toISOString();
+const run1 = fromTranscript([{ type: "assistant", timestamp: at, message: { id: "R", content: [{ type: "tool_use", id: "since-1", name: "Bash", input: { command: "make" } }] } }]);
+eq(run1.items[0].kind === "tool" && run1.items[0].since, Date.parse(at), "started at its entry's time");
+// a message sent while a step runs doesn't start a new turn: the step goes on
+const meanwhile = withSent(run1, "still there?").items;
+eq(meanwhile[1].kind === "user" && meanwhile[1].during, true, "sent during the turn");
+const after = withSent(emptyChat(), "go").items[0];
+eq(after.kind === "user" && after.during, false, "sent while nothing runs");
+
 console.log("Claude Code chat items OK");

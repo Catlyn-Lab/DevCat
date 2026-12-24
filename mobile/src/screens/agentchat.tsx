@@ -15,6 +15,7 @@ import {
 import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPlanAnswer, AgentPolicy } from "../../../src/lib/types";
 import { errMsg, onEvent } from "../lib/rpc";
 import { asAgentImage } from "../lib/transfer";
+import { elapsed } from "../lib/steptime";
 import { host, nav, openPath, toastErr, top, useApp, useKept } from "../lib/store";
 import { Btn, Confirm, Empty, ErrorBox, Item as Row, Loading, OfflineNote, Screen, Sheet, Spinner, folderName, useResize } from "../ui";
 import { Markdown } from "./files";
@@ -389,7 +390,7 @@ function Conversation({ chat, cwd, ghost, readonly, policy, onSend, onDecide, on
 }
 
 /** `onPlan`: answers a DevCat Agent's plan (Claude Code chats have none). */
-export type ItemCtx = { cwd: string; readonly: boolean; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void; onPlan?: (id: string, a: AgentPlanAnswer) => void };
+export type ItemCtx = { /** A permission is asked for, or the computer is away: no step's time shows. */ held?: boolean; /** Steps count from here at the earliest: one was asked for until then. */ notBefore?: number; cwd: string; readonly: boolean; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void; onPlan?: (id: string, a: AgentPlanAnswer) => void };
 
 function Welcome({ chat, cwd, ghost, policy, onSend }: { chat: Chat; cwd: string; ghost: boolean; policy: AgentPolicy; onSend?: (t: string) => void }) {
   const p = POLICIES.find((x) => x.id === policy)!;
@@ -488,7 +489,7 @@ export const ItemView = memo(function ItemView({ item, ctx, working }: { item: I
       if (item.status === "approval" && item.request) return <ApprovalCard item={item} ctx={ctx} />;
       if (item.status === "question" && item.question) return <QuestionCard item={item} ctx={ctx} />;
       if (item.name === PLAN_READY && str(item.input?.plan)) return item.status === "plan" ? <PlanCard item={item} ctx={ctx} /> : <PlanRow item={item} cwd={ctx.cwd} working={working} />;
-      return <ToolRow item={item} cwd={ctx.cwd} working={working} />;
+      return <ToolRow item={item} cwd={ctx.cwd} working={working} since={ctx.held || item.since === undefined ? undefined : Math.max(item.since, ctx.notBefore ?? 0)} />;
     case "end":
       return <TurnEnd item={item} />;
     case "compacted":
@@ -563,7 +564,25 @@ function StatusIcon({ status }: { status: ToolStatus }) {
   }
 }
 
-function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working: boolean }) {
+/** How long a running step has run. It ticks only while the page is seen. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const run = () => {
+      clearInterval(timer);
+      if (document.hidden) return;
+      setNow(Date.now());
+      timer = setInterval(() => setNow(Date.now()), 1000);
+    };
+    run();
+    document.addEventListener("visibilitychange", run);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", run); };
+  }, []);
+  return <span className="-ml-1 shrink-0 text-muted tabular-nums">· {elapsed(now - since)}</span>;
+}
+
+function ToolRow({ item, cwd, working, since }: { item: ToolItem; cwd: string; working: boolean; /** When it started, to show how long it runs. */ since?: number }) {
   const [open, setOpen] = useState(false);
   const d = describe(item.name, item.input ?? item.progress?.input ?? null, item.status, cwd);
   const size = writing(item);
@@ -574,6 +593,7 @@ function ToolRow({ item, cwd, working }: { item: ToolItem; cwd: string; working:
       <button onClick={() => setOpen(!open)} className="flex w-full min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left active:bg-hover">
         <Icon className="size-3.5 shrink-0 text-muted" />
         <span className={clsx("shrink-0", item.status === "denied" && "text-faint line-through")}>{item.mine && d.verb === "Ran" ? "You ran" : d.verb}</span>
+        {since !== undefined && !stale && item.status === "running" && <Elapsed since={since} />}
         <span className="min-w-0 truncate font-mono text-[12px] text-muted">{d.target}</span>
         {size && <span className="shrink-0 text-[11.5px] text-faint tabular-nums">{size}</span>}
         {d.plus !== undefined && item.input && item.status !== "denied" && <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{d.plus}</span> <span className="text-danger">−{d.minus}</span></span>}

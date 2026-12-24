@@ -1,10 +1,15 @@
 // A Claude Code session that runs in a terminal on the computer, as a chat: its transcript is read
 // as Claude Code writes it, and drawn like the other chats (claudechat.tsx). The terminal itself
-// stays as it is; agents.tsx Terminal types into it and shows its menus as buttons.
-import { useCallback, useEffect, useRef, useState } from "react";
+// stays as it is; agents.tsx Terminal types into it, shows its menus as buttons, and reads what it
+// says while it works (LivePart).
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useStore, type StoreApi } from "zustand";
+import type { Item } from "../../../src/features/agent/model";
 import { continueTranscript, emptyChat, fromTranscript, keepSent, withSent, type ClaudeChatState } from "../lib/claudechat";
+import { newLines, shownText, type LiveScreen } from "../lib/livescreen";
 import { errMsg } from "../lib/rpc";
 import { host } from "../lib/store";
+import { Spinner } from "../ui";
 
 /** Entries read at first, and with each "Show earlier": a long session has tens of thousands. */
 const PAGE = 300;
@@ -42,6 +47,8 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
   const busy = useRef(false);
   const again = useRef(false);
   const wait = useRef(EVERY);
+  /** When the terminal printed last. */
+  const poked = useRef(0);
   const live = useRef({ cwd, sessionId, on });
   live.current = { cwd, sessionId, on };
 
@@ -50,7 +57,7 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
     if (!on || !sessionId) return;
     if (busy.current) { again.current = true; return; }
     busy.current = true;
-    const began = Date.now();
+    let began = Date.now();
     const before = at.current;
     // still the same session, and nothing else read it meanwhile ("Show earlier")
     const mine = () => live.current.sessionId === sessionId && at.current === before;
@@ -62,6 +69,8 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
         have = { start: Math.max(0, total - PAGE), total: -1 };
       }
       const from = have.total < 0 ? have.start : have.total;
+      // the first read of a long session takes the computer a while, later ones don't
+      began = Date.now();
       const p = await readFrom(cwd, sessionId, from);
       if (!mine()) { again.current = true; return; }
       if (p.total < from) {
@@ -85,17 +94,19 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
       else setError(errMsg(e));
     } finally {
       busy.current = false;
-      // the computer reads the whole file each time: a big session is asked for less often
+      // a slow read (a computer that reads the whole file each time, a slow link) is asked for less often
       wait.current = Math.min(15_000, Math.max(EVERY, (Date.now() - began) * 5));
       const other = live.current.sessionId !== sessionId;
-      if (again.current || other) { again.current = false; schedule(other ? 0 : wait.current); }
+      // it printed just before this read, or during it: what it wrote may not have been there yet, and
+      // nothing may print after it
+      if (again.current || other || began - poked.current < EVERY) { again.current = false; schedule(other ? 0 : wait.current); }
     }
   }, []);
   const schedule = (ms: number) => {
     if (timer.current !== undefined) return;
     timer.current = setTimeout(() => { timer.current = undefined; if (!document.hidden) void read(); }, ms);
   };
-  const poke = useCallback(() => schedule(wait.current), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const poke = useCallback(() => { poked.current = Date.now(); schedule(wait.current); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     at.current = null;
@@ -137,4 +148,25 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
   };
 
   return { chat, error, earlier: start > 0, loadingEarlier, showEarlier: () => void showEarlier(), poke, sent: (text) => setChat((c) => withSent(c ?? emptyChat(), text)) };
+}
+
+/** What Claude Code says on its screen while it works: its status line and its newest lines that the
+ *  chat doesn't have. It follows `screen` by itself (the terminal prints all the time, and the chat
+ *  isn't drawn again for that). Not a live region: it would be read out at every change. */
+export function LivePart({ screen, items, idle, grown }: { screen: StoreApi<LiveScreen | null>; items: Item[]; /** Shown when nothing can be read. */ idle: ReactNode; grown: () => void }) {
+  const now = useStore(screen);
+  const shown = useMemo(() => shownText(items), [items]);
+  const lines = now ? newLines(now.lines, shown) : [];
+  useLayoutEffect(grown, [grown, now?.status, lines.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!now) return idle;
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-start gap-2 text-[12.5px] text-muted tabular-nums"><Spinner className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0 break-words">{now.status}</span></div>
+      {lines.length > 0 && (
+        <div className="ml-[7px] flex max-h-[9em] flex-col justify-end overflow-hidden border-l border-line pl-3 font-mono text-[11px] leading-snug break-words whitespace-pre-wrap text-faint">
+          {lines.map((l, i) => <div key={i}>{l}</div>)}
+        </div>
+      )}
+    </div>
+  );
 }

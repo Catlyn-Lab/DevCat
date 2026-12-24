@@ -60,7 +60,43 @@ const QUESTION = [
   "  2. On the server\r\n     A guest cart in the database, found again by a cookie. Needs a migration and a clean-up job.\r\n",
   "  3. Type something.\r\n", RULE, "\r\n  4. Chat about this\r\n\r\nEnter to select · Tab/Arrow keys to navigate · Esc to cancel\r\n",
 ].join("");
-const WORKING = [HISTORY, "⏺ Adding the Apple Pay button to the payment sheet.\r\n\r\n✻ Working… (2m 14s)\r\n\r\n", "─".repeat(58), "\r\n❯ \r\n", "─".repeat(58), "\r\n  bypass permissions on\r\n"].join("");
+const BOX = ["─".repeat(58), "\r\n❯ \r\n", "─".repeat(58), "\r\n  ⏵⏵ accept edits on · esc to interrupt\r\n"].join("");
+const WORKING = [
+  HISTORY, "❯ Add Apple Pay to the payment sheet and run the tests\r\n\r\n",
+  "⏺ The button is in. Now the gateway tests.\r\n\r\n",
+  "⏺ Running the gateway tests · 3m 12s…\r\n",
+  "  ⎿  $ npm run test:gateway (3m 12s · 41 lines)\r\n",
+  "     ✓ charges a new card (1.2s)\r\n     ✓ refunds a captured payment (2.1s)\r\n",
+  "     ✓ rejects an expired card (0.4s)\r\n     waiting for the sandbox to answer: 3-D Secure\r\n",
+  "     (ctrl+b twice to run in background)\r\n\r\n",
+  "\x1b[33m✶ Testing the gateway… (3m 20s · ↓ 4.2k tokens)\x1b[0m\r\n\r\n", BOX,
+].join("");
+// the transcript of that session (T2): its last command still runs
+const at = (ms: number) => new Date(NOW - ms).toISOString();
+const working: unknown[] = [
+  ...Array.from({ length: 8 }, (_, i) => [
+    { type: "user", timestamp: at(900_000 - i * 60_000), message: { role: "user", content: `Check payment method ${i + 1}` } },
+    { type: "assistant", timestamp: at(870_000 - i * 60_000), message: { role: "assistant", content: [{ type: "text", text: `Method ${i + 1} charges and refunds as it should.` }] } },
+  ]).flat(),
+  { type: "user", timestamp: at(260_000), message: { role: "user", content: "Add Apple Pay to the payment sheet and run the tests" } },
+  { type: "assistant", timestamp: at(230_000), message: { role: "assistant", content: [{ type: "tool_use", id: "w-edit", name: "Edit", input: { file_path: `${P("api-gateway")}/src/pay/Sheet.tsx`, old_string: "<CardButton />", new_string: "<CardButton />\n<ApplePayButton />" } }] } },
+  { type: "user", timestamp: at(229_000), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "w-edit", content: "" }] } },
+  { type: "assistant", timestamp: at(200_000), message: { role: "assistant", content: [{ type: "text", text: "The button is in. Now the gateway tests." }] } },
+  { type: "assistant", timestamp: at(192_000), message: { role: "assistant", content: [{ type: "tool_use", id: "w-bash", name: "Bash", input: { command: "npm run test:gateway", description: "Running the gateway tests" } }] } },
+];
+/** The turn of T2 ends: what Claude Code writes, prints and reports. From the console: `__mock.finish()`. */
+function finish() {
+  const now = new Date().toISOString();
+  working.push(
+    { type: "user", timestamp: now, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "w-bash", content: "" }] } },
+    { type: "assistant", timestamp: now, message: { role: "assistant", content: [{ type: "text", text: "All 41 tests pass, with Apple Pay in the payment sheet." }] } },
+  );
+  print("T2", "\x1b[2J\x1b[H⏺ All 41 tests pass, with Apple Pay in the payment sheet.\r\n\r\n✻ Cooked for 3m 41s\r\n\r\n" + BOX);
+  fromComputer("agent-status", { ptyId: "T2", cwd: P("api-gateway"), sessionId: "s2", status: "idle", since: Date.now() });
+}
+function print(id: string, text: string) {
+  fromComputer("pty-output", { id, data: btoa(unescape(encodeURIComponent(text))) });
+}
 
 const projects = ["storefront", "api-gateway", "ui", "payments-worker"].map((n, i) => ({ cwd: P(n), sessionCount: 14 - i * 3, lastActive: new Date(NOW - i * 3_600_000).toISOString() }));
 
@@ -73,7 +109,7 @@ const runInfo = { sessionId: claudeRun.sessionId, cwd: claudeRun.cwd, model: "cl
  *  `__mock.conn("offline")` drops the computer. */
 const fail = new Set<string>();
 const calls: string[] = [];
-(window as unknown as { __mock: unknown }).__mock = { fail, calls, conn: (state: string) => emit("m-conn", { id: MACHINE, state }), event: fromComputer };
+(window as unknown as { __mock: unknown }).__mock = { fail, calls, conn: (state: string) => emit("m-conn", { id: MACHINE, state }), event: fromComputer, finish, print, working };
 
 function files(dir: string) {
   const f = (name: string, isDir: boolean, size = 0, git: string | null = null) => ({ name, path: `${dir}/${name}`, isDir, size, modified: new Date(NOW - 3_600_000).toISOString(), git, ignored: false });
@@ -139,6 +175,8 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
     };
     case "ai_conversation": return { markdown: "# Speed up the product search\n\nCodex in `~/Projects/storefront`\n\n## User\n\nWhy is the search slow? The key is token=[hidden]\n\n## Codex\n\nThe query has no index on `products.name`. I added one: 840 ms to 12 ms.\n", messages: 2, hidden: true };
     case "claude_transcript": {
+      const from = args.from == null ? 0 : Number(args.from);
+      if (args.sessionId === "s2") return args.from == null ? working : { total: working.length, entries: working.slice(from) };
       const entries = [
       ...Array.from({ length: 6 }, (_, i) => [
         { type: "user", message: { role: "user", content: `Step ${i + 1}: look at the checkout flow and tell me what's slow` } },
