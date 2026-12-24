@@ -392,6 +392,15 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
                     .map(|(total, entries)| json!({ "total": total, "entries": entries.into_iter().map(compact_entry).collect::<Vec<_>>() }))),
             }
         }
+        // The session's sub-agents and one's transcript (claude/subagents.rs), for whoever may read the
+        // session's. View only. A command of its own: an older computer refuses it, where an argument on
+        // `claude_transcript` would be passed by and answer with the session's.
+        "claude_subagents" => out(crate::claude::subagents::claude_subagents(local_folder(a!("cwd"))?, a!("sessionId")).await),
+        "claude_subagent_transcript" => {
+            let (from, head) = (arg::<Option<usize>>(args, "from")?.unwrap_or(0), arg::<Option<bool>>(args, "head")?.unwrap_or(false));
+            let page = crate::claude::subagents::claude_subagent_transcript(local_folder(a!("cwd"))?, a!("sessionId"), a!("agentId"), from, head).await;
+            out(page.map(|p| json!({ "total": p.total, "entries": p.entries.into_iter().map(compact_entry).collect::<Vec<_>>(), "prompt": p.prompt })))
+        }
         // the folders any coding agent has past chats in, for the phone's History (FULL_ONLY)
         "ai_folders" => out(crate::ai::history::folders_for_device().await),
         // Past chats of every coding agent, and one as text with its secrets hidden (here, before it
@@ -745,6 +754,23 @@ mod tests {
             assert!(e.as_str().unwrap().contains("Invalid session id"), "{e}");
         }
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A session's sub-agents go to the devices its transcript goes to: read-only ones too, never for
+    /// a folder on an SSH host.
+    #[tokio::test]
+    async fn sub_agents_go_where_the_transcript_goes() {
+        for access in ["full", "readonly"] {
+            let c = Client::for_test(access, "android", "app");
+            let id = uuid::Uuid::new_v4().to_string();
+            for cmd in ["claude_transcript", "claude_subagents", "claude_subagent_transcript"] {
+                // past the access check, to the session that isn't there
+                let e = call(&c, cmd, &json!({ "cwd": "/no/such/folder", "sessionId": id, "agentId": "a1", "from": 0 })).await.unwrap_err();
+                assert!(e.as_str().unwrap().contains("not found"), "{access} {cmd}: {e}");
+                let e = call(&c, cmd, &json!({ "cwd": "ssh://devbox/srv/app", "sessionId": id, "agentId": "a1" })).await.unwrap_err();
+                assert!(e.as_str().unwrap().contains("SSH hosts"), "{cmd}: {e}");
+            }
+        }
     }
 
     /// The phone's Claude Code chats come with the `agents` answer, for read-only phones too.

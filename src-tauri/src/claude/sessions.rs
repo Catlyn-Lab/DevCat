@@ -438,32 +438,40 @@ fn queued_message(v: &Value) -> Option<Value> {
     Some(out)
 }
 
-/// The entry a transcript line is, if the history shows it: a non-sidechain user/assistant/system
-/// line, or a title.
-fn kept_entry(raw: &[u8]) -> Option<Value> {
+/// The entry a transcript line is, if the history shows it: a user/assistant/system line, or a
+/// title. A sub-agent's lines (`isSidechain`) only in its own file (`own`, see `subagents.rs`).
+fn kept_entry(raw: &[u8], own: bool) -> Option<Value> {
     const KEEP: &[&str] = &["user", "assistant", "system", "ai-title", "summary"];
     let v = serde_json::from_str::<Value>(&String::from_utf8_lossy(raw)).ok()?;
     let v = queued_message(&v).unwrap_or(v);
     let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
-    (KEEP.contains(&kind) && v.get("isSidechain").and_then(Value::as_bool) != Some(true)).then_some(v)
+    (KEEP.contains(&kind) && (own || v.get("isSidechain").and_then(Value::as_bool) != Some(true))).then_some(v)
 }
 
 /// Raw lines needed to render history, in file order ([`kept_entry`]).
 fn transcript_from(path: &Path) -> AppResult<Vec<Value>> {
-    Ok(read_lines(path)?.filter_map(|l| kept_entry(l.as_bytes())).collect())
+    entries_of(path, false)
+}
+
+pub(super) fn entries_of(path: &Path, own: bool) -> AppResult<Vec<Value>> {
+    Ok(read_lines(path)?.filter_map(|l| kept_entry(l.as_bytes(), own)).collect())
 }
 
 // ---------------------------------------------------------------- reading only what's new
 
-/// How many transcripts' offsets are remembered ([`PageIndex`]).
-const INDEXED: usize = 4;
+/// How many transcripts' offsets are remembered ([`PageIndex`]). Sub-agents' files are among them:
+/// with fewer, a phone that looks at a few agents loses the long session's offsets, and reads it
+/// whole again when it goes back.
+const INDEXED: usize = 8;
 /// How many bytes before the end of what was read are compared, to see it's still the same file.
 const CHECKED: u64 = 4096;
 
 /// What was read of a transcript, so that a phone's poll (`claude_transcript` with `from`) reads
 /// only what's new: a long session's file is hundreds of megabytes. Offsets, never entries.
 #[derive(Default)]
-struct PageIndex {
+pub(super) struct PageIndex {
+    /// A sub-agent's own file: its `isSidechain` lines are the transcript.
+    pub(super) own: bool,
     /// The file it is: device, inode, when it was made.
     file: (u64, u64, Option<SystemTime>),
     /// Its size and time when last read.
@@ -480,7 +488,7 @@ struct PageIndex {
 /// The transcripts read last, newest first.
 static PAGE_INDEXES: Lazy<Mutex<Vec<(PathBuf, Arc<Mutex<PageIndex>>)>>> = Lazy::new(Default::default);
 
-fn page_index(path: &Path) -> Arc<Mutex<PageIndex>> {
+pub(super) fn page_index(path: &Path) -> Arc<Mutex<PageIndex>> {
     let mut all = PAGE_INDEXES.lock();
     let found = match all.iter().position(|(p, _)| p == path) {
         Some(n) => all.remove(n),
@@ -537,9 +545,9 @@ impl PageIndex {
     /// and, of what was read before, only the entries asked for. None: they aren't where they were.
     fn read(&mut self, file: &mut File, md: &std::fs::Metadata, from: usize) -> std::io::Result<Option<(usize, Vec<Value>)>> {
         let mut entries = Vec::new();
-        let known = self.starts.len();
+        let (own, known) = (self.own, self.starts.len());
         if from < known {
-            lines_between(file, self.starts[from], self.end, |l| entries.extend(kept_entry(l)))?;
+            lines_between(file, self.starts[from], self.end, |l| entries.extend(kept_entry(l, own)))?;
             if entries.len() != known - from {
                 return Ok(None);
             }
@@ -549,7 +557,7 @@ impl PageIndex {
         let at = self.end;
         lines_between(file, at, md.len(), |l| {
             let whole = l.ends_with(b"\n");
-            if let Some(v) = kept_entry(l) {
+            if let Some(v) = kept_entry(l, own) {
                 if self.starts.len() >= from {
                     entries.push(v);
                 }
@@ -570,21 +578,22 @@ impl PageIndex {
 
     /// [`transcript_from`]'s number of entries and those after the first `from`. When the file may
     /// not be the one read before, it's read anew.
-    fn page(&mut self, path: &Path, from: usize) -> AppResult<(usize, Vec<Value>)> {
+    pub(super) fn page(&mut self, path: &Path, from: usize) -> AppResult<(usize, Vec<Value>)> {
+        let own = self.own;
         let mut file = File::open(path)?;
         let md = file.metadata()?;
         if !self.still_reads(&mut file, &md).unwrap_or(false) {
-            *self = Self::default();
+            *self = Self { own, ..Self::default() };
         }
         let read = self.read(&mut file, &md, from);
         // nor is half a read kept
         if !matches!(read, Ok(Some(_))) {
-            *self = Self::default();
+            *self = Self { own, ..Self::default() };
         }
         if let Some(page) = read? {
             return Ok(page);
         }
-        let all = transcript_from(path)?;
+        let all = entries_of(path, own)?;
         Ok((all.len(), all.into_iter().skip(from).collect()))
     }
 }
@@ -658,7 +667,7 @@ pub(crate) fn local_only(cwd: &str, what: &str) -> AppResult<()> {
 }
 
 /// Read the transcript of a session of the folder `cwd` with `read`, off the async threads.
-async fn read_transcript<T: Send + 'static>(cwd: String, session_id: String, read: impl FnOnce(&Path) -> AppResult<T> + Send + 'static) -> AppResult<T> {
+pub(super) async fn read_transcript<T: Send + 'static>(cwd: String, session_id: String, read: impl FnOnce(&Path) -> AppResult<T> + Send + 'static) -> AppResult<T> {
     local_only(&cwd, "Reading the transcript")?;
     if !valid_session_id(&session_id) {
         return Err(AppError::msg(format!("Invalid session id: {session_id}")));
