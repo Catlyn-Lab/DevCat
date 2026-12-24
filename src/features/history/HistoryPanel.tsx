@@ -2,7 +2,7 @@
 import clsx from "clsx";
 import { ChevronDown, ChevronRight, CircleCheck, CircleX, Copy, FileCode2, Maximize2, Pencil, Play, RefreshCw, Search, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { IconButton, Spinner } from "../../components/ui";
+import { Button, IconButton, Spinner } from "../../components/ui";
 import type { HistoryEntry, SavedQuery } from "../../lib/types";
 import { inFocus, useConnections } from "../../store/connections";
 import { useContextMenu, type MenuItem } from "../connections/ContextMenu";
@@ -39,6 +39,9 @@ export default function HistoryPanel() {
     return saved.filter((q) => q.name.toLowerCase().includes(s) || q.query.toLowerCase().includes(s));
   }, [saved, search]);
 
+  // with nothing to show, the error stands alone: no empty lists or zero counts beside it
+  const failed = !!error && !allHistory.length && !allSaved.length;
+
   const savedMenu = (q: SavedQuery): MenuItem[] => [
     { label: "Open", icon: <Play className="size-3.5" />, onClick: () => openSavedQuery(q) },
     { label: "Rename…", icon: <Pencil className="size-3.5" />, onClick: async () => { if (await renameSavedQuery(q)) refresh(); } },
@@ -72,8 +75,14 @@ export default function HistoryPanel() {
         <IconButton title="Open full history" onClick={openHistoryTab}><Maximize2 className="size-3.5" /></IconButton>
       </div>
 
-      {error && <div className="selectable border-b border-line bg-danger/10 px-3 py-2 text-xs text-danger">{error}</div>}
+      {error && (
+        <div className="flex items-start gap-2 border-b border-line bg-danger/10 px-3 py-2 text-xs text-danger">
+          <span className="selectable min-w-0 flex-1 break-words">{error}</span>
+          <Button size="sm" loading={loading} onClick={refresh}>Retry</Button>
+        </div>
+      )}
 
+      {!failed && <>
       <SectionHeader open={savedOpen} onToggle={toggleSaved} label="Saved queries" count={savedFiltered.length} />
       {savedOpen && (
         <div className="max-h-[38%] shrink-0 overflow-y-auto border-b border-line py-0.5">
@@ -121,6 +130,7 @@ export default function HistoryPanel() {
           </button>
         ))}
       </div>
+      </>}
       {menu.element}
     </div>
   );
