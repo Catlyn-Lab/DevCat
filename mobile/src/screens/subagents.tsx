@@ -5,7 +5,7 @@ import clsx from "clsx";
 import { Ban, Bot, Check, ChevronRight, Clock } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { runHolds } from "../lib/follow";
-import { errMsg } from "../lib/rpc";
+import { call, errMsg } from "../lib/rpc";
 import { host, nav, useApp } from "../lib/store";
 import { cardOf, listShown, noSuchCommand, onPhoneClock, ordered, pollAfter, stateText, summaryText, sessionLife, wroteText, type Agent, type Life, type SubAgentList } from "../lib/subagents";
 import { ErrorBox, Loading, OfflineNote, Screen, Sheet, Spinner } from "../ui";
@@ -29,8 +29,19 @@ export interface Helpers {
 
 const useOnline = () => useApp((s) => s.conn[s.current ?? ""]?.state === "online");
 
+/** The computer each held run is on: another one may be selected when it's let go of. */
+const runOn = new Map<string, string>();
+const hold = runHolds((runId) => {
+  const id = runOn.get(runId);
+  runOn.delete(runId);
+  if (id) void call(id, "claude_detach", { runId }).catch(() => {});
+});
 /** Hold a phone's Claude Code run while a screen follows it (a chat, or an agent's page from it). */
-export const holdRun = runHolds((runId) => void host("claude_detach", { runId }).catch(() => {}));
+export function holdRun(runId: string): () => void {
+  const id = useApp.getState().current;
+  if (id && !runOn.has(runId)) runOn.set(runId, id);
+  return hold(runId);
+}
 
 /** Follow the run `runId` while this screen is there, and again after the connection was away. */
 function useFollow(runId: string | undefined, online: boolean) {

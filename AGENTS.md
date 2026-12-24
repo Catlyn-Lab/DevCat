@@ -328,8 +328,9 @@ that it goes on (`pnpm mobile:check-live`):
 file, never entries). Its answer must be the whole read's, so it reads all again whenever the file may have been
 written anew.
 
-These reads and the sub-agents' come every few seconds, and the audit log keeps only its newest rows: it gets the read
-that opens one (`head`, or a transcript from its start) and refusals, never the polls (`dispatch::audited`).
+These reads and the sub-agents' come every few seconds, and the audit log keeps only its newest rows: it gets
+one row per device and chat or agent in 30 minutes, and every refusal (`dispatch::audited`). The computer decides that by
+itself, never by what the phone says of a read, or a changed app could read without a row.
 
 A session's **sub-agents** (`claude/subagents.rs`, `mobile/src/screens/subagents.tsx`, rules in `lib/subagents.ts`) are
 read from `<project>/<session>/subagents/` (`agent-<id>.jsonl` and `.meta.json`). View only. Keep:

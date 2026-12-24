@@ -91,7 +91,9 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
       try {
         const info = await host<ClaudeRunInfo>("claude_attach", { runId: id });
         run.current = id;
+        // (left meanwhile: the computer follows it for this phone, so let go of it)
         if (here.current) follow(id);
+        else holdRun(id)();
         setTheirs(!mine);
         return info;
       } catch {
@@ -102,6 +104,7 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
     const r = await host<Started>("claude_start", { cwd, opts: { resume: session.current, permissionMode, providerId: providerId || null } });
     run.current = r.runId;
     if (here.current) follow(r.runId);
+    else holdRun(r.runId)();
     setTheirs(false);
     if (r.reused && r.optionsIgnored) setNote("This session was already running, so it keeps the account, model and mode it started with.");
     return r.info;

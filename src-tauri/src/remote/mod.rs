@@ -286,7 +286,7 @@ impl Backend for AppBackend {
         let ghost = cmd.starts_with("agent_")
             && (args.get("ghost").and_then(Value::as_bool) == Some(true) || args.get("sessionId").and_then(Value::as_str).is_some_and(crate::agent::is_ghost));
         let r = dispatch::call(client, cmd, &args).await;
-        if !ghost && dispatch::audited(cmd, &args, &r) {
+        if !ghost && dispatch::audited(&client.device.id, cmd, &args, &r) {
             if let Some(rm) = REMOTE.get() {
                 rm.host.store.audit(&AuditEntry {
                     at: now_ms(),

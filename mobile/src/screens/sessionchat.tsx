@@ -21,12 +21,12 @@ interface Page { total: number; entries: unknown[]; /** A sub-agent's task, when
 /** The entries after the first `from` (a computer too old for `from` sends them all): of the
  *  session, or of one of its sub-agents. */
 async function readFrom(cwd: string, sessionId: string, from: number, agentId?: string, head?: boolean, /** The task, if it was sent before. */ task: string | null = null): Promise<Page> {
-  // `head`: the read that opens it. The computer logs that one, and sends an agent's task with it.
+  // `head`: the read that opens it, which an agent's task comes with
   if (agentId) {
     const p = await host<Page>("claude_subagent_transcript", { cwd, sessionId, agentId, from, head }).catch((e) => { throw tooOld(e); });
     return { ...p, entries: agentEntries(p.entries, p.prompt ?? task) };
   }
-  const r = await host<Page | unknown[]>("claude_transcript", { cwd, sessionId, from, head });
+  const r = await host<Page | unknown[]>("claude_transcript", { cwd, sessionId, from });
   return Array.isArray(r) ? { total: r.length, entries: r.slice(from) } : r;
 }
 

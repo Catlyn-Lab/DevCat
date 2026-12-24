@@ -210,28 +210,53 @@ pub const NOT_AUDITED: &[&str] = &["pty_write", "pty_resize", "pty_attach", "pty
 /// Calls the log only has when they fail: what screens read again and again in the background.
 const READS: &[&str] = &["ai_folders", "mcp_approval_pending", "fs_list", "list_connections", "list_projects", "open_connection_ids", "host_info", "claude_projects", "claude_sessions", "claude_subagents", "ai_providers_list", "ai_usage", "keep_awake_status", "net_list", "net_status", "db_children", "db_list_databases", "saved_queries_list", "history_list", "k8s_connect", "k8s_namespaces", "k8s_list", "k8s_cluster_overview", "k8s_metrics", "db_table_structure"];
 
-/// Whether a call goes into the audit log (`r`: what it answered): changes and data reads, not the
-/// background refreshes, and every other call that failed.
+/// How long the reads of an open Claude Code chat or sub-agent stay one row of the audit log.
+const SAME_READ: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// (device, call, session, agent, whether it worked) → when it was logged last.
+type ReadKey = (String, String, String, String, bool);
+static READ_LOGGED: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<ReadKey, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+
+/// Whether a call of `device` goes into the audit log (`r`: what it answered): changes and data reads,
+/// not the background refreshes, and every other call that failed.
 ///
 /// A Claude Code chat's transcript and its sub-agents are read every few seconds while the chat is
-/// open, and the log keeps only its newest rows: of these, only the read that opens one is logged
-/// (`head`, or a transcript from its start). What isn't there yet isn't logged either; a refusal is.
-pub fn audited(cmd: &str, args: &Value, r: &CallResult) -> bool {
-    if NOT_AUDITED.contains(&cmd) {
+/// open, and the log keeps only its newest rows: a device's reads of the same one are logged once in
+/// [`SAME_READ`]. What the phone asks for (`from`, `head`) has no say in it, or a changed app could
+/// read a chat without a row. A refusal is always logged.
+pub fn audited(device: &str, cmd: &str, args: &Value, r: &CallResult) -> bool {
+    if NOT_AUDITED.contains(&cmd) || (r.is_ok() && READS.contains(&cmd)) {
         return false;
     }
-    let head = args.get("head").and_then(Value::as_bool) == Some(true);
-    let opens = match cmd {
-        "claude_transcript" => head || args.get("from").and_then(Value::as_u64).unwrap_or(0) == 0,
-        "claude_subagent_transcript" => head,
-        "claude_subagents" => false,
-        _ => return r.is_err() || !(READS.contains(&cmd) || audit_skip(cmd, args)),
-    };
-    let missing = |e: &str| (e.starts_with("Session ") || e.starts_with("Sub-agent ")) && e.ends_with(" not found");
-    match r {
-        Ok(_) => opens,
-        Err(e) => opens || !e.as_str().is_some_and(missing),
+    if !matches!(cmd, "claude_transcript" | "claude_subagents" | "claude_subagent_transcript") {
+        return r.is_err() || !audit_skip(cmd, args);
     }
+    // not there (yet): asked for again and again too
+    let missing = |e: &str| (e.starts_with("Session ") || e.starts_with("Sub-agent ")) && e.ends_with(" not found");
+    if matches!(r, Err(e) if !e.as_str().is_some_and(missing)) {
+        return true;
+    }
+    let id = |k: &str| short_id(args, k).unwrap_or_default();
+    let now = std::time::Instant::now();
+    let mut logged = READ_LOGGED.lock();
+    if logged.len() >= 4096 {
+        logged.retain(|_, at| now.duration_since(*at) < SAME_READ);
+        // (one row too many, never one too few)
+        if logged.len() >= 4096 {
+            logged.clear();
+        }
+    }
+    match logged.entry((device.into(), cmd.into(), id("sessionId"), id("agentId"), r.is_ok())) {
+        std::collections::hash_map::Entry::Occupied(e) if now.duration_since(*e.get()) < SAME_READ => false,
+        e => {
+            e.insert_entry(now);
+            true
+        }
+    }
+}
+
+/// An id as the phone sent it, not a whole page of one.
+fn short_id(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(Value::as_str).map(|v| v.chars().take(128).collect())
 }
 
 /// A file transfer is many calls: log a download once (first piece) and an upload once (last piece).
@@ -695,8 +720,7 @@ pub(super) fn local_folder(cwd: String) -> Result<String, Value> {
 /// One line for the audit log: the call and its most telling arguments (never passwords).
 pub fn audit_detail(cmd: &str, args: &Value) -> Option<String> {
     let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
-    // an id as the phone sent it: not a whole page of one
-    let id = |k: &str| s(k).map(|v| v.chars().take(128).collect::<String>());
+    let id = |k: &str| short_id(args, k);
     let d = match cmd {
         "claude_transcript" | "claude_subagents" => id("sessionId").map(|v| format!("session {v}")),
         "claude_subagent_transcript" => id("sessionId").map(|v| format!("session {v}, agent {}", id("agentId").unwrap_or_default())),
@@ -814,57 +838,60 @@ mod tests {
     }
 
     /// An open chat or sub-agent page reads every few seconds, and the log keeps its newest rows only:
-    /// the opening is logged, with what was opened, not the reads after it.
+    /// one row for each that a device opens, whatever it asks for.
     #[tokio::test]
     async fn open_chats_dont_fill_the_audit_log() {
         let ok: CallResult = Ok(Value::Null);
-        let max = 9_007_199_254_740_991_u64;
-        // the openings: a transcript from its start, or marked so (a long one is read from further on)
-        for (cmd, args) in [
-            ("claude_transcript", json!({ "sessionId": "s1" })),
-            ("claude_transcript", json!({ "sessionId": "s1", "from": 0 })),
-            ("claude_transcript", json!({ "sessionId": "s1", "from": 700, "head": true })),
-            ("claude_subagent_transcript", json!({ "sessionId": "s1", "agentId": "a1", "from": 0, "head": true })),
-        ] {
-            assert!(audited(cmd, &args, &ok), "{cmd} {args}");
+        let dev = uuid::Uuid::new_v4().to_string();
+        // no way to ask leaves the log without a row: not from further on, nor without `head`
+        for (n, args) in [json!({}), json!({ "from": 0 }), json!({ "from": 1 }), json!({ "from": 700, "head": false }), json!({ "from": "x" })].into_iter().enumerate() {
+            for cmd in ["claude_transcript", "claude_subagent_transcript"] {
+                let mut args = args.clone();
+                args["sessionId"] = json!(format!("s{n}"));
+                args["agentId"] = json!("a1");
+                assert!(audited(&dev, cmd, &args, &ok), "{cmd} {args}");
+                for from in [0, 5, 9] {
+                    args["from"] = json!(from);
+                    assert!(!audited(&dev, cmd, &args, &ok), "a poll: {cmd} {args}");
+                }
+            }
         }
-        // the reads after it, the question how long it is, the list's polls
-        for (cmd, args) in [
-            ("claude_transcript", json!({ "sessionId": "s1", "from": 12 })),
-            ("claude_transcript", json!({ "sessionId": "s1", "from": max })),
-            ("claude_subagent_transcript", json!({ "sessionId": "s1", "agentId": "a1", "from": 0 })),
-            ("claude_subagent_transcript", json!({ "sessionId": "s1", "agentId": "a1", "from": 5, "head": false })),
-            ("claude_subagents", json!({ "sessionId": "s1" })),
-        ] {
-            assert!(!audited(cmd, &args, &ok), "{cmd} {args}");
-        }
+        // another agent, another session and another device have a row of their own
+        let a = json!({ "sessionId": "s1", "agentId": "a1", "cwd": "/w", "from": 9 });
+        assert!(audited(&dev, "claude_subagent_transcript", &json!({ "sessionId": "s1", "agentId": "a2" }), &ok));
+        assert!(audited(&dev, "claude_transcript", &json!({ "sessionId": "s99", "from": 9 }), &ok));
+        assert!(audited(&uuid::Uuid::new_v4().to_string(), "claude_subagent_transcript", &a, &ok));
+        // and the same one later
+        let Some(before) = std::time::Instant::now().checked_sub(SAME_READ) else { return };
+        READ_LOGGED.lock().iter_mut().filter(|(k, _)| k.0 == dev).for_each(|(_, at)| *at = before);
+        assert!(audited(&dev, "claude_subagent_transcript", &a, &ok) && !audited(&dev, "claude_subagent_transcript", &a, &ok));
+        // the list's polls say nothing of what's in an agent
+        assert!(!audited(&dev, "claude_subagents", &a, &ok));
 
-        // a session that has no transcript yet, or an agent that isn't there: as the calls answer
         let c = Client::for_test("readonly", "android", "app");
         let id = uuid::Uuid::new_v4().to_string();
         for cmd in ["claude_transcript", "claude_subagents", "claude_subagent_transcript"] {
-            let args = json!({ "cwd": "/no/such/folder", "sessionId": id, "agentId": "a1", "from": max });
+            // a session that has no transcript yet, or an agent that isn't there: once
+            let args = json!({ "cwd": "/no/such/folder", "sessionId": id, "agentId": "a1", "from": 0 });
             let r = call(&c, cmd, &args).await;
-            assert!(r.is_err() && !audited(cmd, &args, &r), "{cmd}: {r:?}");
-            // a refusal is logged, poll or not
+            assert!(r.is_err() && audited(&dev, cmd, &args, &r) && !audited(&dev, cmd, &args, &r), "{cmd}: {r:?}");
+            // which doesn't stand for the reads once it's there
+            assert_eq!(audited(&dev, cmd, &args, &ok), cmd != "claude_subagents", "{cmd}");
+            // a refusal: each time
             let args = json!({ "cwd": "ssh://devbox/srv/app", "sessionId": id, "agentId": "a1", "from": 9 });
             let r = call(&c, cmd, &args).await;
-            assert!(r.is_err() && audited(cmd, &args, &r), "{cmd}: {r:?}");
-        }
-        let refused: CallResult = Err(json!("This device has read-only access."));
-        for cmd in ["claude_transcript", "claude_subagents", "claude_subagent_transcript"] {
-            assert!(audited(cmd, &json!({ "from": 9 }), &refused), "{cmd}");
+            assert!(r.is_err() && audited(&dev, cmd, &args, &r) && audited(&dev, cmd, &args, &r), "{cmd}: {r:?}");
         }
 
         // what was opened
-        let a = json!({ "sessionId": "s1", "agentId": "a1", "cwd": "/w" });
         assert_eq!(audit_detail("claude_subagent_transcript", &a).unwrap(), "session s1, agent a1");
         assert_eq!(audit_detail("claude_transcript", &a).unwrap(), "session s1");
         assert_eq!(audit_detail("claude_transcript", &json!({ "sessionId": "x".repeat(9000) })).unwrap().len(), "session ".len() + 128);
 
         // the rest is as before
-        assert!(audited("db_execute", &json!({}), &ok) && !audited("list_connections", &json!({}), &ok) && audited("list_connections", &json!({}), &refused));
-        assert!(!audited("agents", &json!({}), &refused) && !audited("fs_download", &json!({ "offset": 5 }), &ok));
+        let refused: CallResult = Err(json!("This device has read-only access."));
+        assert!(audited(&dev, "db_execute", &json!({}), &ok) && !audited(&dev, "list_connections", &json!({}), &ok) && audited(&dev, "list_connections", &json!({}), &refused));
+        assert!(!audited(&dev, "agents", &json!({}), &refused) && !audited(&dev, "fs_download", &json!({ "offset": 5 }), &ok));
     }
 
     #[test]
