@@ -3,7 +3,7 @@
 // folders dialogs, since AppShell mounts this once.
 import clsx from "clsx";
 import { ArrowLeft, CheckCircle2, PlugZap, XCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button, Dialog, ErrorBox, Spinner } from "../../components/ui";
 import { KIND_META, KindIcon } from "../../components/ui/KindIcon";
@@ -13,7 +13,7 @@ import { newConnection, useConnections } from "../../store/connections";
 import { useUi } from "../../store/ui";
 import {
   AdvancedSection, DockerSection, IdentitySection, JdbcSection, KubernetesSection, RabbitSection, ServerSection, SqliteSection, SshSection, SshSessionSection,
-  SslSection, SSH_KINDS, SSL_KINDS, suggestName, URL_KINDS, emptySsh,
+  SslSection, SSH_KINDS, SSL_KINDS, suggestName, URL_KINDS, emptySsh, badPort, PORT_MESSAGE, type Problem,
 } from "./dialog/sections";
 import { isVariant } from "../ssh/variants";
 import { DialogHost } from "./dialogs";
@@ -49,6 +49,9 @@ const KIND_BLURB: Record<ConnectionKind, string> = {
   ssh: "Terminal, SFTP and agents on a server",
   jdbc: "Any database with a JDBC driver: SQLBase, Oracle, Db2…",
 };
+
+/** Kinds with a Host field that falls back to localhost when left empty. */
+const HOST_KINDS: ConnectionKind[] = ["postgres", "mysql", "mssql", "mongodb", "redis", "rabbitmq"];
 
 type Section = "general" | "ssl" | "ssh" | "advanced";
 type TestState = { status: "idle" } | { status: "testing" } | { status: "ok"; message: string } | { status: "error"; message: string };
@@ -86,7 +89,14 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
   const [section, setSection] = useState<Section>("general");
   const [test, setTest] = useState<TestState>({ status: "idle" });
   const [saving, setSaving] = useState(false);
-  const [nameError, setNameError] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const form = useRef<HTMLFormElement>(null);
+  // what was filled in for a type, kept while another one is picked
+  const drafts = useRef(new Map<ConnectionKind, { cfg: ConnectionConfig; useUrl: boolean }>());
+
+  useEffect(() => {
+    if (problem) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [problem]);
 
   useEffect(() => {
     if (!id) return;
@@ -104,7 +114,7 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
   const set = (patch: Partial<ConnectionConfig>) => {
     setCfg((c) => (c ? { ...c, ...patch } : c));
     setTest({ status: "idle" });
-    if ("name" in patch) setNameError(false);
+    setProblem(null);
   };
   const setOpt = (key: string, value: string | null) => {
     setCfg((c) => {
@@ -114,13 +124,27 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
       return { ...c, options };
     });
     setTest({ status: "idle" });
+    setProblem(null);
   };
 
   const pickKind = (k: ConnectionKind) => {
-    setCfg((c) => freshConfig(k, c?.projectId ?? projectId));
-    setUseUrl(false);
+    const draft = drafts.current.get(k);
+    setCfg(draft?.cfg ?? freshConfig(k, projectId));
+    setUseUrl(draft?.useUrl ?? false);
     setSection("general");
     setTest({ status: "idle" });
+    setProblem(null);
+  };
+
+  const backToKinds = () => {
+    if (cfg) drafts.current.set(cfg.kind, { cfg, useUrl });
+    setCfg(null);
+  };
+
+  /** Whether a new connection's form was filled in at all (an emptied field counts as untouched). */
+  const filledIn = (c: ConnectionConfig) => {
+    const text = (v: ConnectionConfig) => JSON.stringify(v, (_, x) => (x === "" ? null : x));
+    return text(c) !== text(freshConfig(c.kind, c.projectId ?? null, parentId));
   };
 
   /** Normalize the form state into what the backend expects. */
@@ -161,14 +185,51 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
     }
     out.group = null;
     out.projectId = c.projectId || null;
+    // a port in a field that isn't used (a URL, a tunnel turned off) mustn't stop the save
+    if (badPort(out.port) && out.url) out.port = KIND_META[c.kind].defaultPort ?? null;
+    if (out.ssh && !out.ssh.enabled && badPort(out.ssh.port)) out.ssh = { ...out.ssh, port: 22 };
     return out;
+  };
+
+  /** A port out of range, in a field that is used. */
+  const portProblem = (out: ConnectionConfig): Problem | null =>
+    badPort(out.port) ? { field: "port", message: PORT_MESSAGE }
+      : out.ssh?.enabled && badPort(out.ssh.port) ? { field: "sshPort", message: PORT_MESSAGE }
+        : null;
+
+  /** The first thing that stops a save: what the kind needs, then the ports, then a name. */
+  const saveProblem = (c: ConnectionConfig, out: ConnectionConfig): Problem | null => {
+    if (out.kind === "sqlite" && !out.filePath?.trim()) {
+      return { field: "filePath", message: out.ssh?.enabled ? "Type the database file's path on the SSH host." : "Choose a database file." };
+    }
+    if (out.kind === "jdbc" && !out.url) return { field: "url", message: "Type the JDBC URL." };
+    if (out.kind === "jdbc" && !out.options.driverJars?.trim()) return { field: "driverJars", message: "Give the driver's jar." };
+    // a variant's empty host is its session's
+    if (out.kind === "ssh" && !isVariant(out) && !out.host) return { field: "host", message: "Host is required." };
+    const byUrl = useUrl && URL_KINDS.includes(out.kind);
+    if (byUrl && !out.url) return { field: "url", message: "URL is required." };
+    const port = portProblem(out);
+    if (port) return port;
+    if (out.name) return null;
+    const noHost = HOST_KINDS.includes(c.kind) && !byUrl && !c.options.amqpUrl && !c.host.trim();
+    return noHost
+      ? { field: "host", message: "Type a host, or a name to connect to localhost." }
+      : { field: "name", message: "Name is required." };
+  };
+
+  const showProblem = (p: Problem) => {
+    setProblem(p);
+    setSection(p.field === "sshPort" ? "ssh" : "general");
   };
 
   const runTest = async () => {
     if (!cfg) return;
+    const out = finalize(cfg);
+    const bad = portProblem(out);
+    if (bad) return showProblem(bad);
     setTest({ status: "testing" });
     try {
-      const v = await api.testConnection(finalize(cfg));
+      const v = await api.testConnection(out);
       setTest({ status: "ok", message: v || "Connected" });
     } catch (e) {
       setTest({ status: "error", message: errMsg(e) });
@@ -178,19 +239,8 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
   const submit = async () => {
     if (!cfg || saving) return;
     const out = finalize(cfg);
-    if (!out.name) {
-      setNameError(true);
-      setSection("general");
-      return;
-    }
-    if (out.kind === "sqlite" && !out.filePath?.trim()) {
-      toast.error(out.ssh?.enabled ? "Type the database file's path on the SSH host" : "Choose a database file");
-      return;
-    }
-    if (out.kind === "jdbc" && (!out.url || !out.options.driverJars?.trim())) {
-      toast.error("Give the JDBC URL and the driver's jar");
-      return;
-    }
+    const stop = saveProblem(cfg, out);
+    if (stop) return showProblem(stop);
     setSaving(true);
     try {
       const saved = await useConnections.getState().save(out);
@@ -206,7 +256,7 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
   // ---- step 1: kind picker
   if (!editing && !cfg) {
     return (
-      <Dialog open title="New connection" width={640} onClose={close}>
+      <Dialog open title="New connection" width={640} onClose={close} dirty={[...drafts.current.values()].some((d) => filledIn(d.cfg))}>
         <div className="grid grid-cols-2 gap-2">
           {KINDS.map((k, i) => (
             <button
@@ -247,12 +297,12 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
     { id: "advanced", label: "Advanced" },
   ];
   const activeSection = sections.some((s) => s.id === section) ? section : "general";
-  const sp = { cfg, set, setOpt };
+  const sp = { cfg, set, setOpt, problem };
 
   const title = (
     <span className="flex items-center gap-2">
       {!editing && !validKind && (
-        <button type="button" title="Choose another type" onClick={() => setCfg(null)} className="-ml-1 rounded p-0.5 text-muted hover:bg-hover hover:text-fg">
+        <button type="button" title="Choose another type" onClick={backToKinds} className="-ml-1 rounded p-0.5 text-muted hover:bg-hover hover:text-fg">
           <ArrowLeft className="size-4" />
         </button>
       )}
@@ -269,6 +319,8 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
       title={title}
       width={640}
       onClose={close}
+      // a new one is compared with an untouched form: what was typed for another type doesn't count
+      dirty={editing ? undefined : filledIn(cfg)}
       footer={
         <>
           <Button type="button" onClick={runTest} loading={test.status === "testing"} className="mr-auto">
@@ -280,6 +332,7 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
       }
     >
       <form
+        ref={form}
         id="devcat-conn-form"
         autoComplete="off"
         onSubmit={(e) => { e.preventDefault(); submit(); }}
@@ -305,7 +358,6 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
           {activeSection === "general" && (
             <>
               <IdentitySection {...sp} noProject={variant} />
-              {nameError && <div className="pl-[144px] text-[11px] text-danger">Name is required.</div>}
               <div className="my-1 h-px bg-line" />
               {cfg.kind === "sqlite" ? <SqliteSection {...sp} />
                 : cfg.kind === "kubernetes" ? <KubernetesSection {...sp} />
