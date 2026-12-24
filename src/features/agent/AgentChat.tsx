@@ -431,13 +431,33 @@ function ContextLine({ tabId }: { tabId: string }) {
   );
 }
 
+/** How often a streaming answer is parsed again (ms): the whole text each time, so not every frame. */
+const STREAM_PARSE_MS = 100;
+
+/** `value`, taken at most once per `ms` while `live`; itself as soon as it isn't. */
+function useThrottled<T>(value: T, ms: number, live: boolean): T {
+  const [shown, setShown] = useState(value);
+  const latest = useRef(value);
+  latest.current = value;
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const stop = () => { clearTimeout(timer.current); timer.current = undefined; };
+  // one timer at a time: a new value doesn't push it back, so a fast stream still shows
+  useEffect(() => {
+    if (!live) stop();
+    else timer.current ??= setTimeout(() => { timer.current = undefined; setShown(latest.current); }, ms);
+  }, [value, ms, live]);
+  useEffect(() => stop, []);
+  return live ? shown : value;
+}
+
 function Answer({ item, cwd }: { item: Extract<Item, { kind: "answer" }>; cwd: string }) {
   // Shown while the model thinks, folded once it answers; a click always wins.
   const [choice, setChoice] = useState<boolean | null>(null);
   const thinkingLive = item.streaming && !item.text;
   const open = choice ?? thinkingLive;
-  // While streaming, the Markdown re-render runs at low priority (typing and scrolling stay smooth).
-  const text = useDeferredValue(item.text);
+  // While streaming, the Markdown re-render runs at low priority (typing and scrolling stay smooth)
+  // and only a few times a second.
+  const text = useDeferredValue(useThrottled(item.text, STREAM_PARSE_MS, item.streaming));
   const thinking = useDeferredValue(item.thinking);
   return (
     <div className="flex flex-col gap-1.5">
