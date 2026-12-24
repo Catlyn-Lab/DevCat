@@ -107,6 +107,9 @@ pub struct SheetData {
     pub name: String,
     pub rows: Vec<Vec<String>>,
     pub truncated: bool,
+    /// Why the sheet couldn't be read (its `rows` are then empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -511,14 +511,25 @@ impl StatusIndex {
 
 static STATUS_CACHE: Lazy<Mutex<HashMap<PathBuf, (Instant, Arc<StatusIndex>)>>> = Lazy::new(Default::default);
 
+/// One `git status` at a time per repo: the file tree lists every open folder at once, and each
+/// would start its own before the first one's answer is in the cache.
+static STATUS_RUNNING: Lazy<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = Lazy::new(Default::default);
+
+fn cached_status(root: &Path) -> Option<Arc<StatusIndex>> {
+    let mut cache = STATUS_CACHE.lock();
+    cache.retain(|_, (t, _)| t.elapsed() < STATUS_CACHE_TTL);
+    cache.get(root).map(|(_, idx)| idx.clone())
+}
+
 /// Cached (~2s) status markers for the repo at `root`. None if git fails.
 pub(super) async fn status_index(root: &Path) -> Option<Arc<StatusIndex>> {
-    {
-        let mut cache = STATUS_CACHE.lock();
-        cache.retain(|_, (t, _)| t.elapsed() < STATUS_CACHE_TTL);
-        if let Some((_, idx)) = cache.get(root) {
-            return Some(idx.clone());
-        }
+    if let Some(idx) = cached_status(root) {
+        return Some(idx);
+    }
+    let turn = STATUS_RUNNING.lock().entry(root.to_path_buf()).or_default().clone();
+    let _turn = turn.lock().await;
+    if let Some(idx) = cached_status(root) {
+        return Some(idx);
     }
     let out = git_ok(root, ["status", "--porcelain=v2", "-z", "-unormal"]).await.ok()?;
     let idx = Arc::new(StatusIndex::from_status(&parse_status_v2(&out)));

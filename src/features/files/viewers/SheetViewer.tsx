@@ -35,6 +35,7 @@ function toGrid(rows: string[][], header: boolean): { columns: ColumnInfo[]; row
 
 function Grid({ sheet, header }: { sheet: SheetData; header: boolean }) {
   const grid = useMemo(() => toGrid(sheet.rows, header), [sheet, header]);
+  if (sheet.error) return <div role="alert" className="flex items-start gap-1.5 p-4 text-xs text-danger"><AlertTriangle className="size-3.5 shrink-0" /> {sheet.error}</div>;
   if (!grid.columns.length) return <div className="p-4 text-xs text-faint italic">Empty sheet</div>;
   return (
     <DataGrid
