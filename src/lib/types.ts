@@ -879,6 +879,8 @@ export interface GithubImageAsk {
   repo: string;
   host: string;
   public: boolean;
+  /** "Always upload to this repository" can be chosen: it's surely private. */
+  always: boolean;
   number: number | null;
   title: string | null;
   branch: string;
@@ -886,6 +888,20 @@ export interface GithubImageAsk {
   /** Whose token uploads it. */
   account: string;
 }
+
+/** A picture that went up without a question ("Always upload to this repository"). */
+export interface GithubImageUploaded {
+  id: string;
+  by: string;
+  host: string;
+  repo: string;
+  number: number | null;
+  /** The same one was there already: nothing to remove. */
+  existed: boolean;
+}
+
+/** A private repository whose pictures go up without a question. */
+export interface GithubImageAlways { host: string; repo: string; id: number }
 
 /** What "Copy as GitHub image link…" uploads: a file, or a review's last screenshot. */
 export type GithubImageSource = { path: string; root?: string } | { review: string };

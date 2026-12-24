@@ -1481,6 +1481,31 @@ pub async fn agent_plan(session_id: String, tool_use_id: String, answer: PlanAns
     Ok(())
 }
 
+/// [`agent_answer`] from a phone or a chat app: the turn counts as away from here on.
+pub async fn answer_from_away(session_id: String, tool_use_id: String, answer: String) -> AppResult<()> {
+    spoken_to_from_away(&session_id)?;
+    agent_answer(session_id, tool_use_id, answer).await
+}
+
+/// [`agent_plan`] from a phone, in the same way.
+pub async fn plan_from_away(session_id: String, tool_use_id: String, answer: PlanAnswer) -> AppResult<()> {
+    spoken_to_from_away(&session_id)?;
+    agent_plan(session_id, tool_use_id, answer).await
+}
+
+/// [`agent_approve`] from a phone or a chat app, in the same way (a no can say what to do instead).
+pub async fn approve_from_away(session_id: String, tool_use_id: String, decision: Decision) -> AppResult<()> {
+    spoken_to_from_away(&session_id)?;
+    agent_approve(session_id, tool_use_id, decision).await
+}
+
+/// Before the answer goes to the agent, so that what it does next knows. The policy stays.
+fn spoken_to_from_away(session_id: &str) -> AppResult<()> {
+    // (no mode allows more than Bypass, so `tighten` switches nothing: it only marks [`Mode::away`])
+    run_of(session_id)?.policy.tighten(Mode::away(Policy::Bypass));
+    Ok(())
+}
+
 /// Send a message; the turn runs in the background and reports through `agent-event`.
 /// `model` switches the chat's model from this message on (None = keep it). `attachments` are
 /// file paths: images are shown to the model, every file is listed with its path.
@@ -2333,6 +2358,36 @@ mod tests {
         assert!(run_of(&id).unwrap().approver.live.lock().events.iter().all(|e| e.get("policy").is_none()));
         RUNS.lock().remove(&id);
         assert!(agent_policy(id, Policy::Ask).await.is_err(), "the chat is closed");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An answer to a question, a plan or an approval from a phone or a chat app marks the turn as
+    /// away, in the mode it has; the window's own doesn't.
+    #[tokio::test]
+    async fn an_answer_from_a_phone_marks_the_turn() {
+        let (run, dir) = open_chat(Default::default(), true).await;
+        let (id, ap) = (run.id.clone(), run.approver.clone());
+        for policy in [Policy::Ask, Policy::Plan, Policy::Bypass] {
+            agent_policy(id.clone(), policy).await.unwrap();
+            let _q = ap.wait_for(&ap.questions, "q1");
+            agent_answer(id.clone(), "q1".into(), "yes".into()).await.unwrap();
+            let _p = ap.wait_for(&ap.planned, "p1");
+            agent_plan(id.clone(), "p1".into(), PlanAnswer::Keep { comment: None }).await.unwrap();
+            assert_eq!(run.policy.mode(), policy.into(), "the window's own answers");
+
+            let _q = ap.wait_for(&ap.questions, "q2");
+            answer_from_away(id.clone(), "q2".into(), "yes".into()).await.unwrap();
+            assert_eq!(run.policy.mode(), Mode::away(policy));
+            agent_policy(id.clone(), policy).await.unwrap();
+            let _p = ap.wait_for(&ap.planned, "p2");
+            plan_from_away(id.clone(), "p2".into(), PlanAnswer::Keep { comment: None }).await.unwrap();
+            assert_eq!(run.policy.mode(), Mode::away(policy));
+            agent_policy(id.clone(), policy).await.unwrap();
+            let _a = ap.wait_for(&ap.pending, "a2");
+            approve_from_away(id.clone(), "a2".into(), Decision::Allow).await.unwrap();
+            assert_eq!(run.policy.mode(), Mode::away(policy));
+        }
+        RUNS.lock().remove(&run.id);
         let _ = std::fs::remove_dir_all(dir);
     }
 

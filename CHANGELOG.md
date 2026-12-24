@@ -24,6 +24,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   - Messages you typed while Claude Code worked show in its sessions on the phone.
   - A past session opens at its newest messages, formatted, and long ones open fast.
   - Letters no longer run into each other in a wide terminal.
+- **Images for GitHub: always upload to a private repository**: tick **Always upload to this repository** in the upload
+  question, or add the repository in ⚙️ Settings → **GitHub images…**. Later images then go up without a question, so
+  nobody looks at them first. DevCat lists each one, with **Remove**. It's off until you turn it on, and an agent can't.
+  DevCat still asks for a public or internal repository, for an agent that works in another folder, and when you may
+  not be at the computer (a phone, a chat app, a terminal outside DevCat, Codex).
 
 ## 0.41.0 - 2026-12-23
 
