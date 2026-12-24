@@ -76,7 +76,7 @@ export default function K8sTab({ tab }: { tab: Extract<Tab, { type: "k8s" }> }) 
       </div>
     );
   }
-  return <ClusterView connId={connId} info={info} reconnect={connect} />;
+  return <ClusterView tabId={tab.id} connId={connId} info={info} reconnect={connect} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -99,7 +99,7 @@ const GROUP_ICONS: Record<string, ReactNode> = {
   access: <Shield className="size-4" />,
 };
 
-function ClusterView({ connId, info, reconnect }: { connId: string; info: ConnectInfo; reconnect: () => void }) {
+function ClusterView({ tabId, connId, info, reconnect }: { tabId: string; connId: string; info: ConnectInfo; reconnect: () => void }) {
   const readOnly = useConnections((s) => s.connections.find((c) => c.id === connId)?.readOnly ?? false);
   const [view, setViewRaw] = useStored<View>(`devcat.k8s.view.${connId}`, { type: "overview" });
   const [selectedNs, setSelectedNs] = useStored<string[]>(`devcat.k8s.ns.${connId}`, []);
@@ -286,6 +286,7 @@ function ClusterView({ connId, info, reconnect }: { connId: string; info: Connec
           </div>
           {rowActions.node}
           <Dock
+            tabId={tabId}
             connId={connId}
             sessions={sessions}
             activeId={activeSession}

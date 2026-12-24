@@ -2,15 +2,18 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { ArrowDownToLine, ChevronDown, ChevronUp, Download, Eraser, WrapText } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { IconButton, Input, Select } from "../../components/ui";
 import { errMsg } from "../../lib/api";
+import { useTabVisible } from "../../store/tabs";
 import { events, eventsReady, k8s } from "./api";
 import PodSwitcher from "./PodSwitcher";
 
 const MAX_LINES = 50_000;
 const ALL = "__all__";
+/** New lines reach the screen at most this often (ms). */
+const PAINT_MS = 100;
 
 export interface LogTarget { namespace: string; pod: string; containers: string[]; initContainers: string[]; container?: string | null; owner?: string; pods?: string[] }
 
@@ -42,7 +45,21 @@ function highlight(line: string, q: string, active: boolean) {
   return out;
 }
 
-export default function LogsPanel({ connId, target, visible, onPodChange }: { connId: string; target: LogTarget; visible: boolean; onPodChange?: (pod: string) => void }) {
+/** The line numbers of one buffer that hold `q`, scanned up to line number `upTo`. */
+interface Found { of: object; q: string; upTo: number; at: number[] }
+
+/** Searches `all`, whose first line is number `first` (lines cut off the front keep theirs): only
+ *  the lines `last` didn't see, unless the buffer or the query changed. */
+function findLines(last: Found | null, of: object, q: string, all: string[], first: number): Found {
+  const same = last?.of === of && last.q === q ? last : null;
+  const at = same ? same.at.filter((n) => n >= first) : [];
+  for (let n = Math.max(same?.upTo ?? 0, first); n < first + all.length; n++) {
+    if (all[n - first].toLowerCase().includes(q)) at.push(n);
+  }
+  return { of, q, upTo: first + all.length, at };
+}
+
+export default function LogsPanel({ tabId, connId, target, visible, onPodChange }: { tabId: string; connId: string; target: LogTarget; visible: boolean; onPodChange?: (pod: string) => void }) {
   const [container, setContainer] = useState<string>(target.container ?? target.containers[0] ?? "");
   const [follow, setFollow] = useState(true);
   const [timestamps, setTimestamps] = useState(false);
@@ -53,8 +70,29 @@ export default function LogsPanel({ connId, target, visible, onPodChange }: { co
   const [matchIdx, setMatchIdx] = useState(0);
   const [status, setStatus] = useState<{ state: "loading" | "streaming" | "ended" | "error"; msg?: string }>({ state: "loading" });
 
-  const lines = useRef<string[]>([]);
+  // `dropped`: lines cut off the front since this buffer began
+  const buffer = useRef({ lines: [] as string[], dropped: 0 });
   const [version, setVersion] = useState(0);
+  // this panel in its dock, in a tab that's on screen
+  const shown = useTabVisible(tabId) && visible;
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  /** Lines came that aren't drawn yet. */
+  const behind = useRef(false);
+  const paintTimer = useRef<number | undefined>(undefined);
+  // copying and searching the buffer isn't for every batch, nor for a panel nobody sees
+  const paint = useCallback(() => {
+    if (!behind.current || !shownRef.current || document.hidden) return;
+    behind.current = false;
+    setVersion((v) => v + 1);
+  }, []);
+  // (before the frame: a panel that's shown again never draws the old lines)
+  useLayoutEffect(() => {
+    paint();
+    document.addEventListener("visibilitychange", paint);
+    return () => document.removeEventListener("visibilitychange", paint);
+  }, [shown, paint]);
+  useEffect(() => () => { window.clearTimeout(paintTimer.current); paintTimer.current = undefined; }, []);
   const stick = useRef(true);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -64,7 +102,7 @@ export default function LogsPanel({ connId, target, visible, onPodChange }: { co
     let cancelled = false;
     const ids: string[] = [];
     const offs: (() => void)[] = [];
-    lines.current = [];
+    buffer.current = { lines: [], dropped: 0 };
     setVersion((v) => v + 1);
     setStatus({ state: "loading" });
     stick.current = true;
@@ -81,10 +119,13 @@ export default function LogsPanel({ connId, target, visible, onPodChange }: { co
           if (cancelled) { k8s.streamStop(id).catch(() => {}); return; }
           ids.push(id);
           offs.push(events.log.on(id, (b) => {
-            const buf = lines.current;
-            for (const l of b.lines) buf.push(prefix + l);
-            if (buf.length > MAX_LINES) buf.splice(0, buf.length - MAX_LINES);
-            setVersion((v) => v + 1);
+            const buf = buffer.current;
+            for (const l of b.lines) buf.lines.push(prefix + l);
+            const over = buf.lines.length - MAX_LINES;
+            if (over > 0) { buf.lines.splice(0, over); buf.dropped += over; }
+            behind.current = true;
+            // one timer for all the batches until it fires, so the last one is drawn too
+            paintTimer.current ??= window.setTimeout(() => { paintTimer.current = undefined; paint(); }, PAINT_MS);
           }));
           offs.push(events.logEnd.on(id, (e) => {
             ended++;
@@ -106,14 +147,14 @@ export default function LogsPanel({ connId, target, visible, onPodChange }: { co
   }, [connId, target.namespace, target.pod, container, follow, previous, timestamps, tail, containersKey]);
 
   const q = query.trim().toLowerCase();
+  // a copy, so what's drawn and searched stays put while more lines come
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const all = useMemo(() => lines.current.slice(), [version]);
+  const { of, all, first } = useMemo(() => ({ of: buffer.current, all: buffer.current.lines.slice(), first: buffer.current.dropped }), [version]);
+  const found = useRef<Found | null>(null);
   const matches = useMemo(() => {
-    if (!q) return [] as number[];
-    const m: number[] = [];
-    all.forEach((l, i) => { if (l.toLowerCase().includes(q)) m.push(i); });
-    return m;
-  }, [all, q]);
+    found.current = q ? findLines(found.current, of, q, all, first) : null;
+    return found.current?.at.map((n) => n - first) ?? [];
+  }, [of, all, first, q]);
 
   const virt = useVirtualizer({
     count: all.length,
@@ -126,8 +167,8 @@ export default function LogsPanel({ connId, target, visible, onPodChange }: { co
 
   // Follow tail.
   useEffect(() => {
-    if (stick.current && all.length && visible && !q) virt.scrollToIndex(all.length - 1, { align: "end" });
-  }, [all.length, virt, visible, q]);
+    if (stick.current && all.length && shown && !q) virt.scrollToIndex(all.length - 1, { align: "end" });
+  }, [all.length, virt, shown, q]);
 
   const gotoMatch = useCallback((i: number) => {
     if (!matches.length) return;
@@ -150,8 +191,9 @@ export default function LogsPanel({ connId, target, visible, onPodChange }: { co
     try {
       const path = await save({ defaultPath: `${target.pod}${container && container !== ALL ? `-${container}` : ""}.log` });
       if (!path) return;
-      await k8s.saveText(path, lines.current.join("\n") + "\n");
-      toast.success(`Saved ${lines.current.length} lines`);
+      const { lines } = buffer.current;
+      await k8s.saveText(path, lines.join("\n") + "\n");
+      toast.success(`Saved ${lines.length} lines`);
     } catch (e) {
       toast.error(errMsg(e));
     }
@@ -196,7 +238,7 @@ export default function LogsPanel({ connId, target, visible, onPodChange }: { co
         </span>
         <IconButton title="Wrap lines" active={wrap} onClick={() => setWrap(!wrap)}><WrapText className="size-3.5" /></IconButton>
         <IconButton title="Scroll to bottom" onClick={() => { stick.current = true; virt.scrollToIndex(all.length - 1, { align: "end" }); }}><ArrowDownToLine className="size-3.5" /></IconButton>
-        <IconButton title="Clear" onClick={() => { lines.current = []; setVersion((v) => v + 1); }}><Eraser className="size-3.5" /></IconButton>
+        <IconButton title="Clear" onClick={() => { buffer.current = { lines: [], dropped: 0 }; setVersion((v) => v + 1); }}><Eraser className="size-3.5" /></IconButton>
         <IconButton title="Download" onClick={download}><Download className="size-3.5" /></IconButton>
       </div>
       {status.state === "error" && (
