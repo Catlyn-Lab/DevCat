@@ -381,16 +381,15 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         // (a session's saved password): desktop only, like the SSH workbench (AGENTS.md).
         "claude_sessions" => out(crate::claude::sessions::claude_sessions(local_folder(a!("cwd"))?).await),
         "claude_transcript" => {
-            let all = crate::claude::sessions::claude_transcript(local_folder(a!("cwd"))?, a!("sessionId")).await.map_err(|e| json!(e.to_string()))?;
+            let (cwd, id) = (local_folder(a!("cwd"))?, a!("sessionId"));
             // `from`: only the entries after the first `from`, without tool output (DevCat Mobile's
-            // History polls while Claude works; the whole file each time clogged the connection)
+            // chats poll while Claude works; the whole file each time clogged the connection, and
+            // reading it all each time took seconds, so only what's new is read)
             match arg::<Option<usize>>(args, "from").unwrap_or(None) {
-                None => Ok(json!(all)),
-                Some(from) => {
-                    let total = all.len();
-                    let entries: Vec<Value> = all.into_iter().skip(from).map(compact_entry).collect();
-                    Ok(json!({ "total": total, "entries": entries }))
-                }
+                None => out(crate::claude::sessions::claude_transcript(cwd, id).await),
+                Some(from) => out(crate::claude::sessions::claude_transcript_after(cwd, id, from)
+                    .await
+                    .map(|(total, entries)| json!({ "total": total, "entries": entries.into_iter().map(compact_entry).collect::<Vec<_>>() }))),
             }
         }
         // the folders any coding agent has past chats in, for the phone's History (FULL_ONLY)
