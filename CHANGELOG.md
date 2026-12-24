@@ -12,7 +12,7 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
-## 0.42.0 - 2026-12-23
+## 0.42.0 - 2026-12-24
 
 - **DevCat Mobile**:
   - **Claude Code sessions of the computer's terminals show as a chat**: messages, answers in Markdown, folded steps and
