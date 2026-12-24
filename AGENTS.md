@@ -701,7 +701,7 @@ untrusted**: anyone's code can run in it. Keep these rules:
   where it runs. Reading is `Kind::Query`, every action `Kind::Exec`: a new action is never a read. An approval of one
   is answered at the computer (`agent::AT_COMPUTER`, `Tool::at_computer`): a phone or chat app may only deny it, and a
   mode it sets or sends with a message (`Mode::away`: `agent::policy_from_away`, `send_from_away`) never stands in for
-  that yes. Anything new that sets a chat's mode from elsewhere goes through those two.
+  that yes, nor does the chat's own mode once one of them answered in that turn (`spoken_to_from_away`). Anything new that sets a chat's mode from elsewhere goes through those two.
 - **What the page says is data**: an agent gets it through `agent::page_data` (marked, between lines the page can't
   know), without credentials (`redact.rs`), its errors and notes on a value too, all capped; an arrow in a page's value is
   escaped (`page` in `format.rs`), since what is after a note's → is the user's; notes of a page that isn't on this
@@ -728,8 +728,9 @@ untrusted**: anyone's code can run in it. Keep these rules:
   (`agent::answer_from_away`, `plan_from_away`, `approve_from_away`), asks, and `devcat mcp` asks unless its agent carries
   `DEVCAT_AT_COMPUTER` (`agent_bridge::AT_COMPUTER`: set only by `claude::pty::open` from the window and
   `claude::runner::start` for a window, removed everywhere else). So an agent in a terminal outside DevCat, or behind
-  an MCP client that doesn't pass the variable on (Codex), always asks. What a phone types into a terminal of the window
-  can't be told from the user's own typing.
+  an MCP client that doesn't pass the variable on (Codex), always asks. What a phone or another
+  computer types into a terminal of the window can't be told from the user's own typing, and what is started from such a
+  terminal and outlives it (a tmux server, an editor) keeps the variable.
   The window lists what went up this way until the user closes the list (`github_image_seen`), with **Remove**, which
   refuses a file a later upload got too. With 20 not yet closed (`UNSEEN_MAX`) the next one asks.
   Headless, unattended, scheduled, room, phone, chat-app and ghost chats don't have the tool. The bytes read are the

@@ -176,8 +176,9 @@ comment can show it, and gives the agent the Markdown line; the agent then write
   - for a DevCat Agent chat that your phone or a chat app sent a message or an answer to;
   - for an agent in a terminal outside DevCat, or one whose MCP client doesn't pass DevCat's environment on (Codex
     doesn't).
-- What you type on the phone into a Claude Code session in one of the computer's terminals counts as typed on the
-  computer.
+- What you type on the phone, or on another computer, into a Claude Code session in one of the computer's terminals
+  counts as typed on the computer. So does an agent in a tmux server or an editor that you started from a DevCat
+  terminal.
 - The file goes on the repository's `devcat-assets` branch, which DevCat makes on first use (it shares no history with
   your code). Everyone who can see the repository can see the image. The same image isn't uploaded twice.
 - EXIF and other metadata is removed first.

@@ -74,7 +74,9 @@ async function remove(u: Row) {
     uploadsGone([u.id]);
     toast.success("Image removed", { description: `It's off the branch in ${u.repo}, but stays in the branch's history.` });
   } catch (e) {
-    change(u.id, { busy: false, error: errMsg(e) });
+    // (the list was closed meanwhile: it can't say so)
+    if (gone.has(u.id)) toast.error(errMsg(e));
+    else change(u.id, { busy: false, error: errMsg(e) });
   }
 }
 

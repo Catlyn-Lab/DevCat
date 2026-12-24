@@ -511,10 +511,8 @@ async fn upload(r: &Ready) -> Result<Link, String> {
         let path = std::iter::once(r.ask.path.clone()).chain((2..).map(|n| format!("{base}-{n}.{ext}"))).find(|p| !taken(p)).unwrap_or_default();
         let body = json!({ "message": format!("Add {path}"), "content": B64.encode(&r.data), "branch": BRANCH });
         match r.client.repo(Method::PUT, &format!("/contents/{path}"), Some(body)).await {
-            Ok(_) => {
-                REUSED.lock().remove(&at(&path));
-                return Ok(link(&path, false));
-            }
+            // (no mark of `REUSED` is taken back here: another upload may have found this file already)
+            Ok(_) => return Ok(link(&path, false)),
             // another picture was added at the same moment: look again
             Err(e) if e.status == 409 => last = e.text,
             Err(e) => return Err(format!("Couldn't add the picture to {} with {}. {}", r.client.repo, r.ask.account, e.text)),
