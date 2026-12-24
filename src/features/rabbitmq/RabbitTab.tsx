@@ -7,7 +7,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { IconButton, Input, Select } from "../../components/ui";
 import { errMsg } from "../../lib/api";
 import { useConnections } from "../../store/connections";
+import { useTabVisible } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
+import { useVisibleInterval } from "../claude/sidebar/parts";
 import { AccessView, NodesView, VhostsView } from "./AdminViews";
 import { rmq } from "./api";
 import { ChannelsView, ConnectionsView, ConsumersView } from "./ConnectionsView";
@@ -53,12 +55,15 @@ export default function RabbitTab({ tab }: { tab: Extract<Tab, { type: "rabbitmq
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
-  // auto refresh
+  // auto refresh: not while the tab is in the background or the window is hidden, and at once when
+  // it's back
+  const active = useTabVisible(tab.id);
+  const shown = useRef(active);
   useEffect(() => {
-    if (!intervalMs) return;
-    const h = window.setInterval(() => setTick((t) => t + 1), intervalMs);
-    return () => window.clearInterval(h);
-  }, [intervalMs]);
+    if (active && !shown.current) refresh();
+    shown.current = active;
+  }, [refresh, active]);
+  useVisibleInterval(refresh, active ? intervalMs : 0);
 
   // debounce the search box
   useEffect(() => {
