@@ -144,7 +144,7 @@ export default function Overview({ connId, onNavigate }: { connId: string; onNav
             <Stat value={data.nodesReady} total={data.nodesTotal} label={notReady ? `${notReady} not ready` : "ready"} tone={notReady ? "danger" : undefined} />
           </Card>
           <Card title="Pods" icon={<Boxes className="size-3.5" />} onClick={() => onNavigate("pods")}>
-            <Stat value={data.podsByPhase.Running ?? 0} total={data.podsTotal} label={`running${problemPods ? ` · ${problemPods} need attention` : ""} · ${data.containerRestarts} restarts`} tone={problemPods ? "warn" : undefined} />
+            <Stat value={data.podsByPhase.Running ?? 0} total={data.podsTotal} label={`running${problemPods ? ` · ${problemPods} ${problemPods === 1 ? "needs" : "need"} attention` : ""} · ${data.containerRestarts} restart${data.containerRestarts === 1 ? "" : "s"}`} tone={problemPods ? "warn" : undefined} />
           </Card>
           <Card title="Deployments" icon={<Layers className="size-3.5" />} onClick={() => onNavigate("deployments")}>
             <Stat value={data.deploymentsReady} total={data.deploymentsTotal} label="fully available" tone={data.deploymentsReady < data.deploymentsTotal ? "warn" : undefined} />
