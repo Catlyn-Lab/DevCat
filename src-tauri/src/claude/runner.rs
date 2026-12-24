@@ -211,6 +211,8 @@ impl RunState {
 
 struct Run {
     cwd: String,
+    /// When its program was started (ms since the epoch).
+    started_at: u64,
     state: Mutex<RunState>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     stderr: Mutex<VecDeque<String>>,
@@ -328,6 +330,7 @@ pub(super) async fn spawn_run(sink: Sink, cwd: &str, spec: Spawn) -> AppResult<S
     let run_id = uuid::Uuid::new_v4().to_string();
     let run = Arc::new(Run {
         cwd: cwd.to_string(),
+        started_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64),
         state: Mutex::new(RunState {
             model: spec.opts.model.clone(),
             permission_mode: spec.opts.permission_mode.clone(),
@@ -798,6 +801,9 @@ pub struct RunInfo {
     pub busy: bool,
     /// Outstanding can_use_tool requests (request_id → request body), for UI recovery.
     pub pending_permissions: HashMap<String, Value>,
+    /// When its program was started (ms since the epoch): a sub-agent whose transcript was last
+    /// written before that isn't run by it.
+    pub started_at: u64,
 }
 
 /// Snapshot of a live run (session id from system/init, current model / mode, busy).
@@ -816,6 +822,7 @@ fn info_of(run: &Run) -> RunInfo {
         permission_mode: st.permission_mode.clone(),
         busy: st.busy,
         pending_permissions: st.pending_permissions.clone(),
+        started_at: run.started_at,
     }
 }
 
@@ -1007,6 +1014,30 @@ pub(super) mod tests {
 
     fn is_msg(e: &str, v: &Value, ty: &str) -> bool {
         e == "claude-msg" && v["msg"]["type"] == ty
+    }
+
+    /// What a list shows of a run says when its program started. A stand-in program that reads its
+    /// input to the end, not Claude Code.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_run_says_when_it_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("devcat-run-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("stand-in");
+        std::fs::write(&program, "#!/bin/sh\nwhile read -r _; do :; done\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let (sink, _rx) = channel_sink();
+        let before = now();
+        let spec = Spawn { program: Some(program.to_string_lossy().into_owned().into()), ..Default::default() };
+        let id = spawn_run(sink, dir.to_str().unwrap(), spec).await.unwrap();
+        let after = now();
+        let info = claude_run_info(id.clone()).await.unwrap();
+        claude_stop(id).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!((before..=after).contains(&info.started_at), "{before} {} {after}", info.started_at);
+        assert_eq!(serde_json::to_value(&info).unwrap()["startedAt"], info.started_at);
     }
 
     /// Real run (costs a few cents): start / control / permission / interrupt / stop.

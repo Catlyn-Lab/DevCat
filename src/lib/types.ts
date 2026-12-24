@@ -628,6 +628,8 @@ export interface ClaudeRunInfo {
   sessionId?: string | null; cwd: string; model?: string | null; permissionMode?: string | null; busy: boolean;
   /** Prompts waiting for an answer: request id → the `can_use_tool` request. */
   pendingPermissions: Record<string, ClaudeMsg>;
+  /** When its program was started (ms, the computer's clock). An older computer sends none. */
+  startedAt?: number;
 }
 export interface ClaudeProject { cwd: string; sessionCount: number; lastActive?: string | null }
 export interface SessionMeta {

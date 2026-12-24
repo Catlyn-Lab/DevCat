@@ -172,6 +172,7 @@ pub mod review;
 pub mod headless;
 pub mod host;
 pub mod sessions;
+pub mod subagents;
 pub mod files;
 pub mod open_external;
 pub mod clipboard;

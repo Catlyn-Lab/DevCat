@@ -36,7 +36,7 @@ use std::time::Duration;
 /// else the other computer would allow a phone. `ai_sessions` lists a folder's past chats of every
 /// coding agent there, `ai_conversation` is one as text with its secrets hidden there (that computer
 /// gives both to full-access devices only); `claude_sessions` is the list of a DevCat there that has
-/// no `ai_sessions` yet. The raw transcripts (`claude_transcript`) stay out.
+/// no `ai_sessions` yet. The raw transcripts (`claude_transcript`, and a session's sub-agents') stay out.
 pub const CALLS: &[&str] = &[
     "pty_open", "pty_attach", "pty_detach", "pty_write", "pty_resize", "pty_close", "agents", "home_dir", "list_projects", "claude_projects", "claude_sessions", "ai_sessions", "ai_conversation", "fs_list", "ai_providers_list",
     // a file pasted or dropped into a terminal there: copied into its paste folder, in pieces
@@ -795,7 +795,7 @@ mod tests {
             assert!(CALLS.contains(&c), "{c}");
         }
         // nothing that reaches past a terminal and the pickers
-        for c in ["fs_download", "fs_read", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "claude_transcript", "agent_open", "agent_send", "net_connect", "connections_share"] {
+        for c in ["fs_download", "fs_read", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "claude_transcript", "claude_subagents", "claude_subagent_transcript", "agent_open", "agent_send", "net_connect", "connections_share"] {
             assert!(!CALLS.contains(&c), "{c} must stay refused");
         }
         let (name, p) = translate("m-event", json!({ "id": "abc", "event": "pty-output", "payload": { "id": "T1" } })).unwrap();

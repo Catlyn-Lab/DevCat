@@ -60,20 +60,121 @@ const QUESTION = [
   "  2. On the server\r\n     A guest cart in the database, found again by a cookie. Needs a migration and a clean-up job.\r\n",
   "  3. Type something.\r\n", RULE, "\r\n  4. Chat about this\r\n\r\nEnter to select · Tab/Arrow keys to navigate · Esc to cancel\r\n",
 ].join("");
-const WORKING = [HISTORY, "⏺ Adding the Apple Pay button to the payment sheet.\r\n\r\n✻ Working… (2m 14s)\r\n\r\n", "─".repeat(58), "\r\n❯ \r\n", "─".repeat(58), "\r\n  bypass permissions on\r\n"].join("");
+const BOX = ["─".repeat(58), "\r\n❯ \r\n", "─".repeat(58), "\r\n  ⏵⏵ accept edits on · esc to interrupt\r\n"].join("");
+const WORKING = [
+  HISTORY, "❯ Add Apple Pay to the payment sheet and run the tests\r\n\r\n",
+  "⏺ The button is in. Now the gateway tests.\r\n\r\n",
+  "⏺ Running the gateway tests · 3m 12s…\r\n",
+  "  ⎿  $ npm run test:gateway (3m 12s · 41 lines)\r\n",
+  "     ✓ charges a new card (1.2s)\r\n     ✓ refunds a captured payment (2.1s)\r\n",
+  "     ✓ rejects an expired card (0.4s)\r\n     waiting for the sandbox to answer: 3-D Secure\r\n",
+  "     (ctrl+b twice to run in background)\r\n\r\n",
+  "\x1b[33m✶ Testing the gateway… (3m 20s · ↓ 4.2k tokens)\x1b[0m\r\n\r\n", BOX,
+].join("");
+// the transcript of that session (T2): its last command still runs
+const at = (ms: number) => new Date(NOW - ms).toISOString();
+const working: unknown[] = [
+  ...Array.from({ length: 8 }, (_, i) => [
+    { type: "user", timestamp: at(900_000 - i * 60_000), message: { role: "user", content: `Check payment method ${i + 1}` } },
+    { type: "assistant", timestamp: at(870_000 - i * 60_000), message: { role: "assistant", content: [{ type: "text", text: `Method ${i + 1} charges and refunds as it should.` }] } },
+  ]).flat(),
+  { type: "user", timestamp: at(260_000), message: { role: "user", content: "Add Apple Pay to the payment sheet and run the tests" } },
+  { type: "assistant", timestamp: at(230_000), message: { role: "assistant", content: [{ type: "tool_use", id: "w-edit", name: "Edit", input: { file_path: `${P("api-gateway")}/src/pay/Sheet.tsx`, old_string: "<CardButton />", new_string: "<CardButton />\n<ApplePayButton />" } }] } },
+  { type: "user", timestamp: at(229_000), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "w-edit", content: "" }] } },
+  ...([["w-agent-done", "Find every place that reads the card token"], ["w-agent-stop", "Try Google Pay as well"], ["w-agent-run", "Check how the sandbox answers 3-D Secure"]].flatMap(([id, description]) => [
+    { type: "assistant", timestamp: at(225_000), message: { role: "assistant", content: [{ type: "tool_use", id, name: "Agent", input: { description, prompt: `${description}. Report what you find.`, run_in_background: true } }] } },
+    { type: "user", timestamp: at(224_000), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "" }] } },
+  ])),
+  { type: "assistant", timestamp: at(200_000), message: { role: "assistant", content: [{ type: "text", text: "The button is in. Now the gateway tests." }] } },
+  { type: "assistant", timestamp: at(192_000), message: { role: "assistant", content: [{ type: "tool_use", id: "w-bash", name: "Bash", input: { command: "npm run test:gateway", description: "Running the gateway tests" } }] } },
+];
+// that session's sub-agents (`claude_subagents`): one runs, one finished, one was stopped
+let line = 0;
+const own = (type: "user" | "assistant", ms: number, content: unknown, first = false) =>
+  ({ type, uuid: `l${++line}`, parentUuid: first ? null : `l${line - 1}`, isSidechain: true, timestamp: at(ms), message: { id: `sm${line}`, role: type, content } });
+const step = (id: string, ms: number, name: string, input: Record<string, unknown>, done = true) => [
+  own("assistant", ms, [{ type: "tool_use", id, name, input }]),
+  ...(done ? [own("user", ms - 1_000, [{ type: "tool_result", tool_use_id: id, content: "" }])] : []),
+];
+const task = (text: string, ms: number) => own("user", ms, text, true);
+const said = (text: string, ms: number) => own("assistant", ms, [{ type: "text", text }]);
+const RUN_TASK = "Check how the payment sandbox answers a card that needs 3-D Secure.\n\n1. Start a charge with the test card 4000 0000 0000 3220.\n2. Follow the redirect and record each status the gateway returns.\n3. Compare them with what `src/pay/status.ts` handles.\n\nReport the statuses it does not handle, with the file and the line. Change nothing.";
+const DONE_TASK = "Find every place that reads the card token, and say which of them log it.";
+const STOP_TASK = "Try Google Pay as well: add the button next to Apple Pay.";
+const subagents = [
+  {
+    id: "a5c0run", agentType: "general-purpose", description: "Check how the sandbox answers 3-D Secure", model: "claude-sonnet-5-6", toolUseId: "w-agent-run", finished: false, stopped: false, startedMs: NOW - 224_000, writtenMs: NOW - 4_000, prompt: RUN_TASK,
+    entries: [task(RUN_TASK, 224_000), said("I'll start a charge with the 3-D Secure card and follow it.", 220_000),
+      ...step("r1", 215_000, "Read", { file_path: `${P("api-gateway")}/src/pay/status.ts` }), ...step("r2", 40_000, "Bash", { command: "npm run sandbox:charge -- --card 3220", description: "Charge the 3-D Secure card" }, false)],
+  },
+  {
+    id: "a91dfin", agentType: "Explore", description: "Find every place that reads the card token", model: "claude-haiku-5-5", toolUseId: "w-agent-done", finished: true, stopped: false, startedMs: NOW - 225_000, writtenMs: NOW - 150_000, prompt: DONE_TASK,
+    // longer than a page: "Show earlier messages"
+    entries: [task(DONE_TASK, 225_000), ...Array.from({ length: 170 }, (_, i) => step(`g${i}`, 220_000 - i * 400, "Grep", { pattern: `cardToken${i}` })).flat(),
+      ...step("hand", 150_000, "SubagentHandback", { message: "Three places read the card token. **One logs it**:\n\n- `src/pay/charge.ts:41` writes the whole request to the log\n- `src/pay/refund.ts:18` and `src/pay/vault.ts:77` do not log it" })],
+  },
+  {
+    id: "a3e7stp", agentType: "general-purpose", description: "Try Google Pay as well, in the same sheet, with the button next to Apple Pay and the same amount and currency", model: "claude-sonnet-5-6", toolUseId: "w-agent-stop", finished: false, stopped: true, startedMs: NOW - 224_500, writtenMs: NOW - 180_000, prompt: STOP_TASK,
+    entries: [task(STOP_TASK, 224_500), said("Looking at the payment sheet first.", 215_000), ...step("s1", 200_000, "Read", { file_path: `${P("api-gateway")}/src/pay/Sheet.tsx` }),
+      ...step("s2", 182_000, "Bash", { command: "npm install @google-pay/button-react" }, false), own("user", 180_000, [{ type: "text", text: "[Request interrupted by user for tool use]" }])],
+  },
+];
+/** The running sub-agent does one more step. From the console: `__mock.agentStep()`; `__mock.agentDone()`. */
+function agentStep(text = "The gateway returned `requires_action`. Following the redirect.") {
+  const a = subagents[0];
+  a.entries.push(own("user", 0, [{ type: "tool_result", tool_use_id: "r2", content: "" }]), own("assistant", 0, [{ type: "text", text }]));
+  for (const e of a.entries.slice(-2) as { timestamp: string }[]) e.timestamp = new Date().toISOString();
+  a.writtenMs = Date.now();
+}
+function agentDone() {
+  agentStep("Done: `requires_action` and `processing` are not handled.");
+  subagents[0].finished = true;
+}
+
+/** The turn of T2 ends: what Claude Code writes, prints and reports. From the console: `__mock.finish()`. */
+function finish() {
+  const now = new Date().toISOString();
+  working.push(
+    { type: "user", timestamp: now, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "w-bash", content: "" }] } },
+    { type: "assistant", timestamp: now, message: { role: "assistant", content: [{ type: "text", text: "All 41 tests pass, with Apple Pay in the payment sheet." }] } },
+  );
+  print("T2", "\x1b[2J\x1b[H⏺ All 41 tests pass, with Apple Pay in the payment sheet.\r\n\r\n✻ Cooked for 3m 41s\r\n\r\n" + BOX);
+  fromComputer("agent-status", { ptyId: "T2", cwd: P("api-gateway"), sessionId: "s2", status: "idle", since: Date.now() });
+}
+function print(id: string, text: string) {
+  fromComputer("pty-output", { id, data: btoa(unescape(encodeURIComponent(text))) });
+}
 
 const projects = ["storefront", "api-gateway", "ui", "payments-worker"].map((n, i) => ({ cwd: P(n), sessionCount: 14 - i * 3, lastActive: new Date(NOW - i * 3_600_000).toISOString() }));
 
 // a Claude Code chat this phone started, waiting for an OK
 const PENDING = { R1: { subtype: "can_use_tool", tool_name: "Bash", tool_use_id: "toolu_1", input: { command: "npm test -- checkout", description: "Run the checkout tests" } } };
-const claudeRun = { runId: "run-1", sessionId: "s1", cwd: P("payments-worker"), providerId: "", title: "Run the checkout tests and fix what fails", busy: true, waiting: "Allow Bash? npm test -- checkout", since: NOW - 3 * 60_000, mine: true };
-const runInfo = { sessionId: claudeRun.sessionId, cwd: claudeRun.cwd, model: "claude-sonnet", permissionMode: "default", busy: true, pendingPermissions: PENDING };
+const claudeRun = { runId: "run-1", sessionId: "s1", cwd: P("payments-worker"), providerId: "", title: "Run the checkout tests and fix what fails", busy: true, waiting: "Allow Bash? npm test -- checkout" as string | null, since: NOW - 3 * 60_000, mine: true, startedAt: NOW - 3 * 60_000 };
+const runInfo = { sessionId: claudeRun.sessionId, cwd: claudeRun.cwd, model: "claude-sonnet", permissionMode: "default", busy: true, pendingPermissions: PENDING as Record<string, unknown>, startedAt: NOW - 3 * 60_000 };
+// `?run=live`: a phone's chat on session s9, whose turn is over while its sub-agents run on.
+// `?run=none`: that session without a Claude Code (the next message starts one). Either has T2's sub-agents.
+const RUN = new URLSearchParams(location.search).get("run");
+let chatRun = true;
+if (RUN) {
+  Object.assign(claudeRun, { sessionId: "s9", cwd: P("api-gateway"), title: "Add Apple Pay to the payment sheet", busy: false, waiting: null, startedAt: NOW - 10 * 60_000 });
+  Object.assign(runInfo, { sessionId: "s9", cwd: claudeRun.cwd, busy: false, pendingPermissions: {}, startedAt: NOW - 10 * 60_000 });
+  chatRun = RUN === "live";
+}
+// `?many=1000`: the running sub-agent's transcript is that long. `?moving`: it writes all the time.
+const MANY = Number(new URLSearchParams(location.search).get("many") ?? 0);
+const MOVING = new URLSearchParams(location.search).has("moving");
 
 /** From the browser's console: `__mock.fail.add("agent_approve")` makes a call fail,
  *  `__mock.conn("offline")` drops the computer. */
 const fail = new Set<string>();
 const calls: string[] = [];
-(window as unknown as { __mock: unknown }).__mock = { fail, calls, conn: (state: string) => emit("m-conn", { id: MACHINE, state }), event: fromComputer };
+if (MANY) {
+  const a = subagents[0];
+  for (let i = 0; a.entries.length < MANY - 3; i++) {
+    a.entries.splice(2, 0, said(`Step ${i}: the gateway answered **${i}** charges; \`status.ts\` handles them.\n\n- one\n- two`, 219_000), ...step(`m${i}`, 218_000, "Read", { file_path: `${P("api-gateway")}/src/pay/s${i}.ts` }));
+  }
+}
+(window as unknown as { __mock: unknown }).__mock = { fail, calls, agentStep, agentDone, subagents, conn: (state: string) => emit("m-conn", { id: MACHINE, state }), event: fromComputer, finish, print, working };
 
 function files(dir: string) {
   const f = (name: string, isDir: boolean, size = 0, git: string | null = null) => ({ name, path: `${dir}/${name}`, isDir, size, modified: new Date(NOW - 3_600_000).toISOString(), git, ignored: false });
@@ -114,11 +215,21 @@ function gitCall(cmd: string, args: Record<string, unknown>): unknown {
 
 function phone(cmd: string, args: Record<string, unknown>): unknown {
   switch (cmd) {
-    case "agents": return { terminals, agents: statuses, chats, claude: [claudeRun] };
+    case "agents": return { terminals, agents: statuses, chats, claude: chatRun ? [claudeRun] : [] };
     case "git_repos": case "git_state": case "git_file_diff": case "git_commit": case "git_push": return gitCall(cmd, args);
-    case "claude_runs": return [{ runId: claudeRun.runId, mine: true, info: runInfo }];
-    case "claude_attach": case "claude_run_info": return runInfo;
-    case "claude_detach": case "claude_permission": case "claude_send": return null;
+    case "claude_runs": return chatRun ? [{ runId: claudeRun.runId, mine: true, info: runInfo }] : [];
+    case "claude_attach": case "claude_run_info": return structuredClone(runInfo);
+    case "claude_start": {
+      chatRun = true;
+      Object.assign(claudeRun, { runId: "run-2", startedAt: Date.now() });
+      Object.assign(runInfo, { startedAt: claudeRun.startedAt });
+      return { runId: claudeRun.runId, info: structuredClone(runInfo) };
+    }
+    case "claude_send":
+      // as the computer does (remote/claude_chat.rs `changed`)
+      setTimeout(() => fromComputer("claude-chat", { ...claudeRun }), 0);
+      return null;
+    case "claude_detach": case "claude_permission": return null;
     case "ai_folders": return [{ cwd: P("codex-only"), lastActive: new Date(NOW - 30 * 60_000).toISOString() }, { cwd: P("ui"), lastActive: new Date(NOW).toISOString() }];
     case "host_info": return { id: MACHINE, name: "Ava's MacBook Pro", os: "macos", appVersion: "0.26.0", addrs: ["192.168.1.20:47199"] };
     case "keep_awake_status": return { on: true, until: null };
@@ -138,7 +249,19 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
       notes: [{ kind: "cursor", why: "Cursor doesn't document how its CLI keeps chats, so DevCat can't list them.", failed: false }],
     };
     case "ai_conversation": return { markdown: "# Speed up the product search\n\nCodex in `~/Projects/storefront`\n\n## User\n\nWhy is the search slow? The key is token=[hidden]\n\n## Codex\n\nThe query has no index on `products.name`. I added one: 840 ms to 12 ms.\n", messages: 2, hidden: true };
+    // `?oldhost`: a DevCat without the sub-agent commands
+    case "claude_subagents": case "claude_subagent_transcript": {
+      if (new URLSearchParams(location.search).has("oldhost")) throw `'${cmd}' isn't available from a paired device`;
+      const mine = args.sessionId === "s2" || args.sessionId === "s9" ? subagents : [];
+      if (MOVING && !subagents[0].finished) subagents[0].writtenMs = Date.now() - 2_000;
+      if (cmd === "claude_subagents") return { nowMs: Date.now(), total: mine.length, agents: mine.map(({ entries: _, prompt: __, ...a }) => a) };
+      const a = mine.find((x) => x.id === args.agentId);
+      if (!a) throw `Sub-agent ${args.agentId} not found`;
+      return { total: a.entries.length, entries: structuredClone(a.entries.slice(Number(args.from ?? 0))), prompt: args.head ? a.prompt : null };
+    }
     case "claude_transcript": {
+      const from = args.from == null ? 0 : Number(args.from);
+      if (args.sessionId === "s2" || args.sessionId === "s9") return args.from == null ? working : { total: working.length, entries: working.slice(from) };
       const entries = [
       ...Array.from({ length: 6 }, (_, i) => [
         { type: "user", message: { role: "user", content: `Step ${i + 1}: look at the checkout flow and tell me what's slow` } },
@@ -207,7 +330,7 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
 }
 
 function call(cmd: string, args: Record<string, unknown>): unknown {
-  calls.push(/^git_(commit|push)$/.test(cmd) ? `${cmd} ${JSON.stringify(args)}` : cmd === "pty_write" || cmd === "pty_open" ? `${cmd} ${JSON.stringify(args.data ?? args.args)}` : cmd);
+  calls.push(/^git_(commit|push)$/.test(cmd) ? `${cmd} ${JSON.stringify(args)}` : cmd === "pty_write" || cmd === "pty_open" ? `${cmd} ${JSON.stringify(args.data ?? args.args)}` : cmd === "claude_attach" || cmd === "claude_detach" ? `${cmd} ${args.runId}` : cmd);
   if (fail.has(cmd)) throw `Mock: ${cmd} failed`;
   const mine = phone(cmd, args);
   if (mine !== undefined) return mine;

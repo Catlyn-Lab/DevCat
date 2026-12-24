@@ -376,6 +376,8 @@ impl Backend for Arc<Demo> {
                 { "id": "s2", "title": "Add CSV export to orders", "messageCount": 61, "gitBranch": "feat/export", "costUsd": 1.1, "updatedAt": iso(1500) },
                 { "id": "s3", "title": "Upgrade to React 19", "messageCount": 132, "gitBranch": "chore/react19", "costUsd": 3.25, "updatedAt": iso(4300) },
             ]),
+            // the made-up sessions started no sub-agents
+            "claude_subagents" => json!({ "nowMs": crate::remote::server::now_ms(), "total": 0, "agents": [] }),
             "claude_transcript" => json!([
                 { "type": "user", "message": { "role": "user", "content": "The checkout total is off by one cent when a coupon applies. Fix it." } },
                 { "type": "assistant", "message": { "role": "assistant", "content": [{ "type": "text", "text": "I'll look at how totals are computed in the cart." }, { "type": "tool_use", "name": "Read", "input": { "file_path": "src/cart/total.ts" } }] } },

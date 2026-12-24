@@ -16,7 +16,9 @@ export type Item =
    *  helper's own session). `live`: the last lines a running command printed so far. `mine`: a command the user ran from the chat box. */
   | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null; live?: string; mine?: boolean;
       /** Images the call brought (`data:` URLs), and `unseen` when the model couldn't take them. */
-      images?: string[]; unseen?: boolean }
+      images?: string[]; unseen?: boolean;
+      /** Claude Code on the phone: when the call started, on the phone's clock (`lib/steptime.ts`). */
+      since?: number }
   | { kind: "end"; key: string; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; elapsedMs: number | null; tokens: number }
   /** The conversation before it was summarized (automatically, or `/compact`). `error`: why it
    *  failed. */

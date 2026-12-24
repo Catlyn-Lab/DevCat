@@ -293,7 +293,9 @@ DevCat Mobile drives Claude Code through the same stream-json runner as the desk
   phone may read (`paths::check_within`).
 - A phone's run stops once it's idle and no phone follows it (`remote::reap_claude_run`): a minute after the phone
   leaves the chat (any phone's detach re-arms it, so a watcher that leaves last doesn't strand it), `PHONE_GHOST_GRACE` after it
-  disconnects. One process per session: a run's `session_id` is known from `--resume` at spawn, and `claude_start` with a
+  disconnects. A sub-agent's page opened from that chat follows the run too, since agents run on after the turn
+  (`lib/follow.ts`: the computer keeps follows as a set and answers calls side by side, so a detach goes out only when
+  no screen holds the run). One process per session: a run's `session_id` is known from `--resume` at spawn, and `claude_start` with a
   session that's already running (not a fork) attaches to that run instead, saying so (`reused`, `optionsIgnored`). The chat
   screen only attaches when it opens; a process starts with the first message. Bypass can't be switched on mid-run (Claude
   Code refuses it unless launched in it): the phone stops the idle run and starts it again on the session with the mode.
@@ -303,6 +305,47 @@ A Claude Code session in a **terminal** (the computer's own tabs too) shows as a
 (`claude_transcript` with `from`; a session can be 180 MB, so never without it), what's typed goes into the terminal, and
 its menus are read from the terminal's screen (`lib/screenmenu.ts`, `pnpm mobile:check-menu`). A button presses the
 option's number only if that menu is still on the screen. What can't be read as a menu stays reachable under **Screen**.
+
+The transcript gets a message or a tool result only once it's complete, so a long step would look stuck. Two things show
+that it goes on (`pnpm mobile:check-live`):
+
+- A running step shows how long (`lib/steptime.ts`: the entry's `timestamp`, or when the phone first saw it if that
+  can't be right by the phone's clock). Not while a permission is asked or the computer is away. A permission's wait
+  doesn't count for the step that waited, and doesn't restart a helper's (`countsFrom`). A step left by a killed run is
+  never part of a new turn: a message is `during` the turn only while Claude Code works (`sentDuring`).
+- Under the last item: Claude Code's status line and newest lines, read from the terminal's screen (`lib/livescreen.ts`,
+  no command of its own). Only while it works (`terminalWorks`: the hooks say "working", or "waiting" with a status line
+  and no menu, as after a permission allowed at the computer); what can't be read shows nothing. Only the lines after
+  the last one the chat has are shown, and a line of a few letters counts only as a whole (`newLines`). A block that
+  starts as an answer the chat has, and ends as it or has another block after it, is that answer however the screen
+  draws it between; a new answer that only starts that way still shows. It redraws by
+  itself (`LivePart`), isn't a live region, and moves the list only when it grew.
+- It follows Claude Code's screen: check it against a real one when that changes. In 2.1.358, a message typed while it
+  works sits above the status line (only the last of several says "Queued"), and the status line goes away while a long
+  answer is written: then the answer's newest lines show (`LiveScreen::status` is empty), until the transcript has it.
+
+`claude_transcript` with `from` reads only what was written since the last call (`sessions.rs` `PageIndex`: offsets per
+file, never entries). Its answer must be the whole read's, so it reads all again whenever the file may have been
+written anew.
+
+These reads and the sub-agents' come every few seconds, and the audit log keeps only its newest rows: it gets
+one row per device and chat or agent in 30 minutes, and every refusal (`dispatch::audited`). The computer decides that by
+itself, never by what the phone says of a read, or a changed app could read without a row.
+
+A session's **sub-agents** (`claude/subagents.rs`, `mobile/src/screens/subagents.tsx`, rules in `lib/subagents.ts`) are
+read from `<project>/<session>/subagents/` (`agent-<id>.jsonl` and `.meta.json`). View only. Keep:
+
+- `claude_subagents` and `claude_subagent_transcript` go to the same devices as `claude_transcript` (not in
+  `computers::CALLS`, never an SSH folder). The second is a command of its own: an older computer would pass by an
+  argument and answer with the session's transcript. Ids are names, and nothing outside that folder is read (links too).
+- The list is polled, so it never reads a whole transcript: meta files, file times, the first lines once (the first may
+  be a `fork-context-ref`), and the end of an unfinished one. A screen draws again only for what it shows of the list
+  (`listShown`, `cardOf`): an agent's transcript isn't drawn at each tick or poll.
+- "Running" needs a reason (`agentState`). Claude Code 2.1.358 sets `finished` in the meta file and takes it back when
+  it runs the agent again. A stopped agent gets no mark there, only "[Request interrupted…" at its file's end. A killed
+  one gets neither, so the state of the session and the last write decide, else it says when it last wrote. A write
+  from before the session's Claude Code started is a dead one's: that start is a terminal's or a run's `startedAt`
+  (a run's `since` is its last message).
 
 ## Git on the phone
 
