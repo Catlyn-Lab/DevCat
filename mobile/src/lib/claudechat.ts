@@ -302,14 +302,22 @@ export function fromTranscript(entries: unknown[], base: ClaudeChatState = empty
 
 /** The key of a message sent from this phone that isn't in the transcript yet. */
 const SENT = "sent-";
-/** A message sent now is read `during` the turn when a step runs: it doesn't start a new one. */
-export const stepRuns = (items: Item[]) => {
-  const last = items[items.length - 1];
-  return last?.kind === "tool" && last.status === "running";
-};
-/** Show a message at once, before Claude Code writes it to the transcript. */
-export const withSent = (c: ClaudeChatState, text: string): ClaudeChatState =>
-  ({ ...c, items: [...c.items, { kind: "user", key: key(SENT), text, attachments: [], during: stepRuns(c.items) }] });
+/** Whether a message sent now is read `during` the turn, so it starts none: Claude Code works, and a
+ *  step runs since the message that started the turn. A step left running by a killed run isn't one:
+ *  nothing works when the next message is sent. */
+export function sentDuring(items: Item[], working: boolean): boolean {
+  if (!working) return false;
+  for (let n = items.length - 1; n >= 0; n--) {
+    const i = items[n];
+    if (i.kind === "tool" && i.status === "running") return true;
+    if (i.kind === "user" && !i.during) return false;
+  }
+  return false;
+}
+/** Show a message at once, before Claude Code writes it to the transcript. `working`: Claude Code
+ *  works as it's sent. */
+export const withSent = (c: ClaudeChatState, text: string, working: boolean): ClaudeChatState =>
+  ({ ...c, items: [...c.items, { kind: "user", key: key(SENT), text, attachments: [], during: sentDuring(c.items, working) }] });
 
 /** Add the entries written since (`fromTranscript`). A message sent from here gives its place to
  *  the transcript's own copy. */

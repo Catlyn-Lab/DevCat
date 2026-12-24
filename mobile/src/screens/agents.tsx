@@ -434,7 +434,7 @@ export function Terminal({ id }: { id: string }) {
     // A separate Enter, so the program doesn't treat it as part of a paste.
     setTimeout(() => write("\r"), 60);
     // a command isn't written to the transcript as it was typed
-    if (asChat && !open && !text.trim().startsWith("/")) session.sent(text.trim());
+    if (asChat && !open && !text.trim().startsWith("/")) session.sent(text.trim(), working);
     setAttached(false);
     setText("");
   };

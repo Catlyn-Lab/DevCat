@@ -9,7 +9,7 @@ import { ArrowDown, ArrowUp, Bot, ChevronDown, ClipboardList, FolderOpen, GitBra
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { basename, editChanges, str, toBlocks } from "../../../src/features/agent/model";
 import type { AiProvider, ClaudeRunInfo } from "../../../src/lib/types";
-import { CLAUDE_MODES, applyClaude, emptyChat, fromTranscript, questionsOf, stepRuns, withRunInfo, type ClaudeAsk, type ClaudeChatState } from "../lib/claudechat";
+import { CLAUDE_MODES, applyClaude, emptyChat, fromTranscript, questionsOf, sentDuring, withRunInfo, type ClaudeAsk, type ClaudeChatState } from "../lib/claudechat";
 import { errMsg, onEvent } from "../lib/rpc";
 import { host, moveKept, nav, toastErr, top, useApp, useKept } from "../lib/store";
 import { uploadPasteImage } from "../lib/transfer";
@@ -199,7 +199,7 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
   const send = async (text: string, paths: string[] = images): Promise<boolean> => {
     if (!chat || (!text.trim() && !paths.length)) return false;
     const echo = `me-${Date.now()}`;
-    setChat((c) => c && { ...c, busy: true, ended: null, items: [...c.items, { kind: "user", key: echo, text: text.trim(), attachments: paths, during: stepRuns(c.items) }] });
+    setChat((c) => c && { ...c, busy: true, ended: null, items: [...c.items, { kind: "user", key: echo, text: text.trim(), attachments: paths, during: sentDuring(c.items, c.busy) }] });
     try {
       const runId = await live();
       await host("claude_send", { runId, text: text.trim(), images: paths });

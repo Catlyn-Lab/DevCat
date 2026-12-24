@@ -1,5 +1,5 @@
 // `pnpm mobile:check-claude`: Claude Code's stream-json and transcript entries become chat items.
-import { applyClaude, continueTranscript, emptyChat, fromTranscript, keepSent, withRunInfo, withSent, type ClaudeChatState } from "./claudechat.ts";
+import { applyClaude, continueTranscript, emptyChat, fromTranscript, keepSent, sentDuring, withRunInfo, withSent, type ClaudeChatState } from "./claudechat.ts";
 
 function eq(a: unknown, b: unknown, what: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
@@ -98,7 +98,7 @@ live = continueTranscript(live, [{ type: "user", message: { content: [{ type: "t
 eq(live.items.map((i) => i.key), before, "the same items");
 eq(live.items[1].kind === "tool" && live.items[1].status, "done", "the result finishes a call read earlier");
 // a message sent from the phone shows at once, and once when the transcript has it
-live = withSent(live, "And the docs");
+live = withSent(live, "And the docs", false);
 live = continueTranscript(live, [{ type: "assistant", message: { id: "L2", content: [{ type: "text", text: "Tests pass." }] } }]);
 eq(live.items.map((i) => i.kind), ["user", "tool", "user", "answer"], "sent message stays until it's written");
 live = continueTranscript(live, [{ type: "user", message: { content: "And the docs" } }]);
@@ -111,23 +111,37 @@ eq(said("<bash-input> git status</bash-input>"), ["! git status"], "a ! command"
 eq(said("<task-notification>\n<task-id>x</task-id></task-notification>"), [], "a notification isn't the user's");
 
 // sent with an image: the transcript's copy has its marker
-live = continueTranscript(withSent(emptyChat(), "fix this"), [{ type: "user", message: { content: [{ type: "text", text: "[Image #1] fix this" }, { type: "image" }] } }]);
+live = continueTranscript(withSent(emptyChat(), "fix this", false), [{ type: "user", message: { content: [{ type: "text", text: "[Image #1] fix this" }, { type: "image" }] } }]);
 eq(live.items.length, 1, "once, with its image");
 // read again: what the transcript lacks stays, what it has isn't doubled
 const again = [{ type: "user", message: { content: "One" } }];
-eq(keepSent(fromTranscript(again), withSent(withSent(emptyChat(), "One"), "Two")).items.map((i) => i.kind === "user" && i.text), ["One", "Two"], "sent messages after reading again");
+eq(keepSent(fromTranscript(again), withSent(withSent(emptyChat(), "One", false), "Two", false)).items.map((i) => i.kind === "user" && i.text), ["One", "Two"], "sent messages after reading again");
 const yes = [{ type: "user", message: { content: "yes" } }];
-eq(keepSent(fromTranscript([...again, ...yes]), withSent(fromTranscript(yes), "yes")).items.length, 3, "an older message with the same words isn't the one just sent");
-eq(keepSent(fromTranscript([...again, ...yes, ...yes]), withSent(fromTranscript(yes), "yes")).items.length, 3, "the one just sent arrived");
+eq(keepSent(fromTranscript([...again, ...yes]), withSent(fromTranscript(yes), "yes", false)).items.length, 3, "an older message with the same words isn't the one just sent");
+eq(keepSent(fromTranscript([...again, ...yes, ...yes]), withSent(fromTranscript(yes), "yes", false)).items.length, 3, "the one just sent arrived");
 
 // a call's time is its entry's, to show how long it runs
 const at = new Date(Date.now() - 60_000).toISOString();
 const run1 = fromTranscript([{ type: "assistant", timestamp: at, message: { id: "R", content: [{ type: "tool_use", id: "since-1", name: "Bash", input: { command: "make" } }] } }]);
 eq(run1.items[0].kind === "tool" && run1.items[0].since, Date.parse(at), "started at its entry's time");
 // a message sent while a step runs doesn't start a new turn: the step goes on
-const meanwhile = withSent(run1, "still there?").items;
-eq(meanwhile[1].kind === "user" && meanwhile[1].during, true, "sent during the turn");
-const after = withSent(emptyChat(), "go").items[0];
+const meanwhile = withSent(run1, "still there?", true);
+eq(meanwhile.items[1].kind === "user" && meanwhile.items[1].during, true, "sent during the turn");
+const after = withSent(emptyChat(), "go", true).items[0];
 eq(after.kind === "user" && after.during, false, "sent while nothing runs");
+// and a second one, though the step is no longer last
+eq(sentDuring(meanwhile.items, true), true, "a second message during the step");
+// steps run side by side: the last one is done, another still runs
+const calls = fromTranscript([
+  { type: "user", message: { content: "Check both" } },
+  { type: "assistant", message: { id: "P", content: [{ type: "tool_use", id: "p1", name: "Bash", input: { command: "make" } }, { type: "tool_use", id: "p2", name: "Bash", input: { command: "ls" } }] } },
+  { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "p2", content: "" }] } },
+]);
+eq(sentDuring(calls.items, true), true, "one of two still runs");
+// a step a killed run left running: nothing works when the next message is sent, so it starts a turn
+const dead = withSent(run1, "go on", false).items;
+eq(dead[1].kind === "user" && dead[1].during, false, "after a killed run");
+// and the dead step isn't the new turn's, whatever runs later
+eq(sentDuring(dead, true), false, "a dead step before the turn's message");
 
 console.log("Claude Code chat items OK");

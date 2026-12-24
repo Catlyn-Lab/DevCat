@@ -32,8 +32,8 @@ export interface SessionChat {
   showEarlier: () => void;
   /** The terminal printed something: there may be new entries. */
   poke: () => void;
-  /** Show a message just sent. */
-  sent: (text: string) => void;
+  /** Show a message just sent. `working`: Claude Code works as it's sent. */
+  sent: (text: string, working: boolean) => void;
 }
 
 export function useSessionChat(cwd: string, sessionId: string | null, on: boolean): SessionChat {
@@ -147,7 +147,7 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
     }
   };
 
-  return { chat, error, earlier: start > 0, loadingEarlier, showEarlier: () => void showEarlier(), poke, sent: (text) => setChat((c) => withSent(c ?? emptyChat(), text)) };
+  return { chat, error, earlier: start > 0, loadingEarlier, showEarlier: () => void showEarlier(), poke, sent: (text, working) => setChat((c) => withSent(c ?? emptyChat(), text, working)) };
 }
 
 /** What Claude Code says on its screen while it works: its status line and its newest lines that the
