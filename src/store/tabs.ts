@@ -143,7 +143,12 @@ export const useTabs = create<TabsState>((set, get) => ({
   },
   activate: (id, focus = true) => set((s) => withPanes(activateTab(panesOf(s), id, focus))),
   update: (id, patch) =>
-    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? ({ ...t, ...patch } as Tab) : t)) })),
+    set((s) => {
+      const tab = s.tabs.find((t) => t.id === id) as (Tab & Record<string, unknown>) | undefined;
+      // nothing new (a terminal sets the same title over and over): the same state, so nothing renders
+      if (!tab || Object.entries(patch).every(([k, v]) => Object.is(tab[k], v))) return s;
+      return { tabs: s.tabs.map((t) => (t === tab ? ({ ...t, ...patch } as Tab) : t)) };
+    }),
   rename: (id, name) => {
     const clean = (name ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_TAB_NAME);
     set((s) => ({

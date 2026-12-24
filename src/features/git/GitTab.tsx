@@ -9,6 +9,7 @@ import { AiTerminalIcon } from "../../components/ui/AppIcons";
 import { useCallback, useEffect, useState, type MouseEvent } from "react";
 import { Button, ErrorBox, IconButton, Spin } from "../../components/ui";
 import { api } from "../../lib/api";
+import { useConnections } from "../../store/connections";
 import { useTabVisible, useTabs } from "../../store/tabs";
 import type { GitView, Tab } from "../../tabs/types";
 import { ChangesPanel } from "../claude/DiffView";
@@ -42,6 +43,8 @@ export default function GitTab({ tab }: { tab: GitTabT }) {
   const repo = tab.repo;
   const view = tab.view ?? "history";
   const active = useTabVisible(tab.id);
+  // follows an SSH session's name: another tab's change doesn't render this one
+  const shownRepo = useConnections(() => tildify(repo));
   const { refs, refsError, status, loading } = useRepo(repo);
   const { dlg, element } = useGitDialogs();
   // Views mount on first visit and then stay mounted (keeps scroll / selection).
@@ -77,7 +80,7 @@ export default function GitTab({ tab }: { tab: GitTabT }) {
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-panel px-3">
         <div className="flex min-w-0 max-w-56 flex-col leading-tight">
           <span className="truncate text-[13px] font-semibold">{basename(repo)}</span>
-          <span className="truncate text-[10px] text-faint" title={repo}>{tildify(repo)}</span>
+          <span className="truncate text-[10px] text-faint" title={repo}>{shownRepo}</span>
         </div>
         <div className="ml-1 flex h-7 shrink-0 items-center rounded-md border border-line bg-app p-0.5">
           {VIEWS.map((v) => (
