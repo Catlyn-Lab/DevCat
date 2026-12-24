@@ -6,7 +6,7 @@
 //! (`{"rows", "done", ...}`); the command layer forwards them as
 //! `transfer-progress` events with the job id attached.
 use super::ddl::{self, CreateTableOptions, TypeClass};
-use super::sql_common::{is_cut_binary, is_read_only_statement, literal, quote_ident, split_statements, whole_binary};
+use super::sql_common::{as_data, is_cut_binary, is_cut_text, is_read_only_statement, literal, quote_ident, split_statements};
 use super::{
     ColumnDef, ColumnInfo, Dialect, DynDriver, ExecOptions, NodeKind, RowChange, SortSpec, TableDataPage, TableDataRequest, TableRef,
     TableStructure,
@@ -420,17 +420,17 @@ fn pk_sort(structure: Option<&TableStructure>) -> Vec<SortSpec> {
 
 /// One page of a table as data, not as a grid shows it: binary values whole.
 async fn read_page(driver: &DynDriver, req: &TableDataRequest) -> AppResult<TableDataPage> {
-    let page = whole_binary(driver.table_data(req)).await?;
+    let page = as_data(true, driver.table_data(req)).await?;
     refuse_cut(&page.result.columns, &page.result.rows)?;
     Ok(page)
 }
 
-/// A driver that still cuts long binary values (the JDBC helper): stop, rather than write a damaged one.
+/// A driver that still cuts long values (the JDBC helper): stop, rather than write a damaged one.
 fn refuse_cut(cols: &[ColumnInfo], rows: &[Vec<Value>]) -> AppResult<()> {
-    let cut = rows.iter().find_map(|r| r.iter().position(is_cut_binary));
+    let cut = rows.iter().find_map(|r| r.iter().position(|v| is_cut_binary(v) || is_cut_text(v)));
     match cut {
         Some(i) => Err(AppError::msg(format!(
-            "Column {} has binary values over 4 KB, which DevCat can't read whole from this kind of connection. Nothing after this row was written.",
+            "Column {} has values DevCat can't read whole from this kind of connection (binary over 4 KB, or text over 1,000,000 characters), so it stopped here: what it wrote is not complete.",
             cols.get(i).map_or("?", |c| c.name.as_str())
         ))),
         None => Ok(()),
@@ -870,7 +870,7 @@ pub async fn export_data(
             let max_rows = o.u64("maxRows", 1_000_000) as usize;
             let opts = ExecOptions { database, schema: o.str("schema").map(Into::into), max_rows: Some(max_rows) };
             // (a spreadsheet cell holds 32,767 characters: it gets binary values as a grid shows them)
-            let results = if sheet { driver.execute(&sql, &opts).await? } else { whole_binary(driver.execute(&sql, &opts)).await? };
+            let results = if sheet { driver.execute(&sql, &opts).await? } else { as_data(true, driver.execute(&sql, &opts)).await? };
             let res = results.into_iter().rev().find(|r| !r.columns.is_empty()).unwrap_or_default();
             if res.truncated && o.get("maxRows").is_none() {
                 return Err(AppError::msg(format!(
@@ -897,7 +897,7 @@ pub async fn export_data(
             loop {
                 let batch = size.now;
                 let req = TableDataRequest { table: table.clone(), offset, limit: batch, filter: filter.clone(), sort: sort.clone() };
-                let page = if sheet { driver.table_data(&req).await? } else { read_page(driver, &req).await? };
+                let page = if sheet { as_data(false, driver.table_data(&req)).await? } else { read_page(driver, &req).await? };
                 let res = page.result;
                 if !begun {
                     sink.begin(&res.columns)?;
@@ -2128,6 +2128,8 @@ mod tests {
         let c = cols(&["id", "photo"]);
         assert!(refuse_cut(&c, &[vec![json!(1), cut]]).unwrap_err().to_string().contains("photo"));
         assert!(refuse_cut(&c, &[vec![json!(1), json!("\\x00ff")]]).is_ok());
+        assert!(refuse_cut(&c, &[vec![json!(1), json!(format!("{}…", "é".repeat(1_000_000)))]]).is_err());
+        assert!(refuse_cut(&c, &[vec![json!(1), json!("é".repeat(1_000_001))]]).is_ok());
     }
 
     #[test]

@@ -75,18 +75,32 @@ pub fn string_literal(d: Dialect, s: &str) -> String {
 }
 
 tokio::task_local! {
-    static WHOLE_BINARY: ();
+    /// The read is for data, not for a grid; true: with binary values whole.
+    static AS_DATA: bool;
 }
 
-/// Run `f` with binary values read whole, not cut to what a grid shows: for a backup, an export or
-/// a copy, where a cut value is lost data.
-pub async fn whole_binary<F: Future>(f: F) -> F::Output {
-    WHOLE_BINARY.scope((), f).await
+/// Run `f`, which reads a table or a query for a backup, an export or a copy: every page in the same
+/// order, and with `whole` binary values as they are, not cut to what a grid shows.
+pub async fn as_data<F: Future>(whole: bool, f: F) -> F::Output {
+    AS_DATA.scope(whole, f).await
 }
 
-/// How many bytes of a binary value to keep: [`MAX_BINARY_DISPLAY`], or all within [`whole_binary`].
+/// Within [`as_data`].
+pub fn is_data_read() -> bool {
+    AS_DATA.try_with(|_| ()).is_ok()
+}
+
+/// How many bytes of a binary value to keep: [`MAX_BINARY_DISPLAY`], or all of them ([`as_data`]).
 pub fn binary_cap() -> usize {
-    if WHOLE_BINARY.try_with(|_| ()).is_ok() { usize::MAX } else { MAX_BINARY_DISPLAY }
+    if AS_DATA.try_with(|whole| *whole).unwrap_or(false) { usize::MAX } else { MAX_BINARY_DISPLAY }
+}
+
+/// The JDBC helper keeps this much of a text (UTF-16 units), then `…` (`DevcatJdbc.MAX_TEXT`).
+const MAX_JDBC_TEXT: usize = 1_000_000;
+
+/// Whether `v` is a text the JDBC helper cut.
+pub fn is_cut_text(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.len() > MAX_JDBC_TEXT && s.ends_with('…') && s.encode_utf16().count() == MAX_JDBC_TEXT + 1)
 }
 
 /// Whether `v` is a binary value that was cut for display (`"\x…"`, then `…`).
@@ -974,9 +988,9 @@ mod tests {
     #[tokio::test]
     async fn binary_is_whole_only_when_asked() {
         let big = vec![1u8; MAX_BINARY_DISPLAY * 3];
-        let v = whole_binary(async { binary_to_value(&big) }).await;
+        let v = as_data(true, async { binary_to_value(&big) }).await;
         assert_eq!(parse_hex_binary(v.as_str().unwrap()), Some(big.clone()));
-        assert!(is_cut_binary(&binary_to_value(&big)));
+        assert!(is_cut_binary(&binary_to_value(&big)) && is_cut_binary(&as_data(false, async { binary_to_value(&big) }).await));
     }
 
     #[test]

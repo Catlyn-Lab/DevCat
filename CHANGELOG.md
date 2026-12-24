@@ -21,7 +21,7 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   - The libraries that read ZIP, Excel and Word files, connect over SSH and update DevCat are up to date. They had known
     flaws, some of them critical.
   - An SSH server that shows another type of key than the recorded one is refused, as one with a changed key is. If the
-    server's keys really changed, remove its line from the file the message names.
+    server's keys really changed, the message has the command that forgets the old one.
   - A paired phone gets no values of Kubernetes Secrets.
   - A setup file from someone else can't write outside its place in `~/.ssh`, or crash DevCat.
 - **Fixes**:

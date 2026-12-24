@@ -31,6 +31,13 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
 
 const D: Dialect = Dialect::Postgres;
+
+/// Makes a read without ORDER BY return rows in the order of the table's file, until the transaction
+/// ends. Without it a scan of a big table starts where another scan is, parallel workers return rows
+/// as they come, and a filter reads through the index on some pages and not on others. Only the
+/// settings the server has: older versions and CockroachDB don't have them all.
+const FIXED_ORDER: &str = "SELECT set_config(name, CASE name WHEN 'max_parallel_workers_per_gather' THEN '0' ELSE 'off' END, true) \
+    FROM pg_settings WHERE name IN ('synchronize_seqscans', 'max_parallel_workers_per_gather', 'enable_indexscan', 'enable_indexonlyscan')";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_ROWS: usize = 1000;
 /// Largest integer a JavaScript number represents exactly.
@@ -267,6 +274,20 @@ impl PostgresDriver {
 
     /// Run one statement on `conn`, collecting at most `max_rows` rows.
     ///
+    /// One page of a table that has nothing to sort by. Every page must read it in the same order, or
+    /// rows come twice and others never: in the order of the file, for this read only.
+    async fn run_in_fixed_order(&self, conn: &mut PgConnection, sql: &str) -> Result<QueryResult, sqlx::Error> {
+        let mut tx = conn.begin().await?;
+        if sqlx::raw_sql(FIXED_ORDER).execute(&mut *tx).await.is_err() {
+            // a server that isn't quite Postgres: read it as it comes
+            tx.rollback().await?;
+            return self.run_statement(conn, sql, usize::MAX, None).await;
+        }
+        let result = self.run_statement(&mut tx, sql, usize::MAX, None).await?;
+        tx.rollback().await?;
+        Ok(result)
+    }
+
     /// `early` = (database, backend pid) of `conn`: once more than `max_rows`
     /// rows arrived, a side-effect free query is cancelled server-side so the
     /// rest of a huge result isn't transferred (see [`Self::stop_early`]).
@@ -1275,15 +1296,8 @@ impl Driver for PostgresDriver {
         let pk = self.primary_key(&pool, &schema, &req.table.name).await?;
         let sql = sc::select_page_sql(D, &table, filter, &req.sort, &pk, req.limit.max(1), req.offset);
         let mut conn = pool.acquire().await?;
-        let result = if req.sort.is_empty() && pk.is_empty() {
-            // Nothing to sort by: every page has to read the table in the same order, or rows are
-            // read twice and others never. Postgres starts a scan of a big table where another scan
-            // is, and parallel workers return rows as they come: both off, for this read only.
-            let mut tx = conn.begin().await?;
-            sqlx::raw_sql("SET LOCAL synchronize_seqscans = off; SET LOCAL max_parallel_workers_per_gather = 0").execute(&mut *tx).await?;
-            let r = self.run_statement(&mut tx, &sql, usize::MAX, None).await;
-            tx.rollback().await?;
-            r
+        let result = if sc::is_data_read() && req.sort.is_empty() && pk.is_empty() {
+            self.run_in_fixed_order(&mut conn, &sql).await
         } else {
             self.run_statement(&mut conn, &sql, usize::MAX, None).await
         }
@@ -1847,6 +1861,43 @@ mod integration {
         eprintln!("postgres snapshot of 600 tables: {took:?}");
         d.execute("DROP SCHEMA devcat_many CASCADE", &o).await.unwrap();
         d.close().await;
+    }
+
+    /// Pages of a table without a primary key, read as data: every row once, with other reads going on
+    /// and with a filter that has an index.
+    #[tokio::test]
+    #[ignore]
+    async fn postgres_pages_without_a_key_hold_every_row_once() {
+        let d = std::sync::Arc::new(PostgresDriver::connect(&cfg()).await.unwrap());
+        let o = ExecOptions { database: None, schema: None, max_rows: Some(10) };
+        d.execute("DROP TABLE IF EXISTS devcat_nokey; CREATE TABLE devcat_nokey AS SELECT g AS n, (g * 7919) % 1000 AS k, repeat('x', 300) AS pad FROM generate_series(1, 200000) g; CREATE INDEX ON devcat_nokey (k); ANALYZE devcat_nokey; ALTER DATABASE devcat SET random_page_cost = 1.1", &o).await.unwrap();
+        let d2 = std::sync::Arc::new(PostgresDriver::connect(&cfg()).await.unwrap());
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (busy, end) = (d2.clone(), stop.clone());
+        let other = tokio::spawn(async move {
+            let o = ExecOptions { database: None, schema: None, max_rows: Some(10) };
+            while !end.load(std::sync::atomic::Ordering::SeqCst) {
+                busy.execute("SELECT count(*) FROM (SELECT pad FROM devcat_nokey LIMIT 70000) q", &o).await.unwrap();
+            }
+        });
+        let table = TableRef { database: None, schema: Some("public".into()), name: "devcat_nokey".into() };
+        for (filter, limit, want) in [(None, 20_000, 200_000), (Some("k < 150"), 1000, 30_000)] {
+            let mut seen = std::collections::HashSet::new();
+            let mut rows = 0;
+            loop {
+                let req = TableDataRequest { table: table.clone(), offset: rows, limit, filter: filter.map(Into::into), sort: vec![] };
+                let page = sc::as_data(true, d2.table_data(&req)).await.unwrap().result.rows;
+                rows += page.len() as u64;
+                seen.extend(page.iter().map(|r| r[0].as_i64().unwrap()));
+                if (page.len() as u64) < limit {
+                    break;
+                }
+            }
+            assert_eq!((rows, seen.len()), (want, want as usize), "{filter:?}");
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        other.await.unwrap();
+        d.execute("DROP TABLE devcat_nokey; ALTER DATABASE devcat RESET random_page_cost", &o).await.unwrap();
     }
 
     #[tokio::test]
