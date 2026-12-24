@@ -6,7 +6,7 @@ import type { Item } from "../../../src/features/agent/model";
 import { promptRow, readMenu } from "./screenmenu.ts";
 
 export interface LiveScreen {
-  /** Without its spinner. */
+  /** Without its spinner. Empty while it writes an answer: it has no status line then. */
   status: string;
   /** The turn's lines above it, oldest first, the first of a block marked [`BLOCK`]; [`newLines`]
    *  leaves out what the chat shows. */
@@ -54,7 +54,8 @@ function queuedEnd(rows: string[], y: number): number {
 }
 
 /** The status and lines of a working Claude Code on `screen` (top to bottom), or null when it can't
- *  be read: no message box (something else is asked), a menu, or no status line. */
+ *  be read: no message box (something else is asked), a menu, or neither a status line nor an answer
+ *  at the end. An answer at the end may be a finished one: show it only while Claude Code works. */
 export function readLive(screen: string[]): LiveScreen | null {
   const box = promptRow(screen);
   if (box < 1 || readMenu(screen)) return null;
@@ -62,7 +63,16 @@ export function readLive(screen: string[]): LiveScreen | null {
   const above = screen.slice(0, box - 1);
   let at = above.length - 1;
   while (at >= 0 && (!above[at].trim() || /^\s/.test(above[at]))) at--;
-  if (at < 0 || !SPINNER.test(above[at]) || DONE.test(above[at])) return null;
+  if (at >= 0 && SAID.test(above[at])) {
+    // messages typed while it writes sit under its text
+    let first = at;
+    for (let y = at; y >= 0 && (SAID.test(above[y]) || !above[y].trim() || INDENTED.test(above[y])); y--) if (SAID.test(above[y])) first = y;
+    if (queuedEnd(above, first) < 0) return null;
+    return writes(above.slice(0, first));
+  }
+  // (a long answer's first line may be off the screen; the row right above the box is a notice's)
+  if (at < 0 || /^[⏺●]/.test(above[at])) return writes(above.slice(0, -1));
+  if (!SPINNER.test(above[at]) || DONE.test(above[at])) return null;
   let status = above[at].replace(SPINNER, "").trim();
   // on a narrow screen it goes on in indented lines
   const open = () => !status.includes("…") || status.split("(").length > status.split(")").length;
@@ -70,9 +80,19 @@ export function readLive(screen: string[]): LiveScreen | null {
   if (!status.includes("…")) return null;
   status = status.replace(/\s*·\s*(esc|ctrl\+\S+) to [^·)]*/g, "").replace(/\s*\((esc|ctrl\+\S+) to [^)]*\)/g, "").trim();
 
-  // this turn's part of what's above: after the user's message or the last turn's end. A queued
-  // message doesn't start a turn: it's left out, and the lines above it stay.
-  const rows = above.slice(0, at);
+  return { status, lines: turnLines(above.slice(0, at)) };
+}
+
+/** Claude Code writes an answer: `rows` end with it. */
+function writes(rows: string[]): LiveScreen | null {
+  const lines = turnLines(rows);
+  // (a turn stopped with Esc ends with this question)
+  return lines.length && !/What should Claude do instead/.test(lines[lines.length - 1]) ? { status: "", lines } : null;
+}
+
+/** This turn's part of `rows`: after the user's message or the last turn's end. A queued message
+ *  doesn't start a turn: it's left out, and the lines above it stay. */
+function turnLines(rows: string[]): string[] {
   let turn: string[] = [];
   for (let y = 0; y < rows.length; y++) {
     if (SAID.test(rows[y])) {
@@ -89,7 +109,7 @@ export function readLive(screen: string[]): LiveScreen | null {
     if (!/[\p{L}\p{N}]/u.test(text) || DRAWN.test(text) || HINTS.test(text) || SUMMARY.test(text) || COUNT.test(text)) return [];
     return [/^[⏺●]/.test(l) ? BLOCK + text : text];
   });
-  return { status, lines: lines.slice(-24) };
+  return lines.slice(-24);
 }
 
 const plain = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");

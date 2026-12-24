@@ -85,7 +85,7 @@ eq(readLive(["❯ build it", "", "⏺ Done. The command printed 1, 2, 3, 4.", ""
 eq(readLive(["⏺ Interrupted.", "  ⎿  What should Claude do instead?", ...box]), null, "interrupted");
 eq(readLive(["✶ Fermenting… (11s)", "", rule, " Bash command", "", "   rm -rf ./data", "", " Do you want to proceed?", " ❯ 1. Yes", "   2. No", "", " esc to cancel"]), null, "a menu is asked");
 eq(readLive(["✶ Fermenting… (11s)", rule, " Trust this folder?", " ❯ No, exit", "   Yes"]), null, "no message box");
-eq(readLive(["⏺ Two things…", "  · first… ", ...box]), null, "an answer's own text");
+eq(readLive(["⏺ Two things…", "  · first… ", ...box]), { status: "", lines: ["⏺ Two things…", "· first…"] }, "an answer's own text is no status line");
 eq(readLive(["ava@macbook storefront % npm test", "Running…"]), null, "a shell");
 eq(readLive([]), null, "nothing");
 
@@ -162,7 +162,13 @@ eq(readLive(["❯ first", "", "⏺ An answer to the first message.", "", "❯ se
 // text of an answer while it's written (the status line goes away once it gets long)
 const writing = ["⏺ Rivers are among the oldest and most powerful forces shaping the land. Over", "  millions of years, flowing water carves canyons, moves sediment, and builds"];
 eq(readLive(["❯ Write about rivers.", "", ...writing, "", "✳ Processing… (1s · ↓ 48 tokens)", "  ⎿  Tip: Continue your session in Claude Code Desktop with /desktop", ...box])?.lines.length, 2, "partial text");
-eq(readLive(["❯ Write about rivers.", "", ...writing, "", ...box]), null, "partial text without a status line");
+const written = readLive(["❯ Write about rivers.", "", ...writing, "", ...box]);
+eq(written?.status, "", "an answer being written has no status line");
+eq(written!.lines.length > 0 && newLines(written!.lines, nothing, 8).length > 0, true, "its text shows");
+eq(readLive(["❯ Write about rivers.", "", ...writing, "", "❯ and lakes", "  ⎿  Queued · ctrl+x ctrl+s to send now", "", ...box]), written, "with a queued message under it");
+eq(readLive(["  the middle of a long answer", "", "  its next paragraph", "", ...box])?.lines, ["the middle of a long answer", "its next paragraph"], "its first line is off the screen");
+eq(readLive(["❯ Write about rivers.", "", ...writing, "", "", "  tmux focus-events off · add 'set -g focu…", ...box.slice(1)]), written, "without a notice above the box");
+eq(readLive(["⏺ An older answer.", "", "❯ just sent", "", ...box]), null, "nothing of the new turn yet");
 // a stopped turn ends with no finished line; a finished one's may wrap
 eq(readLive(["❯ run it", "", "  No result recorded for 1 call", "  ⎿  $ python3 wait.py", "  ⎿  Interrupted · What should Claude do instead?", "❯ again", "  ⎿  Queued · ctrl+x ctrl+s to send now", "", "✶ Processing… (1s)", ...box])?.lines, [], "nothing of the stopped turn");
 eq(readLive(["✻ Cooked for 12s · done 8:02 PM · 1 shell", "  still running", "", "⏺ Background command \"wait\" completed", "", "· Misting… (1s)", ...box])?.lines, ["⏺ Background command \"wait\" completed"], "a wrapped finished line");

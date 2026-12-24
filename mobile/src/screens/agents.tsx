@@ -179,7 +179,7 @@ export function Terminal({ id }: { id: string }) {
   pokeRef.current = session.poke;
   const title = useTermTitles()[id];
   // only whether there's a status line, or the whole chat would be drawn again at each of its ticks
-  const statusLine = useStore(live, (s) => s !== null) && online;
+  const statusLine = useStore(live, (s) => !!s?.status) && online;
   const working = terminalWorks(agent?.status, answered === "on", !!asked, statusLine) && !exited;
   const chat = useMemo(() => session.chat && { ...session.chat, busy: working && !asked }, [session.chat, working, asked]);
   // asked: a menu, or something without the message box. Once that's gone, "waiting" goes on until the

@@ -318,7 +318,7 @@ that it goes on (`pnpm mobile:check-live`):
   itself (`LivePart`), isn't a live region, and moves the list only when it grew.
 - It follows Claude Code's screen: check it against a real one when that changes. In 2.1.358, a message typed while it
   works sits above the status line (only the last of several says "Queued"), and the status line goes away while a long
-  answer is written, so nothing shows under the chat then.
+  answer is written: then the answer's newest lines show (`LiveScreen::status` is empty), until the transcript has it.
 
 `claude_transcript` with `from` reads only what was written since the last call (`sessions.rs` `PageIndex`: offsets per
 file, never entries). Its answer must be the whole read's, so it reads all again whenever the file may have been

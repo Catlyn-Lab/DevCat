@@ -157,14 +157,15 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
 export function LivePart({ screen, items, idle, grown }: { screen: StoreApi<LiveScreen | null>; items: Item[]; /** Shown when nothing can be read. */ idle: ReactNode; grown: () => void }) {
   const now = useStore(screen);
   const shown = useMemo(() => shownText(items), [items]);
-  const lines = now ? newLines(now.lines, shown) : [];
+  // an answer being written has no status line, and is worth more lines than a step's output
+  const lines = now ? newLines(now.lines, shown, now.status ? 4 : 8) : [];
   useLayoutEffect(grown, [grown, now?.status, lines.join("\n")]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!now) return idle;
+  if (!now || (!now.status && !lines.length)) return idle;
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex items-start gap-2 text-[12.5px] text-muted tabular-nums"><Spinner className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0 break-words">{now.status}</span></div>
+      <div className="flex items-start gap-2 text-[12.5px] text-muted tabular-nums"><Spinner className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0 break-words">{now.status || "Writing…"}</span></div>
       {lines.length > 0 && (
-        <div className="ml-[7px] flex max-h-[9em] flex-col justify-end overflow-hidden border-l border-line pl-3 font-mono text-[11px] leading-snug break-words whitespace-pre-wrap text-faint">
+        <div className="ml-[7px] flex max-h-[15em] flex-col justify-end overflow-hidden border-l border-line pl-3 font-mono text-[11px] leading-snug break-words whitespace-pre-wrap text-faint">
           {lines.map((l, i) => <div key={i}>{l}</div>)}
         </div>
       )}
