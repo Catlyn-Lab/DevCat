@@ -263,7 +263,7 @@ const SessionRow = memo(function SessionRow({ s, now, label, readOnly, active, r
       >
         <MoreHorizontal className="size-3.5" />
       </button>
-      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-faint">
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-faint">
         {running && <span className="inline-flex shrink-0 items-center gap-1 text-ok"><span className="size-1.5 rounded-full bg-current" />{running}</span>}
         {label && <span className="shrink-0 text-muted">{KINDS[s.kind].label}</span>}
         {readOnly && <span className="shrink-0" title="It can't be resumed here: click to read it">read only</span>}
