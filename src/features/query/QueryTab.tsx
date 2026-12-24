@@ -179,16 +179,19 @@ export default function QueryTab({ tab }: { tab: QueryTabT }) {
     void execute(getText(), readOnly);
   }, [tab.autoRun, editorReady, conn, kind]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const nothingToRun = () => toast("Nothing to run", { id: "nothing-to-run" });
+
   const runCurrent = (all: boolean) => {
-    if (running) return;
+    if (running || !editorRef.current || !kind) return;
     const s = pickScript(all);
-    if (s) void execute(s);
+    if (s?.trim()) void execute(s);
+    else nothingToRun();
   };
 
   const explain = (mode: ExplainMode) => {
-    if (running || !kind) return;
+    if (running || !editorRef.current || !kind) return;
     const s = pickScript(false)?.trim().replace(/;\s*$/, "");
-    if (!s) return;
+    if (!s) return void nothingToRun();
     let q: string;
     if (kind === "mongodb") q = `${s}.explain(${mode === "analyze" ? '"executionStats"' : ""})`;
     else if (kind === "sqlite") q = `EXPLAIN QUERY PLAN ${s}`;
