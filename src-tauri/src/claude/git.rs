@@ -515,6 +515,9 @@ static STATUS_CACHE: Lazy<Mutex<HashMap<PathBuf, (Instant, Arc<StatusIndex>)>>> 
 /// would start its own before the first one's answer is in the cache.
 static STATUS_RUNNING: Lazy<Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> = Lazy::new(Default::default);
 
+/// Counts `invalidate_cache`: what a `git status` from before one found is not kept.
+static STATUS_ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn cached_status(root: &Path) -> Option<Arc<StatusIndex>> {
     let mut cache = STATUS_CACHE.lock();
     cache.retain(|_, (t, _)| t.elapsed() < STATUS_CACHE_TTL);
@@ -531,14 +534,20 @@ pub(super) async fn status_index(root: &Path) -> Option<Arc<StatusIndex>> {
     if let Some(idx) = cached_status(root) {
         return Some(idx);
     }
+    let round = STATUS_ROUND.load(std::sync::atomic::Ordering::SeqCst);
     let out = git_ok(root, ["status", "--porcelain=v2", "-z", "-unormal"]).await.ok()?;
     let idx = Arc::new(StatusIndex::from_status(&parse_status_v2(&out)));
-    STATUS_CACHE.lock().insert(root.to_path_buf(), (Instant::now(), idx.clone()));
+    let mut cache = STATUS_CACHE.lock();
+    if STATUS_ROUND.load(std::sync::atomic::Ordering::SeqCst) == round {
+        cache.insert(root.to_path_buf(), (Instant::now(), idx.clone()));
+    }
     Some(idx)
 }
 
 pub(crate) fn invalidate_cache() {
-    STATUS_CACHE.lock().clear();
+    let mut cache = STATUS_CACHE.lock();
+    STATUS_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    cache.clear();
 }
 
 // ---------- commands ----------

@@ -104,15 +104,26 @@ impl Input {
         let closed = || AppError::msg("Terminal input is closed");
         let tx = self.tx.lock();
         let tx = tx.as_ref().ok_or_else(closed)?;
-        if self.waiting.load(SeqCst) + data.len() > MAX_WAITING {
+        if self.is_full(data.len()) {
             return Err(AppError::msg("The program in this terminal isn't reading its input"));
         }
         self.waiting.fetch_add(data.len(), SeqCst);
         tx.send(data.to_vec()).map_err(|_| closed())
     }
 
+    /// Whether `more` bytes have to wait for the program to read (whatever is asked for fits once
+    /// nothing waits).
+    fn is_full(&self, more: usize) -> bool {
+        let waiting = self.waiting.load(std::sync::atomic::Ordering::SeqCst);
+        waiting > 0 && waiting + more > MAX_WAITING
+    }
+
     fn close(&self) {
         self.tx.lock().take();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.tx.lock().is_none()
     }
 }
 
@@ -888,9 +899,14 @@ pub(super) fn none_left() -> bool {
     PTYS.lock().is_empty() && ENDING.load(std::sync::atomic::Ordering::SeqCst) == 0
 }
 
-/// Raw input.
+/// Raw input, from the thread that passes it on: it waits while the program isn't reading (DevCat
+/// was already told the input went out, so none may be dropped). An error: the terminal is closed.
 pub(super) fn type_in(id: &str, data: &[u8]) -> AppResult<()> {
-    get(id)?.input.send(data)
+    let pty = get(id)?;
+    while pty.input.is_full(data.len()) && !pty.input.is_closed() && !pty.exited.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    pty.input.send(data)
 }
 
 /// DevCat answers for the new terminal `id`.
