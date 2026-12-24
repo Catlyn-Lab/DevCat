@@ -172,6 +172,8 @@ pub fn of_connection(c: &ConnectionConfig, home: Option<&Path>, out: &mut Vec<Fo
     uses
 }
 
+const DEFAULT_KEYS: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
+
 /// `~/.ssh/config` and the default identities (`db/ssh.rs` `key_candidates`), when they exist.
 pub fn home_ssh(home: Option<&Path>) -> Vec<Found> {
     let Some(dir) = home.map(|h| h.join(".ssh")) else { return vec![] };
@@ -183,11 +185,22 @@ pub fn home_ssh(home: Option<&Path>) -> Vec<Found> {
         }
     };
     add("config", FileRole::SshConfig);
-    for k in ["id_ed25519", "id_ecdsa", "id_rsa"] {
+    for k in DEFAULT_KEYS {
         add(k, FileRole::SshKey);
         add(&format!("{k}.pub"), FileRole::SshPub);
     }
     out
+}
+
+/// Whether `home_ssh` puts a file of this name and role in a bundle: an import writes no other name
+/// into `~/.ssh` (a made-up bundle could name `../.zshenv`, or `rc`, which ssh runs).
+pub fn is_home_ssh(name: &str, role: FileRole) -> bool {
+    match role {
+        FileRole::SshConfig => name == "config",
+        FileRole::SshKey => DEFAULT_KEYS.contains(&name),
+        FileRole::SshPub => name.strip_suffix(".pub").is_some_and(|k| DEFAULT_KEYS.contains(&k)),
+        _ => false,
+    }
 }
 
 pub fn sha256(bytes: &[u8]) -> String {
