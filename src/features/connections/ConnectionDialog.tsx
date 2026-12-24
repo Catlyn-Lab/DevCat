@@ -193,7 +193,7 @@ function ConnectionDialogInner({ id, kind, projectId, parentId }: { id: string |
 
   /** A port out of range, in a field that is used. */
   const portProblem = (out: ConnectionConfig): Problem | null =>
-    badPort(out.port) ? { field: "port", message: PORT_MESSAGE }
+    badPort(out.port) && (HOST_KINDS.includes(out.kind) || out.kind === "ssh") ? { field: "port", message: PORT_MESSAGE }
       : out.ssh?.enabled && badPort(out.ssh.port) ? { field: "sshPort", message: PORT_MESSAGE }
         : null;
 
