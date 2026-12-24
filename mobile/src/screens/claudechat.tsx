@@ -9,7 +9,7 @@ import { ArrowDown, ArrowUp, Bot, ChevronDown, ClipboardList, FolderOpen, GitBra
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { basename, editChanges, str, toBlocks } from "../../../src/features/agent/model";
 import type { AiProvider, ClaudeRunInfo } from "../../../src/lib/types";
-import { CLAUDE_MODES, applyClaude, emptyChat, fromTranscript, questionsOf, sentDuring, withRunInfo, type ClaudeAsk, type ClaudeChatState } from "../lib/claudechat";
+import { CLAUDE_MODES, applyClaude, emptyChat, fromTranscript, notSent, questionsOf, sending, withRunInfo, type ClaudeAsk, type ClaudeChatState } from "../lib/claudechat";
 import { errMsg, onEvent } from "../lib/rpc";
 import { host, moveKept, nav, toastErr, top, useApp, useKept } from "../lib/store";
 import { uploadPasteImage } from "../lib/transfer";
@@ -19,7 +19,7 @@ import { Chip, Code, Diff, EditedFiles, FileLink, ItemView, Steps, Working, type
 import type { AgentChoice } from "./chats";
 import { termSize } from "./agents";
 import { Markdown } from "./files";
-import { SubAgentsRow, useSessionLife, useSubAgents, type Helpers } from "./subagents";
+import { SubAgentsRow, holdRun, useCardHelpers, useSessionLife, useSubAgents, type Helpers } from "./subagents";
 
 const KEY_MODE = "devcat.mobile.claudeMode";
 function savedMode(): string {
@@ -47,6 +47,23 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
   /** A note under the conversation (not an error). */
   const [note, setNote] = useState<string | null>(null);
   const run = useRef<string | null>(null);
+  /** The screen is there: one that was left doesn't start to follow a run. */
+  const here = useRef(false);
+  const held = useRef<{ id: string; release: () => void } | null>(null);
+  /** Hold the run this screen follows, or let go of it (null): lib/follow.ts says when the computer
+   *  is told. Its id stays in the screen's place in the stack (the top one: only that is drawn), so
+   *  that it's held again as the screen comes back. */
+  const follow = (id: string | null) => {
+    if (id && held.current?.id === id) return;
+    held.current?.release();
+    held.current = id ? { id, release: holdRun(id) } : null;
+    const r = top();
+    if (id && r.s === "claudechat") r.held = id;
+  };
+  useEffect(() => {
+    here.current = true;
+    return () => { here.current = false; };
+  }, []);
   const session = useRef<string | null>(initialSession);
   const mode = useRef(savedMode());
   const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
@@ -70,10 +87,11 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
       const r = (await host<RunRow[]>("claude_runs").catch(() => [] as RunRow[])).find((x) => x.runId === wanted || (!!session.current && x.info.sessionId === session.current));
       if (r) { id = r.runId; mine = r.mine; }
     }
-    if (id) {
+    if (id && (start || here.current)) {
       try {
         const info = await host<ClaudeRunInfo>("claude_attach", { runId: id });
         run.current = id;
+        if (here.current) follow(id);
         setTheirs(!mine);
         return info;
       } catch {
@@ -83,6 +101,7 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
     if (!start || readonly) return null;
     const r = await host<Started>("claude_start", { cwd, opts: { resume: session.current, permissionMode, providerId: providerId || null } });
     run.current = r.runId;
+    if (here.current) follow(r.runId);
     setTheirs(false);
     if (r.reused && r.optionsIgnored) setNote("This session was already running, so it keeps the account, model and mode it started with.");
     return r.info;
@@ -90,6 +109,11 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
 
   useEffect(() => {
     if (!online) return;
+    // followed before, here or on a sub-agent's page over this screen: held at once, so that moving
+    // between the two tells the computer nothing
+    const r = top();
+    const before = run.current ?? (r.s === "claudechat" ? r.held : undefined);
+    if (before) follow(before);
     let disposed = false;
     let ready = false;
     let queued: Record<string, unknown>[] = [];
@@ -115,6 +139,9 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
     const offExit = onEvent<{ runId: string; error?: string | null }>("claude-exit", (p) => {
       if (p.runId !== run.current) return;
       run.current = null;
+      follow(null);
+      const r = top();
+      if (r.s === "claudechat") r.held = undefined;
       setChat((c) => c && { ...c, busy: false, asks: [], ended: { error: p.error ?? null } });
     });
     // one open at a time: a visibility change or reconnect during one that's in flight shares it
@@ -150,7 +177,7 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
       if (frame) cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", onVis);
       // the computer stops it once it's idle and nobody follows it (remote/claude_chat.rs)
-      if (run.current) void host("claude_detach", { runId: run.current }).catch(() => {});
+      follow(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd, providerId, online]);
@@ -177,8 +204,9 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
   const onSession = chat?.sessionId ?? sessionId;
   const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
   const elsewhere = useSessionLife(onSession);
-  const alive = !!chat && !chat.ended;
-  const helpers = useSubAgents(cwd, onSession, online, alive ? { live: true } : elsewhere.life, alive ? chat.busy : elsewhere.working);
+  // (not while one is being started for a first message: there's none yet)
+  const alive = !!chat && !chat.ended && !!run.current;
+  const helpers = useSubAgents(cwd, onSession, online, alive ? { live: true, since: chat.startedAt } : elsewhere.life, alive ? chat.busy : elsewhere.working, undefined, () => run.current);
   // This screen's place in the stack: it learns the session id (a new chat's comes with its first
   // answer) and forgets the first message once sent, so coming back (from Files…) finds the same
   // run instead of starting another one or sending the first message again.
@@ -206,14 +234,14 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
   const send = async (text: string, paths: string[] = images): Promise<boolean> => {
     if (!chat || (!text.trim() && !paths.length)) return false;
     const echo = `me-${Date.now()}`;
-    setChat((c) => c && { ...c, busy: true, ended: null, items: [...c.items, { kind: "user", key: echo, text: text.trim(), attachments: paths, during: sentDuring(c.items, c.busy) }] });
+    setChat((c) => c && sending(c, echo, text.trim(), paths));
     try {
       const runId = await live();
       await host("claude_send", { runId, text: text.trim(), images: paths });
       setImages([]);
       return true;
     } catch (e) {
-      setChat((c) => c && { ...c, busy: false, items: c.items.filter((i) => i.key !== echo) });
+      setChat((c) => c && notSent(c, echo));
       setError(errMsg(e));
       return false;
     }
@@ -279,7 +307,11 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
         const old = run.current;
         await host("claude_stop", { runId: old });
         if (run.current === old) run.current = null;
-        const info = await connect(true, m);
+        const info = await connect(true, m).catch((e) => {
+          // stopped, and not started again
+          setChat((c) => c && { ...c, busy: false, ended: c.ended ?? { error: null } });
+          throw e;
+        });
         if (!info) throw "Couldn't restart Claude Code.";
         setChat((c) => c && withRunInfo(c, info));
       } else {
@@ -451,7 +483,11 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
   const asked = useWaitedUntil(chat.asks.length > 0);
   // nor is a step's time known to run while the computer is away
   const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
-  const ctx: ItemCtx = { cwd, readonly: watchOnly, onDecide: NO_DECIDE, onReply: NO_REPLY, held: chat.asks.length > 0 || !online, notBefore: Math.max(asked, waitedUntil ?? 0), helpers };
+  // the same until something in it changes: every step and message is drawn again for a new one
+  const held = chat.asks.length > 0 || !online;
+  const notBefore = Math.max(asked, waitedUntil ?? 0);
+  const cards = useCardHelpers(helpers);
+  const ctx: ItemCtx = useMemo(() => ({ cwd, readonly: watchOnly, onDecide: NO_DECIDE, onReply: NO_REPLY, held, notBefore, helpers: cards }), [cwd, watchOnly, held, notBefore, cards]);
   // what's below the items grew: whoever is at the end stays there. A change in it that adds no height
   // (the status line ticks) moves nobody, or a short scroll up would be taken back at each tick.
   const follow = useCallback(() => {
@@ -480,8 +516,8 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
           )}
           {chat.asks.map((a) => <AskCard key={a.requestId} ask={a} cwd={cwd} watchOnly={watchOnly} onAnswer={onAnswer} />)}
           {live ? live(idle, follow) : idle}
-          {chat.ended?.error && <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] whitespace-pre-wrap text-danger">{chat.ended.error}</div>}
-          {chat.ended && !chat.ended.error && chat.items.length > 0 && <div className="text-center text-[11.5px] text-faint">Claude Code isn't running: your next message resumes this session.</div>}
+          {chat.ended?.error && !chat.busy && <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] whitespace-pre-wrap text-danger">{chat.ended.error}</div>}
+          {chat.ended && !chat.ended.error && !chat.busy && chat.items.length > 0 && <div className="text-center text-[11.5px] text-faint">Claude Code isn't running: your next message resumes this session.</div>}
         </div>
       </div>
       {away && (

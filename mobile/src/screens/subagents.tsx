@@ -4,9 +4,10 @@
 import clsx from "clsx";
 import { Ban, Bot, Check, ChevronRight, Clock } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { runHolds } from "../lib/follow";
 import { errMsg } from "../lib/rpc";
 import { host, nav, useApp } from "../lib/store";
-import { agentState, noSuchCommand, onPhoneClock, ordered, pollAfter, stateText, summaryText, wroteText, type Agent, type Life, type SubAgentList } from "../lib/subagents";
+import { cardOf, listShown, noSuchCommand, onPhoneClock, ordered, pollAfter, stateText, summaryText, sessionLife, wroteText, type Agent, type Life, type SubAgentList } from "../lib/subagents";
 import { ErrorBox, Loading, OfflineNote, Screen, Sheet, Spinner } from "../ui";
 import { EditedFiles } from "./agentchat";
 import { Conversation } from "./claudechat";
@@ -28,33 +29,43 @@ export interface Helpers {
 
 const useOnline = () => useApp((s) => s.conn[s.current ?? ""]?.state === "online");
 
-/** What the phone knows of the Claude Code on a session: a terminal of the computer's or a phone's
- *  run that is on it now. `pty`: the terminal the chat was opened in, which may be gone since. */
+/** Hold a phone's Claude Code run while a screen follows it (a chat, or an agent's page from it). */
+export const holdRun = runHolds((runId) => void host("claude_detach", { runId }).catch(() => {}));
+
+/** Follow the run `runId` while this screen is there, and again after the connection was away. */
+function useFollow(runId: string | undefined, online: boolean) {
+  useEffect(() => (runId ? holdRun(runId) : undefined), [runId]);
+  useEffect(() => {
+    if (!online || !runId) return;
+    const attach = () => void host("claude_attach", { runId }).catch(() => {}); // it ended meanwhile
+    const onVis = () => { if (!document.hidden) attach(); };
+    attach();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [runId, online]);
+}
+
+/** [`sessionLife`] from the lists of the selected computer. */
 export function useSessionLife(sessionId: string | null, pty?: string): { life: Life; working: boolean } {
   const loaded = useApp((s) => s.loaded);
   const terms = useApp((s) => s.terms);
   const agents = useApp((s) => s.agents);
   const runs = useApp((s) => s.claudeRuns);
-  if (sessionId) {
-    const status = Object.values(agents).find((a) => a.sessionId === sessionId && terms.some((t) => t.id === a.ptyId));
-    const term = status ? terms.find((t) => t.id === status.ptyId) : terms.find((t) => t.agent && t.session === sessionId && !agents[t.id]?.sessionId);
-    if (term) return { life: { live: true, since: term.startedAt }, working: status?.status === "working" };
-    const run = runs.find((r) => r.sessionId === sessionId);
-    if (run) return { life: { live: true }, working: run.busy };
-  }
-  if (pty && loaded && !terms.some((t) => t.id === pty)) return { life: { live: false }, working: false };
-  return { life: { live: null }, working: false };
+  return sessionLife(sessionId, pty, { loaded, terms, agents, runs });
 }
 
 /** Ask the computer for the session's sub-agents while `on` (the chat is seen and online): every
- *  5 s while one runs or the session works (`working`), else every 20 s. */
-export function useSubAgents(cwd: string, sessionId: string | null, on: boolean, life: Life, working: boolean, pty?: string): Helpers {
+ *  5 s while one runs or the session works (`working`), else every 20 s. `runId`: the phone's run
+ *  the screen follows, which an agent's page opened from here follows too. */
+export function useSubAgents(cwd: string, sessionId: string | null, on: boolean, life: Life, working: boolean, pty?: string, runId?: () => string | null): Helpers {
   const [got, setGot] = useState<{ id: string; list: SubAgentList; skew: number } | null>(null);
   const [old, setOld] = useState(false);
   const online = useOnline();
   const asked = useRef(0);
   /** The computer's clock against the phone's: kept while it holds, so that times don't jitter. */
   const skew = useRef<number | null>(null);
+  /** What the last answer that was drawn shows ([`listShown`]). */
+  const drawn = useRef("");
   const now = useRef({ life, working });
   now.current = { life, working };
   /** Ask now, or as soon as 5 s have passed since the last time. */
@@ -84,9 +95,16 @@ export function useSubAgents(cwd: string, sessionId: string | null, on: boolean,
         if (skew.current === null || Math.abs(off - skew.current) > 5000) skew.current = off;
         const list = onPhoneClock(r, r.nowMs + skew.current);
         const since = life.since ? life.since + skew.current : life.since;
-        setGot({ id: sessionId, list, skew: skew.current });
+        const states = ordered(list.agents, { ...life, since }, Date.now());
+        // the screen is drawn again only when what it shows of the list changed (by the answer, or
+        // by time passing: a quiet agent stops reading as running)
+        const shows = `${sessionId}\n${listShown(list.total, states, Date.now())}`;
+        if (shows !== drawn.current) {
+          drawn.current = shows;
+          setGot({ id: sessionId, list, skew: skew.current });
+        }
         // the session's state as it is now: it may have changed while the computer answered
-        wait = pollAfter(list.agents.some((a) => agentState(a, { ...life, since }, Date.now()) === "running"), now.current.working);
+        wait = pollAfter(states.some((h) => h.state === "running"), now.current.working);
       } catch (e) {
         if (noSuchCommand(errMsg(e))) {
           if (!over) setOld(true);
@@ -114,7 +132,7 @@ export function useSubAgents(cwd: string, sessionId: string | null, on: boolean,
   useEffect(() => { soon.current(); }, [working]);
 
   const mine = got && got.id === sessionId ? got : null;
-  // drawn again with the screen, and at least at each answer: a quiet agent stops reading as running
+  // worked out again with the screen, and by each answer that changes what's shown
   const since = life.since && mine ? life.since + mine.skew : life.since;
   const agents = mine ? ordered(mine.list.agents, { live: life.live, since }, Date.now()) : [];
   return {
@@ -123,18 +141,30 @@ export function useSubAgents(cwd: string, sessionId: string | null, on: boolean,
     byCall: (id) => agents.find((h) => h.a.toolUseId === id),
     old,
     online,
-    open: (agentId) => sessionId && nav.push({ s: "subagent", cwd, sessionId, agentId, pty }),
+    open: (agentId) => sessionId && nav.push({ s: "subagent", cwd, sessionId, agentId, pty, runId: runId?.() ?? undefined }),
   };
 }
 
-/** The time, ticking while `on` and the page is seen. */
-function useNow(on: boolean): number {
+/** `helpers` as the conversation's step cards get it: the same one until a card would look different
+ *  ([`cardOf`]), so that the conversation isn't drawn again for a list that only says it wrote more. */
+export function useCardHelpers(helpers: Helpers | undefined): Helpers | undefined {
+  const now = Date.now();
+  const key = helpers ? JSON.stringify([helpers.old, helpers.online, helpers.agents.map((h) => cardOf(h, now))]) : "";
+  const open = useRef(helpers?.open);
+  open.current = helpers?.open;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => helpers && { ...helpers, open: (id: string) => open.current?.(id) }, [key]);
+}
+
+/** The time, ticking each `every` ms while `on` and the page is seen. Only for a part of its own:
+ *  whatever holds it is drawn at each tick. */
+function useNow(on: boolean, every = 1000): number {
   const [, tick] = useState(0);
   useEffect(() => {
     if (!on) return;
-    const t = setInterval(() => { if (!document.hidden) tick((n) => n + 1); }, 1000);
+    const t = setInterval(() => { if (!document.hidden) tick((n) => n + 1); }, every);
     return () => clearInterval(t);
-  }, [on]);
+  }, [on, every]);
   return Date.now();
 }
 
@@ -202,10 +232,12 @@ function Prompt({ text }: { text: string }) {
 }
 
 /** One sub-agent's transcript, drawn like the session's chat. View only. */
-export function SubAgentPage({ cwd, sessionId, agentId, pty }: { cwd: string; sessionId: string; agentId: string; pty?: string }) {
+export function SubAgentPage({ cwd, sessionId, agentId, pty, runId }: { cwd: string; sessionId: string; agentId: string; pty?: string; /** The phone's chat it was opened from runs this. */ runId?: string }) {
   const online = useOnline();
+  // the computer stops a run that's idle and unfollowed, and agents run on after its turn
+  useFollow(runId, online);
   const { life, working } = useSessionLife(sessionId, pty);
-  const helpers = useSubAgents(cwd, sessionId, online, life, working, pty);
+  const helpers = useSubAgents(cwd, sessionId, online, life, working, pty, () => runId ?? null);
   const me = helpers.agents.find((h) => h.a.id === agentId);
   const running = online && me?.state === "running";
   const t = useSessionChat(cwd, sessionId, online, agentId);
@@ -217,7 +249,6 @@ export function SubAgentPage({ cwd, sessionId, agentId, pty }: { cwd: string; se
     return () => clearInterval(timer);
   }, [running, poke]);
   useEffect(() => { poke(); }, [me?.a.writtenMs, me?.state, poke]);
-  const now = useNow(!!running);
   const chat = useMemo(() => t.chat && { ...t.chat, busy: !!running }, [t.chat, running]);
 
   return (
@@ -230,10 +261,21 @@ export function SubAgentPage({ cwd, sessionId, agentId, pty }: { cwd: string; se
           empty={<div className="py-6 text-center text-[12.5px] text-muted">{running ? "Nothing written yet." : "Nothing to show."}</div>} />
       )}
       {chat && <EditedFiles items={chat.items} cwd={cwd} partial={t.earlier} />}
-      <div className="shrink-0 px-3 pt-1.5 pb-2 text-center text-[12px] text-muted tabular-nums" data-agent-state={me?.state}>
-        {me && <><span className={clsx(running && "font-semibold text-warn")}>{stateText(me, now, online)}</span>{wroteText(me, now) && ` · ${wroteText(me, now)}`}<br /></>}
-        View only
-      </div>
+      <AgentFooter h={me} online={online} />
     </Screen>
+  );
+}
+
+/** How the agent is, under its page. Its own component: the time in it ticks, and the transcript
+ *  above isn't drawn for that. */
+function AgentFooter({ h, online }: { h: Agent | undefined; online: boolean }) {
+  const running = online && h?.state === "running";
+  // "wrote 3m ago" goes on too, more slowly
+  const now = useNow(online && !!h, running ? 1000 : 15_000);
+  return (
+    <div className="shrink-0 px-3 pt-1.5 pb-2 text-center text-[12px] text-muted tabular-nums" data-agent-state={h?.state}>
+      {h && <><span className={clsx(running && "font-semibold text-warn")}>{stateText(h, now, online)}</span>{wroteText(h, now) && ` · ${wroteText(h, now)}`}<br /></>}
+      View only
+    </div>
   );
 }

@@ -100,6 +100,8 @@ pub struct ChatRow {
     /// What it asks, while it waits for a permission answer.
     pub waiting: Option<String>,
     pub since: i64,
+    /// When its program was started (`runner::RunInfo`): `since` is the last message, not this.
+    pub started_at: u64,
     /// This phone started it: only it can answer.
     pub mine: bool,
 }
@@ -139,6 +141,7 @@ fn row(run_id: String, owner: Option<&str>, info: &runner::RunInfo, meta: &Meta,
         busy: info.busy,
         waiting,
         since: meta.since,
+        started_at: info.started_at,
         mine: owner == Some(phone_owner(device).as_str()),
     })
 }
@@ -457,12 +460,16 @@ mod tests {
             permission_mode: None,
             busy,
             pending_permissions: serde_json::from_value(pending).unwrap(),
+            started_at: 5,
         };
         let meta = Meta { provider_id: "claude".into(), title: "Fix it".into(), since: 7 };
         let owner = phone_owner(ME);
         let asks = info(true, json!({ "R1": { "tool_name": "Bash", "input": { "command": "npm test" } } }));
         let mine = row("run".into(), Some(&owner), &asks, &meta, ME).unwrap();
         assert!(mine.mine && mine.busy);
+        // when its program started, apart from when the last message went to it
+        assert_eq!((mine.started_at, mine.since), (5, 7));
+        assert_eq!(serde_json::to_value(&mine).unwrap()["startedAt"], 5);
         assert_eq!(mine.waiting.as_deref(), Some("Allow Bash? npm test"));
         // another phone sees it, and that it isn't its own to answer
         assert!(!row("run".into(), Some(&owner), &asks, &meta, "dev-2").unwrap().mine);

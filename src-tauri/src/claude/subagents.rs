@@ -4,7 +4,7 @@
 //! folder, the meta file or any field of it.
 //!
 //! The list is polled, so it reads only the meta files, the files' times, each transcript's first
-//! line (once) and, for an agent not marked finished, its end (again only when it grew).
+//! lines (once) and, for an agent not marked finished, its end (again only when it grew).
 use super::sessions::{page_index, read_transcript, valid_session_id};
 use crate::error::{AppError, AppResult};
 use once_cell::sync::Lazy;
@@ -21,8 +21,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const LISTED: usize = 200;
 /// A meta file is a few hundred bytes: a bigger one isn't read.
 const META_MAX: u64 = 64 * 1024;
-/// How much of a transcript's first line (the prompt) is read.
+/// How much of a transcript's start is read for when it began and what it was asked, and in how
+/// many lines: the first may be another kind of entry (`fork-context-ref`).
 const HEAD: u64 = 1024 * 1024;
+const HEAD_LINES: usize = 10;
 /// How much of a transcript's end is looked at for "interrupted".
 const TAIL: u64 = 64 * 1024;
 /// The characters of a prompt a phone gets.
@@ -83,28 +85,34 @@ fn inside(dir: &Path, name: &str) -> Option<PathBuf> {
     (p.parent() == Some(dir) && p.is_file()).then_some(p)
 }
 
-/// The first line of a transcript, at most [`HEAD`] bytes of it.
-fn first_entry(path: &Path) -> Option<Value> {
-    let mut line = Vec::new();
-    BufReader::new(File::open(path).ok()?.take(HEAD)).read_until(b'\n', &mut line).ok()?;
-    serde_json::from_str(&String::from_utf8_lossy(&line)).ok()
+/// The entries of a transcript's first [`HEAD_LINES`] lines, within [`HEAD`] bytes of it: a line that
+/// is cut there, or isn't whole yet, is passed by.
+fn head_entries(path: &Path) -> impl Iterator<Item = Value> {
+    File::open(path)
+        .into_iter()
+        .flat_map(|f| BufReader::new(f.take(HEAD)).split(b'\n').take(HEAD_LINES).map_while(Result::ok))
+        .filter_map(|line| serde_json::from_str(&String::from_utf8_lossy(&line)).ok())
 }
 
-/// path → when its first entry was written (it doesn't change).
-static STARTED: Lazy<Mutex<HashMap<PathBuf, u64>>> = Lazy::new(Default::default);
+/// path → when its first entry was written (it doesn't change), or the size and time of a file that
+/// didn't say: it isn't read again until those change.
+static STARTED: Lazy<Mutex<HashMap<PathBuf, Result<u64, (u64, SystemTime)>>>> = Lazy::new(Default::default);
 
-fn started(path: &Path) -> Option<u64> {
-    if let Some(t) = STARTED.lock().get(path) {
-        return Some(*t);
+fn started(path: &Path, size: u64, modified: SystemTime) -> Option<u64> {
+    match STARTED.lock().get(path) {
+        Some(Ok(t)) => return Some(*t),
+        Some(Err(unchanged)) if *unchanged == (size, modified) => return None,
+        _ => {}
     }
-    let at = first_entry(path)?.get("timestamp")?.as_str()?.parse::<chrono::DateTime<chrono::Utc>>().ok()?;
-    let t = u64::try_from(at.timestamp_millis()).ok()?;
+    let at = head_entries(path)
+        .find_map(|v| v.get("timestamp")?.as_str()?.parse::<chrono::DateTime<chrono::Utc>>().ok())
+        .and_then(|at| u64::try_from(at.timestamp_millis()).ok());
     let mut all = STARTED.lock();
     if all.len() >= REMEMBERED {
         all.clear();
     }
-    all.insert(path.to_path_buf(), t);
-    Some(t)
+    all.insert(path.to_path_buf(), at.ok_or((size, modified)));
+    at
 }
 
 /// The text of a user entry's content.
@@ -119,9 +127,9 @@ fn user_text(entry: &Value) -> Option<String> {
     }
 }
 
-/// The task the agent got: its first entry, the user's.
+/// The task the agent got: the first thing said in it, the user's.
 fn prompt_of(path: &Path) -> Option<String> {
-    let first = first_entry(path).filter(|v| v["type"] == "user")?;
+    let first = head_entries(path).find(|v| v["type"] == "assistant" || (v["type"] == "user" && v["isMeta"] != true)).filter(|v| v["type"] == "user")?;
     let text = user_text(&first)?;
     Some(match text.char_indices().nth(PROMPT_MAX) {
         Some((end, _)) => format!("{}…", &text[..end]),
@@ -205,7 +213,7 @@ fn list_in(session_file: &Path) -> SubAgents {
                 tool_use_id: meta["toolUseId"].as_str().filter(|t| valid_session_id(t)).map(str::to_string),
                 finished,
                 stopped: !finished && (meta["stoppedByUser"] == true || interrupted(&path, size, modified)),
-                started_ms: started(&path),
+                started_ms: started(&path, size, modified),
                 written_ms: Some(millis(modified)),
                 id,
             }
@@ -395,6 +403,47 @@ mod tests {
         assert_eq!(entries_of(&file, false).unwrap(), session_before);
         assert_eq!(page_index(&file).lock().page(&file, 0).unwrap(), (1, session_before));
         assert!(page_in(&file, "gone", 0, false).is_err());
+    }
+
+    #[test]
+    fn the_task_may_not_be_the_first_line() {
+        let (_t, file, dir) = session();
+        let fork = json!({"type":"fork-context-ref","parentSessionId":"s1"});
+        let meta = json!({"type":"user","isMeta":true,"message":{"content":"a reminder"}});
+        agent(&dir, "fork", &[fork.clone(), meta, entry("user", "Count the files"), entry("assistant", "on it")], None);
+        assert_eq!(page_in(&file, "fork", 0, true).unwrap().prompt.as_deref(), Some("Count the files"));
+        assert_eq!(list_in(&file).agents[0].started_ms, Some(1_767_323_045_000));
+        // what was said after an answer isn't the task
+        agent(&dir, "fork", &[fork.clone(), entry("assistant", "on it"), entry("user", "and more")], None);
+        assert_eq!(page_in(&file, "fork", 0, true).unwrap().prompt, None);
+        // the first lines only, within the same bytes
+        let mut late = vec![fork; HEAD_LINES];
+        late.push(entry("user", "too far down"));
+        agent(&dir, "late", &late, None);
+        assert_eq!(page_in(&file, "late", 0, true).unwrap().prompt, None);
+        agent(&dir, "huge", &[entry("user", &"x".repeat(HEAD as usize)), entry("user", "after it")], None);
+        assert_eq!(page_in(&file, "huge", 0, true).unwrap().prompt, None);
+    }
+
+    #[test]
+    fn a_start_that_isnt_there_is_looked_for_again_only_after_a_change() {
+        let (_t, file, dir) = session();
+        let path = dir.join("agent-a.jsonl");
+        let without = json!({"type":"fork-context-ref","pad":"1234567890123456789012345678901234567890"});
+        let said = lines(&[entry("user", "go")]);
+        let write = |text: String, secs: u64| {
+            std::fs::write(&path, text).unwrap();
+            set_time(&path, secs);
+        };
+        let start = || list_in(&file).agents[0].started_ms;
+        let first = lines(std::slice::from_ref(&without));
+        write(format!("{first}{}", " ".repeat(said.len())), 1000);
+        assert_eq!(start(), None);
+        // the same size and time: taken to be the same file, and not read
+        write(format!("{first}{said}"), 1000);
+        assert_eq!(start(), None);
+        write(format!("{first}{said}"), 1001);
+        assert_eq!(start(), Some(1_767_323_045_000));
     }
 
     #[tokio::test]

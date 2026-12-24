@@ -149,13 +149,31 @@ const projects = ["storefront", "api-gateway", "ui", "payments-worker"].map((n, 
 
 // a Claude Code chat this phone started, waiting for an OK
 const PENDING = { R1: { subtype: "can_use_tool", tool_name: "Bash", tool_use_id: "toolu_1", input: { command: "npm test -- checkout", description: "Run the checkout tests" } } };
-const claudeRun = { runId: "run-1", sessionId: "s1", cwd: P("payments-worker"), providerId: "", title: "Run the checkout tests and fix what fails", busy: true, waiting: "Allow Bash? npm test -- checkout", since: NOW - 3 * 60_000, mine: true };
-const runInfo = { sessionId: claudeRun.sessionId, cwd: claudeRun.cwd, model: "claude-sonnet", permissionMode: "default", busy: true, pendingPermissions: PENDING };
+const claudeRun = { runId: "run-1", sessionId: "s1", cwd: P("payments-worker"), providerId: "", title: "Run the checkout tests and fix what fails", busy: true, waiting: "Allow Bash? npm test -- checkout" as string | null, since: NOW - 3 * 60_000, mine: true, startedAt: NOW - 3 * 60_000 };
+const runInfo = { sessionId: claudeRun.sessionId, cwd: claudeRun.cwd, model: "claude-sonnet", permissionMode: "default", busy: true, pendingPermissions: PENDING as Record<string, unknown>, startedAt: NOW - 3 * 60_000 };
+// `?run=live`: a phone's chat on session s9, whose turn is over while its sub-agents run on.
+// `?run=none`: that session without a Claude Code (the next message starts one). Either has T2's sub-agents.
+const RUN = new URLSearchParams(location.search).get("run");
+let chatRun = true;
+if (RUN) {
+  Object.assign(claudeRun, { sessionId: "s9", cwd: P("api-gateway"), title: "Add Apple Pay to the payment sheet", busy: false, waiting: null, startedAt: NOW - 10 * 60_000 });
+  Object.assign(runInfo, { sessionId: "s9", cwd: claudeRun.cwd, busy: false, pendingPermissions: {}, startedAt: NOW - 10 * 60_000 });
+  chatRun = RUN === "live";
+}
+// `?many=1000`: the running sub-agent's transcript is that long. `?moving`: it writes all the time.
+const MANY = Number(new URLSearchParams(location.search).get("many") ?? 0);
+const MOVING = new URLSearchParams(location.search).has("moving");
 
 /** From the browser's console: `__mock.fail.add("agent_approve")` makes a call fail,
  *  `__mock.conn("offline")` drops the computer. */
 const fail = new Set<string>();
 const calls: string[] = [];
+if (MANY) {
+  const a = subagents[0];
+  for (let i = 0; a.entries.length < MANY - 3; i++) {
+    a.entries.splice(2, 0, said(`Step ${i}: the gateway answered **${i}** charges; \`status.ts\` handles them.\n\n- one\n- two`, 219_000), ...step(`m${i}`, 218_000, "Read", { file_path: `${P("api-gateway")}/src/pay/s${i}.ts` }));
+  }
+}
 (window as unknown as { __mock: unknown }).__mock = { fail, calls, agentStep, agentDone, subagents, conn: (state: string) => emit("m-conn", { id: MACHINE, state }), event: fromComputer, finish, print, working };
 
 function files(dir: string) {
@@ -197,11 +215,21 @@ function gitCall(cmd: string, args: Record<string, unknown>): unknown {
 
 function phone(cmd: string, args: Record<string, unknown>): unknown {
   switch (cmd) {
-    case "agents": return { terminals, agents: statuses, chats, claude: [claudeRun] };
+    case "agents": return { terminals, agents: statuses, chats, claude: chatRun ? [claudeRun] : [] };
     case "git_repos": case "git_state": case "git_file_diff": case "git_commit": case "git_push": return gitCall(cmd, args);
-    case "claude_runs": return [{ runId: claudeRun.runId, mine: true, info: runInfo }];
-    case "claude_attach": case "claude_run_info": return runInfo;
-    case "claude_detach": case "claude_permission": case "claude_send": return null;
+    case "claude_runs": return chatRun ? [{ runId: claudeRun.runId, mine: true, info: runInfo }] : [];
+    case "claude_attach": case "claude_run_info": return structuredClone(runInfo);
+    case "claude_start": {
+      chatRun = true;
+      Object.assign(claudeRun, { runId: "run-2", startedAt: Date.now() });
+      Object.assign(runInfo, { startedAt: claudeRun.startedAt });
+      return { runId: claudeRun.runId, info: structuredClone(runInfo) };
+    }
+    case "claude_send":
+      // as the computer does (remote/claude_chat.rs `changed`)
+      setTimeout(() => fromComputer("claude-chat", { ...claudeRun }), 0);
+      return null;
+    case "claude_detach": case "claude_permission": return null;
     case "ai_folders": return [{ cwd: P("codex-only"), lastActive: new Date(NOW - 30 * 60_000).toISOString() }, { cwd: P("ui"), lastActive: new Date(NOW).toISOString() }];
     case "host_info": return { id: MACHINE, name: "Ava's MacBook Pro", os: "macos", appVersion: "0.26.0", addrs: ["192.168.1.20:47199"] };
     case "keep_awake_status": return { on: true, until: null };
@@ -224,7 +252,8 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
     // `?oldhost`: a DevCat without the sub-agent commands
     case "claude_subagents": case "claude_subagent_transcript": {
       if (new URLSearchParams(location.search).has("oldhost")) throw `'${cmd}' isn't available from a paired device`;
-      const mine = args.sessionId === "s2" ? subagents : [];
+      const mine = args.sessionId === "s2" || args.sessionId === "s9" ? subagents : [];
+      if (MOVING && !subagents[0].finished) subagents[0].writtenMs = Date.now() - 2_000;
       if (cmd === "claude_subagents") return { nowMs: Date.now(), total: mine.length, agents: mine.map(({ entries: _, prompt: __, ...a }) => a) };
       const a = mine.find((x) => x.id === args.agentId);
       if (!a) throw `Sub-agent ${args.agentId} not found`;
@@ -232,7 +261,7 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
     }
     case "claude_transcript": {
       const from = args.from == null ? 0 : Number(args.from);
-      if (args.sessionId === "s2") return args.from == null ? working : { total: working.length, entries: working.slice(from) };
+      if (args.sessionId === "s2" || args.sessionId === "s9") return args.from == null ? working : { total: working.length, entries: working.slice(from) };
       const entries = [
       ...Array.from({ length: 6 }, (_, i) => [
         { type: "user", message: { role: "user", content: `Step ${i + 1}: look at the checkout flow and tell me what's slow` } },
@@ -301,7 +330,7 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
 }
 
 function call(cmd: string, args: Record<string, unknown>): unknown {
-  calls.push(/^git_(commit|push)$/.test(cmd) ? `${cmd} ${JSON.stringify(args)}` : cmd === "pty_write" || cmd === "pty_open" ? `${cmd} ${JSON.stringify(args.data ?? args.args)}` : cmd);
+  calls.push(/^git_(commit|push)$/.test(cmd) ? `${cmd} ${JSON.stringify(args)}` : cmd === "pty_write" || cmd === "pty_open" ? `${cmd} ${JSON.stringify(args.data ?? args.args)}` : cmd === "claude_attach" || cmd === "claude_detach" ? `${cmd} ${args.runId}` : cmd);
   if (fail.has(cmd)) throw `Mock: ${cmd} failed`;
   const mine = phone(cmd, args);
   if (mine !== undefined) return mine;

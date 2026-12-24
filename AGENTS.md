@@ -293,7 +293,9 @@ DevCat Mobile drives Claude Code through the same stream-json runner as the desk
   phone may read (`paths::check_within`).
 - A phone's run stops once it's idle and no phone follows it (`remote::reap_claude_run`): a minute after the phone
   leaves the chat (any phone's detach re-arms it, so a watcher that leaves last doesn't strand it), `PHONE_GHOST_GRACE` after it
-  disconnects. One process per session: a run's `session_id` is known from `--resume` at spawn, and `claude_start` with a
+  disconnects. A sub-agent's page opened from that chat follows the run too, since agents run on after the turn
+  (`lib/follow.ts`: the computer keeps follows as a set and answers calls side by side, so a detach goes out only when
+  no screen holds the run). One process per session: a run's `session_id` is known from `--resume` at spawn, and `claude_start` with a
   session that's already running (not a fork) attaches to that run instead, saying so (`reused`, `optionsIgnored`). The chat
   screen only attaches when it opens; a process starts with the first message. Bypass can't be switched on mid-run (Claude
   Code refuses it unless launched in it): the phone stops the idle run and starts it again on the session with the mode.
@@ -330,11 +332,14 @@ read from `<project>/<session>/subagents/` (`agent-<id>.jsonl` and `.meta.json`)
 - `claude_subagents` and `claude_subagent_transcript` go to the same devices as `claude_transcript` (not in
   `computers::CALLS`, never an SSH folder). The second is a command of its own: an older computer would pass by an
   argument and answer with the session's transcript. Ids are names, and nothing outside that folder is read (links too).
-- The list is polled, so it never reads a whole transcript: meta files, file times, the first line once, and the end of
-  an unfinished one.
+- The list is polled, so it never reads a whole transcript: meta files, file times, the first lines once (the first may
+  be a `fork-context-ref`), and the end of an unfinished one. A screen draws again only for what it shows of the list
+  (`listShown`, `cardOf`): an agent's transcript isn't drawn at each tick or poll.
 - "Running" needs a reason (`agentState`). Claude Code 2.1.358 sets `finished` in the meta file and takes it back when
   it runs the agent again. A stopped agent gets no mark there, only "[Request interrupted…" at its file's end. A killed
-  one gets neither, so the state of the session and the last write decide, else it says when it last wrote.
+  one gets neither, so the state of the session and the last write decide, else it says when it last wrote. A write
+  from before the session's Claude Code started is a dead one's: that start is a terminal's or a run's `startedAt`
+  (a run's `since` is its last message).
 
 ## Git on the phone
 

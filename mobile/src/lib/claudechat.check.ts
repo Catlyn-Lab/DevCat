@@ -1,6 +1,7 @@
 // `pnpm mobile:check-claude`: Claude Code's stream-json and transcript entries become chat items.
-import { applyClaude, continueTranscript, emptyChat, fromTranscript, keepSent, sentDuring, withRunInfo, withSent, type ClaudeChatState } from "./claudechat.ts";
-import { agentEntries, agentState, noSuchCommand, onPhoneClock, ordered, pollAfter, stateText, summaryText, wroteText, type Life, type SubAgent } from "./subagents.ts";
+import { applyClaude, continueTranscript, emptyChat, fromTranscript, keepSent, notSent, sending, sentDuring, withRunInfo, withSent, type ClaudeChatState } from "./claudechat.ts";
+import { runHolds } from "./follow.ts";
+import { agentEntries, agentState, cardOf, listShown, noSuchCommand, onPhoneClock, ordered, pollAfter, sessionLife, stateText, summaryText, wroteText, type Life, type SubAgent } from "./subagents.ts";
 
 function eq(a: unknown, b: unknown, what: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
@@ -194,9 +195,78 @@ const mine = [
   own("user", "5", [{ type: "text", text: "[Request interrupted by user for tool use]" }]),
 ];
 eq(fromTranscript(mine).items, [], "a side chain isn't the session's");
-const theirs = fromTranscript(agentEntries(mine)).items;
+const theirs = fromTranscript(agentEntries(mine, "Count the files")).items;
 eq(theirs.map((i) => i.kind), ["tool", "answer"], "its steps and report, without the task or the mark of a stop");
 eq(theirs[1].kind === "answer" && theirs[1].text, "There are **4** files.", "the report");
 eq(mine[0].isSidechain, true, "the entries read stay as they are");
+// the computer sent no task (it isn't in the file's first lines): its entry is the only place it shows
+eq(fromTranscript(agentEntries(mine, null)).items.map((i) => i.kind === "user" ? i.text : i.kind), ["Count the files", "tool", "answer"], "no prompt: the entry stays");
+// another kind of entry is first: the task has one before it, and still shows once
+const forked = [own("user", "0", [{ type: "text", text: "Count the files, all of them" }]), ...mine.slice(1)];
+eq(fromTranscript(agentEntries(forked, "Count the files, all of them")).items.map((i) => i.kind), ["tool", "answer"], "found by what it says");
+eq(fromTranscript(agentEntries(forked, "Count the files…")).items.map((i) => i.kind), ["tool", "answer"], "also a task that was cut");
+
+// ---- which runs the phone follows (lib/follow.ts): the computer hears of a detach only when no screen
+// holds the run, so that a chat and the agent page over it never leave it unfollowed
+const sent: string[] = [];
+let due: (() => void)[] = [];
+const hold = runHolds((id) => sent.push(id), (f) => due.push(f));
+/** The turn of the event loop after a screen changed. */
+const settle = () => { const f = due; due = []; f.forEach((x) => x()); };
+const chatScreen = hold("run-1");
+chatScreen(); // the chat goes...
+const agentPage = hold("run-1"); // ...and the agent's page comes in the same commit
+settle();
+eq(sent, [], "chat to agent page");
+agentPage();
+const chatAgain = hold("run-1");
+settle();
+eq(sent, [], "and back");
+chatAgain();
+eq(sent, [], "not before the next screen had its say");
+settle();
+eq(sent, ["run-1"], "left for another screen: the computer is told once");
+const one = hold("run-2");
+const two = hold("run-2");
+one();
+one();
+settle();
+eq(sent, ["run-1"], "another screen still holds it, and letting go twice counts once");
+two();
+settle();
+eq(sent, ["run-1", "run-2"], "the last one");
+
+// ---- since when the Claude Code on a session runs: a restarted one doesn't run what the one before did
+const restarted = T - MIN; // the computer's clock, as the phone's here
+const stale = sub({ writtenMs: T - 2 * MIN });
+const row = { sessionId: "s9", busy: false };
+const lists = { loaded: true, terms: [], agents: {} };
+eq(sessionLife("s9", undefined, { ...lists, runs: [{ ...row, startedAt: restarted }] }), { life: { live: true, since: restarted }, working: false }, "a phone's run, from the list");
+eq(agentState(stale, sessionLife("s9", undefined, { ...lists, runs: [{ ...row, startedAt: restarted }] }).life, T), "stopped", "dead with the run before");
+eq(agentState(stale, sessionLife("s9", undefined, { ...lists, runs: [row] }).life, T), "running", "a computer that sends no start time: as before");
+const info = { sessionId: "s9", busy: false, pendingPermissions: {} };
+eq(withRunInfo(emptyChat(), { ...info, startedAt: restarted }).startedAt, restarted, "the chat keeps when its run started");
+eq(withRunInfo(emptyChat(), info).startedAt, null, "not told");
+eq(sessionLife("s9", "T1", { ...lists, runs: [] }).life, { live: false }, "its terminal is gone and nothing else is on it");
+eq(sessionLife("s9", undefined, { ...lists, terms: [{ id: "T1", agent: true, session: "s9", startedAt: 5 }], runs: [] }).life, { live: true, since: 5 }, "a terminal's");
+
+// a message to a chat with no Claude Code: nothing says one runs until it was started
+const noRun: ClaudeChatState = { ...emptyChat(), ended: { error: null } };
+const onWay = sending(noRun, "me-1", "go on", []);
+eq([onWay.busy, onWay.ended, onWay.items.length], [true, { error: null }, 1], "on its way, not live yet");
+const back = notSent(onWay, "me-1");
+eq([back.busy, back.ended, back.items.length], [false, { error: null }, 0], "it couldn't be started: still not live");
+eq(withRunInfo(onWay, { ...info, startedAt: restarted }).ended, null, "started: live");
+
+// ---- what of the list a screen shows: it's drawn again only when that changes
+const seen = (more: Partial<SubAgent>, life: Life = alive, now = T) => ordered([sub({ toolUseId: "call-1", ...more })], life, now);
+const shows = (more: Partial<SubAgent>, life?: Life, now = T) => listShown(1, seen(more, life, now), now);
+const card = (more: Partial<SubAgent>, life?: Life, now = T) => JSON.stringify(cardOf(seen(more, life, now)[0], now));
+eq(shows({}) === shows({}, alive, T + 5_000), true, "the same answer a poll later: nothing new");
+eq([shows({}) === shows({ writtenMs: T }), card({}) === card({ writtenMs: T })], [false, true], "it wrote: the footer says so, no card does");
+eq([card({}) === card({ finished: true }), shows({}) === shows({ finished: true })], [false, false], "finished");
+eq(card({}) === card({}, alive, T + 11 * MIN), false, "quiet by now, with the same answer");
+const quiet = { writtenMs: T - 12 * MIN };
+eq([card(quiet) === card(quiet, alive, T + 5_000), card(quiet) === card(quiet, alive, T + MIN)], [true, false], "a card's 'last wrote 12m ago' goes on by the minute");
 
 console.log("Claude Code chat items OK");

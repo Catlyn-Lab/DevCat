@@ -445,7 +445,7 @@ function ContextLine({ chat }: { chat: Chat }) {
 }
 
 /** A run of steps folded into one line; the step in progress shows under it while it runs. */
-export function Steps({ items, ctx, live, working }: { items: Item[]; ctx: ItemCtx; live: boolean; working: boolean }) {
+export const Steps = memo(function Steps({ items, ctx, live, working }: { items: Item[]; ctx: ItemCtx; live: boolean; working: boolean }) {
   const [open, setOpen] = useState(false);
   const s = summarize(items);
   const current = live ? items[items.length - 1] : null;
@@ -467,7 +467,7 @@ export function Steps({ items, ctx, live, working }: { items: Item[]; ctx: ItemC
       )}
     </div>
   );
-}
+});
 
 export function Working({ items }: { items: Item[] }) {
   const last = items[items.length - 1];

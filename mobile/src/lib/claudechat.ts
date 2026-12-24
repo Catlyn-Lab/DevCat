@@ -38,6 +38,8 @@ export interface ClaudeChatState {
   costUsd: number;
   /** The run ended (stopped, or Claude Code exited); `error` when it failed. */
   ended: { error: string | null } | null;
+  /** When the run's program was started, by the computer's clock; null: not told. */
+  startedAt: number | null;
   /** Set when the user interrupted: the turn's end reads "Stopped". */
   interrupted: boolean;
   /** Streaming: the message being written and its blocks (index → item key). */
@@ -49,7 +51,7 @@ export interface ClaudeChatState {
 }
 
 export const emptyChat = (): ClaudeChatState => ({
-  items: [], busy: false, sessionId: null, model: "", mode: "default", asks: [], contextTokens: 0, costUsd: 0, ended: null, interrupted: false,
+  items: [], busy: false, sessionId: null, model: "", mode: "default", asks: [], contextTokens: 0, costUsd: 0, ended: null, startedAt: null, interrupted: false,
   streamMsg: null, streamBlocks: {}, answers: {}, filled: {},
 });
 
@@ -353,10 +355,19 @@ export function continueTranscript(c: ClaudeChatState, entries: unknown[]): Clau
 }
 
 /** The run's state as `claude_run_info` reports it (on open, and after reconnecting). */
-export function withRunInfo(c: ClaudeChatState, info: { sessionId?: string | null; model?: string | null; permissionMode?: string | null; busy: boolean; pendingPermissions: Record<string, unknown> }): ClaudeChatState {
+export function withRunInfo(c: ClaudeChatState, info: { sessionId?: string | null; model?: string | null; permissionMode?: string | null; busy: boolean; pendingPermissions: Record<string, unknown>; startedAt?: number | null }): ClaudeChatState {
   const asks = Object.entries(info.pendingPermissions ?? {}).map(([id, r]) => askOf(id, obj(r) ?? {}));
-  return { ...c, sessionId: info.sessionId ?? c.sessionId, model: info.model || c.model, mode: info.permissionMode || c.mode, busy: info.busy, asks, ended: null };
+  return { ...c, sessionId: info.sessionId ?? c.sessionId, model: info.model || c.model, mode: info.permissionMode || c.mode, busy: info.busy, asks, ended: null, startedAt: info.startedAt ?? null };
 }
+
+/** A message on its way from this phone, shown at once. Whether a Claude Code runs stays as it was:
+ *  one that has to be started first says so itself (`withRunInfo`), or it couldn't be. */
+export function sending(c: ClaudeChatState, key: string, text: string, attachments: string[]): ClaudeChatState {
+  return { ...c, busy: true, items: [...c.items, { kind: "user", key, text, attachments, during: sentDuring(c.items, c.busy) }] };
+}
+
+/** It couldn't be sent. */
+export const notSent = (c: ClaudeChatState, key: string): ClaudeChatState => ({ ...c, busy: false, items: c.items.filter((i) => i.key !== key) });
 
 /** Claude Code's permission modes, as the phone offers them. */
 export const CLAUDE_MODES: { id: string; label: string; hint: string }[] = [
