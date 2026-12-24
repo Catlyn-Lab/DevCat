@@ -34,10 +34,10 @@ const D: Dialect = Dialect::Postgres;
 
 /// Makes a read without ORDER BY return rows in the order of the table's file, until the transaction
 /// ends. Without it a scan of a big table starts where another scan is, parallel workers return rows
-/// as they come, and a filter reads through the index on some pages and not on others. Only the
-/// settings the server has: older versions and CockroachDB don't have them all.
+/// as they come, and a filter reads through an index (in whatever way) on some pages and not on
+/// others. Only the settings the server has: older versions and CockroachDB don't have them all.
 const FIXED_ORDER: &str = "SELECT set_config(name, CASE name WHEN 'max_parallel_workers_per_gather' THEN '0' ELSE 'off' END, true) \
-    FROM pg_settings WHERE name IN ('synchronize_seqscans', 'max_parallel_workers_per_gather', 'enable_indexscan', 'enable_indexonlyscan')";
+    FROM pg_settings WHERE name IN ('synchronize_seqscans', 'max_parallel_workers_per_gather', 'enable_indexscan', 'enable_indexonlyscan', 'enable_bitmapscan')";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_ROWS: usize = 1000;
 /// Largest integer a JavaScript number represents exactly.
@@ -272,8 +272,6 @@ impl PostgresDriver {
         (ti.name().to_string(), ValueKind::of(ti))
     }
 
-    /// Run one statement on `conn`, collecting at most `max_rows` rows.
-    ///
     /// One page of a table that has nothing to sort by. Every page must read it in the same order, or
     /// rows come twice and others never: in the order of the file, for this read only.
     async fn run_in_fixed_order(&self, conn: &mut PgConnection, sql: &str) -> Result<QueryResult, sqlx::Error> {
@@ -288,6 +286,8 @@ impl PostgresDriver {
         Ok(result)
     }
 
+    /// Run one statement on `conn`, collecting at most `max_rows` rows.
+    ///
     /// `early` = (database, backend pid) of `conn`: once more than `max_rows`
     /// rows arrived, a side-effect free query is cancelled server-side so the
     /// rest of a huge result isn't transferred (see [`Self::stop_early`]).
@@ -1864,13 +1864,14 @@ mod integration {
     }
 
     /// Pages of a table without a primary key, read as data: every row once, with other reads going on
-    /// and with a filter that has an index.
+    /// and with a filter that has an index (updated rows: a bitmap scan returns those in another order
+    /// than a scan of the table).
     #[tokio::test]
     #[ignore]
     async fn postgres_pages_without_a_key_hold_every_row_once() {
         let d = std::sync::Arc::new(PostgresDriver::connect(&cfg()).await.unwrap());
         let o = ExecOptions { database: None, schema: None, max_rows: Some(10) };
-        d.execute("DROP TABLE IF EXISTS devcat_nokey; CREATE TABLE devcat_nokey AS SELECT g AS n, (g * 7919) % 1000 AS k, repeat('x', 300) AS pad FROM generate_series(1, 200000) g; CREATE INDEX ON devcat_nokey (k); ANALYZE devcat_nokey; ALTER DATABASE devcat SET random_page_cost = 1.1", &o).await.unwrap();
+        d.execute("DROP TABLE IF EXISTS devcat_nokey; CREATE TABLE devcat_nokey WITH (fillfactor = 50) AS SELECT g AS n, (g * 7919) % 1000 AS k, 0 AS touched, repeat('x', 100) AS pad FROM generate_series(1, 200000) g; CREATE INDEX ON devcat_nokey (k); UPDATE devcat_nokey SET touched = 1 WHERE n % 3 = 0; ANALYZE devcat_nokey; ALTER DATABASE devcat SET random_page_cost = 1.1", &o).await.unwrap();
         let d2 = std::sync::Arc::new(PostgresDriver::connect(&cfg()).await.unwrap());
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (busy, end) = (d2.clone(), stop.clone());
@@ -1881,7 +1882,7 @@ mod integration {
             }
         });
         let table = TableRef { database: None, schema: Some("public".into()), name: "devcat_nokey".into() };
-        for (filter, limit, want) in [(None, 20_000, 200_000), (Some("k < 150"), 1000, 30_000)] {
+        for (filter, limit, want) in [(None, 20_000, 200_000), (Some("k < 150"), 1000, 30_000), (Some("k < 200"), 1000, 40_000), (Some("k < 300"), 1000, 60_000)] {
             let mut seen = std::collections::HashSet::new();
             let mut rows = 0;
             loop {
