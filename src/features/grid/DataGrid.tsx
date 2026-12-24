@@ -538,7 +538,7 @@ export default function DataGrid(props: DataGridProps) {
                         modified && !inserted && !found && "bg-warn/15",
                         found ? (focused ? "bg-warn/45" : "bg-warn/20") : selected && "bg-accent/15",
                         focused && "outline outline-1 -outline-offset-1 outline-accent",
-                        deleted && "text-danger/80 line-through",
+                        deleted && "text-danger line-through",
                       )}
                       style={{ left: vc.start, width: vc.size }}
                       onMouseDown={(e) => onCellMouseDown(e, r, c)}
@@ -655,7 +655,7 @@ function CellView({ value, typeName, onExpand }: { value: CellValue | undefined;
   switch (kind) {
     case "null": return <span className="text-faint italic">NULL</span>;
     case "number": return <span className="w-full truncate text-right tabular-nums text-info">{text}</span>;
-    case "bool": return <span className={value ? "text-ok" : "text-danger/80"}>{text}</span>;
+    case "bool": return <span className={value ? "text-ok" : "text-danger"}>{text}</span>;
     case "binary": return <span className="truncate text-muted italic">{text}</span>;
     case "json":
       return (
