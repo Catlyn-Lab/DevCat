@@ -1,5 +1,6 @@
 // `pnpm mobile:check-claude`: Claude Code's stream-json and transcript entries become chat items.
 import { applyClaude, continueTranscript, emptyChat, fromTranscript, keepSent, sentDuring, withRunInfo, withSent, type ClaudeChatState } from "./claudechat.ts";
+import { agentEntries, agentState, noSuchCommand, onPhoneClock, ordered, pollAfter, stateText, summaryText, wroteText, type Life, type SubAgent } from "./subagents.ts";
 
 function eq(a: unknown, b: unknown, what: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
@@ -143,5 +144,59 @@ const dead = withSent(run1, "go on", false).items;
 eq(dead[1].kind === "user" && dead[1].during, false, "after a killed run");
 // and the dead step isn't the new turn's, whatever runs later
 eq(sentDuring(dead, true), false, "a dead step before the turn's message");
+
+// ---- sub-agents (lib/subagents.ts): whether one still runs, the list's order and words
+const T = 1_700_000_000_000;
+const MIN = 60_000;
+const sub = (more: Partial<SubAgent> = {}): SubAgent => ({ id: "a", startedMs: T - 5 * MIN, writtenMs: T - 5_000, ...more });
+const alive: Life = { live: true, since: T - 60 * MIN };
+const gone: Life = { live: false };
+const unknown: Life = { live: null };
+eq(agentState(sub({ finished: true }), alive, T), "finished", "marked finished");
+eq(agentState(sub({ finished: true, writtenMs: T - 90 * MIN }), gone, T), "finished", "whatever else");
+eq(agentState(sub({ stopped: true }), alive, T), "stopped", "stopped or interrupted");
+eq(agentState(sub(), alive, T), "running", "a live Claude Code and a fresh write");
+eq(agentState(sub({ writtenMs: T - 9 * MIN }), alive, T), "running", "a long command writes nothing");
+eq(agentState(sub({ writtenMs: T - 11 * MIN }), alive, T), "quiet", "but not for ever");
+eq(agentState(sub(), gone, T), "stopped", "its Claude Code is gone");
+eq(agentState(sub({ writtenMs: T - 2 * MIN }), { live: true, since: T - MIN }, T), "stopped", "written before this Claude Code started");
+eq(agentState(sub(), unknown, T), "running", "not known to be alive, wrote a moment ago");
+eq(agentState(sub({ writtenMs: T - 2 * MIN }), unknown, T), "quiet", "not known to be alive, quiet");
+eq(agentState(sub({ writtenMs: null }), alive, T), "quiet", "no time at all");
+
+const word = (a: SubAgent, life: Life, online = true) => stateText({ a, state: agentState(a, life, T) }, T, online);
+eq(word(sub(), alive), "Running · 5m 00s", "running");
+eq(word(sub(), alive, false), "Was running when last seen", "offline nothing counts");
+eq(word(sub({ startedMs: null }), alive), "Running", "no start");
+eq(word(sub({ finished: true, writtenMs: T - 4 * MIN - 20_000 }), alive), "Finished · ran 40s", "finished");
+eq(word(sub({ stopped: true, startedMs: null }), alive), "Stopped", "stopped");
+eq(word(sub({ writtenMs: T - 12 * MIN, startedMs: T - 20 * MIN }), alive), "Last wrote 12m ago", "quiet");
+eq(wroteText({ a: sub(), state: "running" }, T), "wrote 5s ago", "when it wrote");
+eq(wroteText({ a: sub(), state: "quiet" }, T), "", "not twice");
+
+const list = [sub({ id: "old-done", finished: true, startedMs: T - 30 * MIN }), sub({ id: "new-done", finished: true, startedMs: T - MIN }), sub({ id: "run", startedMs: T - 20 * MIN })];
+eq(ordered(list, alive, T).map((x) => x.a.id), ["run", "new-done", "old-done"], "running first, then newest");
+eq([summaryText(1, 0), summaryText(3, 1)], ["1 sub-agent", "3 sub-agents · 1 running"], "the row");
+eq([pollAfter(true, false), pollAfter(false, true), pollAfter(false, false)], [5000, 5000, 20000], "slower when nothing runs");
+const moved = onPhoneClock({ nowMs: T, total: 1, agents: [sub()] }, T + 3 * 60 * MIN).agents[0];
+eq([moved.writtenMs, moved.startedMs], [T + 180 * MIN - 5_000, T + 175 * MIN], "the computer's times on the phone's clock");
+eq(noSuchCommand("'claude_subagents' isn't available from a paired device"), true, "an older computer");
+eq(noSuchCommand("Session s1 not found"), false, "not every failure");
+
+// an agent's own entries as a chat: its task is shown apart, and what it hands back is its answer
+const own = (type: string, parentUuid: string | null, content: unknown) => ({ type, parentUuid, isSidechain: true, message: { id: `${type}-${parentUuid}`, role: type, content } });
+const mine = [
+  own("user", null, "Count the files"),
+  own("assistant", "1", [{ type: "tool_use", id: "sa-1", name: "Bash", input: { command: "ls | wc -l" } }]),
+  own("user", "2", [{ type: "tool_result", tool_use_id: "sa-1", content: "" }]),
+  own("assistant", "3", [{ type: "tool_use", id: "sa-2", name: "SubagentHandback", input: { message: "There are **4** files." } }]),
+  own("user", "4", [{ type: "tool_result", tool_use_id: "sa-2", content: "" }]),
+  own("user", "5", [{ type: "text", text: "[Request interrupted by user for tool use]" }]),
+];
+eq(fromTranscript(mine).items, [], "a side chain isn't the session's");
+const theirs = fromTranscript(agentEntries(mine)).items;
+eq(theirs.map((i) => i.kind), ["tool", "answer"], "its steps and report, without the task or the mark of a stop");
+eq(theirs[1].kind === "answer" && theirs[1].text, "There are **4** files.", "the report");
+eq(mine[0].isSidechain, true, "the entries read stay as they are");
 
 console.log("Claude Code chat items OK");

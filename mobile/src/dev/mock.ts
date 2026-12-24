@@ -81,9 +81,56 @@ const working: unknown[] = [
   { type: "user", timestamp: at(260_000), message: { role: "user", content: "Add Apple Pay to the payment sheet and run the tests" } },
   { type: "assistant", timestamp: at(230_000), message: { role: "assistant", content: [{ type: "tool_use", id: "w-edit", name: "Edit", input: { file_path: `${P("api-gateway")}/src/pay/Sheet.tsx`, old_string: "<CardButton />", new_string: "<CardButton />\n<ApplePayButton />" } }] } },
   { type: "user", timestamp: at(229_000), message: { role: "user", content: [{ type: "tool_result", tool_use_id: "w-edit", content: "" }] } },
+  ...([["w-agent-done", "Find every place that reads the card token"], ["w-agent-stop", "Try Google Pay as well"], ["w-agent-run", "Check how the sandbox answers 3-D Secure"]].flatMap(([id, description]) => [
+    { type: "assistant", timestamp: at(225_000), message: { role: "assistant", content: [{ type: "tool_use", id, name: "Agent", input: { description, prompt: `${description}. Report what you find.`, run_in_background: true } }] } },
+    { type: "user", timestamp: at(224_000), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "" }] } },
+  ])),
   { type: "assistant", timestamp: at(200_000), message: { role: "assistant", content: [{ type: "text", text: "The button is in. Now the gateway tests." }] } },
   { type: "assistant", timestamp: at(192_000), message: { role: "assistant", content: [{ type: "tool_use", id: "w-bash", name: "Bash", input: { command: "npm run test:gateway", description: "Running the gateway tests" } }] } },
 ];
+// that session's sub-agents (`claude_subagents`): one runs, one finished, one was stopped
+let line = 0;
+const own = (type: "user" | "assistant", ms: number, content: unknown, first = false) =>
+  ({ type, uuid: `l${++line}`, parentUuid: first ? null : `l${line - 1}`, isSidechain: true, timestamp: at(ms), message: { id: `sm${line}`, role: type, content } });
+const step = (id: string, ms: number, name: string, input: Record<string, unknown>, done = true) => [
+  own("assistant", ms, [{ type: "tool_use", id, name, input }]),
+  ...(done ? [own("user", ms - 1_000, [{ type: "tool_result", tool_use_id: id, content: "" }])] : []),
+];
+const task = (text: string, ms: number) => own("user", ms, text, true);
+const said = (text: string, ms: number) => own("assistant", ms, [{ type: "text", text }]);
+const RUN_TASK = "Check how the payment sandbox answers a card that needs 3-D Secure.\n\n1. Start a charge with the test card 4000 0000 0000 3220.\n2. Follow the redirect and record each status the gateway returns.\n3. Compare them with what `src/pay/status.ts` handles.\n\nReport the statuses it does not handle, with the file and the line. Change nothing.";
+const DONE_TASK = "Find every place that reads the card token, and say which of them log it.";
+const STOP_TASK = "Try Google Pay as well: add the button next to Apple Pay.";
+const subagents = [
+  {
+    id: "a5c0run", agentType: "general-purpose", description: "Check how the sandbox answers 3-D Secure", model: "claude-sonnet-5-6", toolUseId: "w-agent-run", finished: false, stopped: false, startedMs: NOW - 224_000, writtenMs: NOW - 4_000, prompt: RUN_TASK,
+    entries: [task(RUN_TASK, 224_000), said("I'll start a charge with the 3-D Secure card and follow it.", 220_000),
+      ...step("r1", 215_000, "Read", { file_path: `${P("api-gateway")}/src/pay/status.ts` }), ...step("r2", 40_000, "Bash", { command: "npm run sandbox:charge -- --card 3220", description: "Charge the 3-D Secure card" }, false)],
+  },
+  {
+    id: "a91dfin", agentType: "Explore", description: "Find every place that reads the card token", model: "claude-haiku-5-5", toolUseId: "w-agent-done", finished: true, stopped: false, startedMs: NOW - 225_000, writtenMs: NOW - 150_000, prompt: DONE_TASK,
+    // longer than a page: "Show earlier messages"
+    entries: [task(DONE_TASK, 225_000), ...Array.from({ length: 170 }, (_, i) => step(`g${i}`, 220_000 - i * 400, "Grep", { pattern: `cardToken${i}` })).flat(),
+      ...step("hand", 150_000, "SubagentHandback", { message: "Three places read the card token. **One logs it**:\n\n- `src/pay/charge.ts:41` writes the whole request to the log\n- `src/pay/refund.ts:18` and `src/pay/vault.ts:77` do not log it" })],
+  },
+  {
+    id: "a3e7stp", agentType: "general-purpose", description: "Try Google Pay as well, in the same sheet, with the button next to Apple Pay and the same amount and currency", model: "claude-sonnet-5-6", toolUseId: "w-agent-stop", finished: false, stopped: true, startedMs: NOW - 224_500, writtenMs: NOW - 180_000, prompt: STOP_TASK,
+    entries: [task(STOP_TASK, 224_500), said("Looking at the payment sheet first.", 215_000), ...step("s1", 200_000, "Read", { file_path: `${P("api-gateway")}/src/pay/Sheet.tsx` }),
+      ...step("s2", 182_000, "Bash", { command: "npm install @google-pay/button-react" }, false), own("user", 180_000, [{ type: "text", text: "[Request interrupted by user for tool use]" }])],
+  },
+];
+/** The running sub-agent does one more step. From the console: `__mock.agentStep()`; `__mock.agentDone()`. */
+function agentStep(text = "The gateway returned `requires_action`. Following the redirect.") {
+  const a = subagents[0];
+  a.entries.push(own("user", 0, [{ type: "tool_result", tool_use_id: "r2", content: "" }]), own("assistant", 0, [{ type: "text", text }]));
+  for (const e of a.entries.slice(-2) as { timestamp: string }[]) e.timestamp = new Date().toISOString();
+  a.writtenMs = Date.now();
+}
+function agentDone() {
+  agentStep("Done: `requires_action` and `processing` are not handled.");
+  subagents[0].finished = true;
+}
+
 /** The turn of T2 ends: what Claude Code writes, prints and reports. From the console: `__mock.finish()`. */
 function finish() {
   const now = new Date().toISOString();
@@ -109,7 +156,7 @@ const runInfo = { sessionId: claudeRun.sessionId, cwd: claudeRun.cwd, model: "cl
  *  `__mock.conn("offline")` drops the computer. */
 const fail = new Set<string>();
 const calls: string[] = [];
-(window as unknown as { __mock: unknown }).__mock = { fail, calls, conn: (state: string) => emit("m-conn", { id: MACHINE, state }), event: fromComputer, finish, print, working };
+(window as unknown as { __mock: unknown }).__mock = { fail, calls, agentStep, agentDone, subagents, conn: (state: string) => emit("m-conn", { id: MACHINE, state }), event: fromComputer, finish, print, working };
 
 function files(dir: string) {
   const f = (name: string, isDir: boolean, size = 0, git: string | null = null) => ({ name, path: `${dir}/${name}`, isDir, size, modified: new Date(NOW - 3_600_000).toISOString(), git, ignored: false });
@@ -174,6 +221,15 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
       notes: [{ kind: "cursor", why: "Cursor doesn't document how its CLI keeps chats, so DevCat can't list them.", failed: false }],
     };
     case "ai_conversation": return { markdown: "# Speed up the product search\n\nCodex in `~/Projects/storefront`\n\n## User\n\nWhy is the search slow? The key is token=[hidden]\n\n## Codex\n\nThe query has no index on `products.name`. I added one: 840 ms to 12 ms.\n", messages: 2, hidden: true };
+    // `?oldhost`: a DevCat without the sub-agent commands
+    case "claude_subagents": case "claude_subagent_transcript": {
+      if (new URLSearchParams(location.search).has("oldhost")) throw `'${cmd}' isn't available from a paired device`;
+      const mine = args.sessionId === "s2" ? subagents : [];
+      if (cmd === "claude_subagents") return { nowMs: Date.now(), total: mine.length, agents: mine.map(({ entries: _, prompt: __, ...a }) => a) };
+      const a = mine.find((x) => x.id === args.agentId);
+      if (!a) throw `Sub-agent ${args.agentId} not found`;
+      return { total: a.entries.length, entries: structuredClone(a.entries.slice(Number(args.from ?? 0))), prompt: args.head ? a.prompt : null };
+    }
     case "claude_transcript": {
       const from = args.from == null ? 0 : Number(args.from);
       if (args.sessionId === "s2") return args.from == null ? working : { total: working.length, entries: working.slice(from) };

@@ -81,6 +81,9 @@ export type Route =
   | { s: "sessions"; cwd?: string }
   | { s: "transcript"; cwd: string; sessionId: string; title: string }
   | { s: "conversation"; cwd: string; session: AiSession }
+  /** One sub-agent of a Claude Code session, view only (subagents.tsx); `pty`: the terminal whose
+   *  chat it was opened from. */
+  | { s: "subagent"; cwd: string; sessionId: string; agentId: string; pty?: string }
   /** A DevCat Agent chat: `sessionId` null = a new one; `first` = a message to send right away;
    *  `ghost`: a ghost chat (no project, keeps nothing, ends when this screen closes). */
   | { s: "agentchat"; cwd: string; providerId: string; sessionId: string | null; first?: string; firstFiles?: File[]; ghost?: boolean; /** A new chat that has its id now. */ started?: boolean }

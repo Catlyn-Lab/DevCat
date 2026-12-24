@@ -19,6 +19,7 @@ import { Chip, Code, Diff, EditedFiles, FileLink, ItemView, Steps, Working, type
 import type { AgentChoice } from "./chats";
 import { termSize } from "./agents";
 import { Markdown } from "./files";
+import { SubAgentsRow, useSessionLife, useSubAgents, type Helpers } from "./subagents";
 
 const KEY_MODE = "devcat.mobile.claudeMode";
 function savedMode(): string {
@@ -172,6 +173,12 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
   const [images, setImages] = useKept(`${draft}:images`, NO_PATHS);
   const sent = useRef(false);
   const watchOnly = readonly || theirs;
+  // its sub-agents, once the session is known. A run of this chat that lives is on it.
+  const onSession = chat?.sessionId ?? sessionId;
+  const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
+  const elsewhere = useSessionLife(onSession);
+  const alive = !!chat && !chat.ended;
+  const helpers = useSubAgents(cwd, onSession, online, alive ? { live: true } : elsewhere.life, alive ? chat.busy : elsewhere.working);
   // This screen's place in the stack: it learns the session id (a new chat's comes with its first
   // answer) and forgets the first message once sent, so coming back (from Files…) finds the same
   // run instead of starting another one or sending the first message again.
@@ -315,7 +322,7 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
         error ? <div className="p-3"><Empty icon={<Bot className="size-8" />} title="Claude Code couldn't start"><span className="text-danger">{error}</span></Empty></div> : <Loading text="Opening Claude Code…" />
       ) : (
         <>
-          <Conversation chat={chat} cwd={cwd} watchOnly={watchOnly} onAnswer={answer} onSend={(t) => void send(t, [])} />
+          <Conversation chat={chat} cwd={cwd} watchOnly={watchOnly} onAnswer={answer} onSend={(t) => void send(t, [])} helpers={helpers} />
           {error && (
             <div className="px-3 pb-1">
               <div className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] text-danger">
@@ -332,6 +339,7 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
               </div>
             </div>
           )}
+          <SubAgentsRow helpers={helpers} />
           <EditedFiles items={chat.items} cwd={cwd} />
           {watchOnly ? (
             <div className="mx-3 mb-2 rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted">
@@ -379,7 +387,7 @@ export function useWaitedUntil(waiting: boolean): number {
   return at;
 }
 
-export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: above, whole = false, live, waitedUntil }: {
+export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: above, whole = false, live, waitedUntil, helpers, empty }: {
   chat: ClaudeChatState; cwd: string; watchOnly: boolean; onAnswer: (a: ClaudeAsk, d: Record<string, unknown>) => void; onSend: (t: string) => void;
   /** Above the first message ("Show earlier"). */
   top?: ReactNode;
@@ -390,6 +398,10 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
   live?: (idle: ReactNode, grown: () => void) => ReactNode;
   /** [`useWaitedUntil`] of a chat whose permissions aren't in `chat.asks`. */
   waitedUntil?: number;
+  /** The session's sub-agents, for their step cards. */
+  helpers?: Helpers;
+  /** Instead of the welcome, when there's no message. */
+  empty?: ReactNode;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -439,7 +451,7 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
   const asked = useWaitedUntil(chat.asks.length > 0);
   // nor is a step's time known to run while the computer is away
   const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
-  const ctx: ItemCtx = { cwd, readonly: watchOnly, onDecide: NO_DECIDE, onReply: NO_REPLY, held: chat.asks.length > 0 || !online, notBefore: Math.max(asked, waitedUntil ?? 0) };
+  const ctx: ItemCtx = { cwd, readonly: watchOnly, onDecide: NO_DECIDE, onReply: NO_REPLY, held: chat.asks.length > 0 || !online, notBefore: Math.max(asked, waitedUntil ?? 0), helpers };
   // what's below the items grew: whoever is at the end stays there. A change in it that adds no height
   // (the status line ticks) moves nobody, or a short scroll up would be taken back at each tick.
   const follow = useCallback(() => {
@@ -460,7 +472,7 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
         <div className="flex flex-col gap-3 px-3.5 pt-4 pb-3">
           {above}
           {chat.items.length === 0 ? (
-            <Welcome cwd={cwd} model={chat.model} onSend={watchOnly ? undefined : onSend} />
+            empty ?? <Welcome cwd={cwd} model={chat.model} onSend={watchOnly ? undefined : onSend} />
           ) : (
             blocks.map((b) => b.kind === "steps"
               ? <Steps key={b.items[0].key} items={b.items} ctx={ctx} live={chat.busy && b.last === chat.items.length - 1} working={chat.busy && b.last > lastUser} />

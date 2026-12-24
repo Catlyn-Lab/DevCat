@@ -5,7 +5,7 @@
 import clsx from "clsx";
 import {
   ArrowDown, ArrowUp, Ban, BookOpen, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, File as FileIcon, FilePen, FileText, FolderOpen, GitBranch, Layers, MessageCircleQuestion, MoreVertical, Paperclip, Plug,
-  ClipboardList, Ghost, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, SquareTerminal, TriangleAlert, Webhook, X,
+  ClipboardList, Clock, Ghost, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, SquareTerminal, TriangleAlert, Webhook, X,
 } from "lucide-react";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
@@ -16,6 +16,8 @@ import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPlanA
 import { errMsg, onEvent } from "../lib/rpc";
 import { asAgentImage } from "../lib/transfer";
 import { countsFrom, elapsed } from "../lib/steptime";
+import { stateText } from "../lib/subagents";
+import type { Helpers } from "./subagents";
 import { host, nav, openPath, toastErr, top, useApp, useKept } from "../lib/store";
 import { Btn, Confirm, Empty, ErrorBox, Item as Row, Loading, OfflineNote, Screen, Sheet, Spinner, folderName, useResize } from "../ui";
 import { Markdown } from "./files";
@@ -390,7 +392,7 @@ function Conversation({ chat, cwd, ghost, readonly, policy, onSend, onDecide, on
 }
 
 /** `onPlan`: answers a DevCat Agent's plan (Claude Code chats have none). */
-export type ItemCtx = { /** A permission is asked for, or the computer is away: no step's time shows. */ held?: boolean; /** Steps count from here at the earliest: one was asked for until then (`countsFrom`). */ notBefore?: number; cwd: string; readonly: boolean; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void; onPlan?: (id: string, a: AgentPlanAnswer) => void };
+export type ItemCtx = { /** Claude Code's sub-agents (subagents.tsx): their cards say whether they still run. */ helpers?: Helpers; /** A permission is asked for, or the computer is away: no step's time shows. */ held?: boolean; /** Steps count from here at the earliest: one was asked for until then (`countsFrom`). */ notBefore?: number; cwd: string; readonly: boolean; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void; onPlan?: (id: string, a: AgentPlanAnswer) => void };
 
 function Welcome({ chat, cwd, ghost, policy, onSend }: { chat: Chat; cwd: string; ghost: boolean; policy: AgentPolicy; onSend?: (t: string) => void }) {
   const p = POLICIES.find((x) => x.id === policy)!;
@@ -489,7 +491,7 @@ export const ItemView = memo(function ItemView({ item, ctx, working }: { item: I
       if (item.status === "approval" && item.request) return <ApprovalCard item={item} ctx={ctx} />;
       if (item.status === "question" && item.question) return <QuestionCard item={item} ctx={ctx} />;
       if (item.name === PLAN_READY && str(item.input?.plan)) return item.status === "plan" ? <PlanCard item={item} ctx={ctx} /> : <PlanRow item={item} cwd={ctx.cwd} working={working} />;
-      return <ToolRow item={item} cwd={ctx.cwd} working={working} since={ctx.held || item.since === undefined ? undefined : countsFrom(item.since, ctx.notBefore ?? 0, item.name === SUBAGENT)} />;
+      return <ToolRow item={item} cwd={ctx.cwd} working={working} helpers={item.name === SUBAGENT ? ctx.helpers : undefined} since={ctx.held || item.since === undefined ? undefined : countsFrom(item.since, ctx.notBefore ?? 0, item.name === SUBAGENT)} />;
     case "end":
       return <TurnEnd item={item} />;
     case "compacted":
@@ -582,30 +584,41 @@ function Elapsed({ since }: { since: number }) {
   return <span className="-ml-1 shrink-0 text-muted tabular-nums">· {elapsed(now - since)}</span>;
 }
 
-function ToolRow({ item, cwd, working, since }: { item: ToolItem; cwd: string; working: boolean; /** When it started, to show how long it runs. */ since?: number }) {
+function ToolRow({ item, cwd, working, since, helpers }: { item: ToolItem; cwd: string; working: boolean; /** When it started, to show how long it runs. */ since?: number; helpers?: Helpers }) {
   const [open, setOpen] = useState(false);
-  const d = describe(item.name, item.input ?? item.progress?.input ?? null, item.status, cwd);
+  // a sub-agent's own state says more than its call: one in the background is "done" at once
+  const agent = helpers?.byCall(item.id);
+  const over = item.status === "error" || item.status === "denied";
+  const runs = !over && agent?.state === "running" && helpers!.online;
+  const left = !over && agent && agent.state !== "finished" && !runs ? agent : undefined;
+  const status = over || !agent ? item.status : runs ? "running" : "done";
+  const d = describe(item.name, item.input ?? item.progress?.input ?? null, status, cwd);
   const size = writing(item);
   const Icon = d.icon;
-  const stale = !working && (item.status === "pending" || item.status === "running");
+  const stale = !working && (status === "pending" || status === "running") && !runs;
+  if (runs) since = agent.a.startedMs ?? undefined;
   return (
     <div className="text-[13px]">
       <button onClick={() => setOpen(!open)} className="flex w-full min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left active:bg-hover">
         <Icon className="size-3.5 shrink-0 text-muted" />
         <span className={clsx("shrink-0", item.status === "denied" && "text-faint line-through")}>{item.mine && d.verb === "Ran" ? "You ran" : d.verb}</span>
-        {since !== undefined && !stale && item.status === "running" && <Elapsed since={since} />}
+        {since !== undefined && !stale && status === "running" && <Elapsed since={since} />}
         <span className="min-w-0 truncate font-mono text-[12px] text-muted">{d.target}</span>
         {size && <span className="shrink-0 text-[11.5px] text-faint tabular-nums">{size}</span>}
         {d.plus !== undefined && item.input && item.status !== "denied" && <span className="shrink-0 font-mono text-[11px]"><span className="text-ok">+{d.plus}</span> <span className="text-danger">−{d.minus}</span></span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {item.status === "denied" && <span className="text-[11px] text-faint">{byRule(item.output) ? "refused by a rule" : "declined"}</span>}
-          {stale ? <X className="size-3.5 text-faint" /> : <StatusIcon status={item.status} />}
+          {left ? <><span className="text-[11px] text-faint">{left.state === "running" ? "was running" : stateText(left, Date.now()).split(" · ")[0].toLowerCase()}</span>{left.state === "stopped" ? <Ban className="size-3.5 text-faint" /> : <Clock className="size-3.5 text-faint" />}</>
+            : stale ? <X className="size-3.5 text-faint" /> : <StatusIcon status={status} />}
         </span>
       </button>
-      {item.name === SUBAGENT && item.status === "running" && !stale && !open && !!item.helper?.length && (
+      {item.name === SUBAGENT && status === "running" && !stale && !open && !!item.helper?.length && (
         <div className="ml-[22px] truncate text-[12px] text-faint">{helperProgress(item.helper, cwd)}</div>
       )}
+      {runs && item.status === "done" && <div className="ml-[22px] text-[12px] text-faint">Still running in the background</div>}
       {open && <ToolDetails item={item} cwd={cwd} />}
+      {open && agent && <button onClick={() => helpers!.open(agent.a.id)} className="mt-1.5 ml-5 flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-3 text-[13px] font-semibold text-accent active:bg-hover"><Bot className="size-4" />See what it does<ChevronRight className="size-3.5" /></button>}
+      {open && !agent && helpers?.old && <div className="mt-1.5 ml-5 text-[12px] text-muted">Update DevCat on the computer to see what it does.</div>}
       {!stale && item.status === "running" && item.live && (
         <pre aria-label="Output so far" className="mt-1 ml-[22px] flex max-h-[9em] flex-col justify-end overflow-hidden border-l border-line pl-2.5 font-mono text-[11px] leading-snug break-words whitespace-pre-wrap text-faint">{item.live.trimEnd().split("\n").slice(-6).join("\n")}</pre>
       )}
@@ -675,7 +688,7 @@ function HelperDetails({ item, cwd }: { item: ToolItem; cwd: string }) {
           })}
         </div>
       )}
-      {item.output && (item.status === "error"
+      {item.output && !item.output.startsWith("Async agent launched") && (item.status === "error"
         ? <Code tone="danger">{item.output}</Code>
         : <div className="rounded-lg border border-line bg-panel px-3 py-2"><Markdown text={item.output} cwd={cwd} className="text-[13px]" /></div>)}
     </div>

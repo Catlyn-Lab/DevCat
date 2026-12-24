@@ -18,7 +18,8 @@ import { readLive, terminalWorks, type LiveScreen } from "../lib/livescreen";
 import { claudeAsTerminal, type AgentChoice } from "./chats";
 import { termTheme, useTheme } from "../lib/theme";
 import { Conversation as ChatView, ResumeSheet, useWaitedUntil } from "./claudechat";
-import { LivePart, useSessionChat, type SessionChat } from "./sessionchat";
+import { EarlierButton, LivePart, useSessionChat } from "./sessionchat";
+import { SubAgentsRow, useSessionLife, useSubAgents } from "./subagents";
 import { EditedFiles } from "./agentchat";
 import { hasPrompt, hasSelection, readMenu, sameMenu, takesText, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
 import { useTermTitles } from "../lib/titles";
@@ -181,6 +182,7 @@ export function Terminal({ id }: { id: string }) {
   // only whether there's a status line, or the whole chat would be drawn again at each of its ticks
   const statusLine = useStore(live, (s) => !!s?.status) && online;
   const working = terminalWorks(agent?.status, answered === "on", !!asked, statusLine) && !exited;
+  const helpers = useSubAgents(term?.cwd || cwd, sessionId, asChat && online, exited ? { live: false } : { live: true, since: (term ?? info)?.startedAt }, working, id);
   const chat = useMemo(() => session.chat && { ...session.chat, busy: working && !asked }, [session.chat, working, asked]);
   // asked: a menu, or something without the message box. Once that's gone, "waiting" goes on until the
   // allowed step is done.
@@ -527,7 +529,7 @@ export function Terminal({ id }: { id: string }) {
             {session.error && <div className="px-3 pt-2"><ErrorBox error={session.error} onRetry={session.poke} /></div>}
             {!chat ? !session.error && <Loading text="Opening the chat…" /> : (
               <ChatView chat={chat} cwd={cwd} watchOnly={readonly} onAnswer={() => {}} onSend={setText}
-                whole top={<EarlierButton session={session} />} waitedUntil={waitedUntil}
+                whole top={<EarlierButton session={session} />} waitedUntil={waitedUntil} helpers={helpers}
                 live={working && !asked && online ? (idle, grown) => <LivePart screen={live} items={chat.items} idle={idle} grown={grown} /> : undefined} />
             )}
           </div>
@@ -544,7 +546,7 @@ export function Terminal({ id }: { id: string }) {
           </button>
         </div>
       </div>
-      {asChat && chat && !asked && !typing && <div className="-mx-2 empty:hidden"><EditedFiles items={chat.items} cwd={cwd} partial={session.earlier} /></div>}
+      {asChat && chat && !asked && !typing && <div className="-mx-2 empty:hidden"><SubAgentsRow helpers={helpers} /><EditedFiles items={chat.items} cwd={cwd} partial={session.earlier} /></div>}
       {asked && (readonly || !(typing || keyboard) ? (
         <MenuCard menu={asked} question={asChat} readonly={readonly} onPick={choose} onNext={() => answerMenu("\x1b[C", true)} onCancel={() => answerMenu("\x1b", true, false)} onScreen={asChat ? () => setView("screen") : undefined} />
       ) : (
@@ -617,11 +619,6 @@ export function Terminal({ id }: { id: string }) {
       </Confirm>
     </Screen>
   );
-}
-
-function EarlierButton({ session: s }: { session: SessionChat }) {
-  if (!s.earlier) return null;
-  return <button disabled={s.loadingEarlier} onClick={s.showEarlier} className="flex min-h-11 items-center justify-center gap-2 text-[13px] font-semibold text-accent">{s.loadingEarlier && <Spinner className="size-3.5" />}Show earlier messages</button>;
 }
 
 /** A program's menu as buttons: what it asks, then each option with what it means. */
@@ -856,6 +853,8 @@ type AgentSession = { id: string; title: string; updatedMs: number; messages: nu
 export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: string; title: string }) {
   const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
   const t = useSessionChat(cwd, sessionId, online);
+  const { life, working } = useSessionLife(sessionId);
+  const helpers = useSubAgents(cwd, sessionId, online, life, working);
   const [busy, setBusy] = useState(false);
   // Claude Code connections (the built-in login and the ones with another account): which one resumes it
   // Loaded here (no plan usage needed); Resume waits for it, so a quick tap or a failed load never
@@ -896,8 +895,9 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
       <ResumeSheet open={pickAccount} onClose={() => setPickAccount(false)} accounts={accounts} cwd={cwd} sessionId={sessionId} onTerminal={(id) => void resume(id)} />
       {t.error && <div className="p-3"><ErrorBox error={t.error} onRetry={t.poke} /></div>}
       {!t.chat ? !t.error && <Loading text="Opening the session…" /> : t.chat.items.length === 0 ? <Empty title="Nothing to show" /> : (
-        <ChatView chat={t.chat} cwd={cwd} watchOnly onAnswer={() => {}} onSend={() => {}} top={<EarlierButton session={t} />} />
+        <ChatView chat={t.chat} cwd={cwd} watchOnly onAnswer={() => {}} onSend={() => {}} top={<EarlierButton session={t} />} helpers={helpers} />
       )}
+      <SubAgentsRow helpers={helpers} />
       {t.chat && <EditedFiles items={t.chat.items} cwd={cwd} partial={t.earlier} />}
     </Screen>
   );

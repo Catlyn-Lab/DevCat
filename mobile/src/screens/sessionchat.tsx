@@ -7,8 +7,9 @@ import { useStore, type StoreApi } from "zustand";
 import type { Item } from "../../../src/features/agent/model";
 import { continueTranscript, emptyChat, fromTranscript, keepSent, withSent, type ClaudeChatState } from "../lib/claudechat";
 import { newLines, shownText, type LiveScreen } from "../lib/livescreen";
-import { errMsg } from "../lib/rpc";
+import { errMsg, tooOld } from "../lib/rpc";
 import { host } from "../lib/store";
+import { agentEntries } from "../lib/subagents";
 import { Spinner } from "../ui";
 
 /** Entries read at first, and with each "Show earlier": a long session has tens of thousands. */
@@ -16,9 +17,14 @@ const PAGE = 300;
 /** At most one read in this time while Claude Code writes. */
 const EVERY = 1500;
 
-interface Page { total: number; entries: unknown[] }
-/** The entries after the first `from` (a computer too old for `from` sends them all). */
-async function readFrom(cwd: string, sessionId: string, from: number): Promise<Page> {
+interface Page { total: number; entries: unknown[]; /** A sub-agent's task, when asked for (`head`). */ prompt?: string | null }
+/** The entries after the first `from` (a computer too old for `from` sends them all): of the
+ *  session, or of one of its sub-agents. */
+async function readFrom(cwd: string, sessionId: string, from: number, agentId?: string, head?: boolean): Promise<Page> {
+  if (agentId) {
+    const p = await host<Page>("claude_subagent_transcript", { cwd, sessionId, agentId, from, head }).catch((e) => { throw tooOld(e); });
+    return { ...p, entries: agentEntries(p.entries) };
+  }
   const r = await host<Page | unknown[]>("claude_transcript", { cwd, sessionId, from });
   return Array.isArray(r) ? { total: r.length, entries: r.slice(from) } : r;
 }
@@ -34,11 +40,16 @@ export interface SessionChat {
   poke: () => void;
   /** Show a message just sent. `working`: Claude Code works as it's sent. */
   sent: (text: string, working: boolean) => void;
+  /** A sub-agent's task (`agentId`). */
+  prompt: string | null;
 }
 
-export function useSessionChat(cwd: string, sessionId: string | null, on: boolean): SessionChat {
+/** `agentId`: the transcript of that sub-agent of the session instead. */
+export function useSessionChat(cwd: string, sessionId: string | null, on: boolean, agentId?: string): SessionChat {
   const [chat, setChat] = useState<ClaudeChatState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [prompt, setPrompt] = useState<string | null>(null);
+  const hasPrompt = useRef(false);
   const [start, setStart] = useState(0);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   /** What's read of this session: entries `start`..`total`. A new object for another session. */
@@ -49,11 +60,11 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
   const wait = useRef(EVERY);
   /** When the terminal printed last. */
   const poked = useRef(0);
-  const live = useRef({ cwd, sessionId, on });
-  live.current = { cwd, sessionId, on };
+  const live = useRef({ cwd, sessionId, on, agentId });
+  live.current = { cwd, sessionId, on, agentId };
 
   const read = useCallback(async () => {
-    const { cwd, sessionId, on } = live.current;
+    const { cwd, sessionId, on, agentId } = live.current;
     if (!on || !sessionId) return;
     if (busy.current) { again.current = true; return; }
     busy.current = true;
@@ -65,14 +76,18 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
       let have = before;
       if (!have) {
         // how long it is, without its entries; then only the last page
-        const { total } = await readFrom(cwd, sessionId, Number.MAX_SAFE_INTEGER);
+        const { total } = await readFrom(cwd, sessionId, Number.MAX_SAFE_INTEGER, agentId);
         have = { start: Math.max(0, total - PAGE), total: -1 };
       }
       const from = have.total < 0 ? have.start : have.total;
       // the first read of a long session takes the computer a while, later ones don't
       began = Date.now();
-      const p = await readFrom(cwd, sessionId, from);
+      const p = await readFrom(cwd, sessionId, from, agentId, !!agentId && !hasPrompt.current);
       if (!mine()) { again.current = true; return; }
+      if (p.prompt) {
+        hasPrompt.current = true;
+        setPrompt(p.prompt);
+      }
       if (p.total < from) {
         at.current = null; // the file was written anew: from the top
         again.current = true;
@@ -110,11 +125,13 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
 
   useEffect(() => {
     at.current = null;
+    hasPrompt.current = false;
+    setPrompt(null);
     setStart(0);
     setError(null);
     setChat(sessionId ? null : emptyChat());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId]);
+  }, [sessionId, agentId]);
   useEffect(() => {
     if (!on) return;
     void read();
@@ -125,7 +142,7 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
       clearTimeout(timer.current);
       timer.current = undefined;
     };
-  }, [cwd, sessionId, on, read]);
+  }, [cwd, sessionId, agentId, on, read]);
 
   const showEarlier = async () => {
     const have = at.current;
@@ -134,7 +151,7 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
     setLoadingEarlier(true);
     try {
       const from = Math.max(0, have.start - 2 * PAGE);
-      const p = await readFrom(cwd, id, from);
+      const p = await readFrom(cwd, id, from, agentId);
       if (live.current.sessionId !== id) return;
       at.current = { start: from, total: p.total };
       setStart(from);
@@ -147,7 +164,12 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
     }
   };
 
-  return { chat, error, earlier: start > 0, loadingEarlier, showEarlier: () => void showEarlier(), poke, sent: (text, working) => setChat((c) => withSent(c ?? emptyChat(), text, working)) };
+  return { chat, prompt, error, earlier: start > 0, loadingEarlier, showEarlier: () => void showEarlier(), poke, sent: (text, working) => setChat((c) => withSent(c ?? emptyChat(), text, working)) };
+}
+
+export function EarlierButton({ session: s }: { session: SessionChat }) {
+  if (!s.earlier) return null;
+  return <button disabled={s.loadingEarlier} onClick={s.showEarlier} className="flex min-h-11 items-center justify-center gap-2 text-[13px] font-semibold text-accent">{s.loadingEarlier && <Spinner className="size-3.5" />}Show earlier messages</button>;
 }
 
 /** What Claude Code says on its screen while it works: its status line and its newest lines that the
