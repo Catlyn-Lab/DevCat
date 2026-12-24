@@ -5,8 +5,9 @@
 import clsx from "clsx";
 import { useEffect } from "react";
 import { toast } from "sonner";
-import { AppWindow, ArrowUpCircle, Bot, Brain, Compass, FileDown, FileUp, Keyboard, MousePointerClick, Palette, Pause, Play, Plug, Settings, Smartphone, SquareTerminal, Wand2 } from "lucide-react";
+import { AppWindow, ArrowUpCircle, Bot, Brain, Compass, FileDown, FileUp, ImageUp, Keyboard, MousePointerClick, Palette, Pause, Play, Plug, Settings, Smartphone, SquareTerminal, Wand2 } from "lucide-react";
 import { openSetup, startTour } from "../../features/onboarding/store";
+import { openAlwaysUpload } from "../../features/github/AlwaysUploadDialog";
 import { openIntegrations } from "../../features/integrations/store";
 import { openAppearance } from "../../features/appearance/AppearanceDialog";
 import { useContextMenu, type MenuItem } from "../../features/connections/ContextMenu";
@@ -50,6 +51,7 @@ export function SettingsMenu() {
       { label: "AI memory…", icon: <Brain className="size-3.5" />, onClick: () => openMemory() },
       { label: "Terminals…", icon: <SquareTerminal className="size-3.5" />, onClick: openTerminalHost },
       { label: "Agent bots…", icon: <Bot className="size-3.5" />, onClick: openIntegrations },
+      { label: "GitHub images…", icon: <ImageUp className="size-3.5" />, onClick: openAlwaysUpload },
       paused
         ? { label: "Resume AI access", icon: <Play className="size-3.5" />, onClick: () => void pause(false) }
         : { label: "Pause AI access", icon: <Pause className="size-3.5" />, onClick: () => void pause(true) },

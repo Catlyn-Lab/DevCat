@@ -31,6 +31,7 @@ import { ShortcutsDialog } from "./ShortcutsDialog";
 import { Tour } from "../../features/onboarding/Tour";
 import { firstRun } from "../../features/onboarding/store";
 import { RoomJoinPrompt, RoomsDialog, RoomsPanel } from "../../features/rooms/RoomsDialog";
+import { AlwaysUploadDialog } from "../../features/github/AlwaysUploadDialog";
 import { GithubImageDialog, GithubImagePrompt } from "../../features/github/ImageDialogs";
 import { CloneApprovalPrompt } from "../../features/connections/mcp/CloneApproval";
 import { McpApprovalPrompt } from "../../features/connections/mcp/McpApprovalPrompt";
@@ -213,6 +214,7 @@ export default function AppShell() {
       <RoomJoinPrompt />
       <GithubConfirmPrompt />
       <GithubImageDialog />
+      <AlwaysUploadDialog />
       <GithubImagePrompt />
       <McpApprovalPrompt />
       <CloneApprovalPrompt />

@@ -207,6 +207,58 @@ const PHONE_MEDIA_CAP: usize = 12 * 1024 * 1024;
 /// Calls too frequent or too private for the audit log (keystrokes, live views).
 pub const NOT_AUDITED: &[&str] = &["pty_write", "pty_resize", "pty_attach", "pty_detach", "net_traffic", "k8s_stream_stop", "agents", "home_dir", "agent_detach", "agent_models", "notify_recent", "focus_folders", "claude_attach", "claude_detach", "claude_runs", "claude_run_info"];
 
+/// Calls the log only has when they fail: what screens read again and again in the background.
+const READS: &[&str] = &["ai_folders", "mcp_approval_pending", "fs_list", "list_connections", "list_projects", "open_connection_ids", "host_info", "claude_projects", "claude_sessions", "claude_subagents", "ai_providers_list", "ai_usage", "keep_awake_status", "net_list", "net_status", "db_children", "db_list_databases", "saved_queries_list", "history_list", "k8s_connect", "k8s_namespaces", "k8s_list", "k8s_cluster_overview", "k8s_metrics", "db_table_structure"];
+
+/// How long the reads of an open Claude Code chat or sub-agent stay one row of the audit log.
+const SAME_READ: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// (device, call, session, agent, whether it worked) → when it was logged last.
+type ReadKey = (String, String, String, String, bool);
+static READ_LOGGED: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<ReadKey, std::time::Instant>>> = std::sync::LazyLock::new(Default::default);
+
+/// Whether a call of `device` goes into the audit log (`r`: what it answered): changes and data reads,
+/// not the background refreshes, and every other call that failed.
+///
+/// A Claude Code chat's transcript and its sub-agents are read every few seconds while the chat is
+/// open, and the log keeps only its newest rows: a device's reads of the same one are logged once in
+/// [`SAME_READ`]. What the phone asks for (`from`, `head`) has no say in it, or a changed app could
+/// read a chat without a row. A refusal is always logged.
+pub fn audited(device: &str, cmd: &str, args: &Value, r: &CallResult) -> bool {
+    if NOT_AUDITED.contains(&cmd) || (r.is_ok() && READS.contains(&cmd)) {
+        return false;
+    }
+    if !matches!(cmd, "claude_transcript" | "claude_subagents" | "claude_subagent_transcript") {
+        return r.is_err() || !audit_skip(cmd, args);
+    }
+    // not there (yet): asked for again and again too
+    let missing = |e: &str| (e.starts_with("Session ") || e.starts_with("Sub-agent ")) && e.ends_with(" not found");
+    if matches!(r, Err(e) if !e.as_str().is_some_and(missing)) {
+        return true;
+    }
+    let id = |k: &str| short_id(args, k).unwrap_or_default();
+    let now = std::time::Instant::now();
+    let mut logged = READ_LOGGED.lock();
+    if logged.len() >= 4096 {
+        logged.retain(|_, at| now.duration_since(*at) < SAME_READ);
+        // (one row too many, never one too few)
+        if logged.len() >= 4096 {
+            logged.clear();
+        }
+    }
+    match logged.entry((device.into(), cmd.into(), id("sessionId"), id("agentId"), r.is_ok())) {
+        std::collections::hash_map::Entry::Occupied(e) if now.duration_since(*e.get()) < SAME_READ => false,
+        e => {
+            e.insert_entry(now);
+            true
+        }
+    }
+}
+
+/// An id as the phone sent it, not a whole page of one.
+fn short_id(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(Value::as_str).map(|v| v.chars().take(128).collect())
+}
+
 /// A file transfer is many calls: log a download once (first piece) and an upload once (last piece).
 pub fn audit_skip(cmd: &str, args: &Value) -> bool {
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
@@ -381,17 +433,25 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         // (a session's saved password): desktop only, like the SSH workbench (AGENTS.md).
         "claude_sessions" => out(crate::claude::sessions::claude_sessions(local_folder(a!("cwd"))?).await),
         "claude_transcript" => {
-            let all = crate::claude::sessions::claude_transcript(local_folder(a!("cwd"))?, a!("sessionId")).await.map_err(|e| json!(e.to_string()))?;
+            let (cwd, id) = (local_folder(a!("cwd"))?, a!("sessionId"));
             // `from`: only the entries after the first `from`, without tool output (DevCat Mobile's
-            // History polls while Claude works; the whole file each time clogged the connection)
+            // chats poll while Claude works; the whole file each time clogged the connection, and
+            // reading it all each time took seconds, so only what's new is read)
             match arg::<Option<usize>>(args, "from").unwrap_or(None) {
-                None => Ok(json!(all)),
-                Some(from) => {
-                    let total = all.len();
-                    let entries: Vec<Value> = all.into_iter().skip(from).map(compact_entry).collect();
-                    Ok(json!({ "total": total, "entries": entries }))
-                }
+                None => out(crate::claude::sessions::claude_transcript(cwd, id).await),
+                Some(from) => out(crate::claude::sessions::claude_transcript_after(cwd, id, from)
+                    .await
+                    .map(|(total, entries)| json!({ "total": total, "entries": entries.into_iter().map(compact_entry).collect::<Vec<_>>() }))),
             }
+        }
+        // The session's sub-agents and one's transcript (claude/subagents.rs), for whoever may read the
+        // session's. View only. A command of its own: an older computer refuses it, where an argument on
+        // `claude_transcript` would be passed by and answer with the session's.
+        "claude_subagents" => out(crate::claude::subagents::claude_subagents(local_folder(a!("cwd"))?, a!("sessionId")).await),
+        "claude_subagent_transcript" => {
+            let (from, head) = (arg::<Option<usize>>(args, "from")?.unwrap_or(0), arg::<Option<bool>>(args, "head")?.unwrap_or(false));
+            let page = crate::claude::subagents::claude_subagent_transcript(local_folder(a!("cwd"))?, a!("sessionId"), a!("agentId"), from, head).await;
+            out(page.map(|p| json!({ "total": p.total, "entries": p.entries.into_iter().map(compact_entry).collect::<Vec<_>>(), "prompt": p.prompt })))
         }
         // the folders any coding agent has past chats in, for the phone's History (FULL_ONLY)
         "ai_folders" => out(crate::ai::history::folders_for_device().await),
@@ -483,10 +543,10 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             if !matches!(decision, devcat_harness::Decision::Deny { .. }) && crate::agent::waits_at_computer(&arg::<String>(args, "sessionId")?, &arg::<String>(args, "toolUseId")?) {
                 return Err(json!(crate::agent::ANSWER_AT_COMPUTER));
             }
-            out(crate::agent::agent_approve(a!("sessionId"), a!("toolUseId"), decision).await)
+            out(crate::agent::approve_from_away(a!("sessionId"), a!("toolUseId"), decision).await)
         }
-        "agent_answer" => out(crate::agent::agent_answer(a!("sessionId"), a!("toolUseId"), a!("answer")).await),
-        "agent_plan" => out(crate::agent::agent_plan(a!("sessionId"), a!("toolUseId"), a!("answer")).await),
+        "agent_answer" => out(crate::agent::answer_from_away(a!("sessionId"), a!("toolUseId"), a!("answer")).await),
+        "agent_plan" => out(crate::agent::plan_from_away(a!("sessionId"), a!("toolUseId"), a!("answer")).await),
         "agent_close" => {
             // Only the phone that started the chat ends it: one in a desktop tab stays open there.
             let id: String = a!("sessionId");
@@ -660,7 +720,10 @@ pub(super) fn local_folder(cwd: String) -> Result<String, Value> {
 /// One line for the audit log: the call and its most telling arguments (never passwords).
 pub fn audit_detail(cmd: &str, args: &Value) -> Option<String> {
     let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+    let id = |k: &str| short_id(args, k);
     let d = match cmd {
+        "claude_transcript" | "claude_subagents" => id("sessionId").map(|v| format!("session {v}")),
+        "claude_subagent_transcript" => id("sessionId").map(|v| format!("session {v}, agent {}", id("agentId").unwrap_or_default())),
         "db_execute" => s("script").map(|q| {
             let q: String = q.split_whitespace().collect::<Vec<_>>().join(" ");
             if q.chars().count() > 160 { format!("{}…", q.chars().take(160).collect::<String>()) } else { q }
@@ -748,6 +811,23 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    /// A session's sub-agents go to the devices its transcript goes to: read-only ones too, never for
+    /// a folder on an SSH host.
+    #[tokio::test]
+    async fn sub_agents_go_where_the_transcript_goes() {
+        for access in ["full", "readonly"] {
+            let c = Client::for_test(access, "android", "app");
+            let id = uuid::Uuid::new_v4().to_string();
+            for cmd in ["claude_transcript", "claude_subagents", "claude_subagent_transcript"] {
+                // past the access check, to the session that isn't there
+                let e = call(&c, cmd, &json!({ "cwd": "/no/such/folder", "sessionId": id, "agentId": "a1", "from": 0 })).await.unwrap_err();
+                assert!(e.as_str().unwrap().contains("not found"), "{access} {cmd}: {e}");
+                let e = call(&c, cmd, &json!({ "cwd": "ssh://devbox/srv/app", "sessionId": id, "agentId": "a1" })).await.unwrap_err();
+                assert!(e.as_str().unwrap().contains("SSH hosts"), "{cmd}: {e}");
+            }
+        }
+    }
+
     /// The phone's Claude Code chats come with the `agents` answer, for read-only phones too.
     #[tokio::test]
     async fn agents_lists_claude_chats() {
@@ -755,6 +835,63 @@ mod tests {
             let c = Client::for_test(access, "android", "app");
             assert!(call(&c, "agents", &json!({})).await.unwrap()["claude"].is_array(), "{access}");
         }
+    }
+
+    /// An open chat or sub-agent page reads every few seconds, and the log keeps its newest rows only:
+    /// one row for each that a device opens, whatever it asks for.
+    #[tokio::test]
+    async fn open_chats_dont_fill_the_audit_log() {
+        let ok: CallResult = Ok(Value::Null);
+        let dev = uuid::Uuid::new_v4().to_string();
+        // no way to ask leaves the log without a row: not from further on, nor without `head`
+        for (n, args) in [json!({}), json!({ "from": 0 }), json!({ "from": 1 }), json!({ "from": 700, "head": false }), json!({ "from": "x" })].into_iter().enumerate() {
+            for cmd in ["claude_transcript", "claude_subagent_transcript"] {
+                let mut args = args.clone();
+                args["sessionId"] = json!(format!("s{n}"));
+                args["agentId"] = json!("a1");
+                assert!(audited(&dev, cmd, &args, &ok), "{cmd} {args}");
+                for from in [0, 5, 9] {
+                    args["from"] = json!(from);
+                    assert!(!audited(&dev, cmd, &args, &ok), "a poll: {cmd} {args}");
+                }
+            }
+        }
+        // another agent, another session and another device have a row of their own
+        let a = json!({ "sessionId": "s1", "agentId": "a1", "cwd": "/w", "from": 9 });
+        assert!(audited(&dev, "claude_subagent_transcript", &json!({ "sessionId": "s1", "agentId": "a2" }), &ok));
+        assert!(audited(&dev, "claude_transcript", &json!({ "sessionId": "s99", "from": 9 }), &ok));
+        assert!(audited(&uuid::Uuid::new_v4().to_string(), "claude_subagent_transcript", &a, &ok));
+        // and the same one later
+        let Some(before) = std::time::Instant::now().checked_sub(SAME_READ) else { return };
+        READ_LOGGED.lock().iter_mut().filter(|(k, _)| k.0 == dev).for_each(|(_, at)| *at = before);
+        assert!(audited(&dev, "claude_subagent_transcript", &a, &ok) && !audited(&dev, "claude_subagent_transcript", &a, &ok));
+        // the list's polls say nothing of what's in an agent
+        assert!(!audited(&dev, "claude_subagents", &a, &ok));
+
+        let c = Client::for_test("readonly", "android", "app");
+        let id = uuid::Uuid::new_v4().to_string();
+        for cmd in ["claude_transcript", "claude_subagents", "claude_subagent_transcript"] {
+            // a session that has no transcript yet, or an agent that isn't there: once
+            let args = json!({ "cwd": "/no/such/folder", "sessionId": id, "agentId": "a1", "from": 0 });
+            let r = call(&c, cmd, &args).await;
+            assert!(r.is_err() && audited(&dev, cmd, &args, &r) && !audited(&dev, cmd, &args, &r), "{cmd}: {r:?}");
+            // which doesn't stand for the reads once it's there
+            assert_eq!(audited(&dev, cmd, &args, &ok), cmd != "claude_subagents", "{cmd}");
+            // a refusal: each time
+            let args = json!({ "cwd": "ssh://devbox/srv/app", "sessionId": id, "agentId": "a1", "from": 9 });
+            let r = call(&c, cmd, &args).await;
+            assert!(r.is_err() && audited(&dev, cmd, &args, &r) && audited(&dev, cmd, &args, &r), "{cmd}: {r:?}");
+        }
+
+        // what was opened
+        assert_eq!(audit_detail("claude_subagent_transcript", &a).unwrap(), "session s1, agent a1");
+        assert_eq!(audit_detail("claude_transcript", &a).unwrap(), "session s1");
+        assert_eq!(audit_detail("claude_transcript", &json!({ "sessionId": "x".repeat(9000) })).unwrap().len(), "session ".len() + 128);
+
+        // the rest is as before
+        let refused: CallResult = Err(json!("This device has read-only access."));
+        assert!(audited(&dev, "db_execute", &json!({}), &ok) && !audited(&dev, "list_connections", &json!({}), &ok) && audited(&dev, "list_connections", &json!({}), &refused));
+        assert!(!audited(&dev, "agents", &json!({}), &refused) && !audited(&dev, "fs_download", &json!({ "offset": 5 }), &ok));
     }
 
     #[test]

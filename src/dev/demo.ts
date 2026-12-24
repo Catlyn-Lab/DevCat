@@ -3,7 +3,7 @@
 // still goes to the Rust devbridge. Nothing here is real: names, hosts and rows are invented.
 import { demoComputers } from "./demoComputers";
 import type {
-  Bookmark, ColumnInfo, ConnectionConfig, NetProfile, NetStatus, Note, Project, QueryResult, TableDataPage, TableStructure, TreeNode,
+  Bookmark, ColumnInfo, ConnectionConfig, GithubImageAlways, NetProfile, NetStatus, Note, Project, QueryResult, TableDataPage, TableStructure, TreeNode,
 } from "../lib/types";
 import { demoApprove, demoCloseShells, demoShellOutput, demoShellStop, demoRunCommand, demoSend, demoStop } from "./demoAgent";
 
@@ -382,6 +382,9 @@ const integrations = {
   requests: [],
 };
 
+const githubPicture = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" font-family="sans-serif"><rect width="640" height="360" fill="#f4f5f7"/><rect x="190" y="60" width="260" height="240" rx="10" fill="#fff" stroke="#d5d8de"/><text x="215" y="105" font-size="20" font-weight="700">Sign in</text><rect x="215" y="125" width="210" height="30" rx="5" fill="#eef0f3"/><rect x="215" y="165" width="210" height="30" rx="5" fill="#eef0f3"/><rect x="215" y="210" width="210" height="32" rx="5" fill="#22c55e"/><text x="215" y="272" font-size="13" fill="#dc2626">500: something went wrong</text></svg>')}`;
+let githubAlways: GithubImageAlways[] = [{ host: "github.com", repo: "acme/app", id: 1 }, { host: "ghe.acme.internal", repo: "platform/console", id: 2 }];
+
 export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emit): unknown {
   const c = demoComputers(cmd, args, emit);
   if (c !== undefined) return c;
@@ -474,6 +477,19 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
     case "mcp_paused": return false;
     case "mcp_set_paused": return null;
     case "mcp_approval_pending": return [];
+    // (`window.__demo.githubImage()` brings up the question, `.githubUploaded()` adds one to the list)
+    case "github_image_pending": return [];
+    case "github_image_uploads": return [];
+    case "github_image_seen": setTimeout(() => emit("github-image-seen", { ids: args.ids }), 30); return null;
+    case "github_image_picture": return githubPicture;
+    case "github_image_answer":
+      if (args.ok && args.always) githubAlways = [...githubAlways, { host: "github.com", repo: "acme/shop", id: 3 }];
+      setTimeout(() => emit("github-image-resolved", { id: args.id }), 30);
+      return null;
+    case "github_image_remove": setTimeout(() => emit("github-image-removed", { id: args.id }), 300); return new Promise((r) => setTimeout(r, 300));
+    case "github_image_always": return githubAlways;
+    case "github_image_always_on": return (githubAlways = [...githubAlways, { host: "github.com", repo: String(args.repo), id: 4 }]);
+    case "github_image_always_off": return (githubAlways = githubAlways.filter((r) => r.repo !== args.repo));
     case "project_clones": return { waiting: [], allowed: [], refused: [] };
     case "project_clone_answer": return null;
     case "mcp_sync_config": return { file: "~/.cursor/mcp.json", text: "{}\n" };

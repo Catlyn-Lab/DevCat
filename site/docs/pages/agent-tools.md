@@ -162,8 +162,23 @@ comment can show it, and gives the agent the Markdown line; the agent then write
 | `number` | The issue or pull request it's for |
 | `name` | What it shows, in a few words |
 
-- **DevCat asks you before every upload**, in its window: it shows the image, the repository, whether that's public, and
+- **DevCat asks you before an upload**, in its window: it shows the image, the repository, whether that's public, and
   where the file goes. No approval mode, rule or hook answers for you, and neither does a phone or a chat app.
+- **Always upload to this repository**, in that question, turns the question off for one private repository. Later images
+  then go up before anyone looks at them, so names or client data in a screenshot become visible to everyone who can see
+  the repository. ⚙️ Settings → **GitHub images…** lists these repositories and turns it on or off.
+- DevCat then lists what went up, until you close the list. **Remove** takes an image off the branch (it stays in the
+  branch's history). It refuses if a later upload got the same image. With 20 images in the list, DevCat asks again.
+- DevCat still asks:
+  - when the repository is no longer private (it checks at every upload; public and internal ones always ask);
+  - when the agent's project folder has no `origin` for that repository. This guards against mistakes: an agent that can
+    edit the folder's git config can change it. Your own **Copy as GitHub image link…** isn't limited this way;
+  - for a DevCat Agent chat that your phone or a chat app sent a message or an answer to;
+  - for an agent in a terminal outside DevCat, or one whose MCP client doesn't pass DevCat's environment on (Codex
+    doesn't).
+- What you type on the phone, or on another computer, into a Claude Code session in one of the computer's terminals
+  counts as typed on the computer. So does an agent in a tmux server or an editor that you started from a DevCat
+  terminal.
 - The file goes on the repository's `devcat-assets` branch, which DevCat makes on first use (it shares no history with
   your code). Everyone who can see the repository can see the image. The same image isn't uploaded twice.
 - EXIF and other metadata is removed first.

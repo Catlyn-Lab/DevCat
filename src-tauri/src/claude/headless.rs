@@ -106,6 +106,7 @@ pub async fn run(job: Job, activity: Arc<dyn Fn(String) + Send + Sync>, cancelle
         env: job.env.clone(),
         own_group: true,
         other_login: false,
+        at_computer: false,
     };
     let run_id = spawn_run(sink, &job.cwd, spec).await?;
     if let (Some(f), Some(pid)) = (&job.spawned, super::runner::run_pid(&run_id)) {

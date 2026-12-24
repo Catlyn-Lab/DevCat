@@ -293,7 +293,9 @@ DevCat Mobile drives Claude Code through the same stream-json runner as the desk
   phone may read (`paths::check_within`).
 - A phone's run stops once it's idle and no phone follows it (`remote::reap_claude_run`): a minute after the phone
   leaves the chat (any phone's detach re-arms it, so a watcher that leaves last doesn't strand it), `PHONE_GHOST_GRACE` after it
-  disconnects. One process per session: a run's `session_id` is known from `--resume` at spawn, and `claude_start` with a
+  disconnects. A sub-agent's page opened from that chat follows the run too, since agents run on after the turn
+  (`lib/follow.ts`: the computer keeps follows as a set and answers calls side by side, so a detach goes out only when
+  no screen holds the run). One process per session: a run's `session_id` is known from `--resume` at spawn, and `claude_start` with a
   session that's already running (not a fork) attaches to that run instead, saying so (`reused`, `optionsIgnored`). The chat
   screen only attaches when it opens; a process starts with the first message. Bypass can't be switched on mid-run (Claude
   Code refuses it unless launched in it): the phone stops the idle run and starts it again on the session with the mode.
@@ -303,6 +305,47 @@ A Claude Code session in a **terminal** (the computer's own tabs too) shows as a
 (`claude_transcript` with `from`; a session can be 180 MB, so never without it), what's typed goes into the terminal, and
 its menus are read from the terminal's screen (`lib/screenmenu.ts`, `pnpm mobile:check-menu`). A button presses the
 option's number only if that menu is still on the screen. What can't be read as a menu stays reachable under **Screen**.
+
+The transcript gets a message or a tool result only once it's complete, so a long step would look stuck. Two things show
+that it goes on (`pnpm mobile:check-live`):
+
+- A running step shows how long (`lib/steptime.ts`: the entry's `timestamp`, or when the phone first saw it if that
+  can't be right by the phone's clock). Not while a permission is asked or the computer is away. A permission's wait
+  doesn't count for the step that waited, and doesn't restart a helper's (`countsFrom`). A step left by a killed run is
+  never part of a new turn: a message is `during` the turn only while Claude Code works (`sentDuring`).
+- Under the last item: Claude Code's status line and newest lines, read from the terminal's screen (`lib/livescreen.ts`,
+  no command of its own). Only while it works (`terminalWorks`: the hooks say "working", or "waiting" with a status line
+  and no menu, as after a permission allowed at the computer); what can't be read shows nothing. Only the lines after
+  the last one the chat has are shown, and a line of a few letters counts only as a whole (`newLines`). A block that
+  starts as an answer the chat has, and ends as it or has another block after it, is that answer however the screen
+  draws it between; a new answer that only starts that way still shows. It redraws by
+  itself (`LivePart`), isn't a live region, and moves the list only when it grew.
+- It follows Claude Code's screen: check it against a real one when that changes. In 2.1.358, a message typed while it
+  works sits above the status line (only the last of several says "Queued"), and the status line goes away while a long
+  answer is written: then the answer's newest lines show (`LiveScreen::status` is empty), until the transcript has it.
+
+`claude_transcript` with `from` reads only what was written since the last call (`sessions.rs` `PageIndex`: offsets per
+file, never entries). Its answer must be the whole read's, so it reads all again whenever the file may have been
+written anew.
+
+These reads and the sub-agents' come every few seconds, and the audit log keeps only its newest rows: it gets
+one row per device and chat or agent in 30 minutes, and every refusal (`dispatch::audited`). The computer decides that by
+itself, never by what the phone says of a read, or a changed app could read without a row.
+
+A session's **sub-agents** (`claude/subagents.rs`, `mobile/src/screens/subagents.tsx`, rules in `lib/subagents.ts`) are
+read from `<project>/<session>/subagents/` (`agent-<id>.jsonl` and `.meta.json`). View only. Keep:
+
+- `claude_subagents` and `claude_subagent_transcript` go to the same devices as `claude_transcript` (not in
+  `computers::CALLS`, never an SSH folder). The second is a command of its own: an older computer would pass by an
+  argument and answer with the session's transcript. Ids are names, and nothing outside that folder is read (links too).
+- The list is polled, so it never reads a whole transcript: meta files, file times, the first lines once (the first may
+  be a `fork-context-ref`), and the end of an unfinished one. A screen draws again only for what it shows of the list
+  (`listShown`, `cardOf`): an agent's transcript isn't drawn at each tick or poll.
+- "Running" needs a reason (`agentState`). Claude Code 2.1.358 sets `finished` in the meta file and takes it back when
+  it runs the agent again. A stopped agent gets no mark there, only "[Request interrupted…" at its file's end. A killed
+  one gets neither, so the state of the session and the last write decide, else it says when it last wrote. A write
+  from before the session's Claude Code started is a dead one's: that start is a terminal's or a run's `startedAt`
+  (a run's `since` is its last message).
 
 ## Git on the phone
 
@@ -701,7 +744,7 @@ untrusted**: anyone's code can run in it. Keep these rules:
   where it runs. Reading is `Kind::Query`, every action `Kind::Exec`: a new action is never a read. An approval of one
   is answered at the computer (`agent::AT_COMPUTER`, `Tool::at_computer`): a phone or chat app may only deny it, and a
   mode it sets or sends with a message (`Mode::away`: `agent::policy_from_away`, `send_from_away`) never stands in for
-  that yes. Anything new that sets a chat's mode from elsewhere goes through those two.
+  that yes, nor does the chat's own mode once one of them answered in that turn (`spoken_to_from_away`). Anything new that sets a chat's mode from elsewhere goes through those two.
 - **What the page says is data**: an agent gets it through `agent::page_data` (marked, between lines the page can't
   know), without credentials (`redact.rs`), its errors and notes on a value too, all capped; an arrow in a page's value is
   escaped (`page` in `format.rs`), since what is after a note's → is the user's; notes of a page that isn't on this
@@ -714,10 +757,28 @@ untrusted**: anyone's code can run in it. Keep these rules:
   Windows uses the same hooks, not DevTools Protocol events.
 - **Screenshots** (`review/capture.rs`) are taken by the webview, only while it shows the review's own site (checked
   before and after). A whole page is taken screen by screen (`tile` / `untile` in `inspector.js`).
-- **`github_attach_image`** (`github_images.rs`) publishes data. DevCat's own dialog asks about every picture
-  (`Tool::asks_itself`, event `github-image-confirm`), so no policy, rule, hook, phone or chat app answers for the user;
-  headless, unattended, scheduled, room, phone, chat-app and ghost chats don't have it. The bytes read are the bytes shown
-  and uploaded, cleaned (`clean.rs`); a token goes only to its own host (`ask_gh`: `gh` would give an Enterprise token of the environment for any host). Tests use `tickets/mock_github.rs`, never GitHub.
+- **`github_attach_image`** (`github_images.rs`) publishes data. DevCat's own dialog asks about the picture
+  (`Tool::asks_itself`, event `github-image-confirm`), so no policy, rule, hook, phone or chat app answers for the user.
+  With no window that can show it (`devcat serve`, only ghost chat windows) nothing goes up.
+  The one way past the dialog is "Always upload to this repository" (`github_images/always.rs`): turned on by the user
+  only, by window commands (that dialog, Settings → GitHub images; never in `remote/dispatch.rs`, `mobile/`,
+  `devbridge.rs` or a tool), and kept in the keychain, so an edited file doesn't turn it on and the setup export doesn't
+  carry it. **When DevCat isn't sure, it asks.** It counts for one repository, by the host, name and id GitHub answers
+  at that very upload, and only while its `visibility` is `private`. An agent's also needs the project folder's
+  `origin` to be that repository (against mistakes: an agent that can edit the folder's git config can change it);
+  the user's own "Copy as GitHub image link…" doesn't. It needs the user at the computer (`ToolCtx::away` false): a
+  DevCat Agent turn that a phone or a chat app sent a message to, or answered a question, plan or approval of
+  (`agent::answer_from_away`, `plan_from_away`, `approve_from_away`), asks, and `devcat mcp` asks unless its agent carries
+  `DEVCAT_AT_COMPUTER` (`agent_bridge::AT_COMPUTER`: set only by `claude::pty::open` from the window and
+  `claude::runner::start` for a window, removed everywhere else). So an agent in a terminal outside DevCat, or behind
+  an MCP client that doesn't pass the variable on (Codex), always asks. What a phone or another
+  computer types into a terminal of the window can't be told from the user's own typing, and what is started from such a
+  terminal and outlives it (a tmux server, an editor) keeps the variable.
+  The window lists what went up this way until the user closes the list (`github_image_seen`), with **Remove**, which
+  refuses a file a later upload got too. With 20 not yet closed (`UNSEEN_MAX`) the next one asks.
+  Headless, unattended, scheduled, room, phone, chat-app and ghost chats don't have the tool. The bytes read are the
+  bytes shown and uploaded, cleaned (`clean.rs`); a token goes only to its own host (`ask_gh`: `gh` would give an
+  Enterprise token of the environment for any host). Tests use `tickets/mock_github.rs`, never GitHub.
 - **A review linked to an agent session** (`Review::link`, `useReviewLink.ts`): a page can forge notes (its scripts see the
   inspector's messages), and a linked note becomes a prompt. So they go by themselves only for a page on this computer
   (`onThisComputer`), while its tab is on screen, and ten at most; else the user clicks Send. The message says what is page

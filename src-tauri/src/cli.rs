@@ -103,6 +103,7 @@ While it runs, type a command and press Enter:
 pub fn main(args: &[String]) -> Option<i32> {
     let code = match args.first().map(String::as_str)? {
         "serve" => {
+            crate::agent_bridge::forget_at_computer();
             attach_console();
             serve_main(&args[1..])
         }

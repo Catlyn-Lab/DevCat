@@ -6,10 +6,10 @@
 // replayed) and asks the run what's still waiting.
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Bot, ChevronDown, ClipboardList, FolderOpen, GitBranch, ImagePlus, MessageCircleQuestion, MoreVertical, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, TriangleAlert, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { basename, editChanges, str, toBlocks } from "../../../src/features/agent/model";
 import type { AiProvider, ClaudeRunInfo } from "../../../src/lib/types";
-import { CLAUDE_MODES, applyClaude, emptyChat, fromTranscript, questionsOf, withRunInfo, type ClaudeAsk, type ClaudeChatState } from "../lib/claudechat";
+import { CLAUDE_MODES, applyClaude, emptyChat, fromTranscript, notSent, questionsOf, sending, withRunInfo, type ClaudeAsk, type ClaudeChatState } from "../lib/claudechat";
 import { errMsg, onEvent } from "../lib/rpc";
 import { host, moveKept, nav, toastErr, top, useApp, useKept } from "../lib/store";
 import { uploadPasteImage } from "../lib/transfer";
@@ -19,6 +19,7 @@ import { Chip, Code, Diff, EditedFiles, FileLink, ItemView, Steps, Working, type
 import type { AgentChoice } from "./chats";
 import { termSize } from "./agents";
 import { Markdown } from "./files";
+import { SubAgentsRow, holdRun, useCardHelpers, useSessionLife, useSubAgents, type Helpers } from "./subagents";
 
 const KEY_MODE = "devcat.mobile.claudeMode";
 function savedMode(): string {
@@ -46,6 +47,23 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
   /** A note under the conversation (not an error). */
   const [note, setNote] = useState<string | null>(null);
   const run = useRef<string | null>(null);
+  /** The screen is there: one that was left doesn't start to follow a run. */
+  const here = useRef(false);
+  const held = useRef<{ id: string; release: () => void } | null>(null);
+  /** Hold the run this screen follows, or let go of it (null): lib/follow.ts says when the computer
+   *  is told. Its id stays in the screen's place in the stack (the top one: only that is drawn), so
+   *  that it's held again as the screen comes back. */
+  const follow = (id: string | null) => {
+    if (id && held.current?.id === id) return;
+    held.current?.release();
+    held.current = id ? { id, release: holdRun(id) } : null;
+    const r = top();
+    if (id && r.s === "claudechat") r.held = id;
+  };
+  useEffect(() => {
+    here.current = true;
+    return () => { here.current = false; };
+  }, []);
   const session = useRef<string | null>(initialSession);
   const mode = useRef(savedMode());
   const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
@@ -69,10 +87,13 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
       const r = (await host<RunRow[]>("claude_runs").catch(() => [] as RunRow[])).find((x) => x.runId === wanted || (!!session.current && x.info.sessionId === session.current));
       if (r) { id = r.runId; mine = r.mine; }
     }
-    if (id) {
+    if (id && (start || here.current)) {
       try {
         const info = await host<ClaudeRunInfo>("claude_attach", { runId: id });
         run.current = id;
+        // (left meanwhile: the computer follows it for this phone, so let go of it)
+        if (here.current) follow(id);
+        else holdRun(id)();
         setTheirs(!mine);
         return info;
       } catch {
@@ -82,6 +103,8 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
     if (!start || readonly) return null;
     const r = await host<Started>("claude_start", { cwd, opts: { resume: session.current, permissionMode, providerId: providerId || null } });
     run.current = r.runId;
+    if (here.current) follow(r.runId);
+    else holdRun(r.runId)();
     setTheirs(false);
     if (r.reused && r.optionsIgnored) setNote("This session was already running, so it keeps the account, model and mode it started with.");
     return r.info;
@@ -89,6 +112,11 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
 
   useEffect(() => {
     if (!online) return;
+    // followed before, here or on a sub-agent's page over this screen: held at once, so that moving
+    // between the two tells the computer nothing
+    const r = top();
+    const before = run.current ?? (r.s === "claudechat" ? r.held : undefined);
+    if (before) follow(before);
     let disposed = false;
     let ready = false;
     let queued: Record<string, unknown>[] = [];
@@ -114,6 +142,9 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
     const offExit = onEvent<{ runId: string; error?: string | null }>("claude-exit", (p) => {
       if (p.runId !== run.current) return;
       run.current = null;
+      follow(null);
+      const r = top();
+      if (r.s === "claudechat") r.held = undefined;
       setChat((c) => c && { ...c, busy: false, asks: [], ended: { error: p.error ?? null } });
     });
     // one open at a time: a visibility change or reconnect during one that's in flight shares it
@@ -149,7 +180,7 @@ function useClaudeRun(cwd: string, providerId: string, initialSession: string | 
       if (frame) cancelAnimationFrame(frame);
       document.removeEventListener("visibilitychange", onVis);
       // the computer stops it once it's idle and nobody follows it (remote/claude_chat.rs)
-      if (run.current) void host("claude_detach", { runId: run.current }).catch(() => {});
+      follow(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd, providerId, online]);
@@ -172,6 +203,13 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
   const [images, setImages] = useKept(`${draft}:images`, NO_PATHS);
   const sent = useRef(false);
   const watchOnly = readonly || theirs;
+  // its sub-agents, once the session is known. A run of this chat that lives is on it.
+  const onSession = chat?.sessionId ?? sessionId;
+  const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
+  const elsewhere = useSessionLife(onSession);
+  // (not while one is being started for a first message: there's none yet)
+  const alive = !!chat && !chat.ended && !!run.current;
+  const helpers = useSubAgents(cwd, onSession, online, alive ? { live: true, since: chat.startedAt } : elsewhere.life, alive ? chat.busy : elsewhere.working, undefined, () => run.current);
   // This screen's place in the stack: it learns the session id (a new chat's comes with its first
   // answer) and forgets the first message once sent, so coming back (from Files…) finds the same
   // run instead of starting another one or sending the first message again.
@@ -199,14 +237,14 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
   const send = async (text: string, paths: string[] = images): Promise<boolean> => {
     if (!chat || (!text.trim() && !paths.length)) return false;
     const echo = `me-${Date.now()}`;
-    setChat((c) => c && { ...c, busy: true, ended: null, items: [...c.items, { kind: "user", key: echo, text: text.trim(), attachments: paths }] });
+    setChat((c) => c && sending(c, echo, text.trim(), paths));
     try {
       const runId = await live();
       await host("claude_send", { runId, text: text.trim(), images: paths });
       setImages([]);
       return true;
     } catch (e) {
-      setChat((c) => c && { ...c, busy: false, items: c.items.filter((i) => i.key !== echo) });
+      setChat((c) => c && notSent(c, echo));
       setError(errMsg(e));
       return false;
     }
@@ -272,7 +310,11 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
         const old = run.current;
         await host("claude_stop", { runId: old });
         if (run.current === old) run.current = null;
-        const info = await connect(true, m);
+        const info = await connect(true, m).catch((e) => {
+          // stopped, and not started again
+          setChat((c) => c && { ...c, busy: false, ended: c.ended ?? { error: null } });
+          throw e;
+        });
         if (!info) throw "Couldn't restart Claude Code.";
         setChat((c) => c && withRunInfo(c, info));
       } else {
@@ -315,7 +357,7 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
         error ? <div className="p-3"><Empty icon={<Bot className="size-8" />} title="Claude Code couldn't start"><span className="text-danger">{error}</span></Empty></div> : <Loading text="Opening Claude Code…" />
       ) : (
         <>
-          <Conversation chat={chat} cwd={cwd} watchOnly={watchOnly} onAnswer={answer} onSend={(t) => void send(t, [])} />
+          <Conversation chat={chat} cwd={cwd} watchOnly={watchOnly} onAnswer={answer} onSend={(t) => void send(t, [])} helpers={helpers} />
           {error && (
             <div className="px-3 pb-1">
               <div className="flex items-start gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] text-danger">
@@ -332,6 +374,7 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
               </div>
             </div>
           )}
+          <SubAgentsRow helpers={helpers} />
           <EditedFiles items={chat.items} cwd={cwd} />
           {watchOnly ? (
             <div className="mx-3 mb-2 rounded-lg bg-hover px-3 py-2 text-center text-[12px] text-muted">
@@ -370,18 +413,38 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
 const NO_DECIDE: ItemCtx["onDecide"] = () => {};
 const NO_REPLY: ItemCtx["onReply"] = () => {};
 
-export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: above, whole = false }: {
+/** When a permission was last waited for (0: never): a step it held back counts from then. */
+export function useWaitedUntil(waiting: boolean): number {
+  const [at, setAt] = useState(0);
+  useEffect(() => {
+    if (waiting) return () => setAt(Date.now());
+  }, [waiting]);
+  return at;
+}
+
+export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: above, whole = false, live, waitedUntil, helpers, empty }: {
   chat: ClaudeChatState; cwd: string; watchOnly: boolean; onAnswer: (a: ClaudeAsk, d: Record<string, unknown>) => void; onSend: (t: string) => void;
   /** Above the first message ("Show earlier"). */
   top?: ReactNode;
   /** Its text comes a message at a time (a transcript), so "Working" shows until the turn ends. */
   whole?: boolean;
+  /** What's below the last item instead of `idle` (the "Working…" line): the terminal's own words.
+   *  `grown`: what it shows changed. */
+  live?: (idle: ReactNode, grown: () => void) => ReactNode;
+  /** [`useWaitedUntil`] of a chat whose permissions aren't in `chat.asks`. */
+  waitedUntil?: number;
+  /** The session's sub-agents, for their step cards. */
+  helpers?: Helpers;
+  /** Instead of the welcome, when there's no message. */
+  empty?: ReactNode;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const touching = useRef(false);
   const [away, setAway] = useState(false);
   const shown = useRef<{ first?: string; height: number }>({ height: 0 });
+  /** The list's height as last laid out, for `follow`. */
+  const tall = useRef(0);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -391,6 +454,9 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
     else if (shown.current.first && first !== shown.current.first) el.scrollTop += el.scrollHeight - shown.current.height;
     shown.current = { first, height: el.scrollHeight };
   }, [chat.items, chat.asks]);
+  // at each draw of this screen: what's under the items also goes with no call to `follow`, and comes
+  // back no taller than before. What's in it asks first (a child's effects run before these).
+  useLayoutEffect(() => { tall.current = scroller.current?.scrollHeight ?? 0; });
   // the keyboard opens: the newest text and its Allow / Deny stay in view
   const height = useRef(0);
   useResize(scroller, () => {
@@ -414,9 +480,29 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
     setAway(false);
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
-  const lastUser = chat.items.map((i) => i.kind).lastIndexOf("user");
+  // the turn that runs starts at the user's last message (not one sent while a step ran)
+  const lastUser = chat.items.map((i) => i.kind === "user" && !i.during).lastIndexOf(true);
   const blocks = useMemo(() => toBlocks(chat.items), [chat.items]);
-  const ctx: ItemCtx = { cwd, readonly: watchOnly, onDecide: NO_DECIDE, onReply: NO_REPLY };
+  const asked = useWaitedUntil(chat.asks.length > 0);
+  // nor is a step's time known to run while the computer is away
+  const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
+  // the same until something in it changes: every step and message is drawn again for a new one
+  const held = chat.asks.length > 0 || !online;
+  const notBefore = Math.max(asked, waitedUntil ?? 0);
+  const cards = useCardHelpers(helpers);
+  const ctx: ItemCtx = useMemo(() => ({ cwd, readonly: watchOnly, onDecide: NO_DECIDE, onReply: NO_REPLY, held, notBefore, helpers: cards }), [cwd, watchOnly, held, notBefore, cards]);
+  // what's below the items grew: whoever is at the end stays there. A change in it that adds no height
+  // (the status line ticks) moves nobody, or a short scroll up would be taken back at each tick.
+  const follow = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const grew = el.scrollHeight > tall.current;
+    tall.current = el.scrollHeight;
+    if (grew && stick.current && !touching.current) el.scrollTop = el.scrollHeight;
+  }, []);
+  const idle = chat.busy && !chat.asks.length && (whole && blocks[blocks.length - 1]?.kind !== "steps"
+    ? <div role="status" className="flex items-center gap-2 text-[12.5px] text-muted"><Spinner className="size-3.5" />Working…</div>
+    : blocks[blocks.length - 1]?.kind !== "steps" && <Working items={chat.items} />);
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
@@ -425,18 +511,16 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
         <div className="flex flex-col gap-3 px-3.5 pt-4 pb-3">
           {above}
           {chat.items.length === 0 ? (
-            <Welcome cwd={cwd} model={chat.model} onSend={watchOnly ? undefined : onSend} />
+            empty ?? <Welcome cwd={cwd} model={chat.model} onSend={watchOnly ? undefined : onSend} />
           ) : (
             blocks.map((b) => b.kind === "steps"
               ? <Steps key={b.items[0].key} items={b.items} ctx={ctx} live={chat.busy && b.last === chat.items.length - 1} working={chat.busy && b.last > lastUser} />
               : <ItemView key={b.item.key} item={b.item} ctx={ctx} working={chat.busy && b.n > lastUser} />)
           )}
           {chat.asks.map((a) => <AskCard key={a.requestId} ask={a} cwd={cwd} watchOnly={watchOnly} onAnswer={onAnswer} />)}
-          {chat.busy && !chat.asks.length && (whole && blocks[blocks.length - 1]?.kind !== "steps"
-            ? <div role="status" className="flex items-center gap-2 text-[12.5px] text-muted"><Spinner className="size-3.5" />Working…</div>
-            : blocks[blocks.length - 1]?.kind !== "steps" && <Working items={chat.items} />)}
-          {chat.ended?.error && <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] whitespace-pre-wrap text-danger">{chat.ended.error}</div>}
-          {chat.ended && !chat.ended.error && chat.items.length > 0 && <div className="text-center text-[11.5px] text-faint">Claude Code isn't running: your next message resumes this session.</div>}
+          {live ? live(idle, follow) : idle}
+          {chat.ended?.error && !chat.busy && <div className="rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] whitespace-pre-wrap text-danger">{chat.ended.error}</div>}
+          {chat.ended && !chat.ended.error && !chat.busy && chat.items.length > 0 && <div className="text-center text-[11.5px] text-faint">Claude Code isn't running: your next message resumes this session.</div>}
         </div>
       </div>
       {away && (

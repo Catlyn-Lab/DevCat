@@ -13,10 +13,13 @@ import { connectionFor, KIND_LABEL } from "../../../src/features/claude/history"
 import type { AgentStatus, AiConversation, AiProvider, AiSession, AiSessions, ClaudeProject, PtyInfo, SessionMeta } from "../lib/types";
 import { Btn, Confirm, Empty, ErrorBox, Field, IconBtn, Input, Item, Loading, OfflineNote, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad, useResize } from "../ui";
 import { useFocus, useInFocus } from "../lib/focus";
+import { createStore, useStore } from "zustand";
+import { readLive, terminalWorks, type LiveScreen } from "../lib/livescreen";
 import { claudeAsTerminal, type AgentChoice } from "./chats";
 import { termTheme, useTheme } from "../lib/theme";
-import { Conversation as ChatView, ResumeSheet } from "./claudechat";
-import { useSessionChat, type SessionChat } from "./sessionchat";
+import { Conversation as ChatView, ResumeSheet, useWaitedUntil } from "./claudechat";
+import { EarlierButton, LivePart, useSessionChat } from "./sessionchat";
+import { SubAgentsRow, useSessionLife, useSubAgents } from "./subagents";
 import { EditedFiles } from "./agentchat";
 import { hasPrompt, hasSelection, readMenu, sameMenu, takesText, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
 import { useTermTitles } from "../lib/titles";
@@ -151,6 +154,8 @@ export function Terminal({ id }: { id: string }) {
   /** The message box is on the program's screen: what's typed goes there. */
   const [prompt, setPrompt] = useState(true);
   const rescanRef = useRef(() => {});
+  /** What Claude Code says on its screen while it works (`LivePart` draws it). */
+  const [live] = useState(() => createStore<LiveScreen | null>(() => null));
   /** The menu just answered. */
   const answeredMenu = useRef<{ menu: ScreenMenu; at: number } | null>(null);
   /** Just answered: the computer says "waiting" until the step it allowed is done ("on"), or for a
@@ -174,8 +179,14 @@ export function Terminal({ id }: { id: string }) {
   const pokeRef = useRef(session.poke);
   pokeRef.current = session.poke;
   const title = useTermTitles()[id];
-  const working = (agent?.status === "working" || (agent?.status === "waiting" && answered === "on")) && !exited;
+  // only whether there's a status line, or the whole chat would be drawn again at each of its ticks
+  const statusLine = useStore(live, (s) => !!s?.status) && online;
+  const working = terminalWorks(agent?.status, answered === "on", !!asked, statusLine) && !exited;
+  const helpers = useSubAgents(term?.cwd || cwd, sessionId, asChat && online, exited ? { live: false } : { live: true, since: (term ?? info)?.startedAt }, working, id);
   const chat = useMemo(() => session.chat && { ...session.chat, busy: working && !asked }, [session.chat, working, asked]);
+  // asked: a menu, or something without the message box. Once that's gone, "waiting" goes on until the
+  // allowed step is done.
+  const waitedUntil = useWaitedUntil(!!asked || (agent?.status === "waiting" && !answered && !prompt));
   // a turn that ended or stopped to ask: what it wrote last
   useEffect(() => { pokeRef.current(); }, [agent?.status]);
   useEffect(() => { setAnswered(null); }, [agent?.status, agent?.since, agent?.message, asked]);
@@ -224,7 +235,7 @@ export function Terminal({ id }: { id: string }) {
         t.resize(r.info.cols, r.info.rows);
         if (!t.element && box.current) t.open(box.current);
         t.reset();
-        t.write(b64ToBytes(r.data), rescan);
+        t.write(b64ToBytes(r.data), printed);
         t.scrollToBottom();
         setError(null);
         setKeys(t, keyboardRef.current);
@@ -251,7 +262,18 @@ export function Terminal({ id }: { id: string }) {
       }, 150);
     };
     rescanRef.current = rescan;
-    const offOut = onEvent<{ id: string; data: string }>("pty-output", (p) => { if (p.id === id) { t.write(b64ToBytes(p.data), rescan); pokeRef.current(); } });
+    // the working screen changes many times a second: it's read twice a second at most
+    let scanLive: ReturnType<typeof setTimeout> | null = null;
+    const printed = () => {
+      rescan();
+      scanLive ??= setTimeout(() => {
+        scanLive = null;
+        if (disposed) return;
+        const now = readLive(screenLines(t));
+        if (JSON.stringify(now) !== JSON.stringify(live.getState())) live.setState(now, true);
+      }, 500);
+    };
+    const offOut = onEvent<{ id: string; data: string }>("pty-output", (p) => { if (p.id === id) { t.write(b64ToBytes(p.data), printed); pokeRef.current(); } });
     const offLag = onEvent<{ id: string }>("pty-lagged", (p) => { if (p.id === id) void attach(); });
     // the computer (or the computer that shows it) gave it another size: draw at that size
     const offSize = onEvent<{ id: string; cols: number; rows: number }>("pty-resize", (p) => {
@@ -262,7 +284,7 @@ export function Terminal({ id }: { id: string }) {
     const offExit = onEvent<{ id: string }>("pty-exit", (p) => { if (p.id === id) setExited(true); });
     void attach();
     reattach.current = () => void attach();
-    const onVis = () => { if (!document.hidden) void attach(); };
+    const onVis = () => { live.setState(null, true); if (!document.hidden) void attach(); };
     document.addEventListener("visibilitychange", onVis);
     // Touch scrolling: xterm scrolls its history with a wheel only, so a finger dragged up or down
     // over the terminal scrolls it here (sideways stays with the page, for "normal text size").
@@ -305,6 +327,7 @@ export function Terminal({ id }: { id: string }) {
       disposed = true;
       unTheme();
       if (scan) clearTimeout(scan);
+      if (scanLive) clearTimeout(scanLive);
       offOut(); offLag(); offExit(); offSize();
       document.removeEventListener("visibilitychange", onVis);
       area?.removeEventListener("touchstart", onTouchStart);
@@ -323,9 +346,11 @@ export function Terminal({ id }: { id: string }) {
     if (!online) wasOffline.current = true;
     else if (wasOffline.current) {
       wasOffline.current = false;
+      // what was read of the screen is old: nothing shows until it's here again
+      live.setState(null, true);
       reattach.current();
     }
-  }, [online]);
+  }, [online, live]);
 
   // keyboard on/off: xterm types through a hidden textarea; read-only, focusing it shows no keyboard
   const keyboardRef = useRef(keyboard);
@@ -415,7 +440,7 @@ export function Terminal({ id }: { id: string }) {
     // A separate Enter, so the program doesn't treat it as part of a paste.
     setTimeout(() => write("\r"), 60);
     // a command isn't written to the transcript as it was typed
-    if (asChat && !open && !text.trim().startsWith("/")) session.sent(text.trim());
+    if (asChat && !open && !text.trim().startsWith("/")) session.sent(text.trim(), working);
     setAttached(false);
     setText("");
   };
@@ -487,7 +512,7 @@ export function Terminal({ id }: { id: string }) {
   };
 
   const st = agent?.status;
-  const sub = exited ? "exited" : st === "waiting" ? <span className="text-warn">⚠ {agent?.message ?? "waiting for you"}</span> : st === "working" ? <span className="text-warn">◐ working</span> : st === "idle" ? <span className="text-ok">✓ done</span> : (term?.program ?? info?.program ?? "");
+  const sub = exited ? "exited" : working ? <span className="text-warn">◐ working</span> : st === "waiting" ? <span className="text-warn">⚠ {agent?.message ?? "waiting for you"}</span> : st === "idle" ? <span className="text-ok">✓ done</span> : (term?.program ?? info?.program ?? "");
 
   return (
     <Screen title={title ?? (folderName(cwd) || "Terminal")} sub={title ? <>{sub} · {folderName(cwd)}</> : sub} scroll={false} className="flex flex-col gap-2 p-2"
@@ -504,7 +529,8 @@ export function Terminal({ id }: { id: string }) {
             {session.error && <div className="px-3 pt-2"><ErrorBox error={session.error} onRetry={session.poke} /></div>}
             {!chat ? !session.error && <Loading text="Opening the chat…" /> : (
               <ChatView chat={chat} cwd={cwd} watchOnly={readonly} onAnswer={() => {}} onSend={setText}
-                whole top={<EarlierButton session={session} />} />
+                whole top={<EarlierButton session={session} />} waitedUntil={waitedUntil} helpers={helpers}
+                live={working && !asked && online ? (idle, grown) => <LivePart screen={live} items={chat.items} idle={idle} grown={grown} /> : undefined} />
             )}
           </div>
         )}
@@ -520,7 +546,7 @@ export function Terminal({ id }: { id: string }) {
           </button>
         </div>
       </div>
-      {asChat && chat && !asked && !typing && <div className="-mx-2 empty:hidden"><EditedFiles items={chat.items} cwd={cwd} partial={session.earlier} /></div>}
+      {asChat && chat && !asked && !typing && <div className="-mx-2 empty:hidden"><SubAgentsRow helpers={helpers} /><EditedFiles items={chat.items} cwd={cwd} partial={session.earlier} /></div>}
       {asked && (readonly || !(typing || keyboard) ? (
         <MenuCard menu={asked} question={asChat} readonly={readonly} onPick={choose} onNext={() => answerMenu("\x1b[C", true)} onCancel={() => answerMenu("\x1b", true, false)} onScreen={asChat ? () => setView("screen") : undefined} />
       ) : (
@@ -593,11 +619,6 @@ export function Terminal({ id }: { id: string }) {
       </Confirm>
     </Screen>
   );
-}
-
-function EarlierButton({ session: s }: { session: SessionChat }) {
-  if (!s.earlier) return null;
-  return <button disabled={s.loadingEarlier} onClick={s.showEarlier} className="flex min-h-11 items-center justify-center gap-2 text-[13px] font-semibold text-accent">{s.loadingEarlier && <Spinner className="size-3.5" />}Show earlier messages</button>;
 }
 
 /** A program's menu as buttons: what it asks, then each option with what it means. */
@@ -832,6 +853,8 @@ type AgentSession = { id: string; title: string; updatedMs: number; messages: nu
 export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: string; title: string }) {
   const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
   const t = useSessionChat(cwd, sessionId, online);
+  const { life, working } = useSessionLife(sessionId);
+  const helpers = useSubAgents(cwd, sessionId, online, life, working);
   const [busy, setBusy] = useState(false);
   // Claude Code connections (the built-in login and the ones with another account): which one resumes it
   // Loaded here (no plan usage needed); Resume waits for it, so a quick tap or a failed load never
@@ -872,8 +895,9 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
       <ResumeSheet open={pickAccount} onClose={() => setPickAccount(false)} accounts={accounts} cwd={cwd} sessionId={sessionId} onTerminal={(id) => void resume(id)} />
       {t.error && <div className="p-3"><ErrorBox error={t.error} onRetry={t.poke} /></div>}
       {!t.chat ? !t.error && <Loading text="Opening the session…" /> : t.chat.items.length === 0 ? <Empty title="Nothing to show" /> : (
-        <ChatView chat={t.chat} cwd={cwd} watchOnly onAnswer={() => {}} onSend={() => {}} top={<EarlierButton session={t} />} />
+        <ChatView chat={t.chat} cwd={cwd} watchOnly onAnswer={() => {}} onSend={() => {}} top={<EarlierButton session={t} />} helpers={helpers} />
       )}
+      <SubAgentsRow helpers={helpers} />
       {t.chat && <EditedFiles items={t.chat.items} cwd={cwd} partial={t.earlier} />}
     </Screen>
   );

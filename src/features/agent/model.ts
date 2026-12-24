@@ -16,7 +16,9 @@ export type Item =
    *  helper's own session). `live`: the last lines a running command printed so far. `mine`: a command the user ran from the chat box. */
   | { kind: "tool"; key: string; id: string; name: string; input: Record<string, unknown> | null; status: ToolStatus; output: string; request: AgentApprovalRequest | null; question?: AgentQuestion | null; helper?: HelperStep[]; progress?: ToolProgress | null; live?: string; mine?: boolean;
       /** Images the call brought (`data:` URLs), and `unseen` when the model couldn't take them. */
-      images?: string[]; unseen?: boolean }
+      images?: string[]; unseen?: boolean;
+      /** Claude Code on the phone: when the call started, on the phone's clock (`lib/steptime.ts`). */
+      since?: number }
   | { kind: "end"; key: string; end: "answered" | "stepLimit" | "stopped" | "error"; error: string | null; elapsedMs: number | null; tokens: number }
   /** The conversation before it was summarized (automatically, or `/compact`). `error`: why it
    *  failed. */
@@ -565,7 +567,7 @@ export function describe(name: string, input: Record<string, unknown> | null, st
     case "review_console": return { icon: MousePointerClick, verb: done ? "Read the page's console" : "Reading the page's console", target: str(i.pattern) || str(i.level) };
     case "review_network": return { icon: MousePointerClick, verb: done ? "Read the page's requests" : "Reading the page's requests", target: typeof i.id === "number" ? `#${i.id}` : str(i.pattern) };
     case "review_screenshot": return { icon: MousePointerClick, verb: done ? "Took a screenshot of the page" : "Taking a screenshot of the page", target: str(i.selector) || (i.full === true ? "whole page" : "") };
-    case "github_attach_image": return { icon: ImageUp, verb: done ? "Attached an image to GitHub" : "Attaching an image to GitHub (DevCat asks you first)", target: str(i.image) };
+    case "github_attach_image": return { icon: ImageUp, verb: done ? "Attached an image to GitHub" : "Attaching an image to GitHub (DevCat may ask you first)", target: str(i.image) };
     case "review_wait": return { icon: MousePointerClick, verb: done ? "Waited for the page" : "Waiting for the page", target: str(i.selector) || str(i.console_pattern) || "network" };
     case "review_act": return { icon: MousePointerClick, ...pageAction(i, done) };
     case "devcat_note_write": return { icon: NotebookPen, verb: done ? (i.id ? "Updated a note" : "Saved a note") : "Saving a note", target: noteTitle(str(i.body)) };

@@ -72,18 +72,21 @@ export function readMenu(lines: string[]): ScreenMenu | null {
   return { question: above.join("\n").replace(/\n{3,}/g, "\n\n").trim(), options: found, cut };
 }
 
-/** The program's message box is open: what's typed goes there, not into a menu. It has a line right
- *  above it (an earlier message in the chat hasn't), and no selected option under it. An
- *  option past the first right under a line is a menu's too, one whose top is cut off. */
-export function hasPrompt(lines: string[]): boolean {
-  let open = false;
+/** The row of the program's message box, when it's open: what's typed goes there, not into a menu.
+ *  It has a line right above it (an earlier message in the chat hasn't), and no selected option under
+ *  it. An option past the first right under a line is a menu's too, one whose top is cut off. -1: none. */
+export function promptRow(lines: string[]): number {
+  let row = -1;
   lines.forEach((line, y) => {
     const option = OPTION.exec(line);
-    if (option?.[1] && !(option[2] === "1" && y > 0 && RULE.test(lines[y - 1]))) open = false;
-    else if (PROMPT.test(line) && y > 0 && RULE.test(lines[y - 1])) open = true;
+    if (option?.[1] && !(option[2] === "1" && y > 0 && RULE.test(lines[y - 1]))) row = -1;
+    else if (PROMPT.test(line) && y > 0 && RULE.test(lines[y - 1])) row = y;
   });
-  return open;
+  return row;
 }
+
+/** The program's message box is open ([`promptRow`]). */
+export const hasPrompt = (lines: string[]) => promptRow(lines) >= 0;
 
 /** An option is selected on the screen, whether or not its menu could be read (its top may be cut off). */
 export const hasSelection = (lines: string[]) => lines.some((l) => !!OPTION.exec(l)?.[1]);

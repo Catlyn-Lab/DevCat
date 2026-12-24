@@ -11,8 +11,10 @@ use parking_lot::Mutex;
 use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 const TITLE_MAX: usize = 160;
@@ -274,7 +276,6 @@ fn context_of<S: AsRef<str>>(lines: impl DoubleEndedIterator<Item = S>) -> Optio
 /// runs to hundreds of megabytes, and this is asked again while the session works. A read that
 /// starts inside a line gets a first piece that isn't JSON, which is passed by.
 pub(super) fn context_tokens(path: &Path) -> Option<u64> {
-    use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     f.seek(SeekFrom::Start(len.saturating_sub(CONTEXT_TAIL))).ok()?;
@@ -437,19 +438,164 @@ fn queued_message(v: &Value) -> Option<Value> {
     Some(out)
 }
 
-/// Raw lines needed to render history: non-sidechain user/assistant/system + titles, in file order.
-fn transcript_from(path: &Path) -> AppResult<Vec<Value>> {
+/// The entry a transcript line is, if the history shows it: a user/assistant/system line, or a
+/// title. A sub-agent's lines (`isSidechain`) only in its own file (`own`, see `subagents.rs`).
+fn kept_entry(raw: &[u8], own: bool) -> Option<Value> {
     const KEEP: &[&str] = &["user", "assistant", "system", "ai-title", "summary"];
-    let mut out = Vec::new();
-    for raw in read_lines(path)? {
-        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
-        let v = queued_message(&v).unwrap_or(v);
-        let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
-        if KEEP.contains(&kind) && v.get("isSidechain").and_then(Value::as_bool) != Some(true) {
-            out.push(v);
+    let v = serde_json::from_str::<Value>(&String::from_utf8_lossy(raw)).ok()?;
+    let v = queued_message(&v).unwrap_or(v);
+    let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
+    (KEEP.contains(&kind) && (own || v.get("isSidechain").and_then(Value::as_bool) != Some(true))).then_some(v)
+}
+
+/// Raw lines needed to render history, in file order ([`kept_entry`]).
+fn transcript_from(path: &Path) -> AppResult<Vec<Value>> {
+    entries_of(path, false)
+}
+
+pub(super) fn entries_of(path: &Path, own: bool) -> AppResult<Vec<Value>> {
+    Ok(read_lines(path)?.filter_map(|l| kept_entry(l.as_bytes(), own)).collect())
+}
+
+// ---------------------------------------------------------------- reading only what's new
+
+/// How many transcripts' offsets are remembered ([`PageIndex`]). Sub-agents' files are among them:
+/// with fewer, a phone that looks at a few agents loses the long session's offsets, and reads it
+/// whole again when it goes back.
+const INDEXED: usize = 8;
+/// How many bytes before the end of what was read are compared, to see it's still the same file.
+const CHECKED: u64 = 4096;
+
+/// What was read of a transcript, so that a phone's poll (`claude_transcript` with `from`) reads
+/// only what's new: a long session's file is hundreds of megabytes. Offsets, never entries.
+#[derive(Default)]
+pub(super) struct PageIndex {
+    /// A sub-agent's own file: its `isSidechain` lines are the transcript.
+    pub(super) own: bool,
+    /// The file it is: device, inode, when it was made.
+    file: (u64, u64, Option<SystemTime>),
+    /// Its size and time when last read.
+    size: u64,
+    modified: Option<SystemTime>,
+    /// Read up to here: the end of the last complete line.
+    end: u64,
+    /// The bytes just before `end`: a file written anew in place has others there.
+    tail: Vec<u8>,
+    /// Where each kept entry's line starts.
+    starts: Vec<u64>,
+}
+
+/// The transcripts read last, newest first.
+static PAGE_INDEXES: Lazy<Mutex<Vec<(PathBuf, Arc<Mutex<PageIndex>>)>>> = Lazy::new(Default::default);
+
+pub(super) fn page_index(path: &Path) -> Arc<Mutex<PageIndex>> {
+    let mut all = PAGE_INDEXES.lock();
+    let found = match all.iter().position(|(p, _)| p == path) {
+        Some(n) => all.remove(n),
+        None => (path.to_path_buf(), Default::default()),
+    };
+    let index = found.1.clone();
+    all.insert(0, found);
+    all.truncate(INDEXED);
+    index
+}
+
+fn file_id(md: &std::fs::Metadata) -> (u64, u64, Option<SystemTime>) {
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        (md.dev(), md.ino())
+    };
+    #[cfg(not(unix))]
+    let (dev, ino) = (0, 0);
+    (dev, ino, md.created().ok())
+}
+
+/// Call `with` for each line of `file` from `at` up to `to`, the newline included.
+fn lines_between(file: &mut File, at: u64, to: u64, mut with: impl FnMut(&[u8])) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(at))?;
+    let mut r = BufReader::with_capacity(256 * 1024, file.take(to.saturating_sub(at)));
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        if r.read_until(b'\n', &mut buf)? == 0 {
+            return Ok(());
         }
+        with(&buf);
     }
-    Ok(out)
+}
+
+impl PageIndex {
+    fn bytes_before_end(&self, file: &mut File) -> std::io::Result<Vec<u8>> {
+        let mut tail = vec![0; self.end.min(CHECKED) as usize];
+        file.seek(SeekFrom::Start(self.end - tail.len() as u64))?;
+        file.read_exact(&mut tail)?;
+        Ok(tail)
+    }
+
+    /// Whether `file` is still the one read before, only longer (or not touched at all).
+    fn still_reads(&self, file: &mut File, md: &std::fs::Metadata) -> std::io::Result<bool> {
+        if self.file != file_id(md) || md.len() < self.size || (md.len() == self.size && md.modified().ok() != self.modified) {
+            return Ok(false);
+        }
+        Ok(self.bytes_before_end(file)? == self.tail)
+    }
+
+    /// The number of kept entries in `file` and those after the first `from`, reading what's new
+    /// and, of what was read before, only the entries asked for. None: they aren't where they were.
+    fn read(&mut self, file: &mut File, md: &std::fs::Metadata, from: usize) -> std::io::Result<Option<(usize, Vec<Value>)>> {
+        let mut entries = Vec::new();
+        let (own, known) = (self.own, self.starts.len());
+        if from < known {
+            lines_between(file, self.starts[from], self.end, |l| entries.extend(kept_entry(l, own)))?;
+            if entries.len() != known - from {
+                return Ok(None);
+            }
+        }
+        // a last line without its newline counts while it reads as an entry, but is read again
+        let mut unended = 0;
+        let at = self.end;
+        lines_between(file, at, md.len(), |l| {
+            let whole = l.ends_with(b"\n");
+            if let Some(v) = kept_entry(l, own) {
+                if self.starts.len() >= from {
+                    entries.push(v);
+                }
+                if whole {
+                    self.starts.push(self.end);
+                } else {
+                    unended = 1;
+                }
+            }
+            if whole {
+                self.end += l.len() as u64;
+            }
+        })?;
+        self.tail = self.bytes_before_end(file)?;
+        (self.file, self.size, self.modified) = (file_id(md), md.len(), md.modified().ok());
+        Ok(Some((self.starts.len() + unended, entries)))
+    }
+
+    /// [`transcript_from`]'s number of entries and those after the first `from`. When the file may
+    /// not be the one read before, it's read anew.
+    pub(super) fn page(&mut self, path: &Path, from: usize) -> AppResult<(usize, Vec<Value>)> {
+        let own = self.own;
+        let mut file = File::open(path)?;
+        let md = file.metadata()?;
+        if !self.still_reads(&mut file, &md).unwrap_or(false) {
+            *self = Self { own, ..Self::default() };
+        }
+        let read = self.read(&mut file, &md, from);
+        // nor is half a read kept
+        if !matches!(read, Ok(Some(_))) {
+            *self = Self { own, ..Self::default() };
+        }
+        if let Some(page) = read? {
+            return Ok(page);
+        }
+        let all = entries_of(path, own)?;
+        Ok((all.len(), all.into_iter().skip(from).collect()))
+    }
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> AppResult<T> {
@@ -520,9 +666,8 @@ pub(crate) fn local_only(cwd: &str, what: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Transcript lines of a session (only user/assistant/system/result-like entries, raw JSON).
-#[cfg_attr(feature = "gui", tauri::command)]
-pub async fn claude_transcript(cwd: String, session_id: String) -> AppResult<Vec<Value>> {
+/// Read the transcript of a session of the folder `cwd` with `read`, off the async threads.
+pub(super) async fn read_transcript<T: Send + 'static>(cwd: String, session_id: String, read: impl FnOnce(&Path) -> AppResult<T> + Send + 'static) -> AppResult<T> {
     local_only(&cwd, "Reading the transcript")?;
     if !valid_session_id(&session_id) {
         return Err(AppError::msg(format!("Invalid session id: {session_id}")));
@@ -530,9 +675,21 @@ pub async fn claude_transcript(cwd: String, session_id: String) -> AppResult<Vec
     blocking(move || {
         let path = find_session_file(&projects_root(), &cwd, &session_id)
             .ok_or_else(|| AppError::msg(format!("Session {session_id} not found")))?;
-        transcript_from(&path)
+        read(&path)
     })
     .await?
+}
+
+/// Transcript lines of a session (only user/assistant/system/result-like entries, raw JSON).
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn claude_transcript(cwd: String, session_id: String) -> AppResult<Vec<Value>> {
+    read_transcript(cwd, session_id, transcript_from).await
+}
+
+/// [`claude_transcript`]'s number of entries and those after the first `from`, for a phone that
+/// follows a session: what was read before isn't read again (two asking at once take turns).
+pub(crate) async fn claude_transcript_after(cwd: String, session_id: String, from: usize) -> AppResult<(usize, Vec<Value>)> {
+    read_transcript(cwd, session_id, move |path| page_index(path).lock().page(path, from)).await
 }
 
 /// The transcript a tab's Claude is on now: the folder's newest one written since the tab started
@@ -588,7 +745,7 @@ pub async fn claude_rename(cwd: String, session_id: String, title: String) -> Ap
 }
 
 fn rename_in(path: &Path, session_id: &str, title: &str) -> AppResult<()> {
-    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::io::Write;
     let mut f = std::fs::OpenOptions::new().read(true).append(true).open(path)?;
     // a last line cut short (Claude Code stopped mid-write) must not swallow this one
     let len = f.metadata()?.len();
@@ -872,6 +1029,192 @@ mod tests {
         let t = transcript_from(&f).unwrap();
         assert_eq!(t.iter().map(|v| v["message"]["content"].as_str().unwrap()).collect::<Vec<_>>(), ["first", "also this"]);
         assert_eq!((&t[1]["type"], &t[1]["uuid"], t[1].get("attachment")), (&Value::from("user"), &Value::from("also this"), None));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What a phone gets with each `from` must be what the whole read gives from there.
+    fn same_as_whole(index: &mut PageIndex, path: &Path) {
+        let all = transcript_from(path).unwrap();
+        let n = all.len();
+        // from the end first (a poll), then older entries (Show earlier), then past the end
+        for from in [n, n.saturating_sub(1), n / 2, 1, 0, n + 1, n + 500, 9_007_199_254_740_991] {
+            let (total, entries) = index.page(path, from).unwrap();
+            assert_eq!(total, n, "total, from {from}");
+            assert_eq!(entries, all[from.min(n)..], "entries, from {from}");
+        }
+    }
+
+    fn said(text: &str) -> String {
+        format!("{}\n", serde_json::json!({"type":"user","message":{"role":"user","content":text}}))
+    }
+
+    fn append(path: &Path, text: &str) {
+        std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+    }
+
+    /// Kept lines, and between them the ones that aren't entries of the history.
+    fn mixed(n: usize, tag: &str) -> String {
+        (0..n)
+            .map(|i| {
+                let other = serde_json::json!([
+                    {"type":"file-history-snapshot"},
+                    {"type":"user","isSidechain":true,"message":{"content":"helper"}},
+                    {"type":"attachment","attachment":{"type":"queued_command","origin":{"kind":"human"},"prompt":format!("{tag} queued {i}")}},
+                ])[i % 3]
+                    .to_string();
+                format!("{}not json\n\n{other}\n", said(&format!("{tag} {i}")))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_poll_reads_what_was_added() {
+        let root = temp_root();
+        let f = root.join("s.jsonl");
+        std::fs::write(&f, "").unwrap();
+        let mut index = PageIndex::default();
+        same_as_whole(&mut index, &f);
+        for round in 0..4 {
+            append(&f, &mixed(7, &format!("round {round}")));
+            // a poll first, as a phone does: everything after what it had
+            let had = index.starts.len();
+            let (total, entries) = index.page(&f, had).unwrap();
+            assert_eq!(entries, transcript_from(&f).unwrap()[had..]);
+            assert_eq!(total, had + entries.len());
+            assert_eq!(index.end, std::fs::metadata(&f).unwrap().len(), "read to the end");
+            same_as_whole(&mut index, &f);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_line_being_written_is_read_once_it_is_whole() {
+        let root = temp_root();
+        let f = root.join("s.jsonl");
+        std::fs::write(&f, mixed(5, "a")).unwrap();
+        let mut index = PageIndex::default();
+        same_as_whole(&mut index, &f);
+        let whole = index.end;
+        let line = said("written in two parts");
+        append(&f, &line[..20]);
+        same_as_whole(&mut index, &f);
+        assert_eq!(index.end, whole, "half a line isn't passed");
+        // all of it but its newline: an entry already, as for the whole read
+        append(&f, &line[20..line.len() - 1]);
+        same_as_whole(&mut index, &f);
+        assert_eq!(index.end, whole);
+        append(&f, "\n");
+        same_as_whole(&mut index, &f);
+        assert_eq!(index.end, whole + line.len() as u64);
+        append(&f, &said("after it"));
+        same_as_whole(&mut index, &f);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_transcript_written_anew_is_read_anew() {
+        let root = temp_root();
+        let f = root.join("s.jsonl");
+        std::fs::write(&f, mixed(40, "old")).unwrap();
+        let mut index = PageIndex::default();
+        same_as_whole(&mut index, &f);
+        // shorter
+        std::fs::write(&f, mixed(3, "short")).unwrap();
+        same_as_whole(&mut index, &f);
+        // another file in its place, longer
+        let other = root.join("other");
+        std::fs::write(&other, mixed(60, "replaced")).unwrap();
+        std::fs::rename(&other, &f).unwrap();
+        same_as_whole(&mut index, &f);
+        // written over in place (the same file), longer
+        std::fs::write(&f, mixed(90, "over")).unwrap();
+        same_as_whole(&mut index, &f);
+        // written over in place at the same size: only its time tells
+        let text = std::fs::read_to_string(&f).unwrap().replacen("\"over 0\"", "\"OVER 0\"", 1);
+        let at = std::fs::metadata(&f).unwrap().modified().unwrap();
+        std::fs::write(&f, &text).unwrap();
+        File::options().write(true).open(&f).unwrap().set_modified(at + std::time::Duration::from_secs(1)).unwrap();
+        same_as_whole(&mut index, &f);
+        // entries that moved while the end stayed: found out when they're read again
+        let text = std::fs::read_to_string(&f).unwrap().replacen("\"type\":\"user\"", "\"type\":\"none\"", 1);
+        std::fs::write(&f, text + &said("one more")).unwrap();
+        let all = transcript_from(&f).unwrap();
+        assert_eq!(index.page(&f, 0).unwrap(), (all.len(), all));
+        same_as_whole(&mut index, &f);
+        // gone, then there again
+        std::fs::remove_file(&f).unwrap();
+        assert!(index.page(&f, 0).is_err());
+        std::fs::write(&f, mixed(2, "back")).unwrap();
+        same_as_whole(&mut index, &f);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn polls_at_once_and_of_many_sessions_stay_right() {
+        let root = temp_root();
+        let files: Vec<PathBuf> = (0..INDEXED + 3).map(|i| root.join(format!("s{i}.jsonl"))).collect();
+        for (i, f) in files.iter().enumerate() {
+            std::fs::write(f, mixed(i + 1, "s")).unwrap();
+        }
+        for f in files.iter().chain(files.iter()) {
+            let all = transcript_from(f).unwrap();
+            assert_eq!(page_index(f).lock().page(f, 1).unwrap(), (all.len(), all[1..].to_vec()));
+            assert!(PAGE_INDEXES.lock().len() <= INDEXED);
+        }
+        // one session, asked while it's written
+        let f = &files[0];
+        std::thread::scope(|s| {
+            s.spawn(|| (0..200).for_each(|i| append(f, &said(&format!("n{i}")))));
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let mut had: Vec<Value> = Vec::new();
+                    while had.len() < 1 + 200 {
+                        let (total, entries) = page_index(f).lock().page(f, had.len()).unwrap();
+                        had.extend(entries);
+                        assert_eq!(had.len(), total);
+                        assert_eq!(had[..], transcript_from(f).unwrap()[..total]);
+                    }
+                });
+            }
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `cargo test --lib a_long_transcripts_poll -- --ignored --nocapture`: the time of a first read
+    /// and of a poll on a 300 MB transcript.
+    #[test]
+    #[ignore]
+    fn a_long_transcripts_poll() {
+        let root = temp_root();
+        let f = root.join("s.jsonl");
+        let mut w = std::io::BufWriter::new(File::create(&f).unwrap());
+        let text = "A line of an answer about the checkout flow. ".repeat(12);
+        let output = "output of a command ".repeat(400);
+        let (mut bytes, mut i) = (0u64, 0);
+        while bytes < 300 * 1024 * 1024 {
+            let answer = serde_json::json!({"type":"assistant","uuid":i,"message":{"role":"assistant","content":[{"type":"text","text":text}]}}).to_string();
+            let result = serde_json::json!({"type":"user","uuid":i,"toolUseResult":{"stdout":output},"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":""}]}}).to_string();
+            writeln!(w, "{answer}\n{result}").unwrap();
+            bytes += (answer.len() + result.len() + 2) as u64;
+            i += 2;
+        }
+        w.flush().unwrap();
+        let mut index = PageIndex::default();
+        let time = |what: &str, index: &mut PageIndex, from: usize| {
+            let t = std::time::Instant::now();
+            let (total, entries) = index.page(&f, from).unwrap();
+            println!("{what}: {:?} ({} of {total} entries)", t.elapsed(), entries.len());
+            total
+        };
+        println!("{} MB, {i} entries", bytes >> 20);
+        let total = time("first read, count only", &mut index, usize::MAX);
+        time("last page", &mut index, total - 300);
+        append(&f, &said("new"));
+        time("poll after one new line", &mut index, total);
+        time("poll with nothing new", &mut index, total + 1);
+        let t = std::time::Instant::now();
+        let all = transcript_from(&f).unwrap().len();
+        println!("the whole read, as each poll was before: {:?} ({all} entries)", t.elapsed());
         let _ = std::fs::remove_dir_all(&root);
     }
 

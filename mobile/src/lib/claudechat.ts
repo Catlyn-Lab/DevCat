@@ -3,8 +3,9 @@
 // session's history) become the items the DevCat Agent chat draws (src/features/agent/model.ts).
 // Claude Code's tools get the DevCat Agent's names where they do the same thing (Bash → shell,
 // Read → read…), so the rows, folded steps and edited-files list read the same.
-// No runtime imports: `pnpm mobile:check-claude` runs claudechat.check.ts with plain node.
+// No runtime imports but steptime.ts: `pnpm mobile:check-claude` runs claudechat.check.ts with plain node.
 import type { HelperStep, Item, ToolItem } from "../../../src/features/agent/model";
+import { stepSince } from "./steptime.ts";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : null);
@@ -37,6 +38,8 @@ export interface ClaudeChatState {
   costUsd: number;
   /** The run ended (stopped, or Claude Code exited); `error` when it failed. */
   ended: { error: string | null } | null;
+  /** When the run's program was started, by the computer's clock; null: not told. */
+  startedAt: number | null;
   /** Set when the user interrupted: the turn's end reads "Stopped". */
   interrupted: boolean;
   /** Streaming: the message being written and its blocks (index → item key). */
@@ -48,7 +51,7 @@ export interface ClaudeChatState {
 }
 
 export const emptyChat = (): ClaudeChatState => ({
-  items: [], busy: false, sessionId: null, model: "", mode: "default", asks: [], contextTokens: 0, costUsd: 0, ended: null, interrupted: false,
+  items: [], busy: false, sessionId: null, model: "", mode: "default", asks: [], contextTokens: 0, costUsd: 0, ended: null, startedAt: null, interrupted: false,
   streamMsg: null, streamBlocks: {}, answers: {}, filled: {},
 });
 
@@ -114,7 +117,7 @@ function setItem(c: ClaudeChatState, n: number, it: Item) {
 }
 
 /** Add an assistant message's blocks (live or from the transcript). */
-function addAssistant(c: ClaudeChatState, m: Obj, parent: string | null) {
+function addAssistant(c: ClaudeChatState, m: Obj, parent: string | null, at?: unknown) {
   const msgId = str(m.id) || key("m");
   const blocks = arr(m.content).map(obj).filter((b): b is Obj => !!b);
   if (parent) {
@@ -160,7 +163,7 @@ function addAssistant(c: ClaudeChatState, m: Obj, parent: string | null) {
       const id = str(b.id);
       if (findTool(c.items, id) >= 0) continue;
       const t = asAgentTool(str(b.name), obj(b.input) ?? {});
-      c.items = [...c.items, { kind: "tool", key: key(), id, name: t.name, input: t.input, status: "running", output: "", request: null }];
+      c.items = [...c.items, { kind: "tool", key: key(), id, name: t.name, input: t.input, status: "running", output: "", request: null, since: stepSince(id, at) }];
     }
   }
 }
@@ -292,7 +295,7 @@ export function fromTranscript(entries: unknown[], base: ClaudeChatState = empty
       c.items = [...c.items, { kind: "compacted", key: key(), state: "done", summary: "", tokensBefore: 0 }];
       continue;
     }
-    if (e.type === "assistant" && m) addAssistant(c, m, null);
+    if (e.type === "assistant" && m) addAssistant(c, m, null, e.timestamp);
     else if (e.type === "user" && m) addUser(c, m, null, true);
     if (str(e.sessionId)) c.sessionId = str(e.sessionId);
   }
@@ -301,9 +304,22 @@ export function fromTranscript(entries: unknown[], base: ClaudeChatState = empty
 
 /** The key of a message sent from this phone that isn't in the transcript yet. */
 const SENT = "sent-";
-/** Show a message at once, before Claude Code writes it to the transcript. */
-export const withSent = (c: ClaudeChatState, text: string): ClaudeChatState =>
-  ({ ...c, items: [...c.items, { kind: "user", key: key(SENT), text, attachments: [] }] });
+/** Whether a message sent now is read `during` the turn, so it starts none: Claude Code works, and a
+ *  step runs since the message that started the turn. A step left running by a killed run isn't one:
+ *  nothing works when the next message is sent. */
+export function sentDuring(items: Item[], working: boolean): boolean {
+  if (!working) return false;
+  for (let n = items.length - 1; n >= 0; n--) {
+    const i = items[n];
+    if (i.kind === "tool" && i.status === "running") return true;
+    if (i.kind === "user" && !i.during) return false;
+  }
+  return false;
+}
+/** Show a message at once, before Claude Code writes it to the transcript. `working`: Claude Code
+ *  works as it's sent. */
+export const withSent = (c: ClaudeChatState, text: string, working: boolean): ClaudeChatState =>
+  ({ ...c, items: [...c.items, { kind: "user", key: key(SENT), text, attachments: [], during: sentDuring(c.items, working) }] });
 
 /** Add the entries written since (`fromTranscript`). A message sent from here gives its place to
  *  the transcript's own copy. */
@@ -339,10 +355,19 @@ export function continueTranscript(c: ClaudeChatState, entries: unknown[]): Clau
 }
 
 /** The run's state as `claude_run_info` reports it (on open, and after reconnecting). */
-export function withRunInfo(c: ClaudeChatState, info: { sessionId?: string | null; model?: string | null; permissionMode?: string | null; busy: boolean; pendingPermissions: Record<string, unknown> }): ClaudeChatState {
+export function withRunInfo(c: ClaudeChatState, info: { sessionId?: string | null; model?: string | null; permissionMode?: string | null; busy: boolean; pendingPermissions: Record<string, unknown>; startedAt?: number | null }): ClaudeChatState {
   const asks = Object.entries(info.pendingPermissions ?? {}).map(([id, r]) => askOf(id, obj(r) ?? {}));
-  return { ...c, sessionId: info.sessionId ?? c.sessionId, model: info.model || c.model, mode: info.permissionMode || c.mode, busy: info.busy, asks, ended: null };
+  return { ...c, sessionId: info.sessionId ?? c.sessionId, model: info.model || c.model, mode: info.permissionMode || c.mode, busy: info.busy, asks, ended: null, startedAt: info.startedAt ?? null };
 }
+
+/** A message on its way from this phone, shown at once. Whether a Claude Code runs stays as it was:
+ *  one that has to be started first says so itself (`withRunInfo`), or it couldn't be. */
+export function sending(c: ClaudeChatState, key: string, text: string, attachments: string[]): ClaudeChatState {
+  return { ...c, busy: true, items: [...c.items, { kind: "user", key, text, attachments, during: sentDuring(c.items, c.busy) }] };
+}
+
+/** It couldn't be sent. */
+export const notSent = (c: ClaudeChatState, key: string): ClaudeChatState => ({ ...c, busy: false, items: c.items.filter((i) => i.key !== key) });
 
 /** Claude Code's permission modes, as the phone offers them. */
 export const CLAUDE_MODES: { id: string; label: string; hint: string }[] = [

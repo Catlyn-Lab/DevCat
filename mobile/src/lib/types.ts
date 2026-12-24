@@ -55,7 +55,10 @@ export interface ClaudeChatRow {
   busy: boolean;
   /** What it asks, while it waits for a permission answer. */
   waiting?: string | null;
+  /** When the last message went to it. */
   since: number;
+  /** When its program was started. An older computer sends none. */
+  startedAt?: number;
   /** This phone started it: only it can answer. */
   mine: boolean;
 }
@@ -81,12 +84,15 @@ export type Route =
   | { s: "sessions"; cwd?: string }
   | { s: "transcript"; cwd: string; sessionId: string; title: string }
   | { s: "conversation"; cwd: string; session: AiSession }
+  /** One sub-agent of a Claude Code session, view only (subagents.tsx); `pty`: the terminal whose
+   *  chat it was opened from. */
+  | { s: "subagent"; cwd: string; sessionId: string; agentId: string; pty?: string; /** The run of the phone's chat it was opened from: followed here too. */ runId?: string }
   /** A DevCat Agent chat: `sessionId` null = a new one; `first` = a message to send right away;
    *  `ghost`: a ghost chat (no project, keeps nothing, ends when this screen closes). */
   | { s: "agentchat"; cwd: string; providerId: string; sessionId: string | null; first?: string; firstFiles?: File[]; ghost?: boolean; /** A new chat that has its id now. */ started?: boolean }
   /** Claude Code as a chat (claudechat.tsx): `providerId` "" = the built-in Claude Code, else a
    *  Claude Code connection (its own login); `sessionId` = the session to resume, null = a new one. */
-  | { s: "claudechat"; cwd: string; providerId: string; sessionId: string | null; /** A run to follow (from the list): it may have no session id yet. */ runId?: string; first?: string; firstFiles?: File[] }
+  | { s: "claudechat"; cwd: string; providerId: string; sessionId: string | null; /** A run to follow (from the list): it may have no session id yet. */ runId?: string; /** The run the chat follows now, kept while other screens are over it. */ held?: string; first?: string; firstFiles?: File[] }
   | { s: "browse"; connId: string; path: string[]; title: string }
   | { s: "rows"; connId: string; table: TableRef }
   | { s: "row"; connId: string; table: TableRef; row: Record<string, CellValue> | null; pk: string[] }
