@@ -535,6 +535,14 @@ pub async fn k8s_get(
     Ok(clean(obj, &r, false))
 }
 
+/// `k8s_get` for a paired device: a Secret's values stay on this computer.
+pub(crate) async fn get_redacted(state: St, conn_id: String, kind: String, namespace: Option<String>, name: String) -> AppResult<Value> {
+    let c = conn(&state, &conn_id).await?;
+    let r = resolve(&c, &kind).await?;
+    let obj = object_api(&c, &r, namespace.as_deref()).get(&name).await.map_err(friendly)?;
+    Ok(clean(obj, &r, true))
+}
+
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn k8s_get_yaml(
     state: St,
