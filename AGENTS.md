@@ -324,6 +324,18 @@ that it goes on (`pnpm mobile:check-live`):
 file, never entries). Its answer must be the whole read's, so it reads all again whenever the file may have been
 written anew.
 
+A session's **sub-agents** (`claude/subagents.rs`, `mobile/src/screens/subagents.tsx`, rules in `lib/subagents.ts`) are
+read from `<project>/<session>/subagents/` (`agent-<id>.jsonl` and `.meta.json`). View only. Keep:
+
+- `claude_subagents` and `claude_subagent_transcript` go to the same devices as `claude_transcript` (not in
+  `computers::CALLS`, never an SSH folder). The second is a command of its own: an older computer would pass by an
+  argument and answer with the session's transcript. Ids are names, and nothing outside that folder is read (links too).
+- The list is polled, so it never reads a whole transcript: meta files, file times, the first line once, and the end of
+  an unfinished one.
+- "Running" needs a reason (`agentState`). Claude Code 2.1.358 sets `finished` in the meta file and takes it back when
+  it runs the agent again. A stopped agent gets no mark there, only "[Request interrupted…" at its file's end. A killed
+  one gets neither, so the state of the session and the last write decide, else it says when it last wrote.
+
 ## Git on the phone
 
 `remote/git.rs` (`git_repos`, `git_state`, `git_file_diff`, `git_commit`, `git_push`; `mobile/src/screens/git.tsx`). Keep:

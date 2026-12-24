@@ -53,6 +53,10 @@ the transcript only gets a message or a result once it's complete. A message
 sent while Claude Code works shows at once on the phone that sent it, and as part of the session once Claude Code has
 read it (a computer with an older DevCat doesn't send it: it's then only on that phone, until the chat is closed).
 
+A session that started sub-agents has a row for them under the chat. Each one opens as a read-only chat that follows it,
+also from the card of the step that started it. Nothing can be sent to a sub-agent from the phone. The computer needs a
+DevCat new enough to list them.
+
 ## Building
 
 The frontend is `mobile/src` (React, built by `mobile/vite.config.ts`); the native side is `mobile/src-tauri` (Tauri 2). Both share the wire protocol in `crates/remote-proto` with the desktop app (`src-tauri/src/remote`).

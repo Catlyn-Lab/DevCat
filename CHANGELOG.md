@@ -27,6 +27,9 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   - A Claude Code session no longer looks stuck during a long step: the step shows **how long it has run**, and under the
     chat you see Claude Code's own status line, and the answer as it writes it. These need the new DevCat Mobile only.
   - Long sessions update in seconds: the computer reads only what's new in the transcript. Update DevCat on the computer.
+  - You can **see a Claude Code session's sub-agents**: a row under the chat (for example "3 sub-agents · 1 running") lists
+    them, and each one opens as a chat that follows it. A helper that runs in the background no longer looks finished.
+    View only. Needs the new DevCat Mobile and the new DevCat on the computer.
 
 ## 0.41.0 - 2026-12-23
 
