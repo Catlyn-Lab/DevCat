@@ -8,10 +8,13 @@ import { promptRow, readMenu } from "./screenmenu.ts";
 export interface LiveScreen {
   /** Without its spinner. */
   status: string;
-  /** The turn's lines above it, oldest first; [`newLines`] leaves out what the chat shows. */
+  /** The turn's lines above it, oldest first, the first of a block marked [`BLOCK`]; [`newLines`]
+   *  leaves out what the chat shows. */
   lines: string[];
 }
 
+/** Claude Code's dot before an answer or a step, kept: a short answer of its own is told by it. */
+const BLOCK = "⏺ ";
 /** A status line starts in the first column with a spinner's frame; text of an answer is indented. */
 const SPINNER = /^[·✢✳✶✻✽∗*]\s+(?=\S)/;
 /** A finished turn's line ("✻ Cooked for 43s · done 7:30 PM"). */
@@ -24,6 +27,31 @@ const HINTS = /\b(esc|enter|tab|shift\+tab|ctrl[+-]\S+( \S+)?) to\b|^\? for shor
 const SUMMARY = /^(Running|Ran|Reading|Read|Searching|Searched|Listing|Listed|Writing|Wrote|Editing|Edited)\b.*\b\d+ (shell commands?|files?|patterns?|director(y|ies)|lines?)\b|^(Running|Waiting)…|^(Added|Removed) \d+ lines?\b/;
 /** Rules, boxes, tables and the blocks of its banner. */
 const DRAWN = /[\u2500-\u259f]/;
+/** The end of a step's "(7s · 1 line)" that went on to a line of its own. */
+const COUNT = /^\d+ lines?\)$/;
+const INDENTED = /^\s+\S/;
+/** Under a message typed while Claude Code works, until it reads it. */
+const QUEUED = /^\s+⎿\s+Queued( ·|$)/;
+/** A turn stopped with Esc ends with this, not with a finished turn's line. */
+const STOPPED = /^\s+⎿\s+Interrupted · What should/;
+
+/** The last row of what goes on in indented lines under row `y`. */
+function wrapped(rows: string[], y: number): number {
+  while (INDENTED.test(rows[y + 1] ?? "") && !rows[y + 1].includes("⎿")) y++;
+  return y;
+}
+
+/** Messages typed while Claude Code works sit above its status line, and only the last one says
+ *  "Queued": the row where those that start at row `y` end, or -1 when none are queued there. */
+function queuedEnd(rows: string[], y: number): number {
+  for (let z = y + 1; z < rows.length; z++) {
+    const l = rows[z];
+    if (QUEUED.test(l)) return wrapped(rows, z);
+    // an answer or a step's result: the message at `y` was read before these
+    if (l.trim() && !SAID.test(l) && (!INDENTED.test(l) || l.includes("⎿"))) return -1;
+  }
+  return -1;
+}
 
 /** The status and lines of a working Claude Code on `screen` (top to bottom), or null when it can't
  *  be read: no message box (something else is asked), a menu, or no status line. */
@@ -42,18 +70,25 @@ export function readLive(screen: string[]): LiveScreen | null {
   if (!status.includes("…")) return null;
   status = status.replace(/\s*·\s*(esc|ctrl\+\S+) to [^·)]*/g, "").replace(/\s*\((esc|ctrl\+\S+) to [^)]*\)/g, "").trim();
 
-  // this turn's part of what's above: after the user's message (and its further lines) or the last
-  // turn's end
-  let from = 0;
-  for (let y = 0; y < at; y++) {
-    if (SAID.test(above[y])) {
-      while (y + 1 < at && /^\s+\S/.test(above[y + 1]) && !above[y + 1].includes("⎿")) y++;
-      from = y + 1;
-    } else if (SPINNER.test(above[y])) from = y + 1;
+  // this turn's part of what's above: after the user's message or the last turn's end. A queued
+  // message doesn't start a turn: it's left out, and the lines above it stay.
+  const rows = above.slice(0, at);
+  let turn: string[] = [];
+  for (let y = 0; y < rows.length; y++) {
+    if (SAID.test(rows[y])) {
+      const queued = queuedEnd(rows, y);
+      if (queued >= 0) y = queued;
+      else { y = wrapped(rows, y); turn = []; }
+    } else if (SPINNER.test(rows[y]) || STOPPED.test(rows[y])) {
+      y = wrapped(rows, y);
+      turn = [];
+    } else turn.push(rows[y]);
   }
-  const lines = above.slice(from, at)
-    .map((l) => l.replace(/^[\s⏺●⎿]+|\s+$/g, ""))
-    .filter((l) => /[\p{L}\p{N}]/u.test(l) && !DRAWN.test(l) && !HINTS.test(l) && !SUMMARY.test(l));
+  const lines = turn.flatMap((l) => {
+    const text = l.replace(/^[\s⏺●⎿]+|\s+$/g, "");
+    if (!/[\p{L}\p{N}]/u.test(text) || DRAWN.test(text) || HINTS.test(text) || SUMMARY.test(text) || COUNT.test(text)) return [];
+    return [/^[⏺●]/.test(l) ? BLOCK + text : text];
+  });
   return { status, lines: lines.slice(-24) };
 }
 
@@ -63,6 +98,7 @@ const plain = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 function inner(line: string): string {
   const t = line
     .replace(/\s*\((\d+[hms][^)]*|\d+ lines?)\)$/, "") // "(15s · 4 lines)"
+    .replace(/\s*\((\d+[hms]\s*)+·$/, "") // "(7s ·", the rest on the next line
     .replace(/\s*·\s*(\d+[hms]\s*)+…?$/, "") // "· 23s"
     .replace(/^\$\s+/, "") // a command
     .replace(/^\d+\s+([+-]\s+|\s)/, ""); // a diff's line number
@@ -70,25 +106,86 @@ function inner(line: string): string {
   return /^[A-Z]\w*\((.*?)\)?…?$/.exec(t)?.[1] ?? t;
 }
 
-/** The newest `max` of `lines` that aren't in `shown` (what the chat shows). */
-export function newLines(lines: string[], shown: string[], max = 4): string[] {
-  const said = shown.map(plain).join(" ");
-  return lines.filter((l) => {
-    const t = plain(inner(l));
-    return !!t && !said.includes(t);
-  }).slice(-max);
+/** A step's command ("$ make", "Bash(make)") and a diff's numbered line, by their shape. */
+const COMMAND = /^(\$ |[A-Z]\w*\()/;
+const DIFF = /^\d+\s+([+-]\s|\s)/;
+/** Fewer letters and figures than this mean nothing by themselves: "ok" is in any message. */
+const LONG = 12;
+
+/** What the chat shows, ready to compare screen lines with ([`shownText`]). */
+export interface Shown {
+  /** Its messages and what its steps were given, only letters and figures. */
+  said: string;
+  /** Each answer as a whole. */
+  answers: Set<string>;
+  /** Each thing a step was given as a whole, and the ends of a path. */
+  given: Set<string>;
 }
 
-/** The texts of the chat's last items: its messages, and what its steps were given. */
-export function shownText(items: Item[]): string[] {
+/** The newest `max` of the lines after the last one the chat has: what's above that one is as old. */
+export function newLines(lines: string[], shown: Shown, max = 4): string[] {
+  let last = -1;
+  let above = "";
+  let had = false;
   const out: string[] = [];
-  const add = (v: unknown) => {
-    if (typeof v === "string") out.push(v);
-    else if (v && typeof v === "object") Object.values(v).forEach(add);
-  };
-  for (const i of items.slice(-12)) {
-    if (i.kind === "answer" || i.kind === "user") out.push(i.text);
-    else if (i.kind === "tool") add(i.input);
+  for (const line of lines) {
+    const block = line.startsWith(BLOCK);
+    const body = block ? line.slice(BLOCK.length) : line;
+    const t = plain(inner(body));
+    if (!t) continue;
+    had = (t.length >= LONG && shown.said.includes(t))
+      // a short one only as a whole: an answer of its own, or a step's command
+      || (block && shown.answers.has(t))
+      || (COMMAND.test(body) && shown.given.has(t))
+      // or going on from the line above: a wrapped message or command, a diff's next line
+      || (had && (shown.said.includes(above + t) || (DIFF.test(body) && shown.said.includes(t))));
+    above = t;
+    if (had) last = out.length;
+    out.push(body);
   }
-  return out;
+  return out.slice(last + 1).slice(-max);
+}
+
+/** The most that's compared of one thing a step was given (a whole file, for a write): its start
+ *  and its end, which the screen shows. */
+const GIVEN = 2000;
+
+/** The messages of the turn that runs and what its steps were given. */
+export function shownText(items: Item[]): Shown {
+  // from the last message that got an answer or a step: one sent since started no turn on the screen
+  let from = items.length - 1;
+  for (let answered = false; from > 0; from--) {
+    const i = items[from];
+    if (i.kind === "answer" || i.kind === "tool") answered = true;
+    else if (i.kind === "user" && !i.during && answered) break;
+  }
+  const said: string[] = [];
+  const answers = new Set<string>();
+  const given = new Set<string>();
+  const add = (v: unknown) => {
+    if (typeof v === "string") {
+      const text = v.length > 2 * GIVEN ? `${v.slice(0, GIVEN)}\n${v.slice(-GIVEN)}` : v;
+      said.push(plain(text));
+      given.add(plain(text));
+      // the screen names a file from the project's folder
+      if (text.length < 1000 && /^\S*\/\S*$/.test(text)) text.split("/").forEach((_, n, parts) => given.add(plain(parts.slice(n).join("/"))));
+    } else if (v && typeof v === "object") Object.values(v).forEach(add);
+  };
+  for (const i of items.slice(Math.max(0, from))) {
+    if (i.kind === "tool") add(i.input);
+    else if (i.kind === "answer" || i.kind === "user") {
+      // Markdown's fences aren't on the screen
+      const t = plain(i.text.replace(/^\s*```.*$/gm, ""));
+      said.push(t);
+      if (i.kind === "answer") answers.add(t);
+    }
+  }
+  return { said: said.join(" "), answers, given };
+}
+
+/** Whether Claude Code works in a terminal, by the status its hooks report and what's on its screen.
+ *  A permission allowed at the computer leaves it "waiting" until the step is done: then a status
+ *  line says it goes on, never while a menu asks. `answered`: allowed from this phone. */
+export function terminalWorks(status: string | undefined, answered: boolean, menu: boolean, statusLine: boolean): boolean {
+  return status === "working" || (status === "waiting" && (answered || (statusLine && !menu)));
 }

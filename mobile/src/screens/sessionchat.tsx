@@ -151,8 +151,9 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
 }
 
 /** What Claude Code says on its screen while it works: its status line and its newest lines that the
- *  chat doesn't have. It follows `screen` by itself (the terminal prints all the time, and the chat
- *  isn't drawn again for that). Not a live region: it would be read out at every change. */
+ *  chat doesn't have (its text is prepared when `items` change, not at each tick). It follows `screen`
+ *  by itself (the terminal prints all the time, and the chat isn't drawn again for that). Not a live
+ *  region: it would be read out at every change. */
 export function LivePart({ screen, items, idle, grown }: { screen: StoreApi<LiveScreen | null>; items: Item[]; /** Shown when nothing can be read. */ idle: ReactNode; grown: () => void }) {
   const now = useStore(screen);
   const shown = useMemo(() => shownText(items), [items]);

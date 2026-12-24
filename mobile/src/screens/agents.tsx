@@ -13,8 +13,8 @@ import { connectionFor, KIND_LABEL } from "../../../src/features/claude/history"
 import type { AgentStatus, AiConversation, AiProvider, AiSession, AiSessions, ClaudeProject, PtyInfo, SessionMeta } from "../lib/types";
 import { Btn, Confirm, Empty, ErrorBox, Field, IconBtn, Input, Item, Loading, OfflineNote, Screen, Section, Seg, Sheet, Spinner, TextArea, ago, folderName, useLoad, useResize } from "../ui";
 import { useFocus, useInFocus } from "../lib/focus";
-import { createStore } from "zustand";
-import { readLive, type LiveScreen } from "../lib/livescreen";
+import { createStore, useStore } from "zustand";
+import { readLive, terminalWorks, type LiveScreen } from "../lib/livescreen";
 import { claudeAsTerminal, type AgentChoice } from "./chats";
 import { termTheme, useTheme } from "../lib/theme";
 import { Conversation as ChatView, ResumeSheet, useWaitedUntil } from "./claudechat";
@@ -178,9 +178,13 @@ export function Terminal({ id }: { id: string }) {
   const pokeRef = useRef(session.poke);
   pokeRef.current = session.poke;
   const title = useTermTitles()[id];
-  const working = (agent?.status === "working" || (agent?.status === "waiting" && answered === "on")) && !exited;
+  // only whether there's a status line, or the whole chat would be drawn again at each of its ticks
+  const statusLine = useStore(live, (s) => s !== null) && online;
+  const working = terminalWorks(agent?.status, answered === "on", !!asked, statusLine) && !exited;
   const chat = useMemo(() => session.chat && { ...session.chat, busy: working && !asked }, [session.chat, working, asked]);
-  const waitedUntil = useWaitedUntil(!!asked || (agent?.status === "waiting" && !answered));
+  // asked: a menu, or something without the message box. Once that's gone, "waiting" goes on until the
+  // allowed step is done.
+  const waitedUntil = useWaitedUntil(!!asked || (agent?.status === "waiting" && !answered && !prompt));
   // a turn that ended or stopped to ask: what it wrote last
   useEffect(() => { pokeRef.current(); }, [agent?.status]);
   useEffect(() => { setAnswered(null); }, [agent?.status, agent?.since, agent?.message, asked]);
@@ -506,7 +510,7 @@ export function Terminal({ id }: { id: string }) {
   };
 
   const st = agent?.status;
-  const sub = exited ? "exited" : st === "waiting" ? <span className="text-warn">⚠ {agent?.message ?? "waiting for you"}</span> : st === "working" ? <span className="text-warn">◐ working</span> : st === "idle" ? <span className="text-ok">✓ done</span> : (term?.program ?? info?.program ?? "");
+  const sub = exited ? "exited" : working ? <span className="text-warn">◐ working</span> : st === "waiting" ? <span className="text-warn">⚠ {agent?.message ?? "waiting for you"}</span> : st === "idle" ? <span className="text-ok">✓ done</span> : (term?.program ?? info?.program ?? "");
 
   return (
     <Screen title={title ?? (folderName(cwd) || "Terminal")} sub={title ? <>{sub} · {folderName(cwd)}</> : sub} scroll={false} className="flex flex-col gap-2 p-2"
