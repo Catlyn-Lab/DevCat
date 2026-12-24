@@ -543,10 +543,10 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             if !matches!(decision, devcat_harness::Decision::Deny { .. }) && crate::agent::waits_at_computer(&arg::<String>(args, "sessionId")?, &arg::<String>(args, "toolUseId")?) {
                 return Err(json!(crate::agent::ANSWER_AT_COMPUTER));
             }
-            out(crate::agent::agent_approve(a!("sessionId"), a!("toolUseId"), decision).await)
+            out(crate::agent::approve_from_away(a!("sessionId"), a!("toolUseId"), decision).await)
         }
-        "agent_answer" => out(crate::agent::agent_answer(a!("sessionId"), a!("toolUseId"), a!("answer")).await),
-        "agent_plan" => out(crate::agent::agent_plan(a!("sessionId"), a!("toolUseId"), a!("answer")).await),
+        "agent_answer" => out(crate::agent::answer_from_away(a!("sessionId"), a!("toolUseId"), a!("answer")).await),
+        "agent_plan" => out(crate::agent::plan_from_away(a!("sessionId"), a!("toolUseId"), a!("answer")).await),
         "agent_close" => {
             // Only the phone that started the chat ends it: one in a desktop tab stays open there.
             let id: String = a!("sessionId");

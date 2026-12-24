@@ -187,6 +187,7 @@ pub fn run() {
     unsafe {
         std::env::set_var("KUBE_RS_UNSTABLE_CREATE_NO_WINDOW", "1");
     }
+    agent_bridge::forget_at_computer();
     init_process();
 
     let builder = tauri::Builder::default();
@@ -563,6 +564,12 @@ pub fn run() {
             github_images::github_image_answer,
             github_images::github_image_repo,
             github_images::github_image_link,
+            github_images::github_image_uploads,
+            github_images::github_image_seen,
+            github_images::github_image_remove,
+            github_images::github_image_always,
+            github_images::github_image_always_on,
+            github_images::github_image_always_off,
             rooms_github::room_github_from_folder,
             rooms_github::room_github_save,
             rooms_github::room_github_check,

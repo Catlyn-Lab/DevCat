@@ -1,6 +1,6 @@
 //! The agent loop end to end with a scripted model: tool calls, approvals, cancellation, resume.
 use async_trait::async_trait;
-use devcat_harness::approval::{ApprovalRequest, DenyAll, Kind, PlanAnswer, PlanRequest};
+use devcat_harness::approval::{ApprovalRequest, DenyAll, Kind, Mode, PlanAnswer, PlanRequest};
 use devcat_harness::llm::{Delta, Reply, Request};
 use devcat_harness::message::ToolSpec;
 use devcat_harness::tools::{Registry, Tool, ToolCtx, ToolOutput};
@@ -157,8 +157,8 @@ impl Tool for Drop {
     }
 }
 
-/// A tool that asks the user itself (it publishes).
-struct Publish(Arc<Mutex<usize>>);
+/// A tool that asks the user itself (it publishes): whether each call was from away.
+struct Publish(Arc<Mutex<Vec<bool>>>);
 
 #[async_trait]
 impl Tool for Publish {
@@ -174,31 +174,33 @@ impl Tool for Publish {
     fn asks_itself(&self) -> bool {
         true
     }
-    async fn run(&self, _: Value, _: &ToolCtx) -> ToolOutput {
-        *self.0.lock().unwrap() += 1;
+    async fn run(&self, _: Value, ctx: &ToolCtx) -> ToolOutput {
+        self.0.lock().unwrap().push(ctx.away);
         ToolOutput::ok("asked")
     }
 }
 
 #[tokio::test]
 async fn a_tool_that_asks_itself_is_not_asked_about_twice_but_can_be_refused() {
-    let run = |policy: Policy| async move {
+    let run = |mode: Mode| async move {
         let (dir, mut session) = project().await;
-        let ran = Arc::new(Mutex::new(0));
+        let ran = Arc::new(Mutex::new(vec![]));
         let mut tools = Registry::default();
         tools.add(Publish(ran.clone()));
         let model = Scripted::new(vec![vec![tool("a", "publish", json!({}))], vec![text("done")]]);
         let approver = Arc::new(Answer(Decision::Allow, Mutex::default()));
-        let mut agent = Agent::new(model, tools, policy, approver.clone(), "s".into());
+        let mut agent = Agent::new(model, tools, mode.policy, approver.clone(), "s".into());
+        agent.policy.set(mode);
         agent.turn(&mut session, "publish it", &Cancel::default(), &mut |_| {}).await.unwrap();
         let _ = std::fs::remove_dir_all(dir);
         let asked = approver.1.lock().unwrap().len();
-        let n = *ran.lock().unwrap();
+        let n = ran.lock().unwrap().clone();
         (asked, n)
     };
-    assert_eq!(run(Policy::Ask).await, (0, 1));
-    assert_eq!(run(Policy::Bypass).await, (0, 1));
-    assert_eq!(run(Policy::Plan).await, (0, 0));
+    assert_eq!(run(Policy::Ask.into()).await, (0, vec![false]));
+    assert_eq!(run(Policy::Bypass.into()).await, (0, vec![false]));
+    assert_eq!(run(Mode::away(Policy::Bypass)).await, (0, vec![true]), "the tool hears that a phone or a chat app said it");
+    assert_eq!(run(Policy::Plan.into()).await, (0, vec![]));
 }
 
 #[tokio::test]

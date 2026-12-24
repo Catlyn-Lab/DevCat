@@ -510,8 +510,9 @@ fn resource_call(server: &Server, uri: &str) -> Option<(&'static str, Value)> {
     v.connections.iter().any(|c| c.id == id && agent_tools::has_schema(c.kind)).then(|| ("db_schema", json!({ "connection": id })))
 }
 
-async fn call(t: Arc<dyn Tool>, input: Value) -> ToolOutput {
-    let ctx = ToolCtx::at(std::env::current_dir().unwrap_or_default());
+pub(crate) async fn call(t: Arc<dyn Tool>, input: Value) -> ToolOutput {
+    let away = !crate::agent_bridge::at_computer();
+    let ctx = ToolCtx { away, ..ToolCtx::at(std::env::current_dir().unwrap_or_default()) };
     let limit = crate::mcp_gate::limit(t.as_ref(), &input);
     match tokio::time::timeout(limit, t.run(input, &ctx)).await {
         Ok(out) => {

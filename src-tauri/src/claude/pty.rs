@@ -321,7 +321,7 @@ pub(crate) async fn open(
         rows,
         session: session_arg(&args),
     };
-    let cmd = match &remote {
+    let mut cmd = match &remote {
         Some(t) => {
             // Only DevCat's own variables go to the host (an AI connection's keys stay here).
             let env: Vec<(String, String)> = env.into_iter().filter(|(k, _)| k.starts_with("DEVCAT_")).collect();
@@ -338,6 +338,12 @@ pub(crate) async fn open(
         }
         None => build_command(cwd, program, args, env).await?,
     };
+    // only on the window's own terminal on this computer (`agent_bridge::AT_COMPUTER`)
+    if origin == "desktop" && remote.is_none() {
+        cmd.env(crate::agent_bridge::AT_COMPUTER, "1");
+    } else {
+        cmd.env_remove(crate::agent_bridge::AT_COMPUTER);
+    }
     // In the terminal host, when it's on. Not what depends on an SSH host: see host/mod.rs.
     let hosted = if host::wanted() && super::remote::Target::parse(shown).is_none() {
         match host::open(&info, &cmd).await {

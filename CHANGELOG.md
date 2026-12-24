@@ -30,6 +30,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   - You can **see a Claude Code session's sub-agents**: a row under the chat (for example "3 sub-agents · 1 running") lists
     them, and each one opens as a chat that follows it. A helper that runs in the background no longer looks finished.
     View only. Needs the new DevCat Mobile and the new DevCat on the computer.
+- **Images for GitHub: always upload to a private repository**: tick **Always upload to this repository** in the upload
+  question, or add the repository in ⚙️ Settings → **GitHub images…**. Later images then go up without a question, so
+  nobody looks at them first. DevCat lists each one, with **Remove**. It's off until you turn it on, and an agent can't.
+  DevCat still asks for a public or internal repository, for an agent that works in another folder, and when you may
+  not be at the computer (a phone, a chat app, a terminal outside DevCat, Codex).
 
 ## 0.41.0 - 2026-12-23
 

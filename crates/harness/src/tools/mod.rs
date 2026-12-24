@@ -149,12 +149,15 @@ pub struct ToolCtx {
     pub rules: crate::rules::LiveRules,
     /// Where a command says what it prints while it runs (each call has its own).
     pub live: live::Live,
+    /// The user may not be at the computer: the turn was last spoken to from a phone or a chat app
+    /// ([`crate::approval::Mode::away`]), or a call from outside doesn't say it was started there.
+    pub away: bool,
 }
 
 impl ToolCtx {
     /// In `cwd`, without the sandbox.
     pub fn at(cwd: impl Into<PathBuf>) -> ToolCtx {
-        ToolCtx { cwd: cwd.into(), sandbox: false, rules: Default::default(), live: Default::default() }
+        ToolCtx { cwd: cwd.into(), sandbox: false, rules: Default::default(), live: Default::default(), away: false }
     }
 }
 
@@ -200,7 +203,8 @@ pub trait Tool: Send + Sync {
     }
     /// The tool asks the user about every call by itself, where nothing else can answer (what it
     /// publishes, say, which its question shows). The agent then doesn't ask about it too: no
-    /// approval mode, hook or "always allow" takes the place of that question. Everything that
+    /// approval mode, hook or "always allow" takes the place of that question (only a choice the user
+    /// made there can). Everything that
     /// refuses a call still does (plan mode, a helper, the user's rules), and a rule or hook that
     /// says to ask still asks.
     fn asks_itself(&self) -> bool {
