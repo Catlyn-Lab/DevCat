@@ -583,7 +583,7 @@ export default function DataGrid(props: DataGridProps) {
           <span className="tabular-nums">{ctl.rows.length.toLocaleString()} row{ctl.rows.length === 1 ? "" : "s"}</span>
           {ctl.range && <SelectionInfo ctl={ctl} />}
           {ctl.pendingCount > 0 && (
-            <span className="text-warn">{ctl.pendingCount} pending change{ctl.pendingCount === 1 ? "" : "s"}</span>
+            <span className="text-warn">{ctl.pendingCount} unsaved change{ctl.pendingCount === 1 ? "" : "s"}</span>
           )}
           <span className="flex-1" />
           {props.footer}
