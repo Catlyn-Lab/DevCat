@@ -24,6 +24,9 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
   - Messages you typed while Claude Code worked show in its sessions on the phone.
   - A past session opens at its newest messages, formatted, and long ones open fast.
   - Letters no longer run into each other in a wide terminal.
+  - A Claude Code session no longer looks stuck during a long step: the step shows **how long it has run**, and under the
+    chat you see Claude Code's own status line and its newest lines. These need the new DevCat Mobile only.
+  - Long sessions update in seconds: the computer reads only what's new in the transcript. Update DevCat on the computer.
 
 ## 0.41.0 - 2026-12-23
 

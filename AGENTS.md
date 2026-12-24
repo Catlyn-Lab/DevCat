@@ -304,6 +304,20 @@ A Claude Code session in a **terminal** (the computer's own tabs too) shows as a
 its menus are read from the terminal's screen (`lib/screenmenu.ts`, `pnpm mobile:check-menu`). A button presses the
 option's number only if that menu is still on the screen. What can't be read as a menu stays reachable under **Screen**.
 
+The transcript gets a message or a tool result only once it's complete, so a long step would look stuck. Two things show
+that it goes on (`pnpm mobile:check-live`):
+
+- A running step shows how long (`lib/steptime.ts`: the entry's `timestamp`, or when the phone first saw it if that
+  can't be right by the phone's clock). Not while a permission is asked or the computer is away.
+- Under the last item: Claude Code's status line and newest lines, read from the terminal's screen (`lib/livescreen.ts`,
+  no command of its own). Only while it works; what can't be read shows nothing, and what the chat has already is left
+  out. It redraws by itself (`LivePart`), isn't a live region, and follows Claude Code's screen: check it against a real
+  one when that changes.
+
+`claude_transcript` with `from` reads only what was written since the last call (`sessions.rs` `PageIndex`: offsets per
+file, never entries). Its answer must be the whole read's, so it reads all again whenever the file may have been
+written anew.
+
 ## Git on the phone
 
 `remote/git.rs` (`git_repos`, `git_state`, `git_file_diff`, `git_commit`, `git_push`; `mobile/src/screens/git.tsx`). Keep:
