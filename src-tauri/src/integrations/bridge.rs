@@ -173,7 +173,7 @@ async fn press(t: &Arc<dyn Transport>, l: &Link, from: &Sender, ack: &Ack, token
                 return;
             }
             QUESTIONS.lock().remove(&l.id);
-            let done = match agent::agent_answer(session, tool_use_id, answer.clone()).await {
+            let done = match agent::answer_from_away(session, tool_use_id, answer.clone()).await {
                 Ok(()) => format!("💬 {} answered: {answer}", from.name),
                 Err(_) => "(Already answered, or the chat is closed.)".into(),
             };
@@ -256,7 +256,7 @@ async fn message(t: &Arc<dyn Transport>, l: &Link, body: &str) {
     let question = QUESTIONS.lock().get(&l.id).cloned();
     if let Some((session, tool_use_id)) = question.filter(|_| l.perms.approve) {
         QUESTIONS.lock().remove(&l.id);
-        return match agent::agent_answer(session, tool_use_id, body.to_string()).await {
+        return match agent::answer_from_away(session, tool_use_id, body.to_string()).await {
             Ok(()) => say(t, &l.chat_id, "💬 Answered.").await,
             // answered on the computer meanwhile: not a request nobody meant to send
             Err(_) => say(t, &l.chat_id, "That question was already answered. If this is a new request, send it again.").await,

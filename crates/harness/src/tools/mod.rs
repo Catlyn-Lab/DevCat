@@ -149,7 +149,8 @@ pub struct ToolCtx {
     pub rules: crate::rules::LiveRules,
     /// Where a command says what it prints while it runs (each call has its own).
     pub live: live::Live,
-    /// The turn was last spoken to from a phone or a chat app ([`crate::approval::Mode::away`]).
+    /// The user may not be at the computer: the turn was last spoken to from a phone or a chat app
+    /// ([`crate::approval::Mode::away`]), or a call from outside doesn't say it was started there.
     pub away: bool,
 }
 

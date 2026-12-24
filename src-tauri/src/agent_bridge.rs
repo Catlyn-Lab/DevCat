@@ -15,7 +15,7 @@
 //! every call in the MCP activity log, wherever it ran.
 use crate::agent_tools::Scope;
 use devcat_harness::Block;
-use devcat_harness::tools::{ToolCtx, ToolOutput};
+use devcat_harness::tools::{Tool, ToolCtx, ToolOutput};
 use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -65,9 +65,9 @@ struct Call {
     /// room's agent tools.
     #[serde(default)]
     room: Option<String>,
-    /// A phone started this agent ([`AWAY`]): `ToolCtx::away`.
+    /// The agent carries [`AT_COMPUTER`]. Else (also from an older `devcat mcp`) `ToolCtx::away`.
     #[serde(default)]
-    away: bool,
+    at_computer: bool,
     /// The agent, as memories record it.
     client: String,
     /// Where relative paths start (the agent's folder).
@@ -86,8 +86,23 @@ struct Reply {
     unknown: bool,
 }
 
-/// Set for a Claude Code a phone starts (`claude::runner`), so that the `devcat mcp` it starts knows.
-pub const AWAY: &str = "DEVCAT_AWAY";
+/// "1" only for an agent the user starts in this computer's DevCat window (`claude::pty::open` from
+/// `desktop`, `claude::runner::start` for a window), for the `devcat mcp` it starts. Without it, a
+/// tool can't tell that the user is at the computer (`ToolCtx::away`).
+pub const AT_COMPUTER: &str = "DEVCAT_AT_COMPUTER";
+
+pub fn at_computer() -> bool {
+    std::env::var_os(AT_COMPUTER).is_some_and(|v| v == "1")
+}
+
+/// DevCat's own environment mustn't carry [`AT_COMPUTER`] (it was started from one of its
+/// terminals, say): everything it starts would pass it on.
+///
+/// Only first thing in the process, before any other thread.
+pub fn forget_at_computer() {
+    // SAFETY: the callers run this before they start a thread.
+    unsafe { std::env::remove_var(AT_COMPUTER) };
+}
 
 /// What this DevCat serves: the file and its token (to remove the file only if it's still ours).
 static SERVING: OnceCell<(PathBuf, String)> = OnceCell::new();
@@ -205,11 +220,15 @@ async fn run(call: Call) -> Reply {
     if crate::mcp_gate::paused() {
         return Reply::of(ToolOutput::err(crate::mcp_gate::PAUSED));
     }
-    let scope = Scope { project: call.project, folder: call.folder, mcp: true, unattended, room: call.room, ssh: !unattended, review: !unattended, agent: Some(call.client.clone()) };
+    let scope = Scope { project: call.project.clone(), folder: call.folder.clone(), mcp: true, unattended, room: call.room.clone(), ssh: !unattended, review: !unattended, agent: Some(call.client.clone()) };
     let tool = crate::mcp_server::tools_for(&scope, &call.client, true).into_iter().find(|t| t.spec().name == call.tool);
     let Some(tool) = tool else { return Reply::unknown() };
-    let ctx = ToolCtx { away: call.away, ..ToolCtx::at(call.cwd) };
-    let limit = crate::mcp_gate::limit(tool.as_ref(), &call.input);
+    run_tool(tool.as_ref(), call).await
+}
+
+async fn run_tool(tool: &dyn Tool, call: Call) -> Reply {
+    let ctx = ToolCtx { away: !call.at_computer, ..ToolCtx::at(call.cwd) };
+    let limit = crate::mcp_gate::limit(tool, &call.input);
     let out = match tokio::time::timeout(limit, tool.run(call.input, &ctx)).await {
         Ok(o) => o,
         Err(_) => ToolOutput::err(format!("Timed out after {} s.", limit.as_secs())),
@@ -244,7 +263,7 @@ async fn call_at(dir: &Path, scope: &Scope, client: &str, name: &str, input: &Va
         folder: scope.folder.clone(),
         unattended: scope.unattended,
         room: scope.room.clone(),
-        away: std::env::var_os(AWAY).is_some(),
+        at_computer: at_computer(),
         client: client.to_string(),
         cwd: cwd.to_path_buf(),
     };
@@ -282,6 +301,109 @@ mod tests {
         assert!(same(&t, &t.clone()));
         assert!(!same(&t, &token()));
         assert!(!same(&t, &t[..63]));
+    }
+
+    /// Says whether it was called with `away`.
+    struct Away;
+
+    #[async_trait::async_trait]
+    impl Tool for Away {
+        fn spec(&self) -> devcat_harness::message::ToolSpec {
+            devcat_harness::message::ToolSpec { name: "away".into(), description: String::new(), input_schema: serde_json::json!({}) }
+        }
+        fn kind(&self, _: &Value, _: &ToolCtx) -> devcat_harness::approval::Kind {
+            devcat_harness::approval::Kind::Read
+        }
+        fn summary(&self, _: &Value) -> String {
+            String::new()
+        }
+        async fn run(&self, _: Value, ctx: &ToolCtx) -> ToolOutput {
+            ToolOutput::ok(ctx.away.to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_is_away_unless_it_says_the_agent_is_at_the_computer() {
+        let call = |more: &str| format!(r#"{{"v":{VERSION},"token":"t","tool":"away","input":{{}},"client":"codex","cwd":"/tmp"{more}}}"#);
+        // (the first: an older `devcat mcp`, which doesn't send it)
+        for (more, away) in [("", "true"), (r#","at_computer":false"#, "true"), (r#","at_computer":true"#, "false")] {
+            let call: Call = serde_json::from_str(&call(more)).unwrap();
+            assert_eq!(run_tool(&Away, call).await.content, away, "{more}");
+        }
+    }
+
+    /// The marker is only on what the user starts in this computer's window, also when DevCat itself
+    /// carries it (it was started from one of its terminals). Runs as a process of its own, without
+    /// and with the marker, with a fake claude that writes down what it got.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_the_windows_own_agents_are_marked_at_the_computer() {
+        const CHILD: &str = "DEVCAT_TEST_MARKER_DIR";
+        let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = std::env::temp_dir().join(format!("devcat-marker-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let claude = dir.join("claude");
+            std::fs::write(&claude, "#!/bin/sh\nprintf '%s' \"${DEVCAT_AT_COMPUTER-unset}\" > marker.part && mv marker.part marker\n").unwrap();
+            std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let name = format!("{}::only_the_windows_own_agents_are_marked_at_the_computer", module_path!().split_once("::").unwrap().1);
+            for inherited in [false, true] {
+                let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+                again.args([name.as_str(), "--exact"]).env(CHILD, &dir).env("CLAUDE_PATH", &claude).env_remove(AT_COMPUTER);
+                if inherited {
+                    again.env(AT_COMPUTER, "1");
+                }
+                let out = again.output().unwrap();
+                let said = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && said.contains("1 passed"), "inherited {inherited}: {said}");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+            return;
+        };
+        let inherited = at_computer();
+        let folder = || {
+            let d = dir.join(uuid::Uuid::new_v4().simple().to_string());
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        };
+        let got = async |d: PathBuf| {
+            for _ in 0..1000 {
+                if let Ok(s) = std::fs::read_to_string(d.join("marker")) {
+                    return s;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("the program didn't run");
+        };
+        for (origin, want) in [("desktop", "1"), ("phone:Ava's iPhone", "unset"), ("computer:Mini", "unset")] {
+            let d = folder();
+            crate::claude::pty::open(std::sync::Arc::new(|_, _| {}), &d.to_string_lossy(), Some("claude".into()), vec![], vec![], 80, 24, origin).await.unwrap();
+            assert_eq!(got(d).await, want, "a terminal from {origin}");
+        }
+        for (owner, want) in [("main", "1"), ("win-2", "1"), (&crate::claude::runner::phone_owner("d1"), "unset"), ("phones", "unset"), ("integration:1", "unset")] {
+            let d = folder();
+            crate::claude::runner::start(&d.to_string_lossy(), Default::default(), owner).await.unwrap();
+            assert_eq!(got(d).await, want, "a chat of {owner}");
+        }
+        // `devcat mcp` says what it got, and goes by it when it runs a call itself
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let info = Info { v: VERSION, port: listener.local_addr().unwrap().port(), token: token(), pid: 1 };
+        let data = folder();
+        write(&data.join(FILE), &info).unwrap();
+        let heard = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut s = BufReader::new(s);
+            let mut line = String::new();
+            s.read_line(&mut line).await.unwrap();
+            s.get_mut().write_all(b"{\"content\":\"\",\"is_error\":false}\n").await.unwrap();
+            serde_json::from_str::<Call>(&line).unwrap().at_computer
+        });
+        call_at(&data, &Scope::default(), "claude-code", "away", &Value::Null, &data, Duration::from_secs(5)).await;
+        assert_eq!(heard.await.unwrap(), inherited);
+        let here = crate::mcp_server::call(std::sync::Arc::new(Away), Value::Null).await;
+        assert_eq!(here.content, (!inherited).to_string());
+        forget_at_computer();
+        assert!(!at_computer());
     }
 
     #[test]

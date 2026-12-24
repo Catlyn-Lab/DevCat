@@ -187,6 +187,7 @@ pub fn run() {
     unsafe {
         std::env::set_var("KUBE_RS_UNSTABLE_CREATE_NO_WINDOW", "1");
     }
+    agent_bridge::forget_at_computer();
     init_process();
 
     let builder = tauri::Builder::default();

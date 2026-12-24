@@ -44,6 +44,8 @@ pub(super) struct Spawn {
     /// Runs with an AI connection's login (`StartOptions::provider_id`): its `initialize` answer
     /// is that account's, so it doesn't feed `claude_info` (the main login's).
     pub other_login: bool,
+    /// The user started it in this computer's window (`agent_bridge::AT_COMPUTER`).
+    pub at_computer: bool,
 }
 
 /// Command line flags for a run (without the binary).
@@ -305,6 +307,11 @@ pub(super) async fn spawn_run(sink: Sink, cwd: &str, spec: Spawn) -> AppResult<S
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if spec.at_computer {
+        cmd.env(crate::agent_bridge::AT_COMPUTER, "1");
+    } else {
+        cmd.env_remove(crate::agent_bridge::AT_COMPUTER);
+    }
     #[cfg(unix)]
     if spec.own_group {
         cmd.process_group(0);
@@ -567,9 +574,8 @@ pub async fn start(cwd: &str, opts: StartOptions, owner: &str) -> AppResult<Stri
         spec.extra_args = without_permission_args(l.args);
         spec.other_login = true;
     }
-    if owner.starts_with("phone:") {
-        spec.env.push((crate::agent_bridge::AWAY.into(), "1".into()));
-    }
+    // a window's label (tauri.conf.json, `windows::next_label`): a phone's owner isn't one
+    spec.at_computer = owner == "main" || owner.starts_with("win-");
     let id = spawn_run(crate::events::sink(), cwd, spec).await?;
     set_owner(&id, owner);
     Ok(id)
