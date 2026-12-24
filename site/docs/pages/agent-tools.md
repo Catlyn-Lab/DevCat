@@ -162,8 +162,15 @@ comment can show it, and gives the agent the Markdown line; the agent then write
 | `number` | The issue or pull request it's for |
 | `name` | What it shows, in a few words |
 
-- **DevCat asks you before every upload**, in its window: it shows the image, the repository, whether that's public, and
+- **DevCat asks you before an upload**, in its window: it shows the image, the repository, whether that's public, and
   where the file goes. No approval mode, rule or hook answers for you, and neither does a phone or a chat app.
+- **Always upload to this repository**, in that question, turns the question off for one private repository. Later images then go up
+  before anyone looks at them, so names or client data in a screenshot become visible to everyone who can see the
+  repository. DevCat shows you each one, and **Remove** takes it off the branch (it stays in the branch's history). ⚙️
+  Settings → **GitHub images…** lists these repositories and turns it on or off. DevCat checks at every upload that the
+  repository is still private, and asks if it isn't. A public or internal one always asks, and so does a chat on
+  your phone or in a chat app. What you type on the phone into a Claude Code session of the computer's terminals counts as
+  typed on the computer.
 - The file goes on the repository's `devcat-assets` branch, which DevCat makes on first use (it shares no history with
   your code). Everyone who can see the repository can see the image. The same image isn't uploaded twice.
 - EXIF and other metadata is removed first.

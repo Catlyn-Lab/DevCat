@@ -714,9 +714,16 @@ untrusted**: anyone's code can run in it. Keep these rules:
   Windows uses the same hooks, not DevTools Protocol events.
 - **Screenshots** (`review/capture.rs`) are taken by the webview, only while it shows the review's own site (checked
   before and after). A whole page is taken screen by screen (`tile` / `untile` in `inspector.js`).
-- **`github_attach_image`** (`github_images.rs`) publishes data. DevCat's own dialog asks about every picture
-  (`Tool::asks_itself`, event `github-image-confirm`), so no policy, rule, hook, phone or chat app answers for the user;
-  headless, unattended, scheduled, room, phone, chat-app and ghost chats don't have it. The bytes read are the bytes shown
+- **`github_attach_image`** (`github_images.rs`) publishes data. DevCat's own dialog asks about the picture
+  (`Tool::asks_itself`, event `github-image-confirm`), so no policy, rule, hook, phone or chat app answers for the user.
+  The one way past it is "Always upload to this repository" (`github_images/always.rs`): turned on by the user only, by
+  window commands (that dialog, Settings → GitHub images; never in `remote/dispatch.rs`, `mobile/`, `devbridge.rs` or a
+  tool), and kept in the keychain, so an edited file doesn't turn it on and the setup export doesn't carry it. It counts
+  for one repository, by the host, name and id GitHub answers at that very upload, and only while its `visibility` is `private`;
+  anything else, or a list that can't be read, asks. The window shows what went up that way, with **Remove**. A turn from a
+  phone or a chat app still asks (`ToolCtx::away`; `DEVCAT_AWAY` for a Claude Code a phone starts), but what a phone types
+  into a terminal's Claude Code can't be told from the user's own typing.
+  Headless, unattended, scheduled, room, phone, chat-app and ghost chats don't have it. The bytes read are the bytes shown
   and uploaded, cleaned (`clean.rs`); a token goes only to its own host (`ask_gh`: `gh` would give an Enterprise token of the environment for any host). Tests use `tickets/mock_github.rs`, never GitHub.
 - **A review linked to an agent session** (`Review::link`, `useReviewLink.ts`): a page can forge notes (its scripts see the
   inspector's messages), and a linked note becomes a prompt. So they go by themselves only for a page on this computer
