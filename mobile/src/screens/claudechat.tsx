@@ -386,7 +386,7 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
   /** Its text comes a message at a time (a transcript), so "Working" shows until the turn ends. */
   whole?: boolean;
   /** What's below the last item instead of `idle` (the "Working…" line): the terminal's own words.
-   *  `grown`: its height changed. */
+   *  `grown`: what it shows changed. */
   live?: (idle: ReactNode, grown: () => void) => ReactNode;
   /** [`useWaitedUntil`] of a chat whose permissions aren't in `chat.asks`. */
   waitedUntil?: number;
@@ -396,6 +396,8 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
   const touching = useRef(false);
   const [away, setAway] = useState(false);
   const shown = useRef<{ first?: string; height: number }>({ height: 0 });
+  /** The list's height as last laid out, for `follow`. */
+  const tall = useRef(0);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
@@ -405,6 +407,9 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
     else if (shown.current.first && first !== shown.current.first) el.scrollTop += el.scrollHeight - shown.current.height;
     shown.current = { first, height: el.scrollHeight };
   }, [chat.items, chat.asks]);
+  // at each draw of this screen: what's under the items also goes with no call to `follow`, and comes
+  // back no taller than before. What's in it asks first (a child's effects run before these).
+  useLayoutEffect(() => { tall.current = scroller.current?.scrollHeight ?? 0; });
   // the keyboard opens: the newest text and its Allow / Deny stay in view
   const height = useRef(0);
   useResize(scroller, () => {
@@ -435,10 +440,14 @@ export function Conversation({ chat, cwd, watchOnly, onAnswer, onSend, top: abov
   // nor is a step's time known to run while the computer is away
   const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
   const ctx: ItemCtx = { cwd, readonly: watchOnly, onDecide: NO_DECIDE, onReply: NO_REPLY, held: chat.asks.length > 0 || !online, notBefore: Math.max(asked, waitedUntil ?? 0) };
-  // what's below the items grew: whoever is at the end stays there
+  // what's below the items grew: whoever is at the end stays there. A change in it that adds no height
+  // (the status line ticks) moves nobody, or a short scroll up would be taken back at each tick.
   const follow = useCallback(() => {
     const el = scroller.current;
-    if (el && stick.current && !touching.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    const grew = el.scrollHeight > tall.current;
+    tall.current = el.scrollHeight;
+    if (grew && stick.current && !touching.current) el.scrollTop = el.scrollHeight;
   }, []);
   const idle = chat.busy && !chat.asks.length && (whole && blocks[blocks.length - 1]?.kind !== "steps"
     ? <div role="status" className="flex items-center gap-2 text-[12.5px] text-muted"><Spinner className="size-3.5" />Working…</div>
