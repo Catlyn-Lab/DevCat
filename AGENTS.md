@@ -316,7 +316,9 @@ that it goes on (`pnpm mobile:check-live`):
 - Under the last item: Claude Code's status line and newest lines, read from the terminal's screen (`lib/livescreen.ts`,
   no command of its own). Only while it works (`terminalWorks`: the hooks say "working", or "waiting" with a status line
   and no menu, as after a permission allowed at the computer); what can't be read shows nothing. Only the lines after
-  the last one the chat has are shown, and a line of a few letters counts only as a whole (`newLines`). It redraws by
+  the last one the chat has are shown, and a line of a few letters counts only as a whole (`newLines`). A block that
+  starts as an answer the chat has, and ends as it or has another block after it, is that answer however the screen
+  draws it between; a new answer that only starts that way still shows. It redraws by
   itself (`LivePart`), isn't a live region, and moves the list only when it grew.
 - It follows Claude Code's screen: check it against a real one when that changes. In 2.1.358, a message typed while it
   works sits above the status line (only the last of several says "Queued"), and the status line goes away while a long

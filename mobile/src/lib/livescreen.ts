@@ -112,7 +112,10 @@ function turnLines(rows: string[]): string[] {
   return lines.slice(-24);
 }
 
-const plain = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+/** `&amp;` and its like, escaped once or more: a terminal shows another form of them than was written. */
+const ENTITY = /&(?:amp;)*(?:amp|lt|gt|quot|apos|nbsp|#\d+);/gi;
+/** Only letters and figures, to compare the screen's text with the transcript's. */
+const plain = (t: string) => t.replace(ENTITY, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
 /** A screen line without what Claude Code puts around the text itself. */
 function inner(line: string): string {
@@ -126,43 +129,97 @@ function inner(line: string): string {
   return /^[A-Z]\w*\((.*?)\)?…?$/.exec(t)?.[1] ?? t;
 }
 
+/** A list's marker as the screen draws it: it letters nested ones ("a.", "i.") and counts "1." "1." on. */
+const SCREEN_MARK = /^([-*+•]|\d{1,9}[.)]|[a-z]{1,2}\.|[ivxl]{1,6}\.)\s+/;
+/** A list's marker as Markdown writes it, also in a quote. */
+const WRITTEN_MARK = /^\s*(>\s*)*([-*+]|\d{1,9}[.)])\s+/;
+/** A link in Markdown: the screen may show its words without its address. */
+const LINK = /!?\[((?:[^[\]]|\[[^[\]]*\])*)\]\((?:[^()]|\([^()]*\))*\)/g;
+/** The row of dashes under a table's header. */
+const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+
+/** A screen line ready to be compared: as it is, and without a list's marker. */
+function screenForms(line: string): string[] {
+  const t = inner(line);
+  return [...new Set([plain(t), plain(t.replace(SCREEN_MARK, ""))])].filter(Boolean);
+}
+
+/** An answer's Markdown roughly as the screen shows it: without its tables (drawn with boxes, which
+ *  [`readLive`] leaves out: the lines around one then follow each other), its lists' markers and its
+ *  links' addresses. */
+function asShown(markdown: string): string {
+  const rows = markdown.split("\n");
+  const out: string[] = [];
+  for (let n = 0; n < rows.length; n++) {
+    if (rows[n].includes("-") && rows[n].includes("|") && TABLE_RULE.test(rows[n])) {
+      out.pop(); // its header
+      while (rows[n + 1]?.includes("|")) n++;
+    } else out.push(rows[n].replace(WRITTEN_MARK, "").replace(LINK, "$1"));
+  }
+  return out.join("\n");
+}
+
 /** A step's command ("$ make", "Bash(make)") and a diff's numbered line, by their shape. */
 const COMMAND = /^(\$ |[A-Z]\w*\()/;
 const DIFF = /^\d+\s+([+-]\s|\s)/;
 /** Fewer letters and figures than this mean nothing by themselves: "ok" is in any message. */
 const LONG = 12;
+/** The end of an answer that's this short says nothing about which answer it is. */
+const END = 4;
 
 /** What the chat shows, ready to compare screen lines with ([`shownText`]). */
 export interface Shown {
   /** Its messages and what its steps were given, only letters and figures. */
   said: string;
-  /** Each answer as a whole. */
+  /** Each answer as a whole: as written, and as the screen shows it. */
   answers: Set<string>;
   /** Each thing a step was given as a whole, and the ends of a path. */
   given: Set<string>;
 }
 
+/** Whether a block of the screen is an answer the chat has, as a whole: its first line starts one,
+ *  and its last line ends that one, or another block follows. What's between may look unlike what was
+ *  written (a table drawn as lines of its own). A new answer that starts as an older one did is still
+ *  being written: it's last on the screen, and doesn't end as that one. */
+function wholeAnswer(first: string[], end: string[], followed: boolean, answers: Set<string>): boolean {
+  for (const a of answers) {
+    if (first.some((t) => a.startsWith(t) && (t.length >= LONG || a === t)) && (followed || end.some((t) => t.length >= END && a.endsWith(t)))) return true;
+  }
+  return false;
+}
+
 /** The newest `max` of the lines after the last one the chat has: what's above that one is as old. */
 export function newLines(lines: string[], shown: Shown, max = 4): string[] {
   let last = -1;
-  let above = "";
+  let above: string[] = [];
   let had = false;
+  /** The first line of the block that's being read (none for a step's command). */
+  let first: string[] = [];
   const out: string[] = [];
+  /** The block that was being read is over. */
+  const close = (followed: boolean) => {
+    if (first.length && wholeAnswer(first, above, followed, shown.answers)) last = out.length - 1;
+  };
   for (const line of lines) {
     const block = line.startsWith(BLOCK);
     const body = block ? line.slice(BLOCK.length) : line;
-    const t = plain(inner(body));
-    if (!t) continue;
-    had = (t.length >= LONG && shown.said.includes(t))
+    const forms = screenForms(body);
+    if (!forms.length) continue;
+    if (block) {
+      close(true);
+      first = COMMAND.test(body) ? [] : forms;
+    }
+    had = forms.some((t) => (t.length >= LONG && shown.said.includes(t))
       // a short one only as a whole: an answer of its own, or a step's command
       || (block && shown.answers.has(t))
       || (COMMAND.test(body) && shown.given.has(t))
       // or going on from the line above: a wrapped message or command, a diff's next line
-      || (had && (shown.said.includes(above + t) || (DIFF.test(body) && shown.said.includes(t))));
-    above = t;
+      || (had && (above.some((a) => shown.said.includes(a + t)) || (DIFF.test(body) && shown.said.includes(t)))));
+    above = forms;
     if (had) last = out.length;
     out.push(body);
   }
+  close(false);
   return out.slice(last + 1).slice(-max);
 }
 
@@ -195,9 +252,10 @@ export function shownText(items: Item[]): Shown {
     if (i.kind === "tool") add(i.input);
     else if (i.kind === "answer" || i.kind === "user") {
       // Markdown's fences aren't on the screen
-      const t = plain(i.text.replace(/^\s*```.*$/gm, ""));
-      said.push(t);
-      if (i.kind === "answer") answers.add(t);
+      const text = i.text.replace(/^\s*```.*$/gm, "");
+      const forms = i.kind === "answer" ? [plain(text), plain(asShown(text))] : [plain(text)];
+      said.push(...forms);
+      if (i.kind === "answer") forms.forEach((t) => answers.add(t));
     }
   }
   return { said: said.join(" "), answers, given };

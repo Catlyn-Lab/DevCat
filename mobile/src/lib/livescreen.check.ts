@@ -108,6 +108,33 @@ eq(newLines(["⏺ Standing at the edge of the water, you feel how large the worl
   shownText([answer("Standing at the edge of the water, you feel how large the world is, and how small.")])), [], "a wrapped message");
 eq(newLines(["$ python3 -c 'import time; print(1); time.sleep(25);", "print(2)'"], shownText([step({ command: "python3 -c 'import time; print(1); time.sleep(25); print(2)'" })])), [], "a wrapped command");
 eq(newLines(["⏺ Install the packages before you start:", "npm ci"], shownText([answer("Install the packages before you start:\n```sh\nnpm ci\n```")])), [], "a code block in an answer");
+// an answer the transcript has, that the screen draws unlike it was written
+const results = "Here are the results of the run.\n\n| Test | Result |\n|------|:------:|\n| pay | ok |\n\nAll green.";
+const after = (text: string) => shownText([user("test it"), answer(text)]);
+// (`readLive` leaves a drawn table out; one too wide for the screen is drawn as lines of its own)
+eq(newLines(["⏺ Here are the results of the run.", "All green."], after(results)), [], "what's after a table");
+eq(newLines(["Here are the results of the run.", "All green."], after(results)), [], "the same, its first line off the screen");
+eq(newLines(["⏺ Here are the results of the run.", "Test: pay", "Result: ok", "All green."], after(results)), [], "a table drawn as lines");
+eq(newLines(["⏺ Here are the results of the run.", "Test: pay", "Result: ok", "⏺ Bash(make)"], after(results)), ["Bash(make)"], "an answer that ends in one, and a step after it");
+const steps = "Steps to take now:\n\n1. Build it\n1. Run the whole test suite:\n   - unit\n   - end to end\n     - in a browser";
+eq(newLines(["⏺ Steps to take now:", "1. Build it", "2. Run the whole test suite:", "a. unit", "b. end to end", "i. in a browser"], after(steps)), [], "lists, renumbered and lettered");
+eq(newLines(["2. Run the whole test suite:", "a. unit", "b. end to end", "i. in a browser"], after(steps)), [], "the same, its start off the screen");
+const amp = "Write &amp;amp; in the page, and &amp;lt;b&amp;gt; around it.";
+eq(newLines(["Write &amp; in the page, and &lt;b&gt; around it."], after(amp)), [], "entities");
+const linked = "The fix is in [the release notes](https://example.com/releases/1.2_(beta)) under Payments.";
+eq(newLines(["⏺ The fix is in the release notes under Payments."], after(linked)), [], "a link without its address");
+eq(newLines(["The fix is in the release notes under Payments."], after(linked)), [], "the same, unmarked");
+eq(newLines(["⏺ The fix is in the release notes (https://example.com/releases/1.2_(beta)) under Payments."], after(linked)), [], "and with it");
+
+// a new answer that starts as an older one of the turn did shows while it's written
+const head = "⏺ Here are the results of the run.";
+eq(newLines([head, "The payment test failed this time:"], after(results)), ["The payment test failed this time:"], "it goes its own way");
+eq(newLines([head, "Two are red."], after(results)), ["Two are red."], "also with a short line");
+eq(newLines([head, "Test: pay", "Result: failed"], after(results)), ["Test: pay", "Result: failed"], "a table of its own");
+eq(newLines([head, "All green.", head, "Not green."], after(results)), ["Not green."], "under the older one");
+eq(newLines(["⏺ Here are the results of the second run.", "All green."], after(results)), ["Here are the results of the second run.", "All green."], "another first line");
+eq(newLines(["⏺ Done. Now the second part of it."], after("Done.")), ["Done. Now the second part of it."], "longer than a short one");
+
 // a whole file that was written is compared by its start and its end, not read again at each tick
 const big = shownText([step({ path: "/p/big.txt", content: `the very first line${"x".repeat(100_000)}the very last line` })]);
 eq([big.said.length < 4100, newLines(["the very first line"], big), newLines(["the very last line"], big)], [true, [], []], "capped");
