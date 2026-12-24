@@ -21,11 +21,12 @@ interface Page { total: number; entries: unknown[]; /** A sub-agent's task, when
 /** The entries after the first `from` (a computer too old for `from` sends them all): of the
  *  session, or of one of its sub-agents. */
 async function readFrom(cwd: string, sessionId: string, from: number, agentId?: string, head?: boolean, /** The task, if it was sent before. */ task: string | null = null): Promise<Page> {
+  // `head`: the read that opens it. The computer logs that one, and sends an agent's task with it.
   if (agentId) {
     const p = await host<Page>("claude_subagent_transcript", { cwd, sessionId, agentId, from, head }).catch((e) => { throw tooOld(e); });
     return { ...p, entries: agentEntries(p.entries, p.prompt ?? task) };
   }
-  const r = await host<Page | unknown[]>("claude_transcript", { cwd, sessionId, from });
+  const r = await host<Page | unknown[]>("claude_transcript", { cwd, sessionId, from, head });
   return Array.isArray(r) ? { total: r.length, entries: r.slice(from) } : r;
 }
 
@@ -83,7 +84,7 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
       const from = have.total < 0 ? have.start : have.total;
       // the first read of a long session takes the computer a while, later ones don't
       began = Date.now();
-      const p = await readFrom(cwd, sessionId, from, agentId, !!agentId && !task.current, task.current);
+      const p = await readFrom(cwd, sessionId, from, agentId, have.total < 0, task.current);
       if (!mine()) { again.current = true; return; }
       if (p.prompt) {
         task.current = p.prompt;

@@ -207,6 +207,33 @@ const PHONE_MEDIA_CAP: usize = 12 * 1024 * 1024;
 /// Calls too frequent or too private for the audit log (keystrokes, live views).
 pub const NOT_AUDITED: &[&str] = &["pty_write", "pty_resize", "pty_attach", "pty_detach", "net_traffic", "k8s_stream_stop", "agents", "home_dir", "agent_detach", "agent_models", "notify_recent", "focus_folders", "claude_attach", "claude_detach", "claude_runs", "claude_run_info"];
 
+/// Calls the log only has when they fail: what screens read again and again in the background.
+const READS: &[&str] = &["ai_folders", "mcp_approval_pending", "fs_list", "list_connections", "list_projects", "open_connection_ids", "host_info", "claude_projects", "claude_sessions", "claude_subagents", "ai_providers_list", "ai_usage", "keep_awake_status", "net_list", "net_status", "db_children", "db_list_databases", "saved_queries_list", "history_list", "k8s_connect", "k8s_namespaces", "k8s_list", "k8s_cluster_overview", "k8s_metrics", "db_table_structure"];
+
+/// Whether a call goes into the audit log (`r`: what it answered): changes and data reads, not the
+/// background refreshes, and every other call that failed.
+///
+/// A Claude Code chat's transcript and its sub-agents are read every few seconds while the chat is
+/// open, and the log keeps only its newest rows: of these, only the read that opens one is logged
+/// (`head`, or a transcript from its start). What isn't there yet isn't logged either; a refusal is.
+pub fn audited(cmd: &str, args: &Value, r: &CallResult) -> bool {
+    if NOT_AUDITED.contains(&cmd) {
+        return false;
+    }
+    let head = args.get("head").and_then(Value::as_bool) == Some(true);
+    let opens = match cmd {
+        "claude_transcript" => head || args.get("from").and_then(Value::as_u64).unwrap_or(0) == 0,
+        "claude_subagent_transcript" => head,
+        "claude_subagents" => false,
+        _ => return r.is_err() || !(READS.contains(&cmd) || audit_skip(cmd, args)),
+    };
+    let missing = |e: &str| (e.starts_with("Session ") || e.starts_with("Sub-agent ")) && e.ends_with(" not found");
+    match r {
+        Ok(_) => opens,
+        Err(e) => opens || !e.as_str().is_some_and(missing),
+    }
+}
+
 /// A file transfer is many calls: log a download once (first piece) and an upload once (last piece).
 pub fn audit_skip(cmd: &str, args: &Value) -> bool {
     let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0);
@@ -668,7 +695,11 @@ pub(super) fn local_folder(cwd: String) -> Result<String, Value> {
 /// One line for the audit log: the call and its most telling arguments (never passwords).
 pub fn audit_detail(cmd: &str, args: &Value) -> Option<String> {
     let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+    // an id as the phone sent it: not a whole page of one
+    let id = |k: &str| s(k).map(|v| v.chars().take(128).collect::<String>());
     let d = match cmd {
+        "claude_transcript" | "claude_subagents" => id("sessionId").map(|v| format!("session {v}")),
+        "claude_subagent_transcript" => id("sessionId").map(|v| format!("session {v}, agent {}", id("agentId").unwrap_or_default())),
         "db_execute" => s("script").map(|q| {
             let q: String = q.split_whitespace().collect::<Vec<_>>().join(" ");
             if q.chars().count() > 160 { format!("{}…", q.chars().take(160).collect::<String>()) } else { q }
@@ -780,6 +811,60 @@ mod tests {
             let c = Client::for_test(access, "android", "app");
             assert!(call(&c, "agents", &json!({})).await.unwrap()["claude"].is_array(), "{access}");
         }
+    }
+
+    /// An open chat or sub-agent page reads every few seconds, and the log keeps its newest rows only:
+    /// the opening is logged, with what was opened, not the reads after it.
+    #[tokio::test]
+    async fn open_chats_dont_fill_the_audit_log() {
+        let ok: CallResult = Ok(Value::Null);
+        let max = 9_007_199_254_740_991_u64;
+        // the openings: a transcript from its start, or marked so (a long one is read from further on)
+        for (cmd, args) in [
+            ("claude_transcript", json!({ "sessionId": "s1" })),
+            ("claude_transcript", json!({ "sessionId": "s1", "from": 0 })),
+            ("claude_transcript", json!({ "sessionId": "s1", "from": 700, "head": true })),
+            ("claude_subagent_transcript", json!({ "sessionId": "s1", "agentId": "a1", "from": 0, "head": true })),
+        ] {
+            assert!(audited(cmd, &args, &ok), "{cmd} {args}");
+        }
+        // the reads after it, the question how long it is, the list's polls
+        for (cmd, args) in [
+            ("claude_transcript", json!({ "sessionId": "s1", "from": 12 })),
+            ("claude_transcript", json!({ "sessionId": "s1", "from": max })),
+            ("claude_subagent_transcript", json!({ "sessionId": "s1", "agentId": "a1", "from": 0 })),
+            ("claude_subagent_transcript", json!({ "sessionId": "s1", "agentId": "a1", "from": 5, "head": false })),
+            ("claude_subagents", json!({ "sessionId": "s1" })),
+        ] {
+            assert!(!audited(cmd, &args, &ok), "{cmd} {args}");
+        }
+
+        // a session that has no transcript yet, or an agent that isn't there: as the calls answer
+        let c = Client::for_test("readonly", "android", "app");
+        let id = uuid::Uuid::new_v4().to_string();
+        for cmd in ["claude_transcript", "claude_subagents", "claude_subagent_transcript"] {
+            let args = json!({ "cwd": "/no/such/folder", "sessionId": id, "agentId": "a1", "from": max });
+            let r = call(&c, cmd, &args).await;
+            assert!(r.is_err() && !audited(cmd, &args, &r), "{cmd}: {r:?}");
+            // a refusal is logged, poll or not
+            let args = json!({ "cwd": "ssh://devbox/srv/app", "sessionId": id, "agentId": "a1", "from": 9 });
+            let r = call(&c, cmd, &args).await;
+            assert!(r.is_err() && audited(cmd, &args, &r), "{cmd}: {r:?}");
+        }
+        let refused: CallResult = Err(json!("This device has read-only access."));
+        for cmd in ["claude_transcript", "claude_subagents", "claude_subagent_transcript"] {
+            assert!(audited(cmd, &json!({ "from": 9 }), &refused), "{cmd}");
+        }
+
+        // what was opened
+        let a = json!({ "sessionId": "s1", "agentId": "a1", "cwd": "/w" });
+        assert_eq!(audit_detail("claude_subagent_transcript", &a).unwrap(), "session s1, agent a1");
+        assert_eq!(audit_detail("claude_transcript", &a).unwrap(), "session s1");
+        assert_eq!(audit_detail("claude_transcript", &json!({ "sessionId": "x".repeat(9000) })).unwrap().len(), "session ".len() + 128);
+
+        // the rest is as before
+        assert!(audited("db_execute", &json!({}), &ok) && !audited("list_connections", &json!({}), &ok) && audited("list_connections", &json!({}), &refused));
+        assert!(!audited("agents", &json!({}), &refused) && !audited("fs_download", &json!({ "offset": 5 }), &ok));
     }
 
     #[test]
