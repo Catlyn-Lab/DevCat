@@ -15,7 +15,7 @@ import {
 import type { AgentDecision, AgentLiveEvent, AgentModel, AgentOpened, AgentPlanAnswer, AgentPolicy } from "../../../src/lib/types";
 import { errMsg, onEvent } from "../lib/rpc";
 import { asAgentImage } from "../lib/transfer";
-import { elapsed } from "../lib/steptime";
+import { countsFrom, elapsed } from "../lib/steptime";
 import { host, nav, openPath, toastErr, top, useApp, useKept } from "../lib/store";
 import { Btn, Confirm, Empty, ErrorBox, Item as Row, Loading, OfflineNote, Screen, Sheet, Spinner, folderName, useResize } from "../ui";
 import { Markdown } from "./files";
@@ -390,7 +390,7 @@ function Conversation({ chat, cwd, ghost, readonly, policy, onSend, onDecide, on
 }
 
 /** `onPlan`: answers a DevCat Agent's plan (Claude Code chats have none). */
-export type ItemCtx = { /** A permission is asked for, or the computer is away: no step's time shows. */ held?: boolean; /** Steps count from here at the earliest: one was asked for until then. */ notBefore?: number; cwd: string; readonly: boolean; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void; onPlan?: (id: string, a: AgentPlanAnswer) => void };
+export type ItemCtx = { /** A permission is asked for, or the computer is away: no step's time shows. */ held?: boolean; /** Steps count from here at the earliest: one was asked for until then (`countsFrom`). */ notBefore?: number; cwd: string; readonly: boolean; onDecide: (id: string, d: AgentDecision) => void; onReply: (id: string, t: string) => void; onPlan?: (id: string, a: AgentPlanAnswer) => void };
 
 function Welcome({ chat, cwd, ghost, policy, onSend }: { chat: Chat; cwd: string; ghost: boolean; policy: AgentPolicy; onSend?: (t: string) => void }) {
   const p = POLICIES.find((x) => x.id === policy)!;
@@ -489,7 +489,7 @@ export const ItemView = memo(function ItemView({ item, ctx, working }: { item: I
       if (item.status === "approval" && item.request) return <ApprovalCard item={item} ctx={ctx} />;
       if (item.status === "question" && item.question) return <QuestionCard item={item} ctx={ctx} />;
       if (item.name === PLAN_READY && str(item.input?.plan)) return item.status === "plan" ? <PlanCard item={item} ctx={ctx} /> : <PlanRow item={item} cwd={ctx.cwd} working={working} />;
-      return <ToolRow item={item} cwd={ctx.cwd} working={working} since={ctx.held || item.since === undefined ? undefined : Math.max(item.since, ctx.notBefore ?? 0)} />;
+      return <ToolRow item={item} cwd={ctx.cwd} working={working} since={ctx.held || item.since === undefined ? undefined : countsFrom(item.since, ctx.notBefore ?? 0, item.name === SUBAGENT)} />;
     case "end":
       return <TurnEnd item={item} />;
     case "compacted":

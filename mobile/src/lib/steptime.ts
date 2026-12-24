@@ -18,6 +18,10 @@ export function stepSince(id: string, at: unknown, now = Date.now()): number {
   return t <= seen && seen - t < LONGEST ? t : seen;
 }
 
+/** Where a running step's time counts from: not before a permission was answered (`notBefore`), for
+ *  the step that waited for it. A helper's step runs on while another of its steps is asked about. */
+export const countsFrom = (since: number, notBefore: number, helper: boolean) => (helper ? since : Math.max(since, notBefore));
+
 /** "45s", "3m 05s", "1h 02m": the second figure keeps two digits, so the row doesn't move as it ticks. */
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
