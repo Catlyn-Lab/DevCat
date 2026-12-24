@@ -128,9 +128,10 @@ fn known_hosts_file() -> Option<PathBuf> {
 
 /// Whether `key` may be `host:port`'s. As the user's `~/.ssh/known_hosts` has it; else as DevCat
 /// recorded it the first time it connected (`known`), trust on first use, like OpenSSH's
-/// `StrictHostKeyChecking=accept-new`. A key that differs from a recorded one is refused:
-/// someone may be between DevCat and the server, waiting for the password and the database
-/// traffic. With nowhere to record keys, any is taken (as before).
+/// `StrictHostKeyChecking=accept-new`. A key that differs from a recorded one is refused, one of
+/// another type too (`connect_session` asks for the recorded types first, so a server that still
+/// has its key shows that one): someone may be between DevCat and the server, waiting for the
+/// password and the database traffic. With nowhere to record keys, any is taken (as before).
 fn check_host_key(host: &str, port: u16, key: &russh::keys::PublicKey, known: Option<&std::path::Path>) -> Result<(), String> {
     use russh::keys::Error::KeyChanged;
     let changed = |line: usize, file: &str| {
@@ -141,11 +142,17 @@ fn check_host_key(host: &str, port: u16, key: &russh::keys::PublicKey, known: Op
         Err(KeyChanged { line }) => return Err(changed(line, "~/.ssh/known_hosts")),
         _ => {}
     }
+    if let Some((line, _)) = russh::keys::known_hosts::known_host_keys(host, port).unwrap_or_default().first() {
+        return Err(changed(*line, "~/.ssh/known_hosts"));
+    }
     let Some(known) = known else { return Ok(()) };
     match russh::keys::check_known_hosts_path(host, port, key, known) {
         Ok(true) => Ok(()),
         Err(KeyChanged { line }) => Err(changed(line, &known.display().to_string())),
         _ => {
+            if let Some((line, _)) = russh::keys::known_hosts::known_host_keys_path(host, port, known).unwrap_or_default().first() {
+                return Err(changed(*line, &known.display().to_string()));
+            }
             // the name goes into the file as it is: nothing that could start another line
             if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:%[]".contains(c)) {
                 return Err(format!("SSH: {host:?} isn't a host name DevCat can record a key for"));
@@ -153,6 +160,30 @@ fn check_host_key(host: &str, port: u16, key: &russh::keys::PublicKey, known: Op
             russh::keys::known_hosts::learn_known_hosts_path(host, port, key, known).map_err(|e| format!("SSH: couldn't record {host}'s host key: {e}"))
         }
     }
+}
+
+/// `all` with the types of the keys recorded for the host first, as OpenSSH asks for them: a server
+/// has several keys, and one that isn't recorded would look like a changed key.
+fn recorded_first(all: &[russh::keys::Algorithm], recorded: &[russh::keys::PublicKey]) -> Vec<russh::keys::Algorithm> {
+    use russh::keys::Algorithm;
+    let is_recorded = |a: &Algorithm| {
+        recorded.iter().any(|k| match (a, k.algorithm()) {
+            (Algorithm::Rsa { .. }, Algorithm::Rsa { .. }) => true, // whatever the signature's hash
+            (a, k) => *a == k,
+        })
+    };
+    let (mut first, rest): (Vec<_>, Vec<_>) = all.iter().cloned().partition(is_recorded);
+    first.extend(rest);
+    first
+}
+
+/// The keys recorded for a host, the user's and DevCat's own.
+fn recorded_keys(host: &str, port: u16) -> Vec<russh::keys::PublicKey> {
+    let mut keys = russh::keys::known_hosts::known_host_keys(host, port).unwrap_or_default();
+    if let Some(known) = known_hosts_file() {
+        keys.extend(russh::keys::known_hosts::known_host_keys_path(host, port, known).unwrap_or_default());
+    }
+    keys.into_iter().map(|(_, k)| k).collect()
 }
 
 fn ssh_err(e: impl std::fmt::Display) -> AppError {
@@ -229,8 +260,9 @@ pub(crate) async fn connect_session(ssh: &SshConfig) -> AppResult<SshSession> {
     config.nodelay = true;
     config.inactivity_timeout = None;
     config.keepalive_interval = Some(Duration::from_secs(30));
-    let config = Arc::new(config);
     let ssh_port = if ssh.port == 0 { 22 } else { ssh.port };
+    config.preferred.key = recorded_first(&config.preferred.key, &recorded_keys(ssh.host.trim(), ssh_port)).into();
+    let config = Arc::new(config);
     let refused = Arc::new(std::sync::Mutex::new(None));
     let handler = TunnelHandler { host: ssh.host.trim().to_string(), port: ssh_port, refused: refused.clone() };
     let connect = client::connect(config, (ssh.host.as_str(), ssh_port), handler);
@@ -291,6 +323,28 @@ mod tests {
         assert_eq!(check_host_key(host, 2222, &two, Some(&file)), Ok(()), "another port is another host");
         assert!(check_host_key("evil\nother.example ssh-ed25519 AAAA", 22, &one, Some(&file)).is_err(), "no new lines through the name");
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// A server that shows a key of another type than the recorded one is refused too, and the
+    /// recorded types are asked for first (else a server with several keys would look changed).
+    #[test]
+    fn a_host_key_of_another_type_is_refused() {
+        let k = |s: &str| russh::keys::PublicKey::from_openssh(s).unwrap();
+        let ed = k("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFpOWZwegZe1YLMdfAJ34ibygmw5yRoGPtvILh5609Bb");
+        let ec = k("ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFytS22iTO+mJ+r+hYhJx+O6JfmWhPxxDl2KbihQiQ+iBsmVKTWCcmdjX6kBw5Oe6UmNDg6XlgszdFS5G8eWlCQ=");
+        let ecdsa = ec.algorithm();
+        let file = std::env::temp_dir().join(format!("devcat-known-hosts-{}", uuid::Uuid::new_v4()));
+        let host = "bastion2.devcat-test.invalid";
+        assert_eq!(check_host_key(host, 22, &ec, Some(&file)), Ok(()));
+        assert!(check_host_key(host, 22, &ed, Some(&file)).unwrap_err().contains("isn't the one recorded"));
+        assert_eq!(check_host_key(host, 22, &ec, Some(&file)), Ok(()), "still the recorded one");
+        let _ = std::fs::remove_file(&file);
+
+        let all = client::Config::default().preferred.key.to_vec();
+        assert_eq!(recorded_first(&all, &[]), all);
+        let sorted = recorded_first(&all, &[ec]);
+        assert_eq!(sorted[0], ecdsa);
+        assert_eq!(sorted.len(), all.len());
     }
 
     fn base_cfg() -> ConnectionConfig {

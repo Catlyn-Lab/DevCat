@@ -22,7 +22,7 @@ use sqlx::postgres::{
     PgConnectOptions, PgConnection, PgDatabaseError, PgErrorPosition, PgPool, PgPoolOptions, PgRow, PgSslMode, PgTypeInfo,
     PgTypeKind, PgValueFormat, Postgres,
 };
-use sqlx::{AssertSqlSafe, Column, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef};
+use sqlx::{AssertSqlSafe, Column, Connection, Either, Executor, Row, SqlSafeStr, Statement, TypeInfo, ValueRef};
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -879,7 +879,7 @@ fn text_to_json(kind: Scalar, s: &str) -> Value {
         Scalar::Json => serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.to_string())),
         Scalar::Bytea => {
             // Text form is already "\x<hex>"; just cap the size.
-            let max = 2 + sc::MAX_BINARY_DISPLAY * 2;
+            let max = sc::binary_cap().saturating_mul(2).saturating_add(2);
             if s.len() > max && s.is_char_boundary(max) {
                 Value::String(format!("{}…", &s[..max]))
             } else {
@@ -1275,7 +1275,19 @@ impl Driver for PostgresDriver {
         let pk = self.primary_key(&pool, &schema, &req.table.name).await?;
         let sql = sc::select_page_sql(D, &table, filter, &req.sort, &pk, req.limit.max(1), req.offset);
         let mut conn = pool.acquire().await?;
-        let result = self.run_statement(&mut conn, &sql, usize::MAX, None).await.map_err(|e| AppError::msg(pg_error_text(&e, &sql, 0)))?;
+        let result = if req.sort.is_empty() && pk.is_empty() {
+            // Nothing to sort by: every page has to read the table in the same order, or rows are
+            // read twice and others never. Postgres starts a scan of a big table where another scan
+            // is, and parallel workers return rows as they come: both off, for this read only.
+            let mut tx = conn.begin().await?;
+            sqlx::raw_sql("SET LOCAL synchronize_seqscans = off; SET LOCAL max_parallel_workers_per_gather = 0").execute(&mut *tx).await?;
+            let r = self.run_statement(&mut tx, &sql, usize::MAX, None).await;
+            tx.rollback().await?;
+            r
+        } else {
+            self.run_statement(&mut conn, &sql, usize::MAX, None).await
+        }
+        .map_err(|e| AppError::msg(pg_error_text(&e, &sql, 0)))?;
         let estimate: Option<f64> = sqlx::query_scalar(
             "SELECT c.reltuples::float8 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2",
         )
