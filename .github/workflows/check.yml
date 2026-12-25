@@ -1,6 +1,7 @@
 # Quick checks on every pull request that changes the app, and on master after each merge (the
 # README's status badge shows master's): the frontend type-checks and builds (desktop and mobile
-# web), and the Rust backend compiles (`cargo check`). A few minutes; the crates have their own
+# web), and the Rust backend compiles (`cargo check`), and no dependency has a known security
+# flaw (`cargo audit`, `pnpm audit`). A few minutes; the crates have their own
 # workflows (harness.yml, rooms.yml).
 name: check
 
@@ -14,6 +15,8 @@ on:
       - "crates/remote-client/**"
       - "package.json"
       - "pnpm-lock.yaml"
+      - "mobile/src-tauri/Cargo.lock"
+      - "mobile/web-iroh/Cargo.lock"
       - ".github/workflows/check.yml"
   # (the same paths)
   push:
@@ -26,6 +29,8 @@ on:
       - "crates/remote-client/**"
       - "package.json"
       - "pnpm-lock.yaml"
+      - "mobile/src-tauri/Cargo.lock"
+      - "mobile/web-iroh/Cargo.lock"
       - ".github/workflows/check.yml"
   workflow_dispatch:
 
@@ -44,7 +49,7 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # `tsc && vite build && pnpm mobile:web`
@@ -76,3 +81,29 @@ jobs:
       - name: cargo check
         working-directory: src-tauri
         run: cargo check --locked
+
+  # Known security flaws in the crates and npm packages. When a flaw has no fixed version we can use
+  # yet, `--ignore` it here with the reason, and drop that once it has one.
+  audit:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: cargo audit
+        working-directory: src-tauri
+        # RUSTSEC-2026-0459: SQLite's CVE-2026-119375, fixed in libsqlite3-sys 0.39; sqlx 0.9.1
+        # only allows 0.37.
+        run: |
+          cargo audit --ignore RUSTSEC-2026-0459
+          cargo audit --file ../mobile/src-tauri/Cargo.lock
+          cargo audit --file ../mobile/web-iroh/Cargo.lock
+      - name: pnpm audit
+        if: always()
+        run: pnpm audit --audit-level high
