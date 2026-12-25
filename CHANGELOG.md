@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.43.0 - 2026-12-25
+
 - **Backup, export and copy keep long binary values whole**: values over 4 KB (images, files) were cut without a word.
   **Back up again the databases that hold such values**: a backup made with 0.42.0 or older doesn't have them. A JDBC
   connection can't read them whole yet, so there DevCat now stops and names the column.
