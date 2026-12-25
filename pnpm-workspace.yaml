@@ -3,8 +3,12 @@
 # Security overrides for transitive dependencies `pnpm audit` flags. Drop an entry once the
 # package that pulls it in ships the fixed version itself.
 overrides:
-  # monaco-editor pins dompurify 3.4.15 (its markdown hovers): sanitizer bypasses fixed in 3.4.17.
-  dompurify: ^3.4.17
+  # monaco-editor and mermaid pull in dompurify 3.4.x: sanitizer bypasses fixed in 3.5.0.
+  dompurify: ^3.5.0
+  # excalidraw -> cross-env: command and argument injection on Windows.
+  cross-spawn: ^7.1.1
+  # recharts and excalidraw -> mermaid: code injection in `compat/template`.
+  es-toolkit: ^1.53.1
   # excalidraw -> mermaid -> langium -> chevrotain: `_.template` code injection, prototype pollution.
   lodash-es: ^4.18.1
   # excalidraw (3.x) and mermaid-to-excalidraw (4.0.2, only `nanoid()` is used): fixed in 3.3.18 / 5.1.16.

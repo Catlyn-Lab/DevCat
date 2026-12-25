@@ -55,7 +55,8 @@ export default function QueryToolbar(p: Props) {
   };
 
   return (
-    <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line bg-panel px-2">
+    // wraps in a narrow pane, so Run and the rest stay reachable
+    <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 border-b border-line bg-panel px-2 py-1">
       <Labeled icon={<KindIcon kind={p.kind} className="size-3.5" />}>
         <MiniSelect className="w-40 pl-6" value={p.tab.connId} onChange={(e) => p.onConnection(e.target.value)} title="Connection">
           {!current && <option value={p.tab.connId}>Pick a connection…</option>}
@@ -135,9 +136,8 @@ export default function QueryToolbar(p: Props) {
         </Button>
       )}
 
-      <div className="flex-1" />
       {p.kind !== "redis" && (
-        <label className="flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted" title="Maximum rows fetched per result set">
+        <label className="ml-auto flex items-center gap-1.5 whitespace-nowrap text-[11px] text-muted" title="Maximum rows fetched per result set">
           Max rows
           <MiniSelect
             className="w-24"

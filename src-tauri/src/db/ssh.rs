@@ -103,7 +103,7 @@ impl client::Handler for TunnelHandler {
             // a host certificate: its key, as known_hosts records it
             PublicKeyOrCertificate::Certificate(c) => russh::keys::PublicKey::from(c.public_key().clone()),
         };
-        match check_host_key(&self.host, self.port, &key, known_hosts_file().as_deref()) {
+        match check_host_key(&self.host, self.port, &key, user_known_hosts().as_deref(), known_hosts_file().as_deref()) {
             Ok(()) => Ok(true),
             Err(why) => {
                 *self.refused.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
@@ -126,33 +126,78 @@ fn known_hosts_file() -> Option<PathBuf> {
     KNOWN_HOSTS.get().cloned().or_else(|| crate::cli::default_data_dir().map(|d| d.join("ssh_known_hosts")))
 }
 
-/// Whether `key` may be `host:port`'s. As the user's `~/.ssh/known_hosts` has it; else as DevCat
-/// recorded it the first time it connected (`known`), trust on first use, like OpenSSH's
-/// `StrictHostKeyChecking=accept-new`. A key that differs from a recorded one is refused:
-/// someone may be between DevCat and the server, waiting for the password and the database
-/// traffic. With nowhere to record keys, any is taken (as before).
-fn check_host_key(host: &str, port: u16, key: &russh::keys::PublicKey, known: Option<&std::path::Path>) -> Result<(), String> {
-    use russh::keys::Error::KeyChanged;
-    let changed = |line: usize, file: &str| {
-        format!("SSH: {host}'s host key isn't the one recorded for it (line {line} of {file}), so DevCat didn't connect: someone may be between you and the server. If its key really changed, remove that line.")
+/// Whether `key` may be `host:port`'s. As the user's `~/.ssh/known_hosts` (`user`) has it; else as
+/// DevCat recorded it the first time it connected (`known`), trust on first use, like OpenSSH's
+/// `StrictHostKeyChecking=accept-new`. A key that differs from a recorded one is refused, one of
+/// another type too (`connect_session` asks for the recorded types first, so a server that still
+/// has its key shows that one): someone may be between DevCat and the server, waiting for the
+/// password and the database traffic. With nowhere to record keys, any is taken (as before).
+fn check_host_key(host: &str, port: u16, key: &russh::keys::PublicKey, user: Option<&std::path::Path>, known: Option<&std::path::Path>) -> Result<(), String> {
+    use russh::keys::{Error::KeyChanged, check_known_hosts_path, known_hosts::known_host_keys_path};
+    let changed = |file: &std::path::Path| {
+        let name = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
+        Err(format!(
+            "SSH: {host}'s host key isn't the one recorded for it, so DevCat didn't connect: someone may be between you and the server. If its key really changed, forget the old one: ssh-keygen -R \"{name}\" -f \"{}\"",
+            file.display()
+        ))
     };
-    match russh::keys::check_known_hosts(host, port, key) {
-        Ok(true) => return Ok(()),
-        Err(KeyChanged { line }) => return Err(changed(line, "~/.ssh/known_hosts")),
-        _ => {}
-    }
-    let Some(known) = known else { return Ok(()) };
-    match russh::keys::check_known_hosts_path(host, port, key, known) {
-        Ok(true) => Ok(()),
-        Err(KeyChanged { line }) => Err(changed(line, &known.display().to_string())),
-        _ => {
-            // the name goes into the file as it is: nothing that could start another line
-            if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:%[]".contains(c)) {
-                return Err(format!("SSH: {host:?} isn't a host name DevCat can record a key for"));
-            }
-            russh::keys::known_hosts::learn_known_hosts_path(host, port, key, known).map_err(|e| format!("SSH: couldn't record {host}'s host key: {e}"))
+    let files: Vec<&std::path::Path> = user.into_iter().chain(known).collect();
+    // The same type first, in either file: the very key, or a changed one.
+    for file in &files {
+        match check_known_hosts_path(host, port, key, file) {
+            Ok(true) => return Ok(()),
+            Err(KeyChanged { .. }) => return changed(file),
+            _ => {}
         }
     }
+    // Keys of other types only.
+    for file in &files {
+        if !known_host_keys_path(host, port, file).unwrap_or_default().is_empty() {
+            return changed(file);
+        }
+    }
+    let Some(known) = known else { return Ok(()) };
+    // the name goes into the file as it is: nothing that could start another line
+    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_:%[]".contains(c)) {
+        return Err(format!("SSH: {host:?} isn't a host name DevCat can record a key for"));
+    }
+    russh::keys::known_hosts::learn_known_hosts_path(host, port, key, known).map_err(|e| format!("SSH: couldn't record {host}'s host key: {e}"))
+}
+
+/// The user's own record of host keys, OpenSSH's.
+fn user_known_hosts() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".ssh").join("known_hosts"))
+}
+
+/// `all` with the types of the keys recorded for the host first, as OpenSSH asks for them: a server
+/// has several keys, and one that isn't recorded would look like a changed key.
+fn recorded_first(all: &[russh::keys::Algorithm], recorded: &[russh::keys::PublicKey]) -> Vec<russh::keys::Algorithm> {
+    use russh::keys::Algorithm;
+    let is_recorded = |a: &Algorithm| {
+        recorded.iter().any(|k| match (a, k.algorithm()) {
+            (Algorithm::Rsa { .. }, Algorithm::Rsa { .. }) => true, // whatever the signature's hash
+            (a, k) => *a == k,
+        })
+    };
+    let (mut first, rest): (Vec<_>, Vec<_>) = all.iter().cloned().partition(is_recorded);
+    first.extend(rest);
+    first
+}
+
+/// What to ask a server for: russh's own choice of algorithms, with the host key types recorded for
+/// it first (the user's record before DevCat's).
+fn preferred(host: &str, port: u16, user: Option<&std::path::Path>, known: Option<&std::path::Path>) -> russh::Preferred {
+    use russh::kex;
+    let mut p = russh::Preferred::default();
+    for file in [known, user].into_iter().flatten() {
+        let keys = russh::keys::known_hosts::known_host_keys_path(host, port, file).unwrap_or_default();
+        p.key = recorded_first(&p.key, &keys.into_iter().map(|(_, k)| k).collect::<Vec<_>>()).into();
+    }
+    // russh 0.67 no longer offers these by itself; they're sound, and some servers allow nothing else
+    let mut kex = p.kex.to_vec();
+    kex.extend([kex::DH_G16_SHA512, kex::DH_G18_SHA512, kex::DH_G17_SHA512, kex::DH_G15_SHA512].into_iter().filter(|k| !p.kex.contains(k)));
+    p.kex = kex.into();
+    p
 }
 
 fn ssh_err(e: impl std::fmt::Display) -> AppError {
@@ -225,13 +270,13 @@ pub(crate) async fn connect_session(ssh: &SshConfig) -> AppResult<SshSession> {
     if ssh.host.is_empty() {
         return Err(ssh_err("SSH host is empty"));
     }
-    let config = Arc::new(client::Config {
-        nodelay: true,
-        inactivity_timeout: None,
-        keepalive_interval: Some(Duration::from_secs(30)),
-        ..Default::default()
-    });
+    let mut config = client::Config::default();
+    config.nodelay = true;
+    config.inactivity_timeout = None;
+    config.keepalive_interval = Some(Duration::from_secs(30));
     let ssh_port = if ssh.port == 0 { 22 } else { ssh.port };
+    config.preferred = preferred(ssh.host.trim(), ssh_port, user_known_hosts().as_deref(), known_hosts_file().as_deref());
+    let config = Arc::new(config);
     let refused = Arc::new(std::sync::Mutex::new(None));
     let handler = TunnelHandler { host: ssh.host.trim().to_string(), port: ssh_port, refused: refused.clone() };
     let connect = client::connect(config, (ssh.host.as_str(), ssh_port), handler);
@@ -286,12 +331,61 @@ mod tests {
         let two = k("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE5MZqX2fDi8meur0pdVrMnQjcBksJNQjJWskd59+X/o");
         let file = std::env::temp_dir().join(format!("devcat-known-hosts-{}", uuid::Uuid::new_v4()));
         let host = "bastion.devcat-test.invalid";
-        assert_eq!(check_host_key(host, 22, &one, Some(&file)), Ok(()), "first use: recorded");
-        assert_eq!(check_host_key(host, 22, &one, Some(&file)), Ok(()), "the same key again");
-        assert!(check_host_key(host, 22, &two, Some(&file)).unwrap_err().contains("isn't the one recorded"), "a different key");
-        assert_eq!(check_host_key(host, 2222, &two, Some(&file)), Ok(()), "another port is another host");
-        assert!(check_host_key("evil\nother.example ssh-ed25519 AAAA", 22, &one, Some(&file)).is_err(), "no new lines through the name");
+        assert_eq!(check_host_key(host, 22, &one, None, Some(&file)), Ok(()), "first use: recorded");
+        assert_eq!(check_host_key(host, 22, &one, None, Some(&file)), Ok(()), "the same key again");
+        assert!(check_host_key(host, 22, &two, None, Some(&file)).unwrap_err().contains("isn't the one recorded"), "a different key");
+        assert_eq!(check_host_key(host, 2222, &two, None, Some(&file)), Ok(()), "another port is another host");
+        assert!(check_host_key("evil\nother.example ssh-ed25519 AAAA", 22, &one, None, Some(&file)).is_err(), "no new lines through the name");
         let _ = std::fs::remove_file(&file);
+    }
+
+    /// A server that shows a key of another type than the recorded one is refused too, and the
+    /// recorded types are asked for first (else a server with several keys would look changed).
+    #[test]
+    fn a_host_key_of_another_type_is_refused() {
+        let k = |s: &str| russh::keys::PublicKey::from_openssh(s).unwrap();
+        let ed = k("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFpOWZwegZe1YLMdfAJ34ibygmw5yRoGPtvILh5609Bb");
+        let ec = k("ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFytS22iTO+mJ+r+hYhJx+O6JfmWhPxxDl2KbihQiQ+iBsmVKTWCcmdjX6kBw5Oe6UmNDg6XlgszdFS5G8eWlCQ=");
+        let ecdsa = ec.algorithm();
+        let file = std::env::temp_dir().join(format!("devcat-known-hosts-{}", uuid::Uuid::new_v4()));
+        let host = "bastion2.devcat-test.invalid";
+        assert_eq!(check_host_key(host, 22, &ec, None, Some(&file)), Ok(()));
+        assert!(check_host_key(host, 22, &ed, None, Some(&file)).unwrap_err().contains("isn't the one recorded"));
+        assert_eq!(check_host_key(host, 22, &ec, None, Some(&file)), Ok(()), "still the recorded one");
+        let _ = std::fs::remove_file(&file);
+
+        let all = client::Config::default().preferred.key.to_vec();
+        assert_eq!(recorded_first(&all, &[]), all);
+        let sorted = recorded_first(&all, &[ec]);
+        assert_eq!(sorted[0], ecdsa);
+        assert_eq!(sorted.len(), all.len());
+    }
+
+    /// The user's file has one of the server's keys and DevCat's another (it asked for ed25519 whatever
+    /// the user's file had): the server didn't change, so both are taken, and the user's is asked for.
+    #[test]
+    fn the_two_records_may_hold_different_types() {
+        let k = |s: &str| russh::keys::PublicKey::from_openssh(s).unwrap();
+        let ed = k("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFpOWZwegZe1YLMdfAJ34ibygmw5yRoGPtvILh5609Bb");
+        let other_ed = k("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE5MZqX2fDi8meur0pdVrMnQjcBksJNQjJWskd59+X/o");
+        let ec = k("ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFytS22iTO+mJ+r+hYhJx+O6JfmWhPxxDl2KbihQiQ+iBsmVKTWCcmdjX6kBw5Oe6UmNDg6XlgszdFS5G8eWlCQ=");
+        let dir = std::env::temp_dir().join(format!("devcat-known-hosts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (user, known) = (dir.join("user"), dir.join("devcat"));
+        let host = "bastion3.devcat-test.invalid";
+        russh::keys::known_hosts::learn_known_hosts_path(host, 22, &ec, &user).unwrap();
+        russh::keys::known_hosts::learn_known_hosts_path(host, 22, &ed, &known).unwrap();
+        let check = |key| check_host_key(host, 22, key, Some(&user), Some(&known));
+        assert_eq!(check(&ec), Ok(()));
+        assert_eq!(check(&ed), Ok(()));
+        assert!(check(&other_ed).unwrap_err().contains("ssh-keygen -R"));
+        let p = preferred(host, 22, Some(&user), Some(&known));
+        assert_eq!(p.key[..2], [ec.algorithm(), ed.algorithm()]);
+        assert!(p.kex.contains(&russh::kex::DH_G16_SHA512));
+        // DevCat's file has nothing yet: another type than the user's is refused, and not recorded
+        std::fs::remove_file(&known).unwrap();
+        assert!(check(&ed).is_err() && !known.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn base_cfg() -> ConnectionConfig {

@@ -9,7 +9,8 @@ export type DockSession =
   | ({ id: string; type: "logs" } & LogTarget)
   | ({ id: string; type: "shell" } & ShellTarget);
 
-export default function Dock({ connId, sessions, activeId, setActive, close, update, height, setHeight, collapsed, setCollapsed }: {
+export default function Dock({ tabId, connId, sessions, activeId, setActive, close, update, height, setHeight, collapsed, setCollapsed }: {
+  tabId: string;
   connId: string;
   sessions: DockSession[];
   activeId: string | null;
@@ -72,7 +73,7 @@ export default function Dock({ connId, sessions, activeId, setActive, close, upd
         {sessions.map((s) => (
           <div key={s.id} className={clsx("absolute inset-0", s.id !== activeId && "invisible")}>
             {s.type === "logs"
-              ? <LogsPanel connId={connId} target={s} visible={s.id === activeId && !collapsed} onPodChange={(pod) => update(s.id, { pod })} />
+              ? <LogsPanel tabId={tabId} connId={connId} target={s} visible={s.id === activeId && !collapsed} onPodChange={(pod) => update(s.id, { pod })} />
               : <ShellPanel connId={connId} target={s} visible={s.id === activeId && !collapsed} onPodChange={(pod) => update(s.id, { pod })} />}
           </div>
         ))}

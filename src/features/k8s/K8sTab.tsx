@@ -76,7 +76,7 @@ export default function K8sTab({ tab }: { tab: Extract<Tab, { type: "k8s" }> }) 
       </div>
     );
   }
-  return <ClusterView connId={connId} info={info} reconnect={connect} />;
+  return <ClusterView tabId={tab.id} connId={connId} info={info} reconnect={connect} />;
 }
 
 // ---------------------------------------------------------------------------
@@ -99,7 +99,7 @@ const GROUP_ICONS: Record<string, ReactNode> = {
   access: <Shield className="size-4" />,
 };
 
-function ClusterView({ connId, info, reconnect }: { connId: string; info: ConnectInfo; reconnect: () => void }) {
+function ClusterView({ tabId, connId, info, reconnect }: { tabId: string; connId: string; info: ConnectInfo; reconnect: () => void }) {
   const readOnly = useConnections((s) => s.connections.find((c) => c.id === connId)?.readOnly ?? false);
   const [view, setViewRaw] = useStored<View>(`devcat.k8s.view.${connId}`, { type: "overview" });
   const [selectedNs, setSelectedNs] = useStored<string[]>(`devcat.k8s.ns.${connId}`, []);
@@ -211,13 +211,13 @@ function ClusterView({ connId, info, reconnect }: { connId: string; info: Connec
           <div className="flex min-h-0 flex-1">
             <div className="flex min-w-0 flex-1 flex-col">
               {((view.type === "list" && def) || extraView) && (
-                <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line px-3">
+                <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3 py-1">
                   <span className="text-[14px] font-semibold">{title}</span>
                   {!extraView && !list.loading && !list.error && <span className="text-xs text-muted tabular-nums">{list.items.length}</span>}
                   {list.warning && <span className="flex items-center gap-1 text-xs text-warn" title={list.warning}><AlertTriangle className="size-3.5" />reconnecting…</span>}
                   {(kind === "pods" || kind === "nodes") && !metricsAvailable && <span className="text-[11px] text-faint" title="metrics.k8s.io not available">no metrics</span>}
-                  <div className="flex-1" />
-                  {view.type !== "workloads" && <div className="relative w-64">
+                  {view.type === "workloads" && <div className="flex-1" />}
+                  {view.type !== "workloads" && <div className="relative ml-auto max-w-64 flex-[1_1_6rem]">
                     <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-faint" />
                     <Input className="pl-7 pr-6" placeholder={`Search ${title.toLowerCase()}…`} value={search} onChange={(e) => setSearch(e.target.value)}
                       onKeyDown={(e) => e.key === "Escape" && setSearch("")} />
@@ -286,6 +286,7 @@ function ClusterView({ connId, info, reconnect }: { connId: string; info: Connec
           </div>
           {rowActions.node}
           <Dock
+            tabId={tabId}
             connId={connId}
             sessions={sessions}
             activeId={activeSession}

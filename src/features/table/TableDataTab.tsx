@@ -72,7 +72,7 @@ export default function TableDataTab({ tab }: { tab: TableDataT }) {
   const update = useTabs((s) => s.update);
   const dirty = ctl.pendingCount > 0;
   useEffect(() => { update(tab.id, { dirty }); }, [dirty, tab.id, update]);
-  useCloseConfirm(tab.id, dirty, { title: "Unsaved changes", message: "The pending changes to this table will be lost.", confirmLabel: "Discard & close", danger: true });
+  useCloseConfirm(tab.id, dirty, { title: "Unsaved changes", message: "The unsaved changes to this table will be lost.", confirmLabel: "Discard & close", danger: true });
 
   const load = useCallback(async () => {
     const seq = ++reqSeq.current;
@@ -97,8 +97,8 @@ export default function TableDataTab({ tab }: { tab: TableDataT }) {
   const guard = (fn: () => void) => {
     if (!guardRef.current) { fn(); return; }
     void confirmDialog({
-      title: "Discard pending changes?",
-      message: `${guardRef.current} uncommitted change${guardRef.current === 1 ? "" : "s"} will be lost.`,
+      title: "Discard unsaved changes?",
+      message: `${guardRef.current} unsaved change${guardRef.current === 1 ? "" : "s"} will be lost.`,
       confirmLabel: "Discard",
       danger: true,
     }).then((ok) => ok && fn());

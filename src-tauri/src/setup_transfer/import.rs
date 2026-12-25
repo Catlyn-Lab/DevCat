@@ -253,6 +253,10 @@ impl Run<'_> {
         let res = if e.role == FileRole::Kubeconfig && !e.inner.is_empty() {
             let mut map = Vec::new();
             for r in &e.inner {
+                // (the certificates and keys it names: a kubeconfig here could name itself, forever)
+                if self.entry(&r.key).is_none_or(|i| i.role == FileRole::Kubeconfig) {
+                    continue;
+                }
                 if let Some(p) = self.file(&r.key) {
                     map.push((r.value.clone(), p.display().to_string()));
                 }
@@ -331,6 +335,10 @@ impl Run<'_> {
         let dir = home.join(".ssh");
         for key in self.b.data.home_ssh.clone() {
             let Some(e) = self.entry(&key).cloned() else { continue };
+            if !files::is_home_ssh(&e.name, e.role) {
+                self.out.skipped.push(format!("{:?}: not a file DevCat puts in ~/.ssh", e.name));
+                continue;
+            }
             let Some(bytes) = self.b.blobs.get(&e.sha256) else { continue };
             let bytes = files::normalized(e.role, bytes);
             let target = dir.join(&e.name);

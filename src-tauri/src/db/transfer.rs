@@ -6,9 +6,9 @@
 //! (`{"rows", "done", ...}`); the command layer forwards them as
 //! `transfer-progress` events with the job id attached.
 use super::ddl::{self, CreateTableOptions, TypeClass};
-use super::sql_common::{is_read_only_statement, literal, quote_ident, split_statements};
+use super::sql_common::{as_data, is_cut_binary, is_cut_text, is_read_only_statement, literal, quote_ident, split_statements};
 use super::{
-    ColumnDef, ColumnInfo, Dialect, DynDriver, ExecOptions, NodeKind, RowChange, SortSpec, TableDataRequest, TableRef,
+    ColumnDef, ColumnInfo, Dialect, DynDriver, ExecOptions, NodeKind, RowChange, SortSpec, TableDataPage, TableDataRequest, TableRef,
     TableStructure,
 };
 use crate::error::{AppError, AppResult};
@@ -418,6 +418,73 @@ fn pk_sort(structure: Option<&TableStructure>) -> Vec<SortSpec> {
         .collect()
 }
 
+/// One page of a table as data, not as a grid shows it: binary values whole.
+async fn read_page(driver: &DynDriver, req: &TableDataRequest) -> AppResult<TableDataPage> {
+    let page = as_data(true, driver.table_data(req)).await?;
+    refuse_cut(&page.result.columns, &page.result.rows)?;
+    Ok(page)
+}
+
+/// A driver that still cuts long values (the JDBC helper): stop, rather than write a damaged one.
+fn refuse_cut(cols: &[ColumnInfo], rows: &[Vec<Value>]) -> AppResult<()> {
+    let cut = rows.iter().find_map(|r| r.iter().position(|v| is_cut_binary(v) || is_cut_text(v)));
+    match cut {
+        Some(i) => Err(AppError::msg(format!(
+            "Column {} has values DevCat can't read whole from this kind of connection (binary over 4 KB, or text over 1,000,000 characters), so it stopped here: what it wrote is not complete.",
+            cols.get(i).map_or("?", |c| c.name.as_str())
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// How many rows to read at a time: up to `most`, fewer when they are big (a page of files can be
+/// gigabytes). A table with binary columns starts small, and grows when they turn out short (ids).
+struct PageSize {
+    now: u64,
+    most: u64,
+}
+
+impl PageSize {
+    fn new(d: Dialect, structure: Option<&TableStructure>, most: u64) -> Self {
+        let binary = structure.is_some_and(|s| s.columns.iter().any(|c| ddl::type_class(d, &c.data_type) == TypeClass::Binary));
+        Self { now: if binary { most.min(20) } else { most }, most }
+    }
+
+    fn after(&mut self, rows: &[Vec<Value>]) {
+        const MB: usize = 1024 * 1024;
+        match rows.iter().map(|r| row_bytes(r)).sum::<usize>() {
+            n if n > 64 * MB => self.now = (self.now / 2).max(1),
+            n if n < 8 * MB => self.now = (self.now * 4).min(self.most),
+            _ => {}
+        }
+    }
+}
+
+/// About how much a row takes as text.
+fn row_bytes(r: &[Value]) -> usize {
+    r.iter().map(|v| v.as_str().map_or(8, str::len)).sum()
+}
+
+/// `rows` in groups for one INSERT each: at most `max` rows, and about 8 MB (servers refuse a
+/// statement over their packet size).
+fn insert_chunks(rows: &[Vec<Value>], max: usize) -> Vec<&[Vec<Value>]> {
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+    let mut out = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for (i, r) in rows.iter().enumerate() {
+        let n = row_bytes(r);
+        if i > start && (i - start >= max || bytes + n > MAX_BYTES) {
+            out.push(&rows[start..i]);
+            (start, bytes) = (i, 0);
+        }
+        bytes += n;
+    }
+    if start < rows.len() {
+        out.push(&rows[start..]);
+    }
+    out
+}
+
 async fn delete_all(driver: &DynDriver, table: &TableRef) -> AppResult<()> {
     let d = driver.dialect();
     let opts = exec_opts(table.database.as_deref(), table.schema.as_deref());
@@ -629,7 +696,7 @@ impl Sink for SqlSink {
         let names: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
         let classes: Vec<TypeClass> = cols.iter().map(|c| ddl::type_class(self.source, &c.type_name)).collect();
         let name = ddl::qualified_name(self.target, &self.table);
-        for chunk in rows.chunks(max_insert_batch(self.target, self.batch)) {
+        for chunk in insert_chunks(rows, max_insert_batch(self.target, self.batch)) {
             writeln!(self.w, "{};", insert_sql(self.target, &name, &names, &classes, chunk, self.identity))?;
         }
         Ok(())
@@ -659,7 +726,7 @@ impl XlsxSink {
             std::fs::create_dir_all(dir)?;
         }
         let mut workbook = rust_xlsxwriter::Workbook::new();
-        let mut sheet = workbook.new_worksheet_with_constant_memory();
+        let mut sheet = workbook.new_worksheet_with_constant_memory().map_err(xlsx_err)?;
         let name: String = o.str("sheetName").unwrap_or("Sheet1").chars().filter(|c| !"[]:*?/\\".contains(*c)).take(31).collect();
         sheet.set_name(if name.is_empty() { "Sheet1" } else { &name }).map_err(xlsx_err)?;
         Ok(Self { path: path.to_path_buf(), workbook, sheet, header: vec![], write_header: o.bool("header", true), row: 0 })
@@ -796,13 +863,23 @@ pub async fn export_data(
         other => return Err(AppError::Unsupported(format!("export format {other}"))),
     };
 
+    let sheet = matches!(format.to_ascii_lowercase().as_str(), "xlsx" | "excel");
     let mut written: u64 = 0;
     match source {
         ExportSource::Query { sql, database } => {
             let max_rows = o.u64("maxRows", 1_000_000) as usize;
             let opts = ExecOptions { database, schema: o.str("schema").map(Into::into), max_rows: Some(max_rows) };
-            let results = driver.execute(&sql, &opts).await?;
+            // (a spreadsheet cell holds 32,767 characters: it gets binary values as a grid shows them)
+            let results = if sheet { driver.execute(&sql, &opts).await? } else { as_data(true, driver.execute(&sql, &opts)).await? };
             let res = results.into_iter().rev().find(|r| !r.columns.is_empty()).unwrap_or_default();
+            if res.truncated && o.get("maxRows").is_none() {
+                return Err(AppError::msg(format!(
+                    "The query returns more than {max_rows} rows, so the export would be incomplete. Export the table instead, or split the query."
+                )));
+            }
+            if !sheet {
+                refuse_cut(&res.columns, &res.rows)?;
+            }
             sink.begin(&res.columns)?;
             let chunk = 5_000;
             for rows in res.rows.chunks(chunk) {
@@ -812,20 +889,22 @@ pub async fn export_data(
             }
         }
         ExportSource::Table(table) => {
-            let batch = o.u64("batchSize", 1000).max(1);
+            let mut size = PageSize::new(src_dialect, structure.as_ref(), o.u64("batchSize", 1000).max(1));
             let sort = pk_sort(structure.as_ref());
             let filter = o.str("filter").filter(|f| !f.trim().is_empty()).map(str::to_string);
             let mut begun = false;
             let mut offset = 0u64;
             loop {
+                let batch = size.now;
                 let req = TableDataRequest { table: table.clone(), offset, limit: batch, filter: filter.clone(), sort: sort.clone() };
-                let page = driver.table_data(&req).await?;
+                let page = if sheet { as_data(false, driver.table_data(&req)).await? } else { read_page(driver, &req).await? };
                 let res = page.result;
                 if !begun {
                     sink.begin(&res.columns)?;
                     begun = true;
                 }
                 let n = res.rows.len() as u64;
+                size.after(&res.rows);
                 sink.write(&res.columns, &res.rows)?;
                 written += n;
                 progress(json!({ "rows": written, "total": page.total, "done": false }));
@@ -1275,14 +1354,16 @@ async fn for_each_page(
     driver: &DynDriver,
     table: &TableRef,
     sort: &[SortSpec],
-    batch: u64,
+    mut size: PageSize,
     mut f: impl FnMut(&[ColumnInfo], Vec<Vec<Value>>) -> AppResult<()>,
 ) -> AppResult<u64> {
     let mut offset = 0u64;
     loop {
+        let batch = size.now;
         let req = TableDataRequest { table: table.clone(), offset, limit: batch, filter: None, sort: sort.to_vec() };
-        let res = driver.table_data(&req).await?.result;
+        let res = read_page(driver, &req).await?.result;
         let n = res.rows.len() as u64;
+        size.after(&res.rows);
         if n > 0 {
             f(&res.columns, res.rows)?;
         }
@@ -1308,7 +1389,7 @@ async fn backup_mongo(driver: &DynDriver, database: Option<&str>, dir: &Path, o:
         if table.database.is_none() {
             table.database = database.map(Into::into);
         }
-        let n = for_each_page(driver, &table, &[], 1000, |cols, page| {
+        let n = for_each_page(driver, &table, &[], PageSize::new(Dialect::None, None, 1000), |cols, page| {
             for r in rows_to_maps(cols, page) {
                 serde_json::to_writer(&mut w, &r)?;
                 w.write_all(b"\n")?;
@@ -1433,13 +1514,13 @@ pub async fn backup_database(
             let identity = d == Dialect::Mssql && t.columns.iter().any(|c| c.auto_increment);
             let class_of: HashMap<&str, TypeClass> =
                 t.columns.iter().map(|c| (c.name.as_str(), ddl::type_class(d, &c.data_type))).collect();
-            let n = for_each_page(driver, &src_ref, &pk_sort(Some(t)), page, |cols, rows| {
+            let n = for_each_page(driver, &src_ref, &pk_sort(Some(t)), PageSize::new(d, Some(t), page), |cols, rows| {
                 let names: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
                 let classes: Vec<TypeClass> = cols
                     .iter()
                     .map(|c| class_of.get(c.name.as_str()).copied().unwrap_or_else(|| ddl::type_class(d, &c.type_name)))
                     .collect();
-                for chunk in rows.chunks(insert_batch) {
+                for chunk in insert_chunks(&rows, insert_batch) {
                     writeln!(w, "{};", insert_sql(d, &name, &names, &classes, chunk, identity))?;
                 }
                 Ok(())
@@ -1685,10 +1766,13 @@ pub async fn transfer_tables(
             let ins = InsertTarget::new(dd, tref.clone(), dst_structure);
             let mut copied = 0u64;
             let mut offset = 0u64;
+            let mut size = PageSize::new(sd, Some(s), batch);
             let sort = pk_sort(Some(s));
             loop {
+                let batch = size.now;
                 let req = TableDataRequest { table: src_ref.clone(), offset, limit: batch, filter: None, sort: sort.clone() };
-                let page = src.table_data(&req).await?;
+                let page = read_page(src, &req).await?;
+                size.after(&page.result.rows);
                 let n = page.result.rows.len() as u64;
                 let rows: Vec<Map<String, Value>> = rows_to_maps(&page.result.columns, page.result.rows)
                     .into_iter()
@@ -1971,6 +2055,81 @@ mod tests {
         sink.finish().unwrap();
         let bytes = std::fs::read(&p).unwrap();
         assert!(bytes.starts_with(b"PK"), "xlsx is a zip file");
+    }
+
+    #[test]
+    fn inserts_are_split_by_rows_and_by_size() {
+        let small = vec![vec![json!(1)]; 5];
+        assert_eq!(insert_chunks(&small, 2).iter().map(|c| c.len()).collect::<Vec<_>>(), [2, 2, 1]);
+        assert!(insert_chunks(&[], 2).is_empty());
+        let big = vec![vec![json!("x".repeat(5 * 1024 * 1024))]; 3];
+        assert_eq!(insert_chunks(&big, 100).iter().map(|c| c.len()).collect::<Vec<_>>(), [1, 1, 1]);
+    }
+
+    #[test]
+    fn pages_follow_the_size_of_the_rows() {
+        let blob = TableStructure { columns: vec![ColumnDef { name: "b".into(), data_type: "bytea".into(), ..Default::default() }], ..Default::default() };
+        assert_eq!(PageSize::new(Dialect::Postgres, None, 1000).now, 1000);
+        let mut p = PageSize::new(Dialect::Postgres, Some(&blob), 1000);
+        assert_eq!(p.now, 20);
+        for want in [80, 320, 1000, 1000] {
+            p.after(&[vec![json!("\\x00")]]);
+            assert_eq!(p.now, want);
+        }
+        p.after(&vec![vec![json!("x".repeat(1024 * 1024))]; 65]);
+        assert_eq!(p.now, 500);
+    }
+
+    /// Values longer than a grid shows come back whole from a backup, a copy and an export, and a
+    /// query's export says so when it can't hold every row.
+    #[tokio::test]
+    async fn long_binary_values_survive() {
+        let lite = async |name: &str| {
+            let file = tmp(name);
+            let _ = std::fs::remove_file(&file);
+            File::create(&file).unwrap();
+            let c = serde_json::from_value(json!({ "id": name, "name": name, "kind": "sqlite", "host": "", "database": "main", "filePath": file })).unwrap();
+            crate::db::connect(&c).await.unwrap()
+        };
+        let run = async |d: &DynDriver, sql: &str| d.execute(sql, &exec_opts(None, None)).await.unwrap().pop().unwrap().rows;
+        const SUM: &str = "SELECT count(*), sum(length(b)), sum(typeof(b) = 'blob'), min(hex(substr(b, -2))) FROM t";
+        let table = TableRef { database: Some("main".into()), schema: None, name: "t".into() };
+
+        let a = lite("whole-a.db").await;
+        run(&a, "CREATE TABLE t (id INTEGER PRIMARY KEY, b BLOB); INSERT INTO t VALUES (1, CAST(zeroblob(10000) || X'BEEF' AS BLOB)), (2, X'BEEF')").await;
+        let want = run(&a, SUM).await;
+        assert_eq!(want[0][1], json!(10_004));
+
+        let dump = tmp("whole.sql");
+        backup_database(&a, Some("main"), None, &dump, &json!({}), &|_| {}).await.unwrap();
+        let b = lite("whole-b.db").await;
+        restore_database(&b, Some("main"), &dump, &json!({}), &|_| {}).await.unwrap();
+        assert_eq!(run(&b, SUM).await, want, "backup and restore");
+
+        let c = lite("whole-c.db").await;
+        let to = TransferTarget { database: Some("main".into()), schema: None };
+        transfer_tables(&a, &c, &[table.clone()], &to, &json!({}), &|_| {}).await.unwrap();
+        assert_eq!(run(&c, SUM).await, want, "copy");
+
+        let csv = tmp("whole.csv");
+        let query = || ExportSource::Query { sql: "SELECT b FROM t".into(), database: None };
+        for source in [ExportSource::Table(table), query()] {
+            export_data(&a, source, "csv", &csv, &json!({}), &|_| {}).await.unwrap();
+            let text = std::fs::read_to_string(&csv).unwrap();
+            assert!(text.contains("00beef") && !text.contains('…'), "export");
+        }
+        // (a limit the user set is a choice)
+        assert_eq!(export_data(&a, query(), "csv", &csv, &json!({ "maxRows": 1 }), &|_| {}).await.unwrap(), 1);
+    }
+
+    #[test]
+    fn a_cut_value_is_never_written() {
+        let cut = json!(format!("\\x{}…", "00".repeat(4096)));
+        let c = cols(&["id", "photo"]);
+        assert!(refuse_cut(&c, &[vec![json!(1), cut]]).unwrap_err().to_string().contains("photo"));
+        assert!(refuse_cut(&c, &[vec![json!(1), json!("\\x00ff")]]).is_ok());
+        assert!(refuse_cut(&c, &[vec![json!(1), json!(format!("{}…", "é".repeat(1_000_000)))]]).is_err());
+        assert!(refuse_cut(&c, &[vec![json!(1), json!("é".repeat(1_000_001))]]).is_ok());
     }
 
     #[test]

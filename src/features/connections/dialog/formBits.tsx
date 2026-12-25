@@ -1,19 +1,30 @@
 // Small form building blocks used by the connection dialog sections.
 import clsx from "clsx";
 import { Eye, EyeOff, FolderOpen } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import { Button, Input } from "../../../components/ui";
 import { errMsg } from "../../../lib/api";
 
-/** Two-column label/control row; keeps the dense form aligned. */
-export function Row({ label, children, hint }: { label: string; children: ReactNode; hint?: ReactNode }) {
+/** Two-column label/control row; keeps the dense form aligned. The label names the row's first
+ *  field; give any further field in the row its own `aria-label`. */
+export function Row({ label, children, hint, error }: { label: string; children: ReactNode; hint?: ReactNode; error?: string }) {
+  const id = useId();
+  const body = useRef<HTMLDivElement>(null);
+  const [field, setField] = useState<string>();
+  // the field sits anywhere inside `children`, and can change with them
+  useLayoutEffect(() => {
+    const el = body.current?.querySelector<HTMLElement>("input:not([type=checkbox]), select, textarea");
+    if (el && !el.id) el.id = id;
+    setField(el?.id);
+  });
   return (
     <div className="grid grid-cols-[132px_1fr] items-start gap-3">
-      <span className="pt-1.5 text-right text-xs text-muted">{label}</span>
-      <div className="flex min-w-0 flex-col gap-1">
+      <label htmlFor={field} className="pt-1.5 text-right text-xs text-muted">{label}</label>
+      <div ref={body} className="flex min-w-0 flex-col gap-1">
         {children}
+        {error && <span role="alert" className="text-[11px] text-danger">{error}</span>}
         {hint && <span className="text-[11px] text-faint">{hint}</span>}
       </div>
     </div>
@@ -46,13 +57,14 @@ export function PasswordInput({ value, onChange, placeholder }: { value: string;
 }
 
 /** Text input with a Browse button backed by the native file dialog. */
-export function FileInput({ value, onChange, placeholder, mode = "open", filters, createLabel }: {
+export function FileInput({ value, onChange, placeholder, mode = "open", filters, createLabel, invalid }: {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   mode?: "open" | "open+save";
   filters?: { name: string; extensions: string[] }[];
   createLabel?: string;
+  invalid?: boolean;
 }) {
   const browse = async () => {
     try {
@@ -68,7 +80,7 @@ export function FileInput({ value, onChange, placeholder, mode = "open", filters
   };
   return (
     <div className="flex gap-1.5">
-      <Input value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} className="font-mono text-xs" />
+      <Input value={value} placeholder={placeholder} aria-invalid={invalid || undefined} onChange={(e) => onChange(e.target.value)} className="font-mono text-xs" />
       <Button type="button" onClick={browse} title="Choose an existing file"><FolderOpen className="size-3.5" />Browse</Button>
       {mode === "open+save" && <Button type="button" onClick={create} title="Pick a location for a new file">{createLabel ?? "Create new"}</Button>}
     </div>

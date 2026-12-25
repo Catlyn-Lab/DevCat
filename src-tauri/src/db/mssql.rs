@@ -30,8 +30,6 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 type TClient = Client<Compat<TcpStream>>;
 
-/// Binary cells are rendered as `\x<hex>` of at most this many bytes.
-const BINARY_CAP: usize = 4096;
 /// Idle pooled connections older than this are pinged before reuse.
 const IDLE_PING_AFTER: Duration = Duration::from_secs(30);
 /// After `max_rows` is reached, keep draining up to this many rows so the batch
@@ -182,10 +180,12 @@ fn fmt_time(t: &NaiveTime) -> String {
     format!("{}{}", t.format("%H:%M:%S"), fmt_frac(t.nanosecond(), 7))
 }
 
+/// A binary cell as `\x<hex>`, of at most `binary_cap` bytes.
 fn hex_cell(b: &[u8]) -> Value {
-    let shown = &b[..b.len().min(BINARY_CAP)];
+    let cap = super::sql_common::binary_cap();
+    let shown = &b[..b.len().min(cap)];
     let mut s = format!("\\x{}", hex::encode(shown));
-    if b.len() > BINARY_CAP {
+    if b.len() > cap {
         s.push_str(&format!("… ({} bytes)", b.len()));
     }
     Value::String(s)

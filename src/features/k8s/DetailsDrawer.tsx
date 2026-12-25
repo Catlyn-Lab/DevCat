@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import { Badge, Button, ErrorBox, IconButton, Spinner, Spin } from "../../components/ui";
+import { Badge, Button, dialogOpen, ErrorBox, IconButton, Spinner, Spin } from "../../components/ui";
 import { errMsg } from "../../lib/api";
 import { k8s, type K8sObject } from "./api";
 import { PortForwardDialog, ScaleDialog, useConfirm } from "./dialogs";
@@ -56,8 +56,30 @@ export default function DetailsDrawer({ connId, kindKey, obj, loading, readOnly,
     lastUid.current = uid;
   }, [uid, initialTab]);
 
+  const panel = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  // Esc closes the drawer, unless something else is there to take it. A menu keeps its Esc to itself.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const el = panel.current;
+      if (e.key !== "Escape" || e.defaultPrevented || e.repeat || !el || dialogOpen()) return;
+      const at = e.target as Element;
+      // typing (the YAML editor and terminals too), or in a tab or pane other than this one
+      if (at.closest("input, textarea, select, [contenteditable], .monaco-editor, .xterm")) return;
+      if (el.closest("[inert]") || (at !== document.body && !el.closest("[data-tab-host]")?.contains(at))) return;
+      // edited YAML that isn't applied would be lost
+      if (el.querySelector("[data-unsaved]")) return;
+      e.preventDefault();
+      closeRef.current();
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+
   const onDown = (e: React.MouseEvent) => {
-    const start = { x: e.clientX, w: width };
+    // the width on screen: the container can hold it below `width`
+    const start = { x: e.clientX, w: panel.current?.offsetWidth ?? width };
     const move = (ev: MouseEvent) => setWidth(Math.max(380, Math.min(window.innerWidth * 0.85, start.w + start.x - ev.clientX)));
     const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
     window.addEventListener("mousemove", move);
@@ -96,7 +118,8 @@ export default function DetailsDrawer({ connId, kindKey, obj, loading, readOnly,
   });
 
   return (
-    <div className="relative flex h-full shrink-0 flex-col border-l border-line bg-panel shadow-[-8px_0_24px_rgba(0,0,0,0.25)]" style={{ width }}>
+    // never wider than leaves the list 420px (or 45% of a narrow view)
+    <div ref={panel} className="relative flex h-full min-w-0 shrink-0 flex-col border-l border-line bg-panel shadow-[-8px_0_24px_rgba(0,0,0,0.25)]" style={{ width, maxWidth: "calc(100% - min(420px, 45%))" }}>
       <div onMouseDown={onDown} className="absolute inset-y-0 -left-0.5 z-10 w-1 cursor-col-resize hover:bg-accent/60" />
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line pl-3 pr-1.5">
         <div className="min-w-0 flex-1">
@@ -753,14 +776,17 @@ function ObjectEvents({ connId, kindKey, obj }: { connId: string; kindKey: strin
   const now = useNow();
   const { data, error, loading, reload } = useAsync(() => k8s.eventsFor(connId, kindKey, obj.metadata.namespace, obj.metadata.name), [connId, kindKey, obj.metadata.uid], 10000);
   const evs = (data ?? []).slice().sort((a, b) => eventTime(b) - eventTime(a));
+  // nothing to show but the error: no count and no "No events" beside it
+  const failed = !!error && !evs.length;
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-8 shrink-0 items-center justify-between border-b border-line px-3 text-xs text-muted">
-        <span>{evs.length} event{evs.length === 1 ? "" : "s"}</span>
+        <span>{data && !failed && `${evs.length} event${evs.length === 1 ? "" : "s"}`}</span>
         <IconButton title="Refresh" onClick={reload}><Spin icon={RefreshCw} spinning={loading} className="size-3.5" /></IconButton>
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
         {error && <ErrorBox error={error} />}
+        {failed && <div className="px-3"><Button onClick={reload} loading={loading}><RefreshCw className="size-3.5" />Retry</Button></div>}
         {!error && !loading && !evs.length && <div className="p-4 text-xs text-muted">No events. Events are kept by the cluster for about an hour.</div>}
         {evs.map((e) => (
           <div key={e.metadata.uid} className="border-b border-line/50 px-3 py-2 text-[12.5px]">
@@ -820,10 +846,10 @@ function YamlEditor({ connId, kindKey, obj, readOnly }: { connId: string; kindKe
   };
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col" data-unsaved={dirty || undefined}>
       <div className="flex h-8 shrink-0 items-center gap-1.5 border-b border-line px-2 text-xs">
-        <FileCode2 className="size-3.5 text-muted" />
-        <span className="text-muted">{readOnly ? "Read-only connection" : dirty ? "Modified" : "Edit and apply (server-side apply)"}</span>
+        <FileCode2 className="size-3.5 shrink-0 text-muted" />
+        <span className="min-w-0 truncate text-muted">{readOnly ? "Read-only connection" : dirty ? "Modified" : "Edit and apply (server-side apply)"}</span>
         {changedRemotely && !dirty && <button className="text-accent hover:underline" onClick={load}>Object changed — reload</button>}
         {changedRemotely && dirty && <span className="text-warn">Object changed on the server since loaded</span>}
         <div className="flex-1" />

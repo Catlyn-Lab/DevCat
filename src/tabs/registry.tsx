@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ComponentType } from "react";
+import { lazy, memo, Suspense, type ComponentType } from "react";
 import { Spinner } from "../components/ui";
 import type { Tab } from "./types";
 import Welcome from "./Welcome";
@@ -31,11 +31,12 @@ const registry: Record<Tab["type"], ComponentType<{ tab: any }>> = {
   review: lazy(() => import("../features/review/ReviewTab")),
 };
 
-export function TabContent({ tab }: { tab: Tab }) {
+/** Memoized on `tab`: every tab stays mounted, and a change to one must not render the others. */
+export const TabContent = memo(function TabContent({ tab }: { tab: Tab }) {
   const C = registry[tab.type];
   return (
     <Suspense fallback={<div className="flex h-full items-center justify-center"><Spinner /></div>}>
       <C tab={tab} />
     </Suspense>
   );
-}
+});

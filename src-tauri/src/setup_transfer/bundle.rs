@@ -114,7 +114,7 @@ pub fn unzip(bytes: &[u8]) -> AppResult<BTreeMap<String, Vec<u8>>> {
         if !f.is_file() {
             continue;
         }
-        let name = f.name().to_string();
+        let name = f.name().map_err(|_| AppError::msg(WRONG))?.to_string();
         let mut data = Vec::new();
         (&mut f).take(MAX_FILE - total + 1).read_to_end(&mut data)?;
         total += data.len() as u64;

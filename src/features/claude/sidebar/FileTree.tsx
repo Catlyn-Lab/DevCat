@@ -8,7 +8,7 @@ import {
 import { forwardRef, memo, useCallback, useDeferredValue, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { toast } from "sonner";
 import { IconButton, Spin } from "../../../components/ui";
-import { api } from "../../../lib/api";
+import { api, errMsg } from "../../../lib/api";
 import type { FileEntry, GitStatus } from "../../../lib/types";
 import { useTabs } from "../../../store/tabs";
 import { useContextMenu, type MenuItem } from "../../connections/ContextMenu";
@@ -171,7 +171,7 @@ const FileTree = forwardRef<FileTreeHandle, { cwd: string; git: GitStatus | null
       const entries = await api.fsList(dir, showIgnored);
       if (g === gen.current) setListings((l) => ({ ...l, [dir]: { state: "ok", entries: sortEntries(entries) } }));
     } catch (e) {
-      if (g === gen.current) setListings((l) => ({ ...l, [dir]: { state: "error", message: String(e) } }));
+      if (g === gen.current) setListings((l) => ({ ...l, [dir]: { state: "error", message: errMsg(e) } }));
     }
   }, [showIgnored]);
 
@@ -189,7 +189,7 @@ const FileTree = forwardRef<FileTreeHandle, { cwd: string; git: GitStatus | null
     setAll({ state: "loading" });
     api.fsFindFiles(cwd).then(
       (r) => g === allGen.current && setAll({ state: "ok", files: r.files, truncated: r.truncated }),
-      (e) => g === allGen.current && setAll({ state: "error", message: String(e) }),
+      (e) => g === allGen.current && setAll({ state: "error", message: errMsg(e) }),
     );
   }, [query, searchAll, all, cwd]);
 
@@ -220,7 +220,7 @@ const FileTree = forwardRef<FileTreeHandle, { cwd: string; git: GitStatus | null
       }
       toast.success(pasted.length === 1 ? `Pasted ${basename(pasted[0])}` : `Pasted ${pasted.length} items`);
     } catch (e) {
-      toast.error(String(e));
+      toast.error(errMsg(e));
     }
   }, [cwd, load]);
   useImperativeHandle(ref, () => ({ refresh, collapseAll }), [refresh, collapseAll]);
@@ -239,7 +239,7 @@ const FileTree = forwardRef<FileTreeHandle, { cwd: string; git: GitStatus | null
     try {
       await api.fsDelete([e.path], cwd);
     } catch (err) {
-      toast.error(String(err));
+      toast.error(errMsg(err));
       return;
     }
     // its tabs close, and the tree shows the folder as it is now

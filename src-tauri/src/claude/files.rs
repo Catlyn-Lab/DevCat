@@ -621,12 +621,15 @@ fn read_sheets(path: &Path) -> AppResult<(Vec<SheetData>, bool)> {
     let mut wb = calamine::open_workbook_auto(path).map_err(|e| AppError::msg(format!("Cannot read spreadsheet: {e}")))?;
     let mut sheets = Vec::new();
     let mut any_truncated = false;
+    let worksheets: Vec<String> =
+        wb.sheets_metadata().iter().filter(|s| s.typ == calamine::SheetType::WorkSheet).map(|s| s.name.clone()).collect();
     for name in wb.sheet_names() {
         let range = match wb.worksheet_range(&name) {
             Ok(r) => r,
-            // chart sheets etc. have no cell range
-            Err(_) => {
-                sheets.push(SheetData { name, rows: vec![], truncated: false });
+            Err(e) => {
+                // a chart sheet has no cells to read; a worksheet that can't be read isn't an empty one
+                let error = worksheets.contains(&name).then(|| format!("Cannot read this sheet: {e}"));
+                sheets.push(SheetData { name, rows: vec![], truncated: false, error });
                 continue;
             }
         };
@@ -643,7 +646,7 @@ fn read_sheets(path: &Path) -> AppResult<(Vec<SheetData>, bool)> {
         }
         let truncated = total_rows > SHEET_MAX_ROWS || total_cols > SHEET_MAX_COLS;
         any_truncated |= truncated;
-        sheets.push(SheetData { name, rows, truncated });
+        sheets.push(SheetData { name, rows, truncated, error: None });
     }
     Ok((sheets, any_truncated))
 }
@@ -729,6 +732,10 @@ pub(super) fn preview_sync(path: &str) -> AppResult<FilePreview> {
     let meta = fs::metadata(path).map_err(|e| AppError::msg(format!("Cannot open {path}: {e}")))?;
     if meta.is_dir() {
         return Err(AppError::msg(format!("{path} is a directory")));
+    }
+    // a device or a pipe (or a link to one, like `logo.png -> /dev/zero`) has no end to read to
+    if !meta.is_file() {
+        return Err(AppError::msg(format!("{path} isn't a regular file")));
     }
     // taken before reading: a write racing the read makes the token stale (→ conflict), never newer
     let mut pv = preview_kind(path, meta.len())?;
@@ -998,6 +1005,17 @@ mod tests {
         assert!(got[3..].iter().all(Option::is_none), "{got:?}");
         // without the tab's folder only the page's own folder is reachable
         assert!(html_assets_sync(&page, None, &refs)[2].is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_device_is_not_read() {
+        let repo = TempRepo::new("device");
+        for name in ["logo.png", "a.txt", "b.docx"] {
+            let p = repo.dir.join(name);
+            std::os::unix::fs::symlink("/dev/zero", &p).unwrap();
+            assert!(preview_sync(p.to_str().unwrap()).unwrap_err().to_string().contains("regular file"), "{name}");
+        }
     }
 
     fn names(entries: &[FileEntry]) -> Vec<&str> {

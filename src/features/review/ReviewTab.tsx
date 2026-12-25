@@ -205,7 +205,8 @@ export default function ReviewTab({ tab }: { tab: ReviewTabSpec }) {
 /** The page's address; a file review shows the file's path inside its folder instead of the file server's URL. */
 function UrlField({ st, fallback, onGo }: { st: State | null; fallback: string; onGo: (url: string) => void }) {
   const file = st?.doc.target.kind === "file" ? st.doc.target : null;
-  const shown = file ? filePath(file.root, st!.url, file.rel) : st?.url || fallback;
+  // follows an SSH session's name: another tab's change doesn't render this one
+  const shown = useConnections(() => (file ? filePath(file.root, st!.url, file.rel) : st?.url || fallback));
   const [draft, setDraft] = useState(shown);
   useEffect(() => setDraft(shown), [shown]);
   return (

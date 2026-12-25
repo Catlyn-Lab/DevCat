@@ -45,7 +45,7 @@ export function IconButton({ title, className, children, active, ...p }:
   );
 }
 
-const field = "h-7 rounded-md bg-app border border-line px-2 text-[13px] text-fg placeholder:text-faint focus:border-accent focus:outline-none";
+const field = "h-7 rounded-md bg-app border border-line px-2 text-[13px] text-fg placeholder:text-faint focus:border-accent focus:outline-none aria-invalid:border-danger";
 
 /** Fields are full width unless the caller passes its own width (`w-*`, `flex-*`). */
 const width = (className?: string) => (/(^|\s)!?(w-|flex-1|flex-auto|grow)/.test(className ?? "") ? undefined : "w-full");

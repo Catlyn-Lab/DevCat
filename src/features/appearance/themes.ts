@@ -23,7 +23,7 @@ export interface Palette {
 }
 
 const DARK_TEXT = { fg: "#e6e8ec", muted: "#a3a9b6", faint: "#8f949e", ok: "#4ade80", warn: "#fbbf24", danger: "#f87171", info: "#60a5fa", dark: true };
-const LIGHT_TEXT = { ok: "#15803d", warn: "#b45309", danger: "#dc2626", info: "#2563eb", accentFg: "#ffffff", dark: false };
+const LIGHT_TEXT = { ok: "#15803d", warn: "#92400e", danger: "#991b1b", info: "#2563eb", accentFg: "#ffffff", dark: false };
 
 const d = (id: string, name: string, [app, panel, raised, hover, line]: string[], accent: string, accentFg = "#1a1205"): Palette =>
   ({ id, name, app, panel, raised, hover, line, accent, accentFg, ...DARK_TEXT });
@@ -43,9 +43,9 @@ const l = (id: string, name: string, [app, panel, raised, hover, line]: string[]
   ({ id, name, app, panel, raised, hover, line, fg, muted, faint, accent, ...LIGHT_TEXT });
 
 export const LIGHT_PRESETS: Palette[] = [
-  l("light", "Light", ["#eef0f3", "#fbfbfc", "#eceef2", "#e2e5ea", "#d5d9e0"], ["#1b1f27", "#4e5563", "#606671"], "#c2410c"),
-  l("paper", "Paper", ["#efebe2", "#faf8f3", "#ece7dc", "#e2dccd", "#d5ccb9"], ["#2a2620", "#554f44", "#666053"], "#b45309"),
-  l("cloud", "Cloud", ["#e9eef5", "#f8fafc", "#e6ecf3", "#dae2ec", "#cbd5e1"], ["#152033", "#46536b", "#586479"], "#2563eb"),
+  l("light", "Light", ["#eef0f3", "#fbfbfc", "#eceef2", "#e2e5ea", "#d5d9e0"], ["#1b1f27", "#4e5563", "#606671"], "#9a3412"),
+  l("paper", "Paper", ["#efebe2", "#faf8f3", "#ece7dc", "#e2dccd", "#d5ccb9"], ["#2a2620", "#554f44", "#666053"], "#92400e"),
+  l("cloud", "Cloud", ["#e9eef5", "#f8fafc", "#e6ecf3", "#dae2ec", "#cbd5e1"], ["#152033", "#46536b", "#586479"], "#1d4ed8"),
 ];
 
 export function findPreset(id: string, dark: boolean): Palette {
