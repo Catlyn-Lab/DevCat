@@ -12,6 +12,11 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **AI workspace**:
+  - The Sessions list shows the sessions of **the agent you pick** for new chats (#311). **All agents** in the filter shows
+    every one again; what you choose there stays until you pick another agent.
+  - The folder menu has **Folders with past sessions**, of every agent and whichever you picked (#312). It had Claude Code's
+    only.
 - **AI workspace, Windows**: the Sessions list shows Antigravity's past sessions of the folder (#319). They were left out
   because Antigravity writes the folder with `/`.
 

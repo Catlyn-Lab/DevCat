@@ -149,6 +149,8 @@ function call(id: string, cmd: string, a: Record<string, unknown>, view: string 
 export function demoComputers(cmd: string, args: Record<string, unknown>, emit: Emit): unknown {
   switch (cmd) {
     case "ai_sessions": return demoSessions;
+    case "claude_projects": return [{ cwd: CWD, sessionCount: 2, lastActive: ago(12) }, { cwd: `${HOME}/acme/api-gateway`, sessionCount: 6, lastActive: ago(700) }];
+    case "ai_folders": return [{ cwd: `${HOME}/acme/search`, lastActive: ago(55) }, { cwd: CWD, lastActive: ago(2) }];
     case "ai_conversation": return demoConversation(args);
     case "computers_list": return computers;
     case "computers_connect": {

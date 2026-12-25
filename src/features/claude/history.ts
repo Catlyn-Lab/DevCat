@@ -1,6 +1,6 @@
 // Past sessions of every coding agent (ai/history.rs): what a row can do, and which session an open
 // tab is on. No window APIs here (scripts/ai-history.test.mjs).
-import type { AiKind, AiProvider, AiSession, AiSessions } from "../../lib/types";
+import type { AiFolder, AiKind, AiProvider, AiSession, AiSessions, ClaudeProject } from "../../lib/types";
 
 /** What each agent is called (also in DevCat Mobile). */
 export const KIND_LABEL: Record<AiKind, string> = {
@@ -29,6 +29,19 @@ export function filterSessions(sessions: AiSession[], kind: AiKind | null, query
   const q = query.trim().toLowerCase();
   return [...sessions].sort(newestFirst).filter((s) => (!kind || s.kind === kind) && (!q
     || [s.title, s.firstPrompt, s.lastPrompt, s.gitBranch].some((t) => t?.toLowerCase().includes(q)) || s.id.startsWith(q)));
+}
+
+/** Every folder with past sessions, newest first, each once (`key`: what makes two the same). Only
+ *  Claude Code's folders come with a count, of its own sessions. */
+export function pastFolders(claude: ClaudeProject[], others: AiFolder[], key: (cwd: string) => string): { cwd: string; claude: number; lastActive: string | null }[] {
+  const by = new Map<string, { cwd: string; claude: number; lastActive: string | null }>();
+  for (const f of [...claude.map((p) => ({ ...p, claude: p.sessionCount })), ...others.map((p) => ({ ...p, claude: 0 }))]) {
+    const had = by.get(key(f.cwd));
+    const lastActive = [had?.lastActive, f.lastActive].reduce<string | null>((a, b) => (b && (!a || Date.parse(b) > Date.parse(a)) ? b : a), null);
+    by.set(key(f.cwd), { cwd: had?.cwd ?? f.cwd, claude: (had?.claude ?? 0) + f.claude, lastActive });
+  }
+  const at = (f: { lastActive: string | null }) => (f.lastActive ? Date.parse(f.lastActive) : 0);
+  return [...by.values()].sort((a, b) => at(b) - at(a));
 }
 
 /** What to say about agents DevCat has no history of: a failed read always, "can't read it" only to

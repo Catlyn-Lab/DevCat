@@ -3,7 +3,7 @@
 //   node --experimental-strip-types --test scripts/ai-history.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { connectionFor, filterSessions, kindsOf, resumeCommand, sessionOfTab, shownNotes } from "../src/features/claude/history.ts";
+import { connectionFor, filterSessions, kindsOf, pastFolders, resumeCommand, sessionOfTab, shownNotes } from "../src/features/claude/history.ts";
 
 const T = Date.parse("2026-12-20T10:00:00Z");
 const at = (min) => new Date(T + min * 60_000).toISOString();
@@ -16,6 +16,19 @@ test("every agent's sessions, newest first, by agent and by text", () => {
   assert.deepEqual(filterSessions(list, null, "CART").map((x) => x.id), ["a1"]);
   assert.deepEqual(filterSessions(list, "codex", "cart"), []);
   assert.deepEqual(kindsOf(list), ["codex", "antigravity", "aider", "claude"]);
+});
+
+test("folders with past sessions of any agent, each once, newest first", () => {
+  const key = (c) => c.replace(/\\/g, "/").toLowerCase();
+  const claude = [{ cwd: "D:\\repos", sessionCount: 2, lastActive: at(1) }, { cwd: "/w/old", sessionCount: 1, lastActive: null }];
+  // Claude Code's times have an offset, the others end in Z
+  const others = [{ cwd: "d:/repos", lastActive: at(9) }, { cwd: "/w/agy", lastActive: "2026-12-20T12:05:00+02:00" }];
+  assert.deepEqual(pastFolders(claude, others, key), [
+    { cwd: "D:\\repos", claude: 2, lastActive: at(9) },
+    { cwd: "/w/agy", claude: 0, lastActive: "2026-12-20T12:05:00+02:00" },
+    { cwd: "/w/old", claude: 1, lastActive: null },
+  ]);
+  assert.deepEqual(pastFolders([], [], key), []);
 });
 
 test("the resume command is the CLI's own; none where it can't resume or needs another login", () => {
