@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.43.1 - 2026-12-25
+
 - **AI workspace**:
   - The Sessions list shows the sessions of **the agent you pick** for new chats (#311). **All agents** in the filter shows
     every one again; what you choose there stays until you pick another agent.
