@@ -14,6 +14,7 @@ import { errMsg } from "../../lib/api";
 import { useConnections } from "../../store/connections";
 import { openTab, useTabVisible } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
+import { useVisibleInterval } from "../claude/sidebar/parts";
 import { useContextMenu, type MenuItem } from "../connections/ContextMenu";
 import { confirmDialog } from "../connections/dialogs";
 import { docker, type ContainerAction, type DockerContainer, type DockerImage, type DockerInfo, type DockerObject, type DockerStats } from "./api";
@@ -49,16 +50,15 @@ export default function DockerTab({ tab }: { tab: Extract<Tab, { type: "docker" 
   const [infoError, setInfoError] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
-  // each refresh runs `docker`: not while the tab is in the background, and at once when it's back
+  // each refresh runs `docker`: not while the tab is in the background or the window is hidden,
+  // and at once when it's back
   const active = useTabVisible(tab.id);
   const shown = useRef(active);
   useEffect(() => {
     if (active && !shown.current) refresh();
     shown.current = active;
-    if (!intervalMs || !active) return;
-    const h = window.setInterval(refresh, intervalMs);
-    return () => window.clearInterval(h);
-  }, [intervalMs, refresh, active]);
+  }, [refresh, active]);
+  useVisibleInterval(refresh, active ? intervalMs : 0);
   // the engine, now and then (it's also the "is Docker running" check)
   useEffect(() => {
     let live = true;

@@ -22,11 +22,19 @@ export function useContextMenu() {
   return { show, close, element };
 }
 
+const MENU_KEYS = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "Enter", "Escape"];
+
+/** The rows the keys can stop on. A submenu only shows the ones that do something. */
+const usableRows = (rows: MenuItem[], inSub: boolean) =>
+  rows.map((it, i) => (it !== "separator" && !("disabled" in it && it.disabled) && !(inSub && "submenu" in it) ? i : -1)).filter((i) => i >= 0);
+
 export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuItem[]; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ x, y });
   const [active, setActive] = useState(-1);
   const [openSub, setOpenSub] = useState<number | null>(null);
+  // the highlighted entry of the open submenu; -1: the keys are still in this menu
+  const [sub, setSub] = useState(-1);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -43,19 +51,36 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
       if (!(e.target as HTMLElement).closest("[data-ctxmenu]")) onClose();
     };
     const key = (e: KeyboardEvent) => {
-      const actionable = items.map((it, i) => (it !== "separator" && !("disabled" in it && it.disabled) ? i : -1)).filter((i) => i >= 0);
-      if (e.key === "Escape") { e.preventDefault(); onClose(); }
-      else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        const cur = actionable.indexOf(active);
-        const next = e.key === "ArrowDown" ? (cur + 1) % actionable.length : (cur - 1 + actionable.length) % actionable.length;
-        setActive(actionable[next] ?? -1);
-      } else if (e.key === "Enter" && active >= 0) {
-        e.preventDefault();
-        const it = items[active];
-        if (it !== "separator" && "onClick" in it) { onClose(); it.onClick(); }
-        else setOpenSub(active);
-      } else if (e.key === "ArrowRight" && active >= 0) setOpenSub(active);
+      if (!MENU_KEYS.includes(e.key) || e.ctrlKey || e.metaKey || e.altKey) return;
+      // the menu's keys stop here: the list or tree behind must not move with them
+      e.preventDefault();
+      e.stopPropagation();
+      const parent = openSub !== null && sub >= 0 ? items[openSub] : null;
+      const list = parent && parent !== "separator" && "submenu" in parent ? parent.submenu : null;
+      const rows = list ?? items;
+      const cur = list ? sub : active;
+      const usable = usableRows(rows, !!list);
+      const go = (i: number | undefined) => {
+        if (list) return setSub(i ?? -1);
+        setActive(i ?? -1);
+        setOpenSub(null);
+      };
+      const back = () => { setSub(-1); setOpenSub(null); };
+      if (e.key === "Escape") { if (list) back(); else onClose(); }
+      else if (e.key === "ArrowLeft") back();
+      else if (e.key === "ArrowDown") go(usable[(usable.indexOf(cur) + 1) % usable.length]);
+      else if (e.key === "ArrowUp") go(usable[(usable.indexOf(cur) > 0 ? usable.indexOf(cur) : usable.length) - 1]);
+      else if (e.key === "Home") go(usable[0]);
+      else if (e.key === "End") go(usable[usable.length - 1]);
+      else {
+        // Enter or →
+        const it = rows[cur];
+        if (!it || it === "separator") return;
+        if ("submenu" in it) {
+          setOpenSub(cur);
+          setSub(usableRows(it.submenu, true)[0] ?? -1);
+        } else if (e.key === "Enter") { onClose(); it.onClick(); }
+      }
     };
     window.addEventListener("mousedown", down, true);
     window.addEventListener("keydown", key, true);
@@ -67,7 +92,7 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
       window.removeEventListener("blur", onClose);
       window.removeEventListener("resize", onClose);
     };
-  }, [items, active, onClose]);
+  }, [items, active, openSub, sub, onClose]);
 
   return (
     <div
@@ -81,7 +106,7 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
         it === "separator" ? (
           <div key={i} className="my-1 h-px bg-line" />
         ) : (
-          <div key={i} className="relative" onMouseEnter={() => { setActive(i); setOpenSub("submenu" in it ? i : null); }}>
+          <div key={i} className="relative" onMouseEnter={() => { setActive(i); setOpenSub("submenu" in it ? i : null); setSub(-1); }}>
             <button
               disabled={"disabled" in it && it.disabled}
               onClick={() => {
@@ -100,7 +125,7 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
               {"submenu" in it && <ChevronRight className="size-3.5 text-muted" />}
             </button>
             {"submenu" in it && openSub === i && (
-              <SubMenu items={it.submenu} onClose={onClose} />
+              <SubMenu items={it.submenu} active={sub} onActive={setSub} onClose={onClose} />
             )}
           </div>
         ),
@@ -109,7 +134,7 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
   );
 }
 
-function SubMenu({ items, onClose }: { items: MenuItem[]; onClose: () => void }) {
+function SubMenu({ items, active, onActive, onClose }: { items: MenuItem[]; active: number; onActive: (i: number) => void; onClose: () => void }) {
   // Opens to the left when there's no room on the right (a menu at the window's right edge).
   const ref = useRef<HTMLDivElement>(null);
   const [left, setLeft] = useState(false);
@@ -124,8 +149,9 @@ function SubMenu({ items, onClose }: { items: MenuItem[]; onClose: () => void })
           <button
             key={i}
             disabled={it.disabled}
+            onMouseEnter={() => onActive(i)}
             onClick={() => { onClose(); it.onClick(); }}
-            className={clsx("flex h-7 w-full items-center gap-2 px-3 text-left text-[13px] hover:bg-hover disabled:opacity-40", it.danger ? "text-danger" : "text-fg")}
+            className={clsx("flex h-7 w-full items-center gap-2 px-3 text-left text-[13px] disabled:opacity-40", i === active && "bg-hover", it.danger ? "text-danger" : "text-fg")}
           >
             <span className="flex size-4 items-center justify-center text-muted">{it.icon}</span>
             <span className="flex-1 truncate">{it.label}</span>

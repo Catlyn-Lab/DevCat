@@ -181,7 +181,7 @@ function ImportRow({ item, ticked, global, onTick, onMove }: { item: ClaudeImpor
   const st = STATUS[item.status];
   return (
     <div className="flex items-start gap-2 border-b border-line/60 px-2.5 py-2 last:border-b-0">
-      <input type="checkbox" className="mt-0.5 accent-[var(--color-accent)]" checked={ticked} onChange={(e) => onTick(e.target.checked)} />
+      <input type="checkbox" aria-label={`Include ${item.name}`} className="mt-0.5 accent-[var(--color-accent)]" checked={ticked} onChange={(e) => onTick(e.target.checked)} />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex items-center gap-1.5">
           <span className="truncate font-medium">{item.name}</span>
@@ -193,7 +193,7 @@ function ImportRow({ item, ticked, global, onTick, onMove }: { item: ClaudeImpor
         {item.note && <span className="text-[11px] text-warn">{item.note}</span>}
       </div>
       {item.status !== "removed" && (
-        <Select className="w-44 shrink-0" value={global ? "global" : "here"} disabled={!ticked} onChange={(e) => onMove(e.target.value === "global")}>
+        <Select className="w-44 shrink-0" aria-label={`Where ${item.name} goes`} value={global ? "global" : "here"} disabled={!ticked} onChange={(e) => onMove(e.target.value === "global")}>
           <option value="here">{item.target}</option>
           <option value="global">Every project</option>
         </Select>

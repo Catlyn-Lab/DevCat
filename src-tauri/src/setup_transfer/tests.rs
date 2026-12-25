@@ -400,6 +400,32 @@ fn a_different_file_in_ssh_is_left_alone() {
     assert!(r.warnings.iter().any(|w| w.contains("~/.ssh/id_rsa is already on this computer")), "{:?}", r.warnings);
 }
 
+/// A bundle someone made up: its names lead nowhere but where an export's would, and a kubeconfig
+/// that lists itself doesn't loop.
+#[test]
+fn a_made_up_bundle_stays_in_its_place() {
+    let a = Env::new();
+    a.file(".ssh/id_rsa", b"-----PRIVATE KEY (masked)-----\n");
+    let kube = a.file("kube.yaml", b"apiVersion: v1\nkind: Config\n");
+    a.conns.save(conn(json!({ "id": uid(), "name": "aks", "kind": "kubernetes", "filePath": kube }))).unwrap();
+    a.conns.save(conn(json!({ "id": uid(), "name": "db", "kind": "postgres", "host": "h", "ssh": { "enabled": true, "host": "b", "port": 22, "user": "u", "auth": "key" } }))).unwrap();
+    for name in ["../.zshenv", "/tmp/devcat-made-up", "rc", "authorized_keys"] {
+        let mut bundle = export_all(&a, vec![]);
+        for f in &mut bundle.manifest.files {
+            match f.role {
+                FileRole::SshKey => f.name = name.into(),
+                FileRole::Kubeconfig => f.inner = vec![InnerRef { value: "x".into(), key: f.key.clone() }],
+                _ => {}
+            }
+        }
+        assert!(bundle.manifest.files.iter().any(|f| f.name == name) && bundle.manifest.files.iter().any(|f| !f.inner.is_empty()));
+        let b = Env::new();
+        let r = import::apply(&b.stores(), &bundle, ImportMode::Merge, ALL).unwrap();
+        assert!(r.skipped.iter().any(|s| s.contains(name)), "{name}: {:?}", r.skipped);
+        assert!(!b.home.join(".ssh").join(name).exists(), "{name}");
+    }
+}
+
 #[test]
 fn a_variant_without_its_session_is_skipped_and_profiles_keep_secrets_out_of_json() {
     let a = Env::new();

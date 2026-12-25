@@ -16,10 +16,11 @@ export default function NamespacePicker({ namespaces, selected, onChange, disabl
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    // its Esc stops here: the details drawer behind stays open
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setOpen(false); } };
     window.addEventListener("mousedown", h);
-    window.addEventListener("keydown", k);
-    return () => { window.removeEventListener("mousedown", h); window.removeEventListener("keydown", k); };
+    window.addEventListener("keydown", k, true);
+    return () => { window.removeEventListener("mousedown", h); window.removeEventListener("keydown", k, true); };
   }, [open]);
   const filtered = useMemo(() => namespaces.filter((n) => n.toLowerCase().includes(q.toLowerCase())), [namespaces, q]);
   const label = disabled ? "Cluster-scoped" : selected.length === 0 ? "All namespaces" : selected.length === 1 ? selected[0] : `${selected.length} namespaces`;

@@ -12,6 +12,8 @@ interface ConfirmOpts {
   /** Shown in a scrollable monospace block (e.g. SQL to be executed). */
   code?: string;
   confirmLabel?: string;
+  /** The way back, when "Cancel" doesn't say it ("Keep editing"). */
+  cancelLabel?: string;
   danger?: boolean;
   width?: number;
 }
@@ -89,7 +91,7 @@ function ConfirmView({ opts, onDone, other, onOther }: { opts: ConfirmOpts; onDo
       onClose={() => onDone(false)}
       footer={
         <>
-          <Button onClick={() => onDone(false)}>Cancel</Button>
+          <Button onClick={() => onDone(false)}>{opts.cancelLabel ?? "Cancel"}</Button>
           {other && <Button onClick={onOther}>{other}</Button>}
           <Button autoFocus variant={opts.danger ? "danger" : "primary"} onClick={() => onDone(true)}
             onKeyDown={(e) => { if (leftOver(e.nativeEvent, since, performance.now())) e.preventDefault(); }}>

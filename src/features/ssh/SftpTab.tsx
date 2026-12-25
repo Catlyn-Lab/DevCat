@@ -15,6 +15,7 @@ import { IconButton, Input, Spin } from "../../components/ui";
 import { api, errMsg } from "../../lib/api";
 import { remoteHost, remoteParts, remoteUri } from "../../lib/remotePath";
 import type { FileEntry } from "../../lib/types";
+import { useConnections } from "../../store/connections";
 import { openTab, useTabVisible } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
 import { confirmDialog, promptDialog } from "../connections/dialogs";
@@ -100,7 +101,8 @@ export default function SftpTab({ tab }: { tab: SftpTabT }) {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [reload, setReload] = useState({ local: 0, remote: 0 });
   const bump = (side: Side) => setReload((r) => ({ ...r, [side]: r[side] + 1 }));
-  const host = remoteHost(tab.cwd);
+  // follows the session's name: another tab's change doesn't render this one
+  const host = useConnections(() => remoteHost(tab.cwd));
   /** Each pane's last listing, so the other pane can check for name clashes before copying. */
   const listings = useRef<Record<Side, FileEntry[] | null>>({ local: null, remote: null });
 

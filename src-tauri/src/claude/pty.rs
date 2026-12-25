@@ -67,9 +67,69 @@ fn session_arg(args: &[String]) -> Option<String> {
     (!id.starts_with('-') && super::sessions::valid_session_id(id)).then(|| id.to_string())
 }
 
+/// What is typed into a terminal, written by a thread of its own: a program that doesn't read its
+/// input (`sleep`, and a long paste) blocks the write, and that must hold up neither the app's
+/// async threads nor whoever closes the terminal.
+struct Input {
+    /// None once closed: the thread then drops the pty's writer, which is the program's EOF.
+    tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    /// Bytes not written yet.
+    waiting: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Input kept for a program that isn't reading it; more is refused.
+const MAX_WAITING: usize = 16 * 1024 * 1024;
+
+impl Input {
+    fn new(mut w: Box<dyn Write + Send>) -> Input {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let left = waiting.clone();
+        std::thread::spawn(move || {
+            while let Ok(data) = rx.recv() {
+                let ok = w.write_all(&data).and_then(|_| w.flush()).is_ok();
+                left.fetch_sub(data.len(), SeqCst);
+                if !ok {
+                    break; // the program is gone: the next `send` says so
+                }
+            }
+        });
+        Input { tx: Mutex::new(Some(tx)), waiting }
+    }
+
+    /// Type `data`, after what was typed before. Never blocks.
+    fn send(&self, data: &[u8]) -> AppResult<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let closed = || AppError::msg("Terminal input is closed");
+        let tx = self.tx.lock();
+        let tx = tx.as_ref().ok_or_else(closed)?;
+        if self.is_full(data.len()) {
+            return Err(AppError::msg("The program in this terminal isn't reading its input"));
+        }
+        self.waiting.fetch_add(data.len(), SeqCst);
+        tx.send(data.to_vec()).map_err(|_| closed())
+    }
+
+    /// Whether `more` bytes have to wait for the program to read (whatever is asked for fits once
+    /// nothing waits).
+    fn is_full(&self, more: usize) -> bool {
+        let waiting = self.waiting.load(std::sync::atomic::Ordering::SeqCst);
+        waiting > 0 && waiting + more > MAX_WAITING
+    }
+
+    fn close(&self) {
+        self.tx.lock().take();
+    }
+
+    fn is_closed(&self) -> bool {
+        self.tx.lock().is_none()
+    }
+}
+
 struct Pty {
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    input: Input,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// The program's process id: it leads the terminal's session (see `procs`).
     pid: Option<u32>,
@@ -395,7 +455,7 @@ pub(super) fn start(info: PtyInfo, started: Started, mut autopass: Option<AutoPa
     let Started { master, mut reader, writer, mut child, close, shown } = started;
     let pty = Arc::new(Pty {
         master: Mutex::new(master),
-        writer: Mutex::new(Some(writer)),
+        input: Input::new(writer),
         killer: Mutex::new(child.clone_killer()),
         pid: child.process_id(),
         owner: Mutex::new(owner),
@@ -438,9 +498,7 @@ pub(super) fn start(info: PtyInfo, started: Started, mut autopass: Option<AutoPa
             pty.flow.push(&batch);
             let typed = pty.typed.swap(false, std::sync::atomic::Ordering::Relaxed);
             if let Some(answer) = autopass.as_mut().and_then(|a| a.feed(&batch, Instant::now(), typed)) {
-                if let Some(w) = pty.writer.lock().as_mut() {
-                    let _ = w.write_all(answer.as_bytes()).and_then(|_| w.flush());
-                }
+                let _ = pty.input.send(answer.as_bytes());
             }
         }
         pty.flow.finish();
@@ -521,11 +579,7 @@ pub async fn pty_write(id: String, data: String) -> AppResult<()> {
     if !is_terminal_reply(&data) {
         pty.typed.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    let mut w = pty.writer.lock();
-    let w = w.as_mut().ok_or_else(|| AppError::msg("Terminal input is closed"))?;
-    w.write_all(data.as_bytes())?;
-    w.flush()?;
-    Ok(())
+    pty.input.send(data.as_bytes())
 }
 
 /// The window resized one of its terminals: it keeps that size (a device that resized it
@@ -700,9 +754,9 @@ fn kill(pty: &Pty) {
     if let Some(pid) = pty.pid {
         super::procs::kill_tree(pid);
     }
-    // Kill before dropping the writer: dropping it sends EOF, which lets the program exit cleanly first.
+    // Kill before closing the input: that sends EOF, which lets the program exit cleanly first.
     let _ = pty.killer.lock().kill();
-    pty.writer.lock().take();
+    pty.input.close();
 }
 
 /// The program and everything it started (its session, `procs`): hung up, then SIGTERM, then
@@ -712,7 +766,7 @@ fn kill_all(pty: &Pty, grace: Duration) {
     // Once the program has exited, the exit watcher ends what it left, and its pid may be
     // someone else's: nothing to signal here.
     if pty.exited.load(std::sync::atomic::Ordering::SeqCst) {
-        pty.writer.lock().take();
+        pty.input.close();
         return;
     }
     let procs = pty.pid.map(super::procs::of_session).unwrap_or_default();
@@ -738,9 +792,7 @@ fn ask_to_exit(pty: &Pty) {
         if pty.exited.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        if let Some(w) = pty.writer.lock().as_mut() {
-            let _ = w.write_all(b"\x03").and_then(|_| w.flush());
-        }
+        let _ = pty.input.send(b"\x03");
         std::thread::sleep(Duration::from_millis(250));
     }
 }
@@ -847,14 +899,14 @@ pub(super) fn none_left() -> bool {
     PTYS.lock().is_empty() && ENDING.load(std::sync::atomic::Ordering::SeqCst) == 0
 }
 
-/// Raw input.
+/// Raw input, from the thread that passes it on: it waits while the program isn't reading (DevCat
+/// was already told the input went out, so none may be dropped). An error: the terminal is closed.
 pub(super) fn type_in(id: &str, data: &[u8]) -> AppResult<()> {
     let pty = get(id)?;
-    let mut w = pty.writer.lock();
-    let w = w.as_mut().ok_or_else(|| AppError::msg("Terminal input is closed"))?;
-    w.write_all(data)?;
-    w.flush()?;
-    Ok(())
+    while pty.input.is_full(data.len()) && !pty.input.is_closed() && !pty.exited.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    pty.input.send(data)
 }
 
 /// DevCat answers for the new terminal `id`.
@@ -976,6 +1028,24 @@ mod tests {
         let (_, code) = collect_until_exit(&mut rx).await;
         assert_ne!(code, 0);
         assert!(pty_resize(id, 10, 10).await.is_err());
+    }
+
+    /// A program that doesn't read its input: typing more never blocks (it did, on the app's async
+    /// threads, until none was left), and the terminal still closes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn typing_into_a_program_that_does_not_read() {
+        let (sink, mut rx) = channel_sink();
+        let id = open(sink, "/tmp", Some("sleep".into()), vec!["600".into()], vec![], 80, 24, "desktop").await.unwrap();
+        let typing = async {
+            for _ in 0..20 {
+                pty_write(id.clone(), "a line of a long paste\r".repeat(2000)).await.unwrap();
+            }
+            assert!(pty_write(id.clone(), "x".repeat(MAX_WAITING)).await.is_err(), "kept without end");
+            pty_close(id.clone()).await.unwrap();
+            collect_until_exit(&mut rx).await
+        };
+        tokio::time::timeout(Duration::from_secs(20), typing).await.expect("blocked");
     }
 
     /// A password-only session against a real host: the terminal logs in with the saved password,

@@ -380,14 +380,14 @@ export function AiConnectionsDialog() {
   const dirty = JSON.stringify(form) !== JSON.stringify(clean);
   const pick = async (p: AiProvider) => {
     if (p.id && p.id === form?.id) return;
-    if (dirty && !(await confirmDialog({ title: "Discard changes?", message: <>Your unsaved changes to <b>{form?.name || "the new connection"}</b> will be lost.</>, confirmLabel: "Discard", danger: true }))) return;
+    if (dirty && !(await confirmDialog({ title: "Discard changes?", message: <>Your unsaved changes to <b>{form?.name || "the new connection"}</b> will be lost.</>, confirmLabel: "Discard", cancelLabel: "Keep editing", danger: true }))) return;
     openForm(toForm(p));
     setTest(null);
     setShowKey(false);
   };
   /** Close, ✕, Esc and a click outside: all ask while edits would be lost. */
   const close = async () => {
-    if (dirty && !(await confirmDialog({ title: "Discard changes?", message: <>Your unsaved changes to <b>{form?.name || "the new connection"}</b> will be lost.</>, confirmLabel: "Discard", danger: true }))) return;
+    if (dirty && !(await confirmDialog({ title: "Discard changes?", message: <>Your unsaved changes to <b>{form?.name || "the new connection"}</b> will be lost.</>, confirmLabel: "Discard", cancelLabel: "Keep editing", danger: true }))) return;
     closeManageProviders();
   };
   const kind = form ? KINDS[form.kind] : null;

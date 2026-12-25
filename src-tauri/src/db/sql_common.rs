@@ -74,11 +74,48 @@ pub fn string_literal(d: Dialect, s: &str) -> String {
     }
 }
 
+tokio::task_local! {
+    /// The read is for data, not for a grid; true: with binary values whole.
+    static AS_DATA: bool;
+}
+
+/// Run `f`, which reads a table or a query for a backup, an export or a copy: every page in the same
+/// order, and with `whole` binary values as they are, not cut to what a grid shows.
+pub async fn as_data<F: Future>(whole: bool, f: F) -> F::Output {
+    AS_DATA.scope(whole, f).await
+}
+
+/// Within [`as_data`].
+pub fn is_data_read() -> bool {
+    AS_DATA.try_with(|_| ()).is_ok()
+}
+
+/// How many bytes of a binary value to keep: [`MAX_BINARY_DISPLAY`], or all of them ([`as_data`]).
+pub fn binary_cap() -> usize {
+    if AS_DATA.try_with(|whole| *whole).unwrap_or(false) { usize::MAX } else { MAX_BINARY_DISPLAY }
+}
+
+/// The JDBC helper keeps this much of a text (UTF-16 units), then `…` (`DevcatJdbc.MAX_TEXT`).
+const MAX_JDBC_TEXT: usize = 1_000_000;
+
+/// Whether `v` is a text the JDBC helper cut.
+pub fn is_cut_text(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| s.len() > MAX_JDBC_TEXT && s.ends_with('…') && s.encode_utf16().count() == MAX_JDBC_TEXT + 1)
+}
+
+/// Whether `v` is a binary value that was cut for display (`"\x…"`, then `…`).
+pub fn is_cut_binary(v: &Value) -> bool {
+    v.as_str()
+        .and_then(|s| s.strip_prefix("\\x")?.split_once('…'))
+        .is_some_and(|(h, _)| h.len() == MAX_BINARY_DISPLAY * 2 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// `"\x0a0b…"` rendering of binary data used in grid results, truncated to
-/// [`MAX_BINARY_DISPLAY`] bytes (with a trailing `…`).
+/// [`binary_cap`] bytes (with a trailing `…`).
 pub fn binary_to_value(bytes: &[u8]) -> Value {
-    let truncated = bytes.len() > MAX_BINARY_DISPLAY;
-    let shown = if truncated { &bytes[..MAX_BINARY_DISPLAY] } else { bytes };
+    let cap = binary_cap();
+    let truncated = bytes.len() > cap;
+    let shown = if truncated { &bytes[..cap] } else { bytes };
     let mut s = String::with_capacity(shown.len() * 2 + 4);
     s.push_str("\\x");
     s.push_str(&hex::encode(shown));
@@ -195,7 +232,7 @@ impl<'a> Splitter<'a> {
                 }
             }
             Dialect::Mysql => {
-                if line.len() > 9 && line[..9].eq_ignore_ascii_case("delimiter") && line.as_bytes()[9].is_ascii_whitespace() {
+                if line.len() > 9 && line.get(..9).is_some_and(|w| w.eq_ignore_ascii_case("delimiter")) && line.as_bytes()[9].is_ascii_whitespace() {
                     if let Some(delim) = line[9..].split_whitespace().next() {
                         self.push(self.i);
                         self.delimiter = delim.to_string();
@@ -945,6 +982,23 @@ mod tests {
         assert!(v.as_str().unwrap().ends_with('…'));
         assert_eq!(parse_hex_binary("\\x00ff"), Some(vec![0, 255]));
         assert_eq!(parse_hex_binary("\\x00ff…"), None);
+        assert!(is_cut_binary(&v) && !is_cut_binary(&json!("\\x00ff")) && !is_cut_binary(&json!("\\x00ff…")));
+    }
+
+    #[tokio::test]
+    async fn binary_is_whole_only_when_asked() {
+        let big = vec![1u8; MAX_BINARY_DISPLAY * 3];
+        let v = as_data(true, async { binary_to_value(&big) }).await;
+        assert_eq!(parse_hex_binary(v.as_str().unwrap()), Some(big.clone()));
+        assert!(is_cut_binary(&binary_to_value(&big)) && is_cut_binary(&as_data(false, async { binary_to_value(&big) }).await));
+    }
+
+    #[test]
+    fn mysql_lines_that_are_not_ascii() {
+        for sql in ["SELECT 'é'", "# Привет", "SELECT 1é", "選択肢です"] {
+            assert_eq!(split_statements(Dialect::Mysql, sql).len(), usize::from(!sql.starts_with('#')), "{sql}");
+        }
+        assert_eq!(split_statements(Dialect::Mysql, "DELIMITER //\nSELECT 'é'//").len(), 1);
     }
 }
 

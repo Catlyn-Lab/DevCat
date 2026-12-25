@@ -18,7 +18,19 @@ export interface SectionProps {
   cfg: ConnectionConfig;
   set: (patch: Partial<ConnectionConfig>) => void;
   setOpt: (key: string, value: string | null) => void;
+  problem?: Problem | null;
 }
+
+/** What stops a save, shown at its field. */
+export interface Problem {
+  field: "name" | "host" | "url" | "filePath" | "driverJars" | "port" | "sshPort";
+  message: string;
+}
+
+export const badPort = (port: number | null | undefined) => port != null && (port < 1 || port > 65535);
+export const PORT_MESSAGE = "Port must be 1-65535.";
+/** The message for one of `fields`, when that's what is wrong. */
+const problemAt = (problem: Problem | null | undefined, field: Problem["field"]) => (problem?.field === field ? problem.message : undefined);
 
 export const COLOR_PRESETS: { value: string | null; label: string }[] = [
   { value: null, label: "None" },
@@ -76,7 +88,7 @@ export function jdbcName(url: string): string {
 const NEW_PROJECT = "\u0000new";
 
 /** `noProject`: an SSH session variant (it lives in its session's project). */
-export function IdentitySection({ cfg, set, noProject }: SectionProps & { noProject?: boolean }) {
+export function IdentitySection({ cfg, set, noProject, problem }: SectionProps & { noProject?: boolean }) {
   const projects = useConnections((s) => s.projects);
   const pickProject = async (value: string) => {
     if (value !== NEW_PROJECT) return set({ projectId: value || null });
@@ -85,8 +97,8 @@ export function IdentitySection({ cfg, set, noProject }: SectionProps & { noProj
   };
   return (
     <>
-      <Row label="Name">
-        <Input autoFocus value={cfg.name} placeholder={suggestName(cfg) || "My connection"} onChange={(e) => set({ name: e.target.value })} />
+      <Row label="Name" error={problemAt(problem, "name")}>
+        <Input autoFocus value={cfg.name} aria-invalid={!!problemAt(problem, "name") || undefined} placeholder={suggestName(cfg) || "My connection"} onChange={(e) => set({ name: e.target.value })} />
       </Row>
       <Row label="Color" hint={cfg.color === "#ef4444" ? "Production — DevCat will highlight this connection in red." : undefined}>
         <div className="flex h-7 items-center gap-1.5">
@@ -125,7 +137,7 @@ export function IdentitySection({ cfg, set, noProject }: SectionProps & { noProj
   );
 }
 
-export function ServerSection({ cfg, set, useUrl, setUseUrl }: SectionProps & { useUrl: boolean; setUseUrl: (v: boolean) => void }) {
+export function ServerSection({ cfg, set, useUrl, setUseUrl, problem }: SectionProps & { useUrl: boolean; setUseUrl: (v: boolean) => void }) {
   const meta = KIND_META[cfg.kind];
   const canUrl = URL_KINDS.includes(cfg.kind);
   return (
@@ -137,17 +149,19 @@ export function ServerSection({ cfg, set, useUrl, setUseUrl }: SectionProps & { 
         </Row>
       )}
       {useUrl && canUrl ? (
-        <Row label="URL" hint="Credentials in the URL are stored in the OS keychain together with the password.">
-          <Input className="font-mono text-xs!" value={cfg.url ?? ""} placeholder={URL_PLACEHOLDER[cfg.kind]} onChange={(e) => set({ url: e.target.value })} />
+        <Row label="URL" hint="Credentials in the URL are stored in the OS keychain together with the password." error={problemAt(problem, "url")}>
+          <Input className="font-mono text-xs!" aria-invalid={!!problemAt(problem, "url") || undefined} value={cfg.url ?? ""} placeholder={URL_PLACEHOLDER[cfg.kind]} onChange={(e) => set({ url: e.target.value })} />
         </Row>
       ) : (
         <>
-          <Row label="Host">
+          <Row label="Host" error={problemAt(problem, "host") ?? (badPort(cfg.port) ? PORT_MESSAGE : undefined)}>
             <div className="flex gap-1.5">
-              <Input value={cfg.host} placeholder="localhost" onChange={(e) => set({ host: e.target.value })} />
+              <Input value={cfg.host} aria-invalid={!!problemAt(problem, "host") || undefined} placeholder="localhost" onChange={(e) => set({ host: e.target.value })} />
               <Input
                 className="w-24! shrink-0"
                 inputMode="numeric"
+                aria-label="Port"
+                aria-invalid={badPort(cfg.port) || undefined}
                 value={cfg.port ?? ""}
                 placeholder={String(meta.defaultPort ?? "")}
                 onChange={(e) => { const n = parseInt(e.target.value, 10); set({ port: Number.isFinite(n) ? n : null }); }}
@@ -192,22 +206,22 @@ const JDBC_ENCODINGS: [string, string][] = [
   ["UTF-8", "Unicode"],
 ];
 
-export function JdbcSection({ cfg, set, setOpt }: SectionProps) {
+export function JdbcSection({ cfg, set, setOpt, problem }: SectionProps) {
   const remote = !!cfg.ssh?.enabled;
   const where = remote ? `on ${cfg.ssh?.host || "the SSH host"}` : "on this computer";
   return (
     <>
-      <Row label="JDBC URL" hint="As the driver's documentation gives it.">
-        <Input className="font-mono text-xs!" value={cfg.url ?? ""} placeholder="jdbc:sqlbase://192.168.0.3:2155/MYDB" onChange={(e) => set({ url: e.target.value })} />
+      <Row label="JDBC URL" hint="As the driver's documentation gives it." error={problemAt(problem, "url")}>
+        <Input className="font-mono text-xs!" aria-invalid={!!problemAt(problem, "url") || undefined} value={cfg.url ?? ""} placeholder="jdbc:sqlbase://192.168.0.3:2155/MYDB" onChange={(e) => set({ url: e.target.value })} />
       </Row>
       <Row label="Databases" hint={<>Optional, for a server whose driver can't list its databases (SQLBase): their names, separated by commas, and <span className="font-mono">{"{db}"}</span> in the URL where the name goes. The tree shows them all; each connects when first opened.</>}>
         <Input className="font-mono text-xs!" value={cfg.options.databases ?? ""} placeholder="OFFICE, SALES" onChange={(e) => setOpt("databases", e.target.value || null)} />
       </Row>
-      <Row label="Driver jar" hint={<>The vendor's driver, {where}. Several jars: separate them with <span className="font-mono">;</span>. A folder means every jar in it.</>}>
+      <Row label="Driver jar" error={problemAt(problem, "driverJars")} hint={<>The vendor's driver, {where}. Several jars: separate them with <span className="font-mono">;</span>. A folder means every jar in it.</>}>
         {remote ? (
-          <Input className="font-mono text-xs!" value={cfg.options.driverJars ?? ""} placeholder="C:\drivers\SQLBaseJDBC.jar" onChange={(e) => setOpt("driverJars", e.target.value || null)} />
+          <Input className="font-mono text-xs!" aria-invalid={!!problemAt(problem, "driverJars") || undefined} value={cfg.options.driverJars ?? ""} placeholder="C:\drivers\SQLBaseJDBC.jar" onChange={(e) => setOpt("driverJars", e.target.value || null)} />
         ) : (
-          <FileInput value={cfg.options.driverJars ?? ""} placeholder="~/drivers/SQLBaseJDBC.jar" filters={[{ name: "Java archive", extensions: ["jar"] }, { name: "All files", extensions: ["*"] }]} onChange={(v) => setOpt("driverJars", v || null)} />
+          <FileInput invalid={!!problemAt(problem, "driverJars")} value={cfg.options.driverJars ?? ""} placeholder="~/drivers/SQLBaseJDBC.jar" filters={[{ name: "Java archive", extensions: ["jar"] }, { name: "All files", extensions: ["*"] }]} onChange={(v) => setOpt("driverJars", v || null)} />
         )}
       </Row>
       <Row label="Driver class" hint="Optional: found in the jar when it registers itself.">
@@ -221,8 +235,8 @@ export function JdbcSection({ cfg, set, setOpt }: SectionProps) {
       </Row>
       <Row label="Catalog / schema" hint="Optional defaults for queries; the tree shows them all. With several databases, the catalog is the default one.">
         <div className="flex gap-1.5">
-          <Input value={cfg.database ?? ""} placeholder="catalog" onChange={(e) => set({ database: e.target.value || null })} />
-          <Input value={cfg.options.schema ?? ""} placeholder="schema" onChange={(e) => setOpt("schema", e.target.value || null)} />
+          <Input value={cfg.database ?? ""} aria-label="Catalog" placeholder="catalog" onChange={(e) => set({ database: e.target.value || null })} />
+          <Input value={cfg.options.schema ?? ""} aria-label="Schema" placeholder="schema" onChange={(e) => setOpt("schema", e.target.value || null)} />
         </div>
       </Row>
       <div className="my-1 h-px bg-line" />
@@ -246,13 +260,13 @@ export function JdbcSection({ cfg, set, setOpt }: SectionProps) {
   );
 }
 
-export function SqliteSection({ cfg, set, setOpt }: SectionProps) {
+export function SqliteSection({ cfg, set, setOpt, problem }: SectionProps) {
   if (cfg.ssh?.enabled) {
     const host = cfg.ssh.host || "the SSH host";
     return (
       <>
-        <Row label="Database file" hint={`The file's path on ${host} (~/ is your home there). DevCat opens it there with sqlite3; without sqlite3 3.26+ it copies the file here, read-only.`}>
-          <Input className="font-mono" value={cfg.filePath ?? ""} placeholder="/var/lib/app/data.sqlite"
+        <Row label="Database file" error={problemAt(problem, "filePath")} hint={`The file's path on ${host} (~/ is your home there). DevCat opens it there with sqlite3; without sqlite3 3.26+ it copies the file here, read-only.`}>
+          <Input className="font-mono" aria-invalid={!!problemAt(problem, "filePath") || undefined} value={cfg.filePath ?? ""} placeholder="/var/lib/app/data.sqlite"
             onChange={(e) => set({ filePath: e.target.value || null })} />
         </Row>
         <Row label="">
@@ -263,8 +277,9 @@ export function SqliteSection({ cfg, set, setOpt }: SectionProps) {
     );
   }
   return (
-    <Row label="Database file" hint="Choose an existing file, or pick a location to create a new database. On a server? Turn on SSH to open it there.">
+    <Row label="Database file" error={problemAt(problem, "filePath")} hint="Choose an existing file, or pick a location to create a new database. On a server? Turn on SSH to open it there.">
       <FileInput
+        invalid={!!problemAt(problem, "filePath")}
         mode="open+save"
         value={cfg.filePath ?? ""}
         placeholder="/path/to/database.sqlite"
@@ -406,7 +421,7 @@ function Reset({ show, onClick }: { show: boolean; onClick: () => void }) {
 
 /** SSH session (Xshell-style): how to log in, and where the terminal starts. For a variant
  *  (`options.parent`) every field left empty is the session's, shown greyed as its placeholder. */
-export function SshSessionSection({ cfg, set, setOpt }: SectionProps) {
+export function SshSessionSection({ cfg, set, setOpt, problem }: SectionProps) {
   const [hosts, setHosts] = useState<SshConfigHost[]>([]);
   useEffect(() => { api.netSshConfigHosts().then(setHosts).catch(() => {}); }, []);
   const parentId = cfg.options.parent;
@@ -426,15 +441,17 @@ export function SshSessionSection({ cfg, set, setOpt }: SectionProps) {
           </div>
         </Row>
       )}
-      <Row label="Host" hint={alias ? <>Uses <span className="font-mono">{alias.alias}</span> from ~/.ssh/config ({alias.user ? `${alias.user}@` : ""}{alias.host}{alias.port && alias.port !== 22 ? `:${alias.port}` : ""}); fields below override it.</> : "A host name, an IP, or a Host alias from ~/.ssh/config."}>
+      <Row label="Host" error={problemAt(problem, "host") ?? (badPort(cfg.port) ? PORT_MESSAGE : undefined)} hint={alias ? <>Uses <span className="font-mono">{alias.alias}</span> from ~/.ssh/config ({alias.user ? `${alias.user}@` : ""}{alias.host}{alias.port && alias.port !== 22 ? `:${alias.port}` : ""}); fields below override it.</> : "A host name, an IP, or a Host alias from ~/.ssh/config."}>
         <div className="flex gap-1.5">
-          <Input value={cfg.host} list="devcat-ssh-hosts" placeholder={parent?.host || "server.example.com"} onChange={(e) => set({ host: e.target.value })} />
+          <Input value={cfg.host} list="devcat-ssh-hosts" aria-invalid={!!problemAt(problem, "host") || undefined} placeholder={parent?.host || "server.example.com"} onChange={(e) => set({ host: e.target.value })} />
           <datalist id="devcat-ssh-hosts">
             {hosts.map((h) => <option key={h.alias} value={h.alias}>{h.user ? `${h.user}@` : ""}{h.host}</option>)}
           </datalist>
           <Input
             className="w-24! shrink-0"
             inputMode="numeric"
+            aria-label="Port"
+            aria-invalid={badPort(cfg.port) || undefined}
             value={cfg.port ?? ""}
             placeholder={parent?.port ? String(parent.port) : alias ? "" : "22"}
             onChange={(e) => { const n = parseInt(e.target.value, 10); set({ port: Number.isFinite(n) ? n : null }); }}
@@ -505,7 +522,7 @@ function SessionForwards({ cfg, setOpt }: Pick<SectionProps, "cfg" | "setOpt">) 
       <div className="flex flex-col gap-1.5">
         {list.map((f, i) => (
           <div key={i} className="flex items-center gap-1.5">
-            <Select className="w-32! shrink-0" value={f.kind} onChange={(e) => edit(i, { kind: e.target.value as SessionForward["kind"] })}>
+            <Select className="w-32! shrink-0" aria-label="Forward type" value={f.kind} onChange={(e) => edit(i, { kind: e.target.value as SessionForward["kind"] })}>
               <option value="local">Host → here</option>
               <option value="remote">Here → host</option>
               <option value="dynamic">SOCKS</option>
@@ -551,7 +568,7 @@ function SessionForwards({ cfg, setOpt }: Pick<SectionProps, "cfg" | "setOpt">) 
   );
 }
 
-export function RabbitSection({ cfg, set, setOpt }: SectionProps) {
+export function RabbitSection({ cfg, set, setOpt, problem }: SectionProps) {
   const tls = cfg.options.useTls === "true";
   const applyUrl = (text: string) => {
     const p = parseRabbitUrl(text);
@@ -613,6 +630,7 @@ export function RabbitSection({ cfg, set, setOpt }: SectionProps) {
       {modeRow}
       <Row
         label="Management host"
+        error={problemAt(problem, "host") ?? (badPort(cfg.port) ? PORT_MESSAGE : undefined)}
         hint={amqpPort
           ? `${cfg.port} is the AMQP messaging port. DevCat uses the management API, usually on port ${amqpPort} (needs the rabbitmq_management plugin).`
           : "Tip: paste an amqp:// or http:// URL here to fill in everything."}
@@ -620,6 +638,7 @@ export function RabbitSection({ cfg, set, setOpt }: SectionProps) {
         <div className="flex gap-1.5">
           <Input
             value={cfg.host}
+            aria-invalid={!!problemAt(problem, "host") || undefined}
             placeholder="localhost or amqp://user:pass@host:5672/"
             onPaste={(e) => { if (applyUrl(e.clipboardData.getData("text"))) e.preventDefault(); }}
             onChange={(e) => { if (!applyUrl(e.target.value)) set({ host: e.target.value }); }}
@@ -627,6 +646,8 @@ export function RabbitSection({ cfg, set, setOpt }: SectionProps) {
           <Input
             className={clsx("w-24! shrink-0", amqpPort && "border-warn!")}
             inputMode="numeric"
+            aria-label="Port"
+            aria-invalid={badPort(cfg.port) || undefined}
             value={cfg.port ?? ""}
             placeholder="15672"
             onChange={(e) => {
@@ -696,10 +717,10 @@ export function SshSection({ cfg, set }: SectionProps) {
         <Checkbox label={cfg.kind === "jdbc" ? "Run the driver on another computer over SSH" : cfg.kind === "sqlite" ? "Open the file on another computer over SSH" : "Connect through an SSH tunnel"} checked={ssh.enabled} onChange={(v) => up({ enabled: v })} />
       </Row>
       <fieldset disabled={!ssh.enabled} className={clsx("flex flex-col gap-2.5", !ssh.enabled && "opacity-50")}>
-        <Row label="SSH host">
+        <Row label="SSH host" error={ssh.enabled && badPort(ssh.port) ? PORT_MESSAGE : undefined}>
           <div className="flex gap-1.5">
             <Input value={ssh.host} placeholder="bastion.example.com" onChange={(e) => up({ host: e.target.value })} />
-            <Input className="w-24! shrink-0" inputMode="numeric" value={ssh.port || ""} placeholder="22"
+            <Input className="w-24! shrink-0" inputMode="numeric" aria-label="SSH port" aria-invalid={(ssh.enabled && badPort(ssh.port)) || undefined} value={ssh.port ?? ""} placeholder="22"
               onChange={(e) => { const n = parseInt(e.target.value, 10); up({ port: Number.isFinite(n) ? n : 22 }); }} />
           </div>
         </Row>
@@ -804,13 +825,13 @@ export function AdvancedSection({ cfg, set, setOpt }: SectionProps) {
           <div className="flex flex-col gap-1">
             {entries.map(([k, v]) => (
               <div key={k} className="flex gap-1.5">
-                <Input value={k} readOnly className="w-40! shrink-0 font-mono text-xs! text-muted" />
-                <Input value={v} className="font-mono text-xs!" onChange={(e) => setOpt(k, e.target.value)} />
+                <Input value={k} readOnly aria-label="Option name" className="w-40! shrink-0 font-mono text-xs! text-muted" />
+                <Input value={v} aria-label={`Value of ${k}`} className="font-mono text-xs!" onChange={(e) => setOpt(k, e.target.value)} />
                 <IconButton type="button" title="Remove option" onClick={() => setOpt(k, null)}><Trash2 className="size-3.5" /></IconButton>
               </div>
             ))}
             <div className="flex gap-1.5">
-              <Input value={newKey} placeholder="option name" className="w-40! shrink-0 font-mono text-xs!"
+              <Input value={newKey} aria-label="New option name" placeholder="option name" className="w-40! shrink-0 font-mono text-xs!"
                 onChange={(e) => setNewKey(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); addKey(); } }} />
               <IconButton type="button" title="Add option" onClick={addKey}><Plus className="size-3.5" /></IconButton>

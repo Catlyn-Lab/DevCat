@@ -4,7 +4,7 @@
 import clsx from "clsx";
 import { Ban, Check, ChevronRight, CircleAlert, Cpu, FileText, FoldVertical, MessageSquare, RefreshCw, Webhook, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Button, Empty, Spinner } from "../../components/ui";
+import { Button, Empty, ErrorBox, Spinner } from "../../components/ui";
 import { api, errMsg } from "../../lib/api";
 import type { AgentTrace, AgentUsage } from "../../lib/types";
 import { openFile } from "../claude/util";
@@ -39,7 +39,13 @@ export default function TraceView({ tabId, cwd, active }: { tabId: string; cwd: 
   }, [active, busy, load]);
   const model = useMemo(() => (trace ? buildTrace(trace.events) : null), [trace]);
 
-  if (!sessionId || (error && !trace)) return <Empty icon={<FoldVertical className="size-8" />} title="No trace yet">{error ?? "Send a message: every step of the chat shows up here."}</Empty>;
+  if (!sessionId) return <Empty icon={<FoldVertical className="size-8" />} title="No trace yet">Send a message: every step of the chat shows up here.</Empty>;
+  if (error && !trace) return (
+    <div className="h-full overflow-auto">
+      <ErrorBox error={error} />
+      <div className="px-3"><Button loading={loading} onClick={() => void load()}><RefreshCw className="size-3.5" />Retry</Button></div>
+    </div>
+  );
   if (!model || !trace) return <div className="flex h-full items-center justify-center"><Spinner className="size-5" /></div>;
   const helperCalls = Object.keys(trace.helpers).length;
   return (

@@ -651,7 +651,16 @@ impl WireRx for QuicRx {
 #[async_trait::async_trait]
 impl WireTx for QuicTx {
     async fn send(&mut self, m: &HostMsg) -> bool {
-        write_frame(&mut self.0, m).await.is_ok()
+        use devcat_remote_proto::FrameError::TooLarge;
+        match (write_frame(&mut self.0, m).await, m) {
+            (Ok(()), _) => true,
+            // nothing went out: that one call failed, not the connection
+            (Err(TooLarge(n)), HostMsg::Result { id, .. }) => {
+                let err = Some(Value::String(format!("The answer is too large to send ({} MB)", n / (1024 * 1024))));
+                write_frame(&mut self.0, &HostMsg::Result { id: *id, ok: None, err }).await.is_ok()
+            }
+            _ => false,
+        }
     }
 }
 

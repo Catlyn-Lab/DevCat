@@ -654,7 +654,7 @@ export interface AiConversation { markdown: string; messages: number; hidden: bo
 export type ClaudeMsg = { type: string; subtype?: string; [k: string]: unknown };
 
 export interface FileEntry { name: string; path: string; isDir: boolean; size: number; modified?: string | null; git?: string | null; ignored: boolean; /** directory is a nested git repo (has .git) */ isRepo?: boolean }
-export interface SheetData { name: string; rows: string[][]; truncated: boolean }
+export interface SheetData { name: string; rows: string[][]; truncated: boolean; /** why the sheet could not be read (no rows then) */ error?: string | null }
 export interface FilePreview {
   kind: "text" | "markdown" | "image" | "pdf" | "sheet" | "csv" | "docx" | "binary" | "too_large";
   path: string; mime?: string | null; size: number; text?: string | null; language?: string | null;

@@ -12,6 +12,33 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Backup, export and copy keep long binary values whole**: values over 4 KB (images, files) were cut without a word.
+  **Back up again the databases that hold such values**: a backup made with 0.42.0 or older doesn't have them. A JDBC
+  connection can't read them whole yet, so there DevCat now stops and names the column.
+- A PostgreSQL table without a primary key is backed up, exported and copied with each row once.
+- An export of a query with over 1,000,000 rows says so, instead of saving a part of them as if it were all.
+- **Security**:
+  - The libraries that read ZIP, Excel and Word files, connect over SSH and update DevCat are up to date. They had known
+    flaws, some of them critical.
+  - An SSH server that shows another type of key than the recorded one is refused, as one with a changed key is. If the
+    server's keys really changed, the message has the command that forgets the old one.
+  - A paired phone gets no values of Kubernetes Secrets.
+  - A setup file from someone else can't write outside its place in `~/.ssh`, or crash DevCat.
+- **Fixes**:
+  - A long paste into a program that doesn't read its input no longer freezes DevCat.
+  - MySQL: a script with letters like é or 日 in some places no longer fails.
+  - A sheet that can't be read shows why, instead of looking empty. A link to a device file is no longer read forever.
+  - An answer too large for the phone gives an error there, and the connection stays.
+- **Faster**: a change to one tab no longer redraws all of them; long agent answers, Kubernetes logs and big Kubernetes
+  tables take less work; Git, Docker and RabbitMQ aren't asked again and again while nobody looks.
+- **Easier to use**:
+  - **Connections**: the form shows what is missing at its field, checks ports, and keeps what you typed when you go
+    back to the list of types.
+  - Menus work with the keyboard, submenus too, and the list behind stays put.
+  - Kubernetes details always fit the window, and **Esc** closes them.
+  - The query toolbar wraps in a narrow pane.
+  - Light themes have darker red, amber and accent colors, which are easier to read.
+
 ## 0.42.0 - 2026-12-24
 
 - **DevCat Mobile**:

@@ -9,6 +9,9 @@ import type { CellCtx, Column, KindDef } from "./resources";
 
 const ROW_H = 28;
 
+/** Made once: `localeCompare` with options makes one for every comparison. */
+const collator = new Intl.Collator(undefined, { numeric: true });
+
 export function matchesSearch(o: K8sObject, def: KindDef, ctx: CellCtx, q: string): boolean {
   if (!q) return true;
   const hay = [o.metadata.name, o.metadata.namespace ?? ""];
@@ -50,7 +53,7 @@ export default function ResourceTable({
     const keyed = filtered.map((o) => [col.value(o, c), o] as const);
     keyed.sort((a, b) => {
       const [x, y] = [a[0], b[0]];
-      const r = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
+      const r = typeof x === "number" && typeof y === "number" ? x - y : collator.compare(String(x), String(y));
       return (sort.desc ? -r : r) || a[1].metadata.name.localeCompare(b[1].metadata.name);
     });
     return keyed.map((k) => k[1]);
