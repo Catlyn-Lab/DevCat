@@ -99,9 +99,11 @@ function WorkspaceHeader() {
 
   const showMenu = async (e: MouseEvent) => {
     const at = under(e);
-    // one agent's unreadable history doesn't hide the others' folders
-    const [claude, others] = await Promise.allSettled([api.claudeProjects(), api.aiFolders()]);
-    const failed = claude.status === "rejected" && others.status === "rejected";
+    // one agent's unreadable history doesn't hide the others' folders, and a slow one (a network folder
+    // that doesn't answer) doesn't hold the menu
+    const soon = <T,>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, no) => setTimeout(no, 1500))]);
+    const [claude, others] = await Promise.allSettled([soon(api.claudeProjects()), soon(api.aiFolders())]);
+    const failed = claude.status === "rejected" || others.status === "rejected";
     const past = pastFolders(claude.status === "fulfilled" ? claude.value : [], others.status === "fulfilled" ? others.value : [], folderKey)
       .slice(0, 20)
       .map((p): MenuItem => ({
