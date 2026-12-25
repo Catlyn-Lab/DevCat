@@ -89,6 +89,8 @@ interface ProvidersState {
   detecting: boolean;
   /** Provider for new chats. */
   selectedId: string;
+  /** Counts the picks (`selectProvider`), so that picking the same one again is noticed too. */
+  picks: number;
   /** "Manage AI connections" dialog: null = closed; editId = profile to select, newKind = start a new one. */
   manage: { editId: string; newKind?: AiKind } | null;
 }
@@ -104,6 +106,7 @@ export const useProviders = create<ProvidersState>(() => ({
   detect: {},
   detecting: false,
   selectedId: loadSelected(),
+  picks: 0,
   manage: null,
 }));
 
@@ -140,7 +143,7 @@ export async function detectProviders(force = false) {
 
 export function selectProvider(id: string) {
   try { windowStorage.setItem(KEY_SELECTED, id); } catch { /* private mode */ }
-  useProviders.setState({ selectedId: id });
+  useProviders.setState((s) => ({ selectedId: id, picks: s.picks + 1 }));
 }
 
 export async function saveProvider(p: AiProvider): Promise<AiProvider> {

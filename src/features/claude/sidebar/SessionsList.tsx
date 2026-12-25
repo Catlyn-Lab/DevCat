@@ -146,7 +146,7 @@ export function SessionsList({ cwd, sessions, notes, error, loading, query, setQ
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {((sessions?.length ?? 0) > 6 || filters.length > 1 || kind) && (
+      {((sessions?.length ?? 0) > 6 || filters.length > 1) && (
         <div className="flex shrink-0 gap-1 px-2 pb-1">
           <div className="relative min-w-0 flex-1">
             <input
@@ -165,7 +165,7 @@ export function SessionsList({ cwd, sessions, notes, error, loading, query, setQ
               </button>
             )}
           </div>
-          {(filters.length > 1 || kind) && (
+          {filters.length > 1 && (
             <Select className="!h-5.5 w-28 shrink-0 !py-0 !pl-1.5 !text-[12px]" value={kind ?? ""} aria-label="Filter by agent" title="Show the sessions of one agent" onChange={(e) => setKind((e.target.value || null) as AiKind | null)}>
               <option value="">All agents</option>
               {filters.map((k) => <option key={k} value={k}>{KINDS[k].label}</option>)}
@@ -182,7 +182,9 @@ export function SessionsList({ cwd, sessions, notes, error, loading, query, setQ
         ) : sessions === null ? (
           loading && <div className="flex items-center gap-2 px-3 py-1.5 text-[12px] text-faint"><Spinner className="size-3" /> Loading sessions…</div>
         ) : filtered.length === 0 ? (
-          <div className="px-3 py-1.5 text-[12px] text-faint italic">{query ? "No matching session" : kind ? `No ${KINDS[kind].label} sessions in this folder` : "No sessions yet in this folder"}</div>
+          <div className="px-3 py-1.5 text-[12px] text-faint italic">{query ? "No matching session" : kind ? `No ${KINDS[kind].label} sessions in this folder` : "No sessions yet in this folder"}
+            {kind && !!sessions.length && <button type="button" className="mt-1 block text-accent not-italic hover:underline" onClick={() => setKind(null)}>Show all agents</button>}
+          </div>
         ) : (
           filtered.map((s) => editing === s.id ? (
             <div key={`${s.kind}/${s.id}`} className="mx-1 px-1 py-1">

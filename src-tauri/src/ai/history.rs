@@ -914,7 +914,7 @@ pub struct AiFolder {
     pub last_active: Option<String>,
 }
 
-/// The most folders [`folders_for_device`] lists.
+/// The most folders [`folders`] lists.
 const MAX_FOLDERS: usize = 100;
 
 /// The folder a session file says it is of, in its first lines.
@@ -942,8 +942,8 @@ fn file_folders(places: &Places, agent_dir: Option<&Path>) -> Vec<(String, Optio
 
 /// The folders any agent but Claude Code has past sessions in, newest first (Claude Code's are
 /// `claude_projects`; Aider keeps its history in the folder itself, so it can't be searched for).
-/// Only folders that exist here and that a paired device may read.
-async fn folders(places: Places, agent_dir: Option<PathBuf>) -> AppResult<Vec<AiFolder>> {
+/// Only folders `keep` lets through.
+async fn folders(places: Places, agent_dir: Option<PathBuf>, keep: fn(&str) -> bool) -> AppResult<Vec<AiFolder>> {
     let mut found: Vec<(String, Option<String>)> = Vec::new();
     // one CLI's broken or newer store doesn't hide the others
     for (_, root) in &places.antigravity {
@@ -965,13 +965,7 @@ async fn folders(places: Places, agent_dir: Option<PathBuf>) -> AppResult<Vec<Ai
     }
     blocking(move || {
         found.extend(file_folders(&places, agent_dir.as_deref()));
-        let mut by: HashMap<String, Option<String>> = HashMap::new();
-        for (cwd, at) in found {
-            let cwd = if cwd.len() > 1 { cwd.trim_end_matches(['/', '\\']).to_string() } else { cwd };
-            let e = by.entry(cwd).or_default();
-            *e = e.take().max(at);
-        }
-        let mut out: Vec<AiFolder> = by.into_iter().map(|(cwd, last_active)| AiFolder { cwd, last_active }).filter(|f| shareable(&f.cwd)).collect();
+        let mut out: Vec<AiFolder> = each_once(found, cfg!(windows), cfg!(any(windows, target_os = "macos"))).into_iter().filter(|f| keep(&f.cwd)).collect();
         out.sort_by(|a, b| b.last_active.cmp(&a.last_active).then_with(|| a.cwd.cmp(&b.cwd)));
         out.truncate(MAX_FOLDERS);
         out
@@ -979,14 +973,54 @@ async fn folders(places: Places, agent_dir: Option<PathBuf>) -> AppResult<Vec<Ai
     .await
 }
 
-/// A folder on this computer that a paired device may hear of: not an SSH host's, not a private place.
+/// Each folder once, with its newest time, whatever way each agent spells it. The rules are
+/// `same_path_on`'s, given for the same reason.
+fn each_once(found: Vec<(String, Option<String>)>, windows: bool, any_case: bool) -> Vec<AiFolder> {
+    let mut by: HashMap<String, AiFolder> = HashMap::new();
+    for (cwd, at) in found {
+        let cwd = spelled(&cwd, windows);
+        let key = if any_case { cwd.to_ascii_lowercase() } else { cwd.clone() };
+        let f = by.entry(key).or_insert(AiFolder { cwd, last_active: None });
+        f.last_active = f.last_active.take().max(at);
+    }
+    by.into_values().collect()
+}
+
+/// A folder without a trailing separator; on Windows as Windows writes it (`d:/repos` → `D:\repos`).
+fn spelled(cwd: &str, windows: bool) -> String {
+    let s = if cwd.len() > 1 { cwd.trim_end_matches(['/', '\\']) } else { cwd };
+    if !windows || s.contains("://") {
+        return s.to_string();
+    }
+    let mut s = s.replace('/', "\\");
+    if s.as_bytes().get(1) == Some(&b':') {
+        s[..1].make_ascii_uppercase();
+        if s.len() == 2 {
+            s.push('\\');
+        }
+    }
+    s
+}
+
+/// A folder that is on this computer (not an SSH host's) and still there.
+fn is_here(cwd: &str) -> bool {
+    crate::claude::remote::Target::parse(cwd).is_none() && Path::new(cwd).is_absolute() && Path::new(cwd).is_dir()
+}
+
+/// A folder of this computer that a paired device may hear of: not a private place.
 fn shareable(cwd: &str) -> bool {
-    crate::claude::remote::Target::parse(cwd).is_none() && Path::new(cwd).is_absolute() && Path::new(cwd).is_dir() && crate::remote::paths::check(cwd).is_ok()
+    is_here(cwd) && crate::remote::paths::check(cwd).is_ok()
+}
+
+/// [`folders`] of this computer, for its own window.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn ai_folders() -> AppResult<Vec<AiFolder>> {
+    folders(Places::here(), crate::agent::dir().ok().cloned(), is_here).await
 }
 
 /// [`folders`] of this computer, for a paired device (full access only, `dispatch::FULL_ONLY`).
 pub async fn folders_for_device() -> AppResult<Vec<AiFolder>> {
-    folders(Places::here(), crate::agent::dir().ok().cloned()).await
+    folders(Places::here(), crate::agent::dir().ok().cloned(), shareable).await
 }
 
 /// Where each CLI keeps its sessions on this computer.
@@ -1584,8 +1618,22 @@ mod tests {
         d.write("agent/twice.jsonl", &format!("{}\n", json!({ "event": "meta", "id": "t", "cwd": format!("{a}/") })));
         let at = |n: &str| d.0.join(n);
         let places = Places { codex: at("codex"), gemini: at(".gemini"), antigravity: vec![], opencode: at("opencode"), commandcode: at("commandcode"), copilot: at("copilot"), hermes: at("hermes") };
-        let mut got: Vec<String> = folders(places, Some(at("agent"))).await.unwrap().into_iter().map(|f| f.cwd).collect();
+        let mut got: Vec<String> = folders(places, Some(at("agent")), shareable).await.unwrap().into_iter().map(|f| f.cwd).collect();
         got.sort();
         assert_eq!(got, [a, b, c]);
+    }
+
+    #[test]
+    fn a_folder_is_listed_once_however_agents_spell_it() {
+        let list = |found: &[(&str, &str)], windows, any_case| {
+            let mut l: Vec<_> = each_once(found.iter().map(|(c, t)| (c.to_string(), Some(t.to_string()))).collect(), windows, any_case).into_iter().map(|f| (f.cwd, f.last_active.unwrap())).collect();
+            l.sort();
+            l
+        };
+        let own = |l: &[(&str, &str)]| l.iter().map(|(c, t)| (c.to_string(), t.to_string())).collect::<Vec<_>>();
+        assert_eq!(list(&[("d:/repos", "2"), (r"D:\repos", "3"), ("D:/repos/", "1"), ("d:/", "1")], true, true), own(&[(r"D:\", "1"), (r"D:\repos", "3")]));
+        assert_eq!(list(&[("/w/app", "1"), ("/w/app/", "2"), (r"/w/a\b", "1"), ("/", "1")], false, false), own(&[("/", "1"), (r"/w/a\b", "1"), ("/w/app", "2")]));
+        assert_eq!(list(&[("/W/app", "1"), ("/w/app", "2")], false, true).len(), 1);
+        assert_eq!(list(&[("/W/app", "1"), ("/w/app", "2")], false, false).len(), 2);
     }
 }

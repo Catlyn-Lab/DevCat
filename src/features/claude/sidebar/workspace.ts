@@ -6,6 +6,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { create } from "zustand";
 import { localStart } from "../../../lib/remotePath";
 import { useTabs } from "../../../store/tabs";
+import { useProviders } from "../providers";
 import type { AiKind } from "../../../lib/types";
 import type { Tab } from "../../../tabs/types";
 
@@ -15,7 +16,8 @@ const KEY_CWD_BY_PROJECT = "devcat.claude.cwdByProject";
 const KEY_RECENT = "devcat.claude.recent";
 const KEY_IGNORED = "devcat.claude.showIgnored";
 const KEY_SPLIT = "devcat.claude.sessionsOpen";
-/** The agent whose past sessions show (also on another computer); null = every one. */
+/** The agent whose past sessions show, chosen by hand in the list (also on another computer); null = every
+ *  one, nothing stored = the agent picked for new chats. */
 const KEY_KIND = "devcat.claude.sessionKind";
 const MAX_RECENT = 10;
 
@@ -38,7 +40,8 @@ interface WorkspaceState {
   recent: string[];
   showIgnored: boolean;
   sessionsOpen: boolean;
-  sessionKind: AiKind | null;
+  /** undefined: not chosen by hand, the list follows the agent picked for new chats. */
+  sessionKind: AiKind | null | undefined;
   setCwd: (cwd: string | null) => void;
   /** Switch to the folder remembered for a focused project (null = the global one). */
   setProject: (projectId: string | null) => void;
@@ -47,7 +50,7 @@ interface WorkspaceState {
   forgetRecent: (cwd: string) => void;
   setShowIgnored: (v: boolean) => void;
   setSessionsOpen: (v: boolean) => void;
-  setSessionKind: (k: AiKind | null) => void;
+  setSessionKind: (k: AiKind | null | undefined) => void;
 }
 
 export const useWorkspace = create<WorkspaceState>((set, get) => ({
@@ -56,7 +59,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   recent: load<string[]>(KEY_RECENT, []),
   showIgnored: load(KEY_IGNORED, false),
   sessionsOpen: load(KEY_SPLIT, true),
-  sessionKind: load<AiKind | null>(KEY_KIND, null),
+  sessionKind: load<AiKind | null | undefined>(KEY_KIND, undefined),
   setCwd: (cwd) => {
     const project = get().project;
     if (project) save(KEY_CWD_BY_PROJECT, { ...load<Record<string, string>>(KEY_CWD_BY_PROJECT, {}), [project]: cwd ?? undefined });
@@ -83,8 +86,17 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
   setShowIgnored: (showIgnored) => { save(KEY_IGNORED, showIgnored); set({ showIgnored }); },
   setSessionsOpen: (sessionsOpen) => { save(KEY_SPLIT, sessionsOpen); set({ sessionsOpen }); },
-  setSessionKind: (sessionKind) => { save(KEY_KIND, sessionKind); set({ sessionKind }); },
+  setSessionKind: (sessionKind) => {
+    if (sessionKind === undefined) localStorage.removeItem(KEY_KIND);
+    else save(KEY_KIND, sessionKind);
+    set({ sessionKind });
+  },
 }));
+
+// picking an agent for new chats: the Sessions list follows it again
+useProviders.subscribe((s, prev) => {
+  if (s.picks !== prev.picks) useWorkspace.getState().setSessionKind(undefined);
+});
 
 /** The folder a tab is "in" for the recent list: chats (not ghost ones), shells and SFTP. */
 function recentFolder(t: Tab | undefined): string | null {
