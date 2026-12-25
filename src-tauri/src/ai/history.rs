@@ -1292,6 +1292,27 @@ mod tests {
         assert_eq!(l[0].updated_at.as_deref(), Some("2026-12-15T03:57:23.886Z"));
         assert_eq!(turns(&agy_find(&d.0, "a1").await.unwrap().unwrap()), [(true, "Fix the total"), (false, "Fixed.")]);
         assert_eq!(uri_path("file:///c%3A/My%20App").as_deref(), Some("c:/My App"));
+        // a Windows folder, as `agy` has written it over time, is the one picked in DevCat
+        for uri in ["file:///d:/repos", "file:///d%3A/repos", "file:///D:/repos", "file://D:/repos"] {
+            assert!(crate::claude::sessions::same_path_on(r"D:\repos", &uri_path(uri).unwrap(), true, true), "{uri}");
+        }
+    }
+
+    /// The whole way on Windows, where the picked folder has `\`.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn antigravity_conversations_of_a_windows_folder() {
+        let d = Dir::new();
+        d.db("conversation_summaries.db", r#"
+            CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, title text, workspace_uris text, last_modified_time datetime, nesting_depth integer);
+            INSERT INTO conversation_summaries VALUES
+              ('a1', 'Repos', '["file:///d:/repos"]', '2026-12-15 03:57:23+00:00', 0),
+              ('a2', 'Below', '["file:///d:/repos/app"]', '2026-12-15 03:58:23+00:00', 0);"#).await;
+        for id in ["a1", "a2"] {
+            d.jsonl(&format!("brain/{id}/.system_generated/logs/transcript_full.jsonl"), &[json!({ "type": "USER_INPUT", "content": "hi" })]);
+        }
+        let l = agy_list(&d.0, &[r"D:\repos".to_string()]).await.unwrap();
+        assert_eq!(l.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["a1"]);
     }
 
     #[tokio::test]

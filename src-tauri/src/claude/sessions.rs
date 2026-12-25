@@ -100,12 +100,18 @@ pub(crate) fn dir_cwd(dir: &Path) -> Option<String> {
 }
 
 pub(crate) fn same_path(a: &str, b: &str) -> bool {
-    let norm = |s: &str| s.trim_end_matches(['/', '\\']).to_string();
-    if cfg!(any(windows, target_os = "macos")) {
-        norm(a).eq_ignore_ascii_case(&norm(b))
-    } else {
-        norm(a) == norm(b)
-    }
+    same_path_on(a, b, cfg!(windows), cfg!(any(windows, target_os = "macos")))
+}
+
+/// [`same_path`] with the system's rules given, so that Windows' are tested everywhere. `windows`:
+/// `\` and `/` are the same (an agent may write `d:/repos` for `D:\repos`); elsewhere `\` can be
+/// part of a name.
+pub(crate) fn same_path_on(a: &str, b: &str, windows: bool, any_case: bool) -> bool {
+    let norm = |s: &str| {
+        let s = s.trim_end_matches(['/', '\\']);
+        if windows { s.replace('\\', "/") } else { s.to_string() }
+    };
+    if any_case { norm(a).eq_ignore_ascii_case(&norm(b)) } else { norm(a) == norm(b) }
 }
 
 /// Every project dir holding sessions for `cwd` (raw and symlink-resolved spellings,
@@ -779,6 +785,16 @@ fn rename_in(path: &Path, session_id: &str, title: &str) -> AppResult<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn folders_compare_by_the_systems_rules() {
+        let windows = |a, b| same_path_on(a, b, true, true);
+        assert!(windows(r"D:\repos", "d:/repos") && windows(r"D:\repos\app\", "D:/repos/app") && windows(r"D:\", "d:/"));
+        assert!(!windows(r"D:\repos", "d:/repos/app") && !windows(r"D:\repos", "c:/repos"));
+        // elsewhere `\` is a character like any other
+        assert!(!same_path_on(r"/w/a\b", "/w/a/b", false, true) && !same_path_on(r"/w/a\b", "/w/a/b", false, false));
+        assert!(same_path_on("/W/app/", "/w/app", false, true) && !same_path_on("/W/app", "/w/app", false, false));
+    }
 
     fn temp_root() -> PathBuf {
         let d = std::env::temp_dir().join(format!("devcat-sessions-{}", uuid::Uuid::new_v4()));
