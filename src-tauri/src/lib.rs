@@ -636,6 +636,7 @@ pub fn run() {
             ai::ai_providers_list,
             ai::usage::ai_usage,
             ai::history::ai_sessions,
+            ai::history::ai_folders,
             ai::history::ai_conversation,
             ai::ai_agent_models,
             ai::ai_provider_save,

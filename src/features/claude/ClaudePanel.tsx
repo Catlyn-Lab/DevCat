@@ -2,7 +2,7 @@
 // The AI connection new chats use is picked in the sidebar header (ProviderPicker).
 import clsx from "clsx";
 import {
-  Copy, FolderGit2, FolderOpen, FolderSearch, GitBranch, History, Plus, RefreshCw, Sparkles, Terminal, X, Server, SquareTerminal,
+  Copy, FolderGit2, FolderOpen, FolderSearch, GitBranch, History, Plus, RefreshCw, Terminal, X, Server, SquareTerminal,
 } from "lucide-react";
 import { AiTerminalIcon } from "../../components/ui/AppIcons";
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
@@ -15,6 +15,7 @@ import { useContextMenu, type MenuItem } from "../connections/ContextMenu";
 import { basename, copyText, relTime, revealPath, REVEAL_LABEL } from "../files/format";
 import { openGitRepo } from "../git/open";
 import { openClaudeWorkspace } from "./open";
+import { pastFolders } from "./history";
 import { useSelectedProvider } from "./providers";
 import { useAgent } from "../agent/store";
 import { AgentJobs } from "../agent/Jobs";
@@ -84,7 +85,7 @@ function NoFolder() {
   );
 }
 
-/** Current folder + picker menu (open…, recents, projects with Claude history). */
+/** Current folder + picker menu (open…, recents, folders with past sessions). */
 function WorkspaceHeader() {
   const cwd = useWorkspace((s) => s.cwd);
   const recent = useWorkspace((s) => s.recent);
@@ -98,38 +99,32 @@ function WorkspaceHeader() {
 
   const showMenu = async (e: MouseEvent) => {
     const at = under(e);
-    let projects: MenuItem[] = [];
-    try {
-      const list = await api.claudeProjects();
-      projects = [...list]
-        .sort((a, b) => (b.lastActive ?? "").localeCompare(a.lastActive ?? ""))
-        .slice(0, 20)
-        .map((p) => ({
-          label: `${tildify(p.cwd)}  ·  ${p.sessionCount} session${p.sessionCount === 1 ? "" : "s"}${p.lastActive ? ` · ${relTime(p.lastActive)}` : ""}`,
-          icon: <History className="size-3.5" />,
-          onClick: () => setCwd(p.cwd),
-        }));
-    } catch {
-      projects = [{ label: "Unavailable", disabled: true, onClick: () => {} }];
-    }
+    // one agent's unreadable history doesn't hide the others' folders
+    const [claude, others] = await Promise.allSettled([api.claudeProjects(), api.aiFolders()]);
+    const failed = claude.status === "rejected" && others.status === "rejected";
+    const past = pastFolders(claude.status === "fulfilled" ? claude.value : [], others.status === "fulfilled" ? others.value : [], folderKey)
+      .slice(0, 20)
+      .map((p): MenuItem => ({
+        label: `${tildify(p.cwd)}${p.claude ? `  ·  ${p.claude} Claude Code session${p.claude === 1 ? "" : "s"}` : ""}${p.lastActive ? `  ·  ${relTime(p.lastActive)}` : ""}`,
+        icon: <History className="size-3.5" />,
+        onClick: () => setCwd(p.cwd),
+      }));
     const items: MenuItem[] = [
       { label: "Open folder…", icon: <FolderOpen className="size-3.5" />, onClick: () => void pickFolder() },
       { label: "Open folder on SSH host…", icon: <Server className="size-3.5" />, onClick: openRemoteFolderDialog },
-      ...(isClaude
-        ? [{ label: "Projects with Claude history", icon: <Sparkles className="size-3.5" />, submenu: projects.length ? projects : [{ label: "None found", disabled: true, onClick: () => {} }] } as MenuItem]
-        : []),
+      { label: "Folders with past sessions", icon: <History className="size-3.5" />, submenu: past.length ? past : [{ label: failed ? "Unavailable" : "None found", disabled: true, onClick: () => {} }] },
     ];
-    const others = recent.filter((r) => r !== cwd);
+    const recents = recent.filter((r) => r !== cwd);
     // in focus, the project's folders; the others (picking one makes it the project's) under a submenu
     const focus = useConnections.getState().focusProjectId;
-    const mine = focus ? others.filter((r) => inProjectFolder(r, focus)) : others;
-    const elsewhere = others.filter((r) => !mine.includes(r));
+    const mine = focus ? recents.filter((r) => inProjectFolder(r, focus)) : recents;
+    const elsewhere = recents.filter((r) => !mine.includes(r));
     const folderItem = (r: string): MenuItem => ({ label: tildify(r), icon: isRemote(r) ? <Server className="size-3.5" /> : <FolderOpen className="size-3.5" />, onClick: () => setCwd(r) });
-    if (others.length) {
+    if (recents.length) {
       items.push("separator");
       items.push(...mine.map(folderItem));
       if (elsewhere.length) items.push({ label: "Other folders", icon: <FolderOpen className="size-3.5" />, submenu: elsewhere.map(folderItem) });
-      items.push({ label: "Clear recent folders", icon: <X className="size-3.5" />, onClick: () => others.forEach(forgetRecent) });
+      items.push({ label: "Clear recent folders", icon: <X className="size-3.5" />, onClick: () => recents.forEach(forgetRecent) });
     }
     if (cwd) {
       items.push(
@@ -221,7 +216,8 @@ function Workspace({ cwd }: { cwd: string }) {
   const isAgent = selected.kind === "agent";
   const [sessions, setSessions] = useState<AiSession[] | null>(null);
   const [notes, setNotes] = useState<AiSessions["notes"]>([]);
-  const sessionKind = useWorkspace((s) => s.sessionKind);
+  const chosenKind = useWorkspace((s) => s.sessionKind);
+  const sessionKind = chosenKind === undefined ? selected.kind : chosenKind;
   const setSessionKind = useWorkspace((s) => s.setSessionKind);
   const [sessErr, setSessErr] = useState<string | null>(null);
   const [sessLoading, setSessLoading] = useState(false);
@@ -290,7 +286,7 @@ function Workspace({ cwd }: { cwd: string }) {
         }}
       >
         <div className="flex h-full flex-col">
-          <SectionHeader title="Sessions" open={sessionsOpen} onToggle={toggleSessions} count={sessions?.length}>
+          <SectionHeader title="Sessions" open={sessionsOpen} onToggle={toggleSessions} count={sessions?.filter((s) => !sessionKind || s.kind === sessionKind).length}>
             <IconButton title="Refresh sessions" className="size-5.5" onClick={() => { void loadSessions(true); void refreshGit(cwd); }}>
               <Spin icon={RefreshCw} spinning={sessLoading} className="size-3.5" />
             </IconButton>

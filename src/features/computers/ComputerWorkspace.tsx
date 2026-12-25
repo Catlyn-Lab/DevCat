@@ -95,7 +95,7 @@ export function ComputerWorkspace({ c }: { c: Computer }) {
   const [sessions, setSessions] = useState<AiSession[] | null>(null);
   const [notes, setNotes] = useState<AiSessions["notes"]>([]);
   const [old, setOld] = useState<string | null>(null);
-  const sessionKind = useWorkspace((s) => s.sessionKind);
+  const sessionKind = useWorkspace((s) => s.sessionKind) ?? null; // (the agent picked here says nothing about that computer)
   const setSessionKind = useWorkspace((s) => s.setSessionKind);
   const [sessErr, setSessErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);

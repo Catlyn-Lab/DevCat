@@ -7,7 +7,7 @@ import type {
   UpdateInfo,
   GitRepo, GitLogQuery, GitCommit, GitCommitDetail, GitBlame, GitRefs, GitStash, CommitAction, RemoteOpts,
   AiDetect, AiProvider, AiUsage,
-  ClaudeInfo, ClaudeProject, ClaudeStartOptions, FileEntry, FilePreview, FileVersions, GitStatus, SessionMeta, AiSession, AiSessions, AiConversation,
+  AiFolder, ClaudeInfo, ClaudeProject, ClaudeStartOptions, FileEntry, FilePreview, FileVersions, GitStatus, SessionMeta, AiSession, AiSessions, AiConversation,
   TodoChange, TodoList, TodoSummary,
   Note, ConnectionConfig, ExecOptions, NetKind, NetProfile, NetProfileFull, NetHelperStatus, NetStatus, NetTools, Project, McpSyncPlan, McpApproval, ProjectClone, ProjectClones, McpAuditEntry, Memory, MemoryKind, MemoryPlace, PlaceMemories, ClaudeImportPlan, MemorySyncReport, MemoryPeer, MemoryPeersStatus, MemoryTicket, MemoryPeerReport, MemorySyncActivity, SshConfigHost, ForwardStatus, TrafficSample, HistoryEntry, NodeKind, QueryResult, RowChange,
   SavedQuery, SchemaSnapshot, TableDataPage, TableDataRequest, TableRef, TableStructure, TreeNode, Bookmark,
@@ -222,6 +222,8 @@ export const api = {
   claudeProjects: () => invoke<ClaudeProject[]>("claude_projects"),
   claudeSessions: (cwd: string) => invoke<SessionMeta[]>("claude_sessions", { cwd }),
   /** Every coding agent's past sessions of a folder, newest first. */
+  /** Folders with past sessions of the agents other than Claude Code (its own: `claudeProjects`). */
+  aiFolders: () => invoke<AiFolder[]>("ai_folders"),
   aiSessions: (cwd: string) => invoke<AiSessions>("ai_sessions", { cwd }),
   aiConversation: (cwd: string, s: Pick<AiSession, "id" | "kind" | "providerId">) => invoke<AiConversation>("ai_conversation", { kind: s.kind, cwd, sessionId: s.id, providerId: s.providerId ?? null }),
   claudeTranscript: (cwd: string, sessionId: string) => invoke<unknown[]>("claude_transcript", { cwd, sessionId }),

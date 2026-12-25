@@ -632,6 +632,8 @@ export interface ClaudeRunInfo {
   startedAt?: number;
 }
 export interface ClaudeProject { cwd: string; sessionCount: number; lastActive?: string | null }
+/** A folder with past sessions of an agent other than Claude Code. */
+export interface AiFolder { cwd: string; lastActive?: string | null }
 export interface SessionMeta {
   id: string; title: string; firstPrompt?: string | null; lastPrompt?: string | null;
   createdAt?: string | null; updatedAt?: string | null; messageCount: number; gitBranch?: string | null; costUsd?: number | null;
