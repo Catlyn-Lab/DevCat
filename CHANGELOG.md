@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.43.1 - 2026-12-25
+
 - **AI workspace, Windows**: the Sessions list shows Antigravity's past sessions of the folder (#319). They were left out
   because Antigravity writes the folder with `/`.
 
