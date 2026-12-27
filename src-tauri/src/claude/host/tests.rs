@@ -528,6 +528,35 @@ fn claudes_hooks_keep_their_address() {
     nothing_left(&d);
 }
 
+#[test]
+fn a_status_written_into_the_terminal_is_followed_through_the_host() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = data();
+    let agy = d.join("agy");
+    // stands for `agy`: each line typed comes out as its status
+    std::fs::write(&agy, "#!/bin/sh\nstty -echo\necho \"ready $AGY_CLI_OSC7501;\"\nwhile read l; do printf '\\033]7501;%s:app=antigravity\\007' \"$l\"; done\n").unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = App::start(&d, &[]);
+    let id = a.ask(json!({ "do": "open", "program": agy, "args": [], "cwd": d })).as_str().unwrap().to_string();
+    a.until(&id, "ready on;");
+    assert_eq!(a.hosted(), 1);
+    let say = |a: &mut App, l: &str| a.ask(json!({ "do": "write", "id": id, "data": format!("{l}\r") }));
+    let status = |a: &mut App, s: &str| soon(s, || a.ask(json!({ "do": "agent", "id": id }))["status"] == s);
+    say(&mut a, "state=working");
+    status(&mut a, "working");
+    a.die();
+    let mut b = App::start(&d, &[]);
+    b.ask(json!({ "do": "recover" }));
+    status(&mut b, "working");
+    say(&mut b, "state=blocked:kind=permission");
+    status(&mut b, "waiting");
+    say(&mut b, "state=done");
+    status(&mut b, "idle");
+    b.quit();
+    std::fs::remove_file(agy).unwrap();
+    nothing_left(&d);
+}
+
 /// Greet the host as someone who thinks the token is `token`.
 async fn greet(run: &RunFile, token: &str, protocol: u32, want: &str) -> io::Result<Welcome> {
     let s = os::connect(&run.endpoint).await?;

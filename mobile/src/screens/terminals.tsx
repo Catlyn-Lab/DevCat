@@ -4,6 +4,7 @@ import { CheckCircle2, ChevronRight, Laptop, Plus, Smartphone, Sparkles, Termina
 import clsx from "clsx";
 import { useEffect, useState } from "react";
 import { launchModeArgs, launchModes } from "../../../src/features/computers/running";
+import { isAgentTerminal } from "../lib/agentkind";
 import { useTermTitles } from "../lib/titles";
 import { host, nav, refreshAgents, toastErr, useApp } from "../lib/store";
 import type { PtyInfo } from "../lib/types";
@@ -68,8 +69,8 @@ export function Terminals() {
   };
 
   const newest = (a: PtyInfo, b: PtyInfo) => b.startedAt - a.startedAt;
-  const shells = terms.filter((t) => !t.agent && shown(t.cwd)).sort(newest);
-  const agentTerms = terms.filter((t) => t.agent && shown(cwdOf(t, agents[t.id]))).sort(newest);
+  const shells = terms.filter((t) => !isAgentTerminal(t) && shown(t.cwd)).sort(newest);
+  const agentTerms = terms.filter((t) => isAgentTerminal(t) && shown(cwdOf(t, agents[t.id]))).sort(newest);
 
   return (
     <Screen title="Terminal" sub="Runs on the computer" tab="terminals" className="space-y-3 p-3">

@@ -227,7 +227,7 @@ pub fn audited(device: &str, cmd: &str, args: &Value, r: &CallResult) -> bool {
     if NOT_AUDITED.contains(&cmd) || (r.is_ok() && READS.contains(&cmd)) {
         return false;
     }
-    if !matches!(cmd, "claude_transcript" | "claude_subagents" | "claude_subagent_transcript") {
+    if !matches!(cmd, "claude_transcript" | "claude_subagents" | "claude_subagent_transcript" | "ai_transcript") {
         return r.is_err() || !audit_skip(cmd, args);
     }
     // not there (yet): asked for again and again too
@@ -308,6 +308,8 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             "chats": crate::agent::list(),
             // Claude Code chats phones started (claude_chat.rs)
             "claude": super::claude_chat::list(&client.device.id),
+            // the agent kinds besides Claude Code whose terminals can be read as a chat (`ai_transcript`)
+            "transcripts": crate::ai::transcript::KINDS,
         })),
         "pty_open" => {
             let cwd: String = a!("cwd");
@@ -321,7 +323,9 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             if cwd.starts_with(&format!("{}{}", crate::claude::remote::SCHEME, crate::claude::remote::SESSION_PREFIX)) {
                 return Err(json!("SSH sessions open from DevCat on your computer only."));
             }
-            let (program, args_, env) = match provider.filter(|p| !p.is_empty()) {
+            let provider = provider.filter(|p| !p.is_empty());
+            let connection = provider.as_deref().and_then(crate::ai::kind_of);
+            let (program, args_, env) = match provider {
                 Some(pid) => {
                     let l = crate::ai::launch(&pid, args_).await.map_err(|e| json!(e.to_string()))?;
                     (Some(l.program), l.args, l.env)
@@ -330,7 +334,7 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             };
             let origin = device_origin(client.is_computer(), &client.device.name);
             let sink = crate::events::sink();
-            let id = crate::claude::pty::open(sink, &cwd, program, args_, env, cols, rows, &origin).await.map_err(|e| json!(e.to_string()))?;
+            let id = crate::claude::pty::open_for(connection, sink, &cwd, program, args_, env, cols, rows, &origin).await.map_err(|e| json!(e.to_string()))?;
             {
                 let mut opened = OPENED_BY.lock();
                 // drop the terminals that ended meanwhile (the map stays small)
@@ -452,6 +456,15 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
             let (from, head) = (arg::<Option<usize>>(args, "from")?.unwrap_or(0), arg::<Option<bool>>(args, "head")?.unwrap_or(false));
             let page = crate::claude::subagents::claude_subagent_transcript(local_folder(a!("cwd"))?, a!("sessionId"), a!("agentId"), from, head).await;
             out(page.map(|p| json!({ "total": p.total, "entries": p.entries.into_iter().map(compact_entry).collect::<Vec<_>>(), "prompt": p.prompt })))
+        }
+        // Another agent's conversation as `claude_transcript` entries, for the chat of its terminal
+        // (ai/transcript.rs): the same rules, what's new from `from`, without tool output. The phone
+        // names a folder and ids, never a file.
+        "ai_transcript" => {
+            let (kind, cwd, id): (String, String, String) = (a!("kind"), local_folder(a!("cwd"))?, a!("sessionId"));
+            let (provider, from) = (arg::<Option<String>>(args, "providerId")?, arg::<Option<usize>>(args, "from")?.unwrap_or(0));
+            let page = crate::ai::transcript::page(&kind, cwd, id, provider, from).await;
+            out(page.map(|(total, entries)| json!({ "total": total, "entries": entries.into_iter().map(compact_entry).collect::<Vec<_>>() })))
         }
         // the folders any coding agent has past chats in, for the phone's History (FULL_ONLY)
         "ai_folders" => out(crate::ai::history::folders_for_device().await),
@@ -724,6 +737,7 @@ pub fn audit_detail(cmd: &str, args: &Value) -> Option<String> {
     let d = match cmd {
         "claude_transcript" | "claude_subagents" => id("sessionId").map(|v| format!("session {v}")),
         "claude_subagent_transcript" => id("sessionId").map(|v| format!("session {v}, agent {}", id("agentId").unwrap_or_default())),
+        "ai_transcript" => id("sessionId").map(|v| format!("{} session {v}", id("kind").unwrap_or_default())),
         "db_execute" => s("script").map(|q| {
             let q: String = q.split_whitespace().collect::<Vec<_>>().join(" ");
             if q.chars().count() > 160 { format!("{}…", q.chars().take(160).collect::<String>()) } else { q }
@@ -828,6 +842,27 @@ mod tests {
         }
     }
 
+    /// Another agent's transcript goes where Claude Code's goes: a folder of this computer, a name
+    /// for an id, read-only devices too.
+    #[tokio::test]
+    async fn another_agents_transcript_goes_where_claude_codes_goes() {
+        for access in ["full", "readonly"] {
+            let c = Client::for_test(access, "android", "app");
+            let id = uuid::Uuid::new_v4().to_string();
+            let ask = |cwd: &str, kind: &str, id: &str| json!({ "cwd": cwd, "kind": kind, "sessionId": id, "from": 0 });
+            let refused = async |args: Value| call(&c, "ai_transcript", &args).await.unwrap_err().as_str().unwrap().to_string();
+            // past the access check, to the conversation that isn't there
+            let e = refused(ask("/no/such/folder", "antigravity", &id)).await;
+            assert!(e.contains("not found"), "{access}: {e}");
+            assert!(refused(ask("ssh://devbox/srv/app", "antigravity", &id)).await.contains("SSH hosts"));
+            assert!(refused(ask("/w", "antigravity", "../../secret")).await.contains("Invalid session id"));
+            for kind in ["claude", "codex", "agent", ""] {
+                assert!(refused(ask("/w", kind, &id)).await.contains("can't show"), "{kind}");
+            }
+            assert_eq!(call(&c, "agents", &json!({})).await.unwrap()["transcripts"], json!(["antigravity"]));
+        }
+    }
+
     /// The phone's Claude Code chats come with the `agents` answer, for read-only phones too.
     #[tokio::test]
     async fn agents_lists_claude_chats() {
@@ -912,12 +947,29 @@ mod tests {
     }
 
     #[test]
+    fn another_agents_transcript_is_asked_for_as_claude_codes_is() {
+        for cmd in ["ai_transcript", "claude_transcript"] {
+            assert!(may_call(true, cmd) && may_call(false, cmd), "a read: {cmd}");
+            assert!(!WRITES.contains(&cmd) && !FULL_ONLY.contains(&cmd) && !NOT_AUDITED.contains(&cmd) && !READS.contains(&cmd));
+        }
+        let args = json!({ "kind": "antigravity", "cwd": "/w", "sessionId": "s1", "from": 9 });
+        assert_eq!(audit_detail("ai_transcript", &args).unwrap(), "antigravity session s1");
+        let ok = Ok(Value::Null);
+        let device = "d-ai-transcript";
+        assert!(audited(device, "ai_transcript", &args, &ok));
+        assert!(!audited(device, "ai_transcript", &json!({ "kind": "antigravity", "sessionId": "s1", "from": 0 }), &ok), "one row for an open chat's reads");
+        assert!(audited(device, "ai_transcript", &json!({ "kind": "antigravity", "sessionId": "s2" }), &ok));
+        assert!(audited(device, "ai_transcript", &args, &Err(json!("Invalid session id: x"))), "a refusal is logged");
+    }
+
+    #[test]
     fn a_device_learns_which_terminals_are_its_own_and_who_else_shows_them() {
         let info = crate::claude::pty::PtyInfo {
             id: "t".into(),
             cwd: "/w".into(),
             program: "claude".into(),
             agent: true,
+            agent_kind: None,
             origin: "computer:PC".into(),
             started_at: 1,
             cols: 80,

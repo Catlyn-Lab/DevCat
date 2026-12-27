@@ -57,6 +57,19 @@ A session that started sub-agents has a row for them under the chat. Each one op
 also from the card of the step that started it. Nothing can be sent to a sub-agent from the phone. The computer needs a
 DevCat new enough to list them.
 
+### Other coding agents
+
+The Chats tab lists every terminal that runs a coding agent (Antigravity, Codex, opencode, Cursor…), not only Claude
+Code. A plain shell stays in the Terminal tab.
+
+An **Antigravity** terminal (`agy`) on the computer opens as a chat too, with **Screen** beside it. Its menus show as
+buttons, and DevCat tells you when it finishes or asks. The computer reads `agy`'s own conversation log for the chat.
+It needs a DevCat new enough to do that: with an older one, the terminal opens as its screen. Terminals on SSH hosts
+show their screen only. Other agents show their screen.
+
+Which conversation a terminal is on comes from the log that `agy` holds open. On Windows that can't be read, so
+DevCat takes the newest conversation of that folder, and shows no chat while it can't tell two terminals apart.
+
 ## Building
 
 The frontend is `mobile/src` (React, built by `mobile/vite.config.ts`); the native side is `mobile/src-tauri` (Tauri 2). Both share the wire protocol in `crates/remote-proto` with the desktop app (`src-tauri/src/remote`).

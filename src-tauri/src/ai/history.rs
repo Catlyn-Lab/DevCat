@@ -98,12 +98,12 @@ pub(crate) struct Turn {
 }
 
 #[derive(Debug, Clone, Default)]
-struct Chat {
-    id: String,
+pub(super) struct Chat {
+    pub(super) id: String,
     cwd: String,
     title: Option<String>,
     created: Option<String>,
-    updated: Option<String>,
+    pub(super) updated: Option<String>,
     branch: Option<String>,
     turns: Vec<Turn>,
     /// Listed before and not changed since: its text wasn't read again.
@@ -113,6 +113,9 @@ struct Chat {
 }
 
 impl Chat {
+    pub(super) fn folder(&self) -> &str {
+        &self.cwd
+    }
     fn say(&mut self, user: bool, text: &str) {
         let text = text.trim();
         if !text.is_empty() {
@@ -197,7 +200,7 @@ fn env_dir(var: &str) -> Option<PathBuf> {
 }
 
 /// The folder as given and with its links resolved (`/tmp` and `/private/tmp`).
-fn spellings(cwd: &str) -> Vec<String> {
+pub(super) fn spellings(cwd: &str) -> Vec<String> {
     let mut v = vec![cwd.to_string()];
     if let Ok(c) = std::fs::canonicalize(cwd) {
         let c = c.to_string_lossy().trim_start_matches(r"\\?\").to_string();
@@ -208,7 +211,7 @@ fn spellings(cwd: &str) -> Vec<String> {
     v
 }
 
-fn in_folder(folder: &[String], cwd: &str) -> bool {
+pub(super) fn in_folder(folder: &[String], cwd: &str) -> bool {
     !cwd.is_empty() && folder.iter().any(|f| same_path(f, cwd))
 }
 
@@ -218,7 +221,7 @@ fn too_long(path: &Path) -> bool {
 }
 
 /// The lines of a file; of one larger than [`MAX_READ`] those of its start and of its end.
-fn lines(path: &Path) -> impl Iterator<Item = String> {
+pub(super) fn lines(path: &Path) -> impl Iterator<Item = String> {
     lines_and_gap(path).map(|(_, l)| l)
 }
 
@@ -419,7 +422,7 @@ fn uri_path(uri: &str) -> Option<String> {
 }
 
 /// What the user typed, without what the CLI adds around it.
-fn agy_request(s: &str) -> &str {
+pub(super) fn agy_request(s: &str) -> &str {
     match (s.find("<USER_REQUEST>"), s.rfind("</USER_REQUEST>")) {
         (Some(a), Some(b)) if a + 14 <= b => &s[a + 14..b],
         _ => s,
@@ -443,7 +446,8 @@ fn agy_turns(root: &Path, id: &str) -> (Vec<Turn>, bool) {
     (c.turns, too_long(&f))
 }
 
-async fn agy_rows(root: &Path, id: Option<&str>) -> AppResult<Vec<Chat>> {
+/// Each conversation of `root` (or the one `id`) with a folder of its workspace.
+pub(super) async fn agy_rows(root: &Path, id: Option<&str>) -> AppResult<Vec<Chat>> {
     let db = root.join("conversation_summaries.db");
     if !db.is_file() {
         return Ok(vec![]);
@@ -1055,6 +1059,11 @@ impl Places {
             hermes: env_dir("HERMES_HOME").unwrap_or(hermes),
         }
     }
+}
+
+/// The `antigravity-cli` folders of this computer: the main login's, then each connection's own.
+pub(super) fn agy_roots() -> Vec<(Option<String>, PathBuf)> {
+    Places::here().antigravity
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> AppResult<T> {

@@ -1,7 +1,8 @@
 // A Claude Code session that runs in a terminal on the computer, as a chat: its transcript is read
 // as Claude Code writes it, and drawn like the other chats (claudechat.tsx). The terminal itself
 // stays as it is; agents.tsx Terminal types into it, shows its menus as buttons, and reads what it
-// says while it works (LivePart).
+// says while it works (LivePart). Another agent's terminal reads the same way, from `ai_transcript`:
+// its log as the same entries.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type { Item } from "../../../src/features/agent/model";
@@ -20,7 +21,8 @@ const EVERY = 1500;
 interface Page { total: number; entries: unknown[]; /** A sub-agent's task, when asked for (`head`). */ prompt?: string | null }
 /** The entries after the first `from` (a computer too old for `from` sends them all): of the
  *  session, or of one of its sub-agents. */
-async function readFrom(cwd: string, sessionId: string, from: number, agentId?: string, head?: boolean, /** The task, if it was sent before. */ task: string | null = null): Promise<Page> {
+async function readFrom(cwd: string, sessionId: string, from: number, agentId?: string, head?: boolean, /** The task, if it was sent before. */ task: string | null = null, /** Another agent than Claude Code. */ kind?: string): Promise<Page> {
+  if (kind) return host<Page>("ai_transcript", { kind, cwd, sessionId, from }).catch((e) => { throw tooOld(e); });
   // `head`: the read that opens it, which an agent's task comes with
   if (agentId) {
     const p = await host<Page>("claude_subagent_transcript", { cwd, sessionId, agentId, from, head }).catch((e) => { throw tooOld(e); });
@@ -45,8 +47,9 @@ export interface SessionChat {
   prompt: string | null;
 }
 
-/** `agentId`: the transcript of that sub-agent of the session instead. */
-export function useSessionChat(cwd: string, sessionId: string | null, on: boolean, agentId?: string): SessionChat {
+/** `agentId`: the transcript of that sub-agent of the session instead. `kind`: the session is another
+ *  agent's than Claude Code. */
+export function useSessionChat(cwd: string, sessionId: string | null, on: boolean, agentId?: string, kind?: string): SessionChat {
   const [chat, setChat] = useState<ClaudeChatState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
@@ -62,11 +65,11 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
   const wait = useRef(EVERY);
   /** When the terminal printed last. */
   const poked = useRef(0);
-  const live = useRef({ cwd, sessionId, on, agentId });
-  live.current = { cwd, sessionId, on, agentId };
+  const live = useRef({ cwd, sessionId, on, agentId, kind });
+  live.current = { cwd, sessionId, on, agentId, kind };
 
   const read = useCallback(async () => {
-    const { cwd, sessionId, on, agentId } = live.current;
+    const { cwd, sessionId, on, agentId, kind } = live.current;
     if (!on || !sessionId) return;
     if (busy.current) { again.current = true; return; }
     busy.current = true;
@@ -78,13 +81,13 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
       let have = before;
       if (!have) {
         // how long it is, without its entries; then only the last page
-        const { total } = await readFrom(cwd, sessionId, Number.MAX_SAFE_INTEGER, agentId);
+        const { total } = await readFrom(cwd, sessionId, Number.MAX_SAFE_INTEGER, agentId, false, null, kind);
         have = { start: Math.max(0, total - PAGE), total: -1 };
       }
       const from = have.total < 0 ? have.start : have.total;
       // the first read of a long session takes the computer a while, later ones don't
       began = Date.now();
-      const p = await readFrom(cwd, sessionId, from, agentId, have.total < 0, task.current);
+      const p = await readFrom(cwd, sessionId, from, agentId, have.total < 0, task.current, kind);
       if (!mine()) { again.current = true; return; }
       if (p.prompt) {
         task.current = p.prompt;
@@ -133,7 +136,7 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
     setError(null);
     setChat(sessionId ? null : emptyChat());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, agentId]);
+  }, [sessionId, agentId, kind]);
   useEffect(() => {
     if (!on) return;
     void read();
@@ -144,7 +147,7 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
       clearTimeout(timer.current);
       timer.current = undefined;
     };
-  }, [cwd, sessionId, agentId, on, read]);
+  }, [cwd, sessionId, agentId, kind, on, read]);
 
   const showEarlier = async () => {
     const have = at.current;
@@ -153,7 +156,7 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
     setLoadingEarlier(true);
     try {
       const from = Math.max(0, have.start - 2 * PAGE);
-      const p = await readFrom(cwd, id, from, agentId, false, task.current);
+      const p = await readFrom(cwd, id, from, agentId, false, task.current, kind);
       if (live.current.sessionId !== id) return;
       at.current = { start: from, total: p.total };
       setStart(from);

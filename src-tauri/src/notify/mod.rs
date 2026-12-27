@@ -3,10 +3,13 @@
 //! (`to_phones`: an `agent-notify` event to the connected phones, which show it themselves, and
 //! `recent` for a phone that was offline) and to the notification channels and linked chats
 //! (`integrations::deliver`, which calls `to_phones`). No DevCat server or account.
-//! Agent status comes from Claude Code hooks (see hooks.rs).
+//! Agent status comes from Claude Code hooks (see hooks.rs), and from what Antigravity writes into
+//! its terminal (see osc.rs).
 pub mod desktop;
 pub mod hooks;
+pub mod osc;
 
+use crate::ai::AiKind;
 use crate::error::{AppError, AppResult};
 use once_cell::sync::{Lazy, OnceCell};
 use parking_lot::Mutex;
@@ -123,15 +126,58 @@ async fn send(who: Audience, note: crate::integrations::Note) {
     }
 }
 
-/// Coding agents without DevCat's hooks: a note when their program ends by itself is all DevCat can
-/// tell (Claude Code reports each turn through its hooks instead).
-const AGENT_CLIS: &[&str] = &["codex", "gemini", "agy", "antigravity", "cursor-agent", "opencode", "aider", "goose", "amp", "qwen", "copilot", "crush", "commandcode"];
+/// Coding agents without DevCat's hooks: (program, kind). The kind is what the phone and `ai::AiKind`
+/// call them. A note when their program ends by itself is all DevCat can tell of them, except the
+/// ones that report in their terminal (`osc.rs`); Claude Code reports each turn through its hooks.
+/// DevCat Mobile has the same list for computers that don't send the kind (`mobile/src/lib/agentkind.ts`).
+const AGENT_CLIS: &[(&str, &str)] = &[
+    ("codex", "codex"),
+    ("gemini", "gemini"),
+    ("agy", "antigravity"),
+    ("antigravity", "antigravity"),
+    ("cursor-agent", "cursor"),
+    ("opencode", "opencode"),
+    ("aider", "aider"),
+    ("goose", "goose"),
+    ("amp", "amp"),
+    ("qwen", "qwen"),
+    ("copilot", "copilot"),
+    ("crush", "crush"),
+    ("commandcode", "commandcode"),
+    ("hermes", "hermes"),
+];
 
-/// Is `program` (a terminal's program name) one of `AGENT_CLIS`?
+/// The kind of agent `program` (a terminal's program name or path) is, if it is one of `AGENT_CLIS`.
+pub fn agent_kind(program: &str) -> Option<&'static str> {
+    let base = program.rsplit(['/', '\\']).next().unwrap_or(program).to_ascii_lowercase();
+    // (npm's shims on Windows are `.cmd`)
+    let base = [".exe", ".cmd", ".bat"].iter().find_map(|x| base.strip_suffix(x)).unwrap_or(&base);
+    AGENT_CLIS.iter().find(|(p, _)| *p == base).map(|(_, kind)| *kind)
+}
+
+/// The kind of agent CLI in a terminal: by the AI connection it was opened for, which holds whatever
+/// its command is called, else by its program's name. None for a shell and for Claude Code.
+pub fn terminal_agent_kind(connection: Option<AiKind>, program: &str) -> Option<&'static str> {
+    Some(match connection {
+        // Claude Code is `PtyInfo::agent`; DevCat's own agent has no terminal
+        Some(AiKind::Claude | AiKind::Agent) => return None,
+        Some(AiKind::Cursor) => "cursor",
+        Some(AiKind::Codex) => "codex",
+        Some(AiKind::Gemini) => "gemini",
+        Some(AiKind::Antigravity) => "antigravity",
+        Some(AiKind::Copilot) => "copilot",
+        Some(AiKind::Aider) => "aider",
+        Some(AiKind::Opencode) => "opencode",
+        Some(AiKind::Commandcode) => "commandcode",
+        Some(AiKind::Hermes) => "hermes",
+        Some(AiKind::Custom) => agent_kind(program).unwrap_or("custom"),
+        None => return agent_kind(program),
+    })
+}
+
+/// Is `program` one of `AGENT_CLIS`?
 pub fn is_agent_cli(program: &str) -> bool {
-    let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let base = base.strip_suffix(".exe").unwrap_or(base).to_ascii_lowercase();
-    AGENT_CLIS.contains(&base.as_str())
+    agent_kind(program).is_some()
 }
 
 /// The note for an agent CLI that ended by itself after `ran_ms`, if the settings want one.
@@ -358,6 +404,25 @@ mod tests {
     fn status(cwd: &str) -> hooks::AgentStatus {
         let (s, _) = hooks::apply("t-msg", &json!({ "hook_event_name": "Stop", "cwd": cwd }), 0);
         s
+    }
+
+    #[test]
+    fn agent_clis_and_their_kinds() {
+        assert_eq!(agent_kind("agy"), Some("antigravity"));
+        assert_eq!(agent_kind("/Users/me/.local/bin/agy"), Some("antigravity"));
+        assert_eq!(agent_kind(r"C:\tools\AGY.EXE"), Some("antigravity"));
+        assert_eq!(agent_kind(r"C:\npm\codex.cmd"), Some("codex"));
+        assert_eq!(agent_kind("cursor-agent"), Some("cursor"));
+        for p in ["zsh", "claude", "agyx", "node", ""] {
+            assert_eq!(agent_kind(p), None, "{p}");
+        }
+        // a connection says it, whatever its command is called
+        assert_eq!(terminal_agent_kind(Some(AiKind::Cursor), "agent"), Some("cursor"));
+        assert_eq!(terminal_agent_kind(Some(AiKind::Antigravity), "my-agy.sh"), Some("antigravity"));
+        assert_eq!(terminal_agent_kind(Some(AiKind::Custom), "my-cli"), Some("custom"));
+        assert_eq!(terminal_agent_kind(Some(AiKind::Custom), "agy"), Some("antigravity"));
+        assert_eq!(terminal_agent_kind(Some(AiKind::Claude), "wrapper"), None);
+        assert_eq!(terminal_agent_kind(None, "zsh"), None);
     }
 
     #[test]

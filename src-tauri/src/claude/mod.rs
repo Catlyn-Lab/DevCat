@@ -183,6 +183,7 @@ pub mod git;
 pub(crate) mod locate;
 mod flow;
 pub mod pty;
+mod agent_status;
 pub(crate) mod procs;
 pub mod remote;
 pub mod sftp;

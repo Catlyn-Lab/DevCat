@@ -32,6 +32,13 @@ const statuses = [
   { ptyId: "T3", cwd: P("ui"), status: "idle", since: NOW - 7 * 60_000, lastTurnMs: 192_000 },
   { ptyId: "T6", cwd: P("storefront"), sessionId: "s3", status: "waiting", since: NOW - 20_000, message: "Claude has a question" },
 ];
+// An Antigravity terminal, which asks before a command. `?oldhost`: a DevCat that sends neither its
+// kind nor its status. `?trust`: its first screen, a list without numbers.
+const OLD = new URLSearchParams(location.search).has("oldhost");
+const TRUST = new URLSearchParams(location.search).has("trust");
+terminals.push({ id: "T7", cwd: P("storefront"), program: "agy", agent: false, ...(OLD ? {} : { agentKind: "antigravity", session: TRUST ? undefined : "a1" }), origin: "desktop", startedAt: NOW - 8 * 60_000, cols: 60, rows: 30 });
+const agyStatus = { ptyId: "T7", cwd: P("storefront"), sessionId: TRUST ? "" : "a1", status: "waiting", since: NOW - 15_000, message: TRUST ? "Antigravity asks for your permission" : "Approve Bash: npm run build" };
+if (!OLD) statuses.push(agyStatus);
 const chats = [
   { sessionId: "demo-chat", cwd: P("storefront"), title: "Refunds in the last 30 days", providerId: "devcat-agent", providerName: "DevCat Agent", origin: "desktop", busy: false, waiting: null, since: NOW - 2 * 60_000 },
 ];
@@ -71,6 +78,43 @@ const WORKING = [
   "     (ctrl+b twice to run in background)\r\n\r\n",
   "\x1b[33m✶ Testing the gateway… (3m 20s · ↓ 4.2k tokens)\x1b[0m\r\n\r\n", BOX,
 ].join("");
+// Antigravity's screens, laid out as `agy` draws them (made-up words)
+const AGY_RULE = "─".repeat(58);
+const AGY_ASK = [
+  "> Add a dark mode switch to the cart page\r\n\r\n  I added the switch. Now the build.\r\n\r\n",
+  "Command\r\n", AGY_RULE, "\r\n\r\nRequesting permission for:\r\n   npm run build\r\n\r\nRun this command?\r\n",
+  "> 1. Yes, run command\r\n  2. Yes, and always allow in this conversation for commands\r\n     that start with 'npm'\r\n  3. No, cancel\r\n\r\n",
+  "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\r\nesc to cancel\r\n",
+].join("");
+const AGY_TRUST = "Do you trust the contents of this folder?\r\n\r\n~/Projects/storefront\r\n\r\n> Yes, I trust this folder\r\n  No, exit\r\n\r\n  ↑/↓ Navigate · enter Confirm\r\n";
+const agyBox = (top: string) => ["\x1b[2J\x1b[H", top, "\r\n\r\n", AGY_RULE, "\r\n> \r\n", AGY_RULE, "\r\nesc to cancel\r\n"].join("");
+const agySaid = (content: unknown[]) => ({ type: "assistant", timestamp: new Date().toISOString(), message: { role: "assistant", content } });
+const agyResult = (id: string, content = "", is_error = false) => ({ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, is_error }] } });
+// as `ai_transcript` sends it: Claude Code's entry shape
+const agyEntries: unknown[] = [
+  { type: "user", isPlain: true, message: { role: "user", content: [{ type: "text", text: "Add a dark mode switch to the cart page" }] } },
+  agySaid([{ type: "thinking", thinking: "The theme lives in a context. The switch goes in the header." }, { type: "text", text: "I'll read the cart page first." }, { type: "tool_use", id: "agy-1", name: "Read", input: { file_path: `${P("storefront")}/src/checkout/Cart.tsx` } }]),
+  agyResult("agy-1"),
+  agySaid([{ type: "tool_use", id: "agy-3", name: "Edit", input: { file_path: `${P("storefront")}/src/checkout/Cart.tsx`, old_string: "<header>", new_string: "<header>\n  <ThemeSwitch />" } }]),
+  agyResult("agy-3"),
+  agySaid([{ type: "text", text: "I added the **switch**. Now the build." }, { type: "tool_use", id: "agy-5", name: "Bash", input: { command: "npm run build", description: "Build the app" } }]),
+];
+/** A key typed into the Antigravity terminal: an answer to its menu goes on with the turn. */
+function agyKeys(data: string) {
+  if (agyStatus.status !== "waiting" || !/^([123]|\r|\x1b.*)$/.test(data)) return;
+  const set = (status: string) => { Object.assign(agyStatus, { status, message: undefined, since: Date.now() }); fromComputer("agent-status", { ...agyStatus }); };
+  const no = data === "3" || data === "\x1b";
+  setTimeout(() => {
+    set("working");
+    print("T7", agyBox("⣽ Generating..."));
+  }, 100);
+  setTimeout(() => {
+    agyEntries.push(agyResult("agy-5", no ? "Canceled" : "", no), agySaid([{ type: "text", text: no ? "I did not run the build." : "The build passes. The switch is in the cart's header." }]));
+    set("idle");
+    print("T7", agyBox("  Done."));
+  }, 2500);
+}
+
 // the transcript of that session (T2): its last command still runs
 const at = (ms: number) => new Date(NOW - ms).toISOString();
 const working: unknown[] = [
@@ -215,7 +259,11 @@ function gitCall(cmd: string, args: Record<string, unknown>): unknown {
 
 function phone(cmd: string, args: Record<string, unknown>): unknown {
   switch (cmd) {
-    case "agents": return { terminals, agents: statuses, chats, claude: chatRun ? [claudeRun] : [] };
+    case "agents": return { terminals, agents: statuses, chats, claude: chatRun ? [claudeRun] : [], ...(OLD ? {} : { transcripts: ["antigravity"] }) };
+    case "ai_transcript": {
+      const from = Number(args.from ?? 0);
+      return { total: agyEntries.length, entries: structuredClone(agyEntries.slice(from)) };
+    }
     case "git_repos": case "git_state": case "git_file_diff": case "git_commit": case "git_push": return gitCall(cmd, args);
     case "claude_runs": return chatRun ? [{ runId: claudeRun.runId, mine: true, info: runInfo }] : [];
     case "claude_attach": case "claude_run_info": return structuredClone(runInfo);
@@ -278,9 +326,13 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
     case "fs_list": return files(String(args.dir ?? HOME));
     case "pty_attach": {
       const info = terminals.find((t) => t.id === args.id) ?? terminals[0];
+      if (info.id === "T7") return { info, data: btoa(unescape(encodeURIComponent(agyStatus.status !== "waiting" ? agyBox("  Done.") : TRUST ? AGY_TRUST : AGY_ASK))) };
       return { info, data: btoa(unescape(encodeURIComponent(info.program === "zsh" ? "ava@macbook api-gateway % " : info.id === "T6" ? QUESTION : info.id === "T2" || info.id === "T3" ? WORKING : SCREEN))) };
     }
-    case "pty_detach": case "pty_write": return null;
+    case "pty_write":
+      if (args.id === "T7") agyKeys(String(args.data));
+      return null;
+    case "pty_detach": return null;
     case "pty_resize": return { resized: true };
     case "pty_open": {
       const t = { id: `T${terminals.length + 1}`, cwd: String(args.cwd ?? HOME), program: String(args.program ?? "zsh"), agent: args.program === "claude", origin: "phone:Mock phone", startedAt: Date.now(), cols: 60, rows: 30 };

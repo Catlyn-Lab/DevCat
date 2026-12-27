@@ -53,4 +53,34 @@ eq(hasPrompt(["  3. Type something.", rule, "❯ 4. Chat about this"]), false, "
 eq(hasSelection([" ❯ 2. No"]), true, "its selected option");
 eq(takesText({ question: "", cut: false, options: [{ n: "1", label: "Fix the type error", description: "", current: true, checked: null }] }), false, "not a text field");
 
+// Antigravity (made-up screens, laid out as `agy` draws them)
+const line = "─".repeat(60);
+const perm = ["Command", line, "", "Requesting permission for:", "   npm run build", "", "Run this command?",
+  "> 1. Yes, run command", "  2. Yes, and always allow in this conversation for commands that start with", "     'npm'", "  3. No, cancel", "",
+  "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel                                    ⚑ 1 needs you"];
+m = readMenu(perm, true);
+eq(m?.options.map((o) => o.label), ["Yes, run command", "Yes, and always allow in this conversation for commands that start with", "No, cancel"], "its permission menu");
+eq([m?.options[1].description, m?.options[0].keys, m?.submit, m?.writing], ["'npm'", undefined, undefined, undefined], "a digit picks");
+eq(m?.question, "Requesting permission for:\nnpm run build\n\nRun this command?", "what it asks");
+eq(hasPrompt(perm), false, "no message box under a menu");
+
+const trust = ["Do you trust the contents of this folder?", "", "/w/shop", "", "> Yes, I trust this folder", "  No, exit", "", "  ↑/↓ Navigate · enter Confirm"];
+m = readMenu(trust, true);
+eq(m?.options.map((o) => [o.label, o.keys, o.current]), [["Yes, I trust this folder", "\r", true], ["No, exit", "\x1b[B\r", false]], "a list without numbers: arrows and Enter");
+eq(readMenu(trust), null, "Antigravity's only");
+const lower = trust.map((l) => l.replace("> Yes", "  Yes").replace("  No, exit", "> No, exit"));
+eq(readMenu(lower, true)?.options.map((o) => o.keys), ["\x1b[A\r", "\r"], "from where the mark is");
+eq(readMenu([...trust.slice(0, -1), "  press any key"], true), null, "no hint, no list");
+eq(readMenu(["> a quoted line", "  and more", "", "Done."], true), null, "an answer's text");
+
+const several = ["Question", line, "", "Question 1/1: Which ones?", "", "> 1. [ ] a", "  2. [x] b", "  3. Write-in...", "", "  ↑/↓ Navigate · space Toggle · enter Submit · esc Skip"];
+m = readMenu(several, true);
+eq([m?.options.map((o) => o.checked), m?.submit], [[false, true, null], "\r"], "Enter sends the ticks");
+eq(readMenu(several)?.submit, undefined, "Claude Code goes on with the right arrow");
+
+const writing = ["Question", line, "", "Question 1/1: Name it", "", "  1. x", "  2. y", "> 3. Write-in...", "", "  Your answer:", "", "  enter Submit · esc Back"];
+m = readMenu(writing, true);
+eq([m?.writing, takesText(m!)], [true, true], "the typed answer");
+eq(takesText(readMenu(several, true)!), false, "a menu still to be picked from");
+
 console.log("screenmenu: ok");

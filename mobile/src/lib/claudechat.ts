@@ -97,14 +97,15 @@ function ownWords(raw: string): string {
 }
 
 /** What a user message says, without Claude Code's own wrappers. */
-function userText(content: unknown): { text: string; images: number } {
-  if (typeof content === "string") return { text: ownWords(content), images: 0 };
+function userText(content: unknown, /** Another agent's message (`ai_transcript`): the words as typed. */ plain: boolean): { text: string; images: number } {
+  const words = plain ? (s: string) => s.trim() : ownWords;
+  if (typeof content === "string") return { text: words(content), images: 0 };
   let images = 0;
   const parts: string[] = [];
   for (const b of arr(content)) {
     const o = obj(b);
     if (o?.type === "image") images++;
-    else if (o?.type === "text") parts.push(ownWords(str(o.text)));
+    else if (o?.type === "text") parts.push(words(str(o.text)));
   }
   return { text: parts.filter(Boolean).join("\n").trim(), images };
 }
@@ -169,7 +170,7 @@ function addAssistant(c: ClaudeChatState, m: Obj, parent: string | null, at?: un
 }
 
 /** Tool results in a user message finish their calls. Returns the user's own text, if any. */
-function addUser(c: ClaudeChatState, m: Obj, parent: string | null, history: boolean) {
+function addUser(c: ClaudeChatState, m: Obj, parent: string | null, history: boolean, plain = false) {
   const content = m.content;
   for (const b of arr(content)) {
     const o = obj(b);
@@ -184,7 +185,7 @@ function addUser(c: ClaudeChatState, m: Obj, parent: string | null, history: boo
   }
   // the user's own messages come back only in the transcript (live, the phone shows what it sent)
   if (history && !parent) {
-    const u = userText(content);
+    const u = userText(content, plain);
     if (u.text || u.images) c.items = [...c.items, { kind: "user", key: key(), text: u.text, attachments: Array.from({ length: u.images }, (_, i) => `image ${i + 1}`) }];
   }
 }
@@ -296,7 +297,7 @@ export function fromTranscript(entries: unknown[], base: ClaudeChatState = empty
       continue;
     }
     if (e.type === "assistant" && m) addAssistant(c, m, null, e.timestamp);
-    else if (e.type === "user" && m) addUser(c, m, null, true);
+    else if (e.type === "user" && m) addUser(c, m, null, true, !!e.isPlain);
     if (str(e.sessionId)) c.sessionId = str(e.sessionId);
   }
   return c;

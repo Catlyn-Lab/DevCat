@@ -2,7 +2,9 @@
 //! `--settings {hooks…}` whose hook command POSTs the hook input to a tiny HTTP listener on
 //! 127.0.0.1 (random port, per-launch secret in the URL, a different token for each terminal). From those we know when an agent
 //! starts working, finishes, or waits for the user, and report it as `agent-status` events
-//! (desktop, phones) and push notifications.
+//! (desktop, phones) and push notifications. An agent CLI without hooks that writes its status into
+//! its terminal (`osc.rs`) gets the same status and notifications (`report`).
+use super::osc::{Report, State};
 use once_cell::sync::{Lazy, OnceCell};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -116,17 +118,7 @@ pub fn get(pty_id: &str) -> Option<AgentStatus> {
 /// Apply one hook call to the agent's status (pure: tested without a server).
 pub fn apply(pty_id: &str, hook: &Value, now: i64) -> (AgentStatus, Change) {
     let mut agents = AGENTS.lock();
-    let a = agents.entry(pty_id.to_string()).or_insert_with(|| AgentStatus {
-        pty_id: pty_id.to_string(),
-        cwd: None,
-        session_id: None,
-        status: "idle".into(),
-        since: now,
-        message: None,
-        last_turn_ms: None,
-        turn_started: None,
-        note_at: i64::MIN / 2,
-    });
+    let a = agents.entry(pty_id.to_string()).or_insert_with(|| fresh(pty_id, now));
     let str_of = |k: &str| hook.get(k).and_then(Value::as_str).map(str::to_string);
     if let Some(c) = str_of("cwd") {
         a.cwd = Some(c);
@@ -183,6 +175,86 @@ pub fn apply(pty_id: &str, hook: &Value, now: i64) -> (AgentStatus, Change) {
         _ => Change::Other,
     };
     (a.clone(), change)
+}
+
+/// A status the terminal `pty_id`'s program wrote into its output (`osc.rs`). `name`: what the
+/// agent is called. None: nothing to tell (the same as before).
+pub fn report(pty_id: &str, cwd: &str, name: &str, r: &Report, now: i64) -> Option<(AgentStatus, Change)> {
+    let mut agents = AGENTS.lock();
+    let new = !agents.contains_key(pty_id);
+    let a = agents.entry(pty_id.to_string()).or_insert_with(|| fresh(pty_id, now));
+    a.cwd.get_or_insert_with(|| cwd.to_string());
+    let before = (a.status.clone(), a.message.clone());
+    let set = |a: &mut AgentStatus, status: &str| {
+        if a.status != status {
+            a.status = status.to_string();
+            a.since = now;
+        }
+    };
+    let mut change = Change::Other;
+    match r.state {
+        State::Working => {
+            a.turn_started.get_or_insert(now);
+            a.message = None;
+            set(a, "working");
+        }
+        State::Blocked => {
+            let message = r.message.clone().unwrap_or_else(|| match r.kind.as_deref() {
+                Some("permission") => format!("{name} asks for your permission"),
+                Some("question") => format!("{name} has a question"),
+                Some("auth") => format!("{name} needs you to sign in"),
+                _ => format!("{name} needs your attention"),
+            });
+            a.message = Some(message.clone());
+            set(a, "waiting");
+            if before != (a.status.clone(), a.message.clone()) {
+                change = Change::NeedsInput { message };
+            }
+        }
+        // the end of a turn (a turn that failed ends too)
+        State::Done | State::Error => {
+            if let Some(started) = a.turn_started.take() {
+                let ran = now - started;
+                a.last_turn_ms = Some(ran);
+                change = Change::Finished { ran_ms: ran };
+            }
+            a.message = None;
+            set(a, "idle");
+        }
+        // at its prompt: after a start, `/clear`, or a turn the user stopped (no news)
+        State::Idle => {
+            a.turn_started = None;
+            a.message = None;
+            set(a, "idle");
+        }
+    }
+    let same = !new && change == Change::Other && before == (a.status.clone(), a.message.clone());
+    (!same).then(|| (a.clone(), change))
+}
+
+/// The terminal's agent is on another session now. None: it has no status, or was on it already.
+pub fn set_session(pty_id: &str, session: &str) -> Option<AgentStatus> {
+    let mut agents = AGENTS.lock();
+    let a = agents.get_mut(pty_id)?;
+    if a.session_id.as_deref() == Some(session) {
+        return None;
+    }
+    a.session_id = Some(session.to_string());
+    Some(a.clone())
+}
+
+fn fresh(pty_id: &str, now: i64) -> AgentStatus {
+    AgentStatus {
+        pty_id: pty_id.to_string(),
+        cwd: None,
+        session_id: None,
+        status: "idle".into(),
+        since: now,
+        message: None,
+        last_turn_ms: None,
+        turn_started: None,
+        note_at: i64::MIN / 2,
+    }
 }
 
 /// Start the listener (once).
@@ -348,6 +420,34 @@ mod tests {
         let (s, c) = apply(id, &json!({ "hook_event_name": "Notification", "message": "Claude is waiting for your input" }), 120_000);
         assert_eq!((s.status.as_str(), c), ("idle", Change::Other));
         assert!(get(id).is_some());
+        AGENTS.lock().remove(id);
+    }
+
+    #[test]
+    fn a_status_from_the_terminal_gives_the_same_news() {
+        let id = "t-osc";
+        let r = |state, kind: Option<&str>, message: Option<&str>| Report { state, kind: kind.map(str::to_string), message: message.map(str::to_string) };
+        let report = |r: Report, at| report(id, "/w/app", "Antigravity", &r, at);
+        let (s, c) = report(r(State::Idle, None, None), 1000).expect("the first one tells it's there");
+        assert_eq!((s.status.as_str(), s.cwd.as_deref(), c), ("idle", Some("/w/app"), Change::Other));
+        assert_eq!(report(r(State::Idle, None, None), 1100), None, "nothing new");
+        assert_eq!(report(r(State::Working, None, None), 2000).map(|(s, c)| (s.status, c)), Some(("working".into(), Change::Other)));
+        assert_eq!(report(r(State::Working, None, None), 2500), None, "its title changed, nothing else");
+        let ask = r(State::Blocked, Some("permission"), Some("Approve Bash: ls"));
+        assert_eq!(report(ask.clone(), 3000).map(|(_, c)| c), Some(Change::NeedsInput { message: "Approve Bash: ls".into() }));
+        assert_eq!(report(ask, 3100), None, "the same question is one note");
+        let (s, c) = report(r(State::Blocked, Some("question"), None), 3200).unwrap();
+        assert_eq!((s.message.as_deref(), c), (Some("Antigravity has a question"), Change::NeedsInput { message: "Antigravity has a question".into() }));
+        assert_eq!(report(r(State::Working, None, None), 4000).map(|(s, _)| (s.message, s.status)), Some((None, "working".into())));
+        let (s, c) = report(r(State::Done, None, Some("done")), 62_000).unwrap();
+        assert_eq!((s.status.as_str(), s.last_turn_ms, c), ("idle", Some(60_000), Change::Finished { ran_ms: 60_000 }), "the turn began before the question");
+        assert_eq!(report(r(State::Done, None, None), 62_100), None, "one end per turn");
+        // a turn the user stopped isn't a finished one
+        report(r(State::Working, None, None), 70_000);
+        assert_eq!(report(r(State::Idle, None, None), 75_000).map(|(_, c)| c), Some(Change::Other));
+        assert_eq!(set_session(id, "c1").and_then(|a| a.session_id), Some("c1".into()));
+        assert_eq!(set_session(id, "c1"), None);
+        assert_eq!(set_session("t-osc-none", "c1"), None, "no status, none made up");
         AGENTS.lock().remove(id);
     }
 

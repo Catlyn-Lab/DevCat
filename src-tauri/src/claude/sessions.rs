@@ -472,12 +472,18 @@ const INDEXED: usize = 8;
 /// How many bytes before the end of what was read are compared, to see it's still the same file.
 const CHECKED: u64 = 4096;
 
+/// Another agent's log line as an entry of a Claude Code transcript (`ai::transcript`): at most one
+/// per line, and the same one every time, or the pages wouldn't add up.
+pub(crate) type LineEntry = fn(&[u8]) -> Option<Value>;
+
 /// What was read of a transcript, so that a phone's poll (`claude_transcript` with `from`) reads
 /// only what's new: a long session's file is hundreds of megabytes. Offsets, never entries.
 #[derive(Default)]
-pub(super) struct PageIndex {
+pub(crate) struct PageIndex {
     /// A sub-agent's own file: its `isSidechain` lines are the transcript.
     pub(super) own: bool,
+    /// Another agent's log, and what its lines are (else Claude Code's own, `kept_entry`).
+    pub(crate) lines_as: Option<LineEntry>,
     /// The file it is: device, inode, when it was made.
     file: (u64, u64, Option<SystemTime>),
     /// Its size and time when last read.
@@ -494,7 +500,7 @@ pub(super) struct PageIndex {
 /// The transcripts read last, newest first.
 static PAGE_INDEXES: Lazy<Mutex<Vec<(PathBuf, Arc<Mutex<PageIndex>>)>>> = Lazy::new(Default::default);
 
-pub(super) fn page_index(path: &Path) -> Arc<Mutex<PageIndex>> {
+pub(crate) fn page_index(path: &Path) -> Arc<Mutex<PageIndex>> {
     let mut all = PAGE_INDEXES.lock();
     let found = match all.iter().position(|(p, _)| p == path) {
         Some(n) => all.remove(n),
@@ -531,6 +537,14 @@ fn lines_between(file: &mut File, at: u64, to: u64, mut with: impl FnMut(&[u8]))
     }
 }
 
+/// The entry one line of a transcript is ([`PageIndex::lines_as`]).
+fn entry_of(raw: &[u8], own: bool, lines_as: Option<LineEntry>) -> Option<Value> {
+    match lines_as {
+        Some(f) => f(raw),
+        None => kept_entry(raw, own),
+    }
+}
+
 impl PageIndex {
     fn bytes_before_end(&self, file: &mut File) -> std::io::Result<Vec<u8>> {
         let mut tail = vec![0; self.end.min(CHECKED) as usize];
@@ -551,9 +565,9 @@ impl PageIndex {
     /// and, of what was read before, only the entries asked for. None: they aren't where they were.
     fn read(&mut self, file: &mut File, md: &std::fs::Metadata, from: usize) -> std::io::Result<Option<(usize, Vec<Value>)>> {
         let mut entries = Vec::new();
-        let (own, known) = (self.own, self.starts.len());
+        let (own, known, lines_as) = (self.own, self.starts.len(), self.lines_as);
         if from < known {
-            lines_between(file, self.starts[from], self.end, |l| entries.extend(kept_entry(l, own)))?;
+            lines_between(file, self.starts[from], self.end, |l| entries.extend(entry_of(l, own, lines_as)))?;
             if entries.len() != known - from {
                 return Ok(None);
             }
@@ -563,7 +577,7 @@ impl PageIndex {
         let at = self.end;
         lines_between(file, at, md.len(), |l| {
             let whole = l.ends_with(b"\n");
-            if let Some(v) = kept_entry(l, own) {
+            if let Some(v) = entry_of(l, own, lines_as) {
                 if self.starts.len() >= from {
                     entries.push(v);
                 }
@@ -584,22 +598,25 @@ impl PageIndex {
 
     /// [`transcript_from`]'s number of entries and those after the first `from`. When the file may
     /// not be the one read before, it's read anew.
-    pub(super) fn page(&mut self, path: &Path, from: usize) -> AppResult<(usize, Vec<Value>)> {
-        let own = self.own;
+    pub(crate) fn page(&mut self, path: &Path, from: usize) -> AppResult<(usize, Vec<Value>)> {
+        let (own, lines_as) = (self.own, self.lines_as);
         let mut file = File::open(path)?;
         let md = file.metadata()?;
         if !self.still_reads(&mut file, &md).unwrap_or(false) {
-            *self = Self { own, ..Self::default() };
+            *self = Self { own, lines_as, ..Self::default() };
         }
         let read = self.read(&mut file, &md, from);
         // nor is half a read kept
         if !matches!(read, Ok(Some(_))) {
-            *self = Self { own, ..Self::default() };
+            *self = Self { own, lines_as, ..Self::default() };
         }
         if let Some(page) = read? {
             return Ok(page);
         }
-        let all = entries_of(path, own)?;
+        let all: Vec<Value> = match lines_as {
+            Some(f) => read_lines(path)?.filter_map(|l| f(l.as_bytes())).collect(),
+            None => entries_of(path, own)?,
+        };
         Ok((all.len(), all.into_iter().skip(from).collect()))
     }
 }

@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn the_question_counts_the_terminals() {
-        let t = |agent| PtyInfo { id: "x".into(), cwd: "/".into(), program: "p".into(), agent, origin: "desktop".into(), started_at: 0, cols: 80, rows: 24, session: None };
+        let t = |agent| PtyInfo { id: "x".into(), cwd: "/".into(), program: "p".into(), agent, agent_kind: None, origin: "desktop".into(), started_at: 0, cols: 80, rows: 24, session: None };
         assert!(question(&[t(false)]).starts_with("A terminal is still running in it. DevCat can close this window and show it"));
         assert!(question(&[t(true)]).starts_with("A terminal with Claude Code is still"));
         assert!(question(&[t(true), t(false), t(true)]).starts_with("3 terminals (2 with Claude Code) are still"));

@@ -24,6 +24,8 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// Antigravity's switch for its status in the terminal (OSC 7501).
+const STATUS_ENV: &str = "AGY_CLI_OSC7501";
 const BATCH_WINDOW: Duration = Duration::from_millis(12);
 /// A saved SSH password is typed into ssh's login prompt only this early in a session.
 const AUTOPASS_WINDOW: Duration = Duration::from_secs(90);
@@ -43,6 +45,10 @@ pub struct PtyInfo {
     pub program: String,
     /// Runs Claude Code (gets the DevCat hooks: done / needs input notifications).
     pub agent: bool,
+    /// Another coding agent's CLI it runs ("antigravity", "codex"…, `notify::agent_kind`). `agent`
+    /// stays false for it: what depends on that is Claude Code's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_kind: Option<String>,
     /// "desktop", "phone:<device name>" (a phone started it) or "computer:<device name>" (another
     /// computer's DevCat started it, Computers; before 0.38 that was "phone:" too).
     pub origin: String,
@@ -50,7 +56,8 @@ pub struct PtyInfo {
     pub cols: u16,
     pub rows: u16,
     /// The agent's session it was started on, if its arguments name one. It may have moved on since
-    /// (`/clear`): the hooks' `session_id` (`AgentStatus`, Claude Code only) is newer when there is one.
+    /// (`/clear`): the hooks' `session_id` (`AgentStatus`) is newer when there is one. Antigravity's is
+    /// kept current here too, as its conversation is found (`ai::transcript::follow`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
 }
@@ -292,7 +299,14 @@ async fn build_command(cwd: &str, program: Option<String>, args: Vec<String>, en
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn open(
+pub(crate) async fn open(sink: Sink, cwd: &str, program: Option<String>, args: Vec<String>, env: Vec<(String, String)>, cols: u16, rows: u16, origin: &str) -> AppResult<String> {
+    open_for(None, sink, cwd, program, args, env, cols, rows, origin).await
+}
+
+/// [`open`], for the terminal of an AI connection, whose kind says which agent runs there.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn open_for(
+    connection: Option<crate::ai::AiKind>,
     sink: Sink,
     cwd: &str,
     program: Option<String>,
@@ -369,12 +383,19 @@ pub(crate) async fn open(
             env.extend(h.env);
         }
     }
+    let label = program_label(program.as_deref());
+    let agent_kind = program.as_deref().filter(|p| !p.is_empty() && !agent).and_then(|_| crate::notify::terminal_agent_kind(connection, &label)).map(str::to_string);
+    // Antigravity writes its status into the terminal when asked to (`notify::osc`).
+    if agent_kind.as_deref() == Some("antigravity") && remote.is_none() && !env.iter().any(|(k, _)| k == STATUS_ENV) {
+        env.push((STATUS_ENV.into(), "on".into()));
+    }
     let info = PtyInfo {
         id: id.clone(),
         // the tab's folder, also when Claude Code runs here for it
         cwd: shown.to_string(),
-        program: program_label(program.as_deref()),
+        program: label,
         agent,
+        agent_kind,
         origin: origin.to_string(),
         started_at: chrono::Utc::now().timestamp_millis(),
         cols,
@@ -450,9 +471,16 @@ impl Started {
 }
 
 /// List the terminal and follow its program: output to `out`, `pty-exit` to `sink`.
-pub(super) fn start(info: PtyInfo, started: Started, mut autopass: Option<AutoPass>, sink: Sink, out: Outlet, owner: Option<String>) {
+pub(super) fn start(mut info: PtyInfo, started: Started, mut autopass: Option<AutoPass>, sink: Sink, out: Outlet, owner: Option<String>) {
     let id = info.id.clone();
     let Started { master, mut reader, writer, mut child, close, shown } = started;
+    // a terminal host from before `agent_kind` passes it on without it
+    if !info.agent && info.agent_kind.is_none() {
+        info.agent_kind = crate::notify::agent_kind(&info.program).map(str::to_string);
+    }
+    let mut reports = super::agent_status::Reports::for_terminal(&info);
+    let follow = (!host::is_host()).then(|| info.clone());
+    let restored = reports.as_ref().map(|_| shown.clone()).filter(|s| !s.is_empty());
     let pty = Arc::new(Pty {
         master: Mutex::new(master),
         input: Input::new(writer),
@@ -468,6 +496,12 @@ pub(super) fn start(info: PtyInfo, started: Started, mut autopass: Option<AutoPa
     });
     let exited = pty.exited.clone();
     PTYS.lock().insert(id.clone(), pty.clone());
+    if let (Some(r), Some(shown)) = (reports.as_mut(), restored) {
+        r.restore(&shown);
+    }
+    if let Some(info) = follow {
+        crate::ai::transcript::follow(info, pty.pid);
+    }
 
     // reader → batcher → pty-output
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(READ_AHEAD);
@@ -494,6 +528,10 @@ pub(super) fn start(info: PtyInfo, started: Started, mut autopass: Option<AutoPa
                     Ok(more) => batch.extend_from_slice(&more),
                     Err(_) => break,
                 }
+            }
+            // (before the window gets it: a slow window holds that up)
+            if let Some(r) = reports.as_mut() {
+                r.feed(&batch);
             }
             pty.flow.push(&batch);
             let typed = pty.typed.swap(false, std::sync::atomic::Ordering::Relaxed);
@@ -532,11 +570,13 @@ pub(super) fn start(info: PtyInfo, started: Started, mut autopass: Option<AutoPa
         }
         // still listed: it ended by itself (closing a tab takes it out first, `pty_close`)
         let ended_itself = PTYS.lock().remove(&pid);
+        // it reported its turns itself, and the last one's end was told: no "ended" note on top
+        let told = crate::notify::hooks::get(&pid).is_some_and(|a| a.status == "idle");
         crate::notify::hooks::forget(&pid);
         // (the host passes the end on: DevCat tells)
         if let Some(p) = ended_itself.filter(|_| !host::is_host()) {
             let info = p.info.lock().clone();
-            if crate::notify::is_agent_cli(&info.program) {
+            if crate::notify::is_agent_cli(&info.program) && !told {
                 crate::rt::spawn(async move { crate::notify::agent_exited(&info).await });
             }
         }
@@ -557,7 +597,9 @@ pub async fn pty_open(
     rows: u16,
     provider_id: Option<String>,
 ) -> AppResult<String> {
-    let (program, args, env) = match provider_id.filter(|p| !p.is_empty()) {
+    let provider_id = provider_id.filter(|p| !p.is_empty());
+    let connection = provider_id.as_deref().and_then(crate::ai::kind_of);
+    let (program, args, env) = match provider_id {
         Some(pid) => {
             // On an SSH host the host finds the program (`open` runs it through ssh).
             let l = if super::remote::Target::parse(&cwd).is_some() { crate::ai::launch_on_host(&pid, args).await? } else { crate::ai::launch(&pid, args).await? };
@@ -565,7 +607,7 @@ pub async fn pty_open(
         }
         None => (program, args, vec![]),
     };
-    let id = open(crate::events::sink(), &cwd, program, args, env, cols, rows, "desktop").await?;
+    let id = open_for(connection, crate::events::sink(), &cwd, program, args, env, cols, rows, "desktop").await?;
     if let Some(p) = PTYS.lock().get(&id) {
         *p.owner.lock() = Some(window.label().to_string());
     }
@@ -741,6 +783,13 @@ pub fn list() -> Vec<PtyInfo> {
 
 pub fn info(id: &str) -> AppResult<PtyInfo> {
     Ok(get(id)?.info.lock().clone())
+}
+
+/// The session the terminal's agent is on now (`ai::transcript::follow`).
+pub(crate) fn set_session(id: &str, session: &str) {
+    if let Ok(pty) = get(id) {
+        pty.info.lock().session = Some(session.to_string());
+    }
 }
 
 /// Recent output (raw bytes) of a terminal, for a viewer attaching late.

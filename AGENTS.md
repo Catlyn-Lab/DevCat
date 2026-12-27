@@ -332,6 +332,23 @@ These reads and the sub-agents' come every few seconds, and the audit log keeps 
 one row per device and chat or agent in 30 minutes, and every refusal (`dispatch::audited`). The computer decides that by
 itself, never by what the phone says of a read, or a changed app could read without a row.
 
+**Another agent's terminal** shows as a chat too (Antigravity now; the seam is `ai/transcript.rs`: `KINDS`, `page`,
+`follow`). `PtyInfo::agent` stays Claude Code's; `agentKind` names the others, and Home lists both
+(`mobile/src/lib/agentkind.ts`, `pnpm mobile:check-kind`). Keep:
+
+- `ai_transcript` answers in Claude Code's transcript shape and goes where `claude_transcript` goes (never an SSH folder,
+  never a path from the phone, the conversation must be the folder's). One log line gives at most one entry, always the
+  same one: the phone reads by index, so `total` only grows while the log does.
+- Antigravity's status comes from what `agy` writes into its terminal (OSC 7501, `notify/osc.rs`, switched on by
+  `AGY_CLI_OSC7501`). Never write to the user's `agy` settings or hooks. The text is from the terminal: it's cleaned and
+  cut. The DevCat that tells the user follows it, not the terminal host (`claude/agent_status.rs`).
+- A terminal's conversation is the one `agy`'s own open log names (`ai/antigravity_chat.rs`). The fallback guesses only
+  where no other terminal could be meant: no chat rather than another one's.
+- Its menus are read from the screen by their own rules (`readMenu(lines, true)`): a digit picks or ticks, Enter sends
+  ticks, a list without numbers is answered with the arrows. Checked against `agy` 1.6.4.
+- `DEVCAT_AGY_DIR=<a folder agy trusts> cargo test --lib real_agy -- --ignored --nocapture` runs a real one (it uses
+  quota).
+
 A session's **sub-agents** (`claude/subagents.rs`, `mobile/src/screens/subagents.tsx`, rules in `lib/subagents.ts`) are
 read from `<project>/<session>/subagents/` (`agent-<id>.jsonl` and `.meta.json`). View only. Keep:
 
