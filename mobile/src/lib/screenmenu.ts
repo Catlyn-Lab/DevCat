@@ -58,7 +58,8 @@ function questionAbove(lines: string[], first: number): { question: string; cut:
 }
 
 /** Antigravity's list without numbers ("> Yes, I trust this folder / No, exit"): the lines over its
- *  hint, one of them marked. */
+ *  hint, one of them marked. A line that doesn't start where the marked one's words do is the rest of
+ *  an option, or a description: which lines are options can't be told then (null: Screen is used). */
 function readList(lines: string[]): ScreenMenu | null {
   let end = lines.length - 1;
   while (end >= 0 && !AGY_LIST.test(lines[end])) end--;
@@ -70,6 +71,8 @@ function readList(lines: string[]): ScreenMenu | null {
   const rows = lines.slice(first, end + 1);
   const at = rows.findIndex((l) => /^\s*>\s/.test(l));
   if (at < 0 || rows.length < 2 || rows.length > 12 || rows.some((l) => OPTION.test(l))) return null;
+  const words = /^\s*>\s+/.exec(rows[at])?.[0].length;
+  if (rows.some((l, n) => n !== at && indent(l) !== words)) return null;
   const move = (n: number) => (n < at ? "\x1b[A" : "\x1b[B").repeat(Math.abs(n - at));
   const options = rows.map((l, n) => ({ n: String(n + 1), label: bare(l).replace(/^>\s+/, ""), description: "", current: n === at, checked: null, keys: `${move(n)}\r` }));
   return { ...questionAbove(lines, first), options };

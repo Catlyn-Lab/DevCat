@@ -4,14 +4,14 @@
 //! **The log** is a database (`opencode.db`, tables `session` / `message` / `part`) whose rows are
 //! written again while a step runs. The phone reads by index, so an entry is only made of what won't
 //! change any more, in the order the rows were made: it stops at the first step that still runs.
-//! (`/undo` takes entries away: the phone then reads from the top.)
+//! (`/undo` takes entries away: the page's mark then tells the phone to read from the top.)
 //!
 //! **A terminal's opencode** tells nothing outside itself, so DevCat loads a small plugin of its own
 //! into the one it starts (`opencode_status.js`, by `OPENCODE_TUI_CONFIG`; the user's settings aren't
 //! touched, and a `OPENCODE_TUI_CONFIG` of the user's stays). It writes the session on screen, and
 //! whether it works or asks, to a file in DevCat's data folder that `follow` reads.
 use super::history;
-use super::transcript::{self, MAX_TEXT, clip};
+use super::transcript::{self, MAX_TEXT, Page, clip};
 use crate::claude::pty::{self, PtyInfo};
 use crate::claude::sessions::valid_session_id;
 use crate::error::{AppError, AppResult};
@@ -395,7 +395,7 @@ fn entry(slot: &Slot, id: &str, at: &Value, message: &Value, parts: &[Value]) ->
 
 /// The number of entries of the session and those after the first `from`, if `db` has it for the
 /// folder.
-async fn page_of(db: &mut SqliteConnection, folder: &[String], id: &str, from: usize) -> Result<Option<(usize, Vec<Value>)>, sqlx::Error> {
+async fn page_of(db: &mut SqliteConnection, folder: &[String], id: &str, from: usize) -> Result<Option<Page>, sqlx::Error> {
     let Some(session) = sqlx::query("SELECT directory, revert FROM session WHERE id = ?1 AND parent_id IS NULL").bind(id).fetch_optional(&mut *db).await? else { return Ok(None) };
     if !history::in_folder(folder, session.get("directory")) {
         return Ok(None);
@@ -458,15 +458,23 @@ async fn page_of(db: &mut SqliteConnection, folder: &[String], id: &str, from: u
         let message: Value = row.and_then(|r| serde_json::from_str(r.get("data")).ok()).unwrap_or_default();
         entries.push(entry(slot, &m.id, &time(m.created), &message, &data));
     }
-    Ok(Some((all.len(), entries)))
+    // an entry is its message and parts: `/undo` and what's written after it put other ones there
+    let mark = |n: usize| n.checked_sub(1).and_then(|i| all.get(i)).map_or_else(String::new, |(i, slot)| transcript::mark_of(format!("{} {slot:?}", messages[*i].id).as_bytes()));
+    Ok(Some(Page { total: all.len(), entries, mark: mark(all.len()), from_mark: mark(from.min(all.len())) }))
 }
 
 /// [`super::transcript::page`], whose checks it relies on (a local folder, a valid id).
-pub(super) async fn page(cwd: String, id: String, from: usize) -> AppResult<(usize, Vec<Value>)> {
+pub(super) async fn page(cwd: String, id: String, from: usize) -> AppResult<Page> {
     page_in(databases(), cwd, id, from).await
 }
 
-async fn page_in(databases: Vec<PathBuf>, cwd: String, id: String, from: usize) -> AppResult<(usize, Vec<Value>)> {
+/// For the tests of who is answered (`remote/dispatch.rs`).
+#[cfg(test)]
+pub(crate) fn also_read(db: PathBuf) {
+    DATABASES.lock().push(db);
+}
+
+async fn page_in(databases: Vec<PathBuf>, cwd: String, id: String, from: usize) -> AppResult<Page> {
     let folder = history::spellings(&cwd);
     for db in databases {
         if !db.is_file() {
@@ -543,13 +551,16 @@ mod tests {
         let mut db = SqliteConnectOptions::new().filename(&file).create_if_missing(true).connect().await.unwrap();
         run(&mut db, "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT, revert TEXT); CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT); CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT); INSERT INTO session VALUES ('ses_1', '/w/app', NULL, NULL), ('ses_2', '/w/app', 'ses_1', NULL)").await;
         let seen: Mutex<Vec<String>> = Mutex::new(vec![]);
+        let mark: Mutex<String> = Mutex::new(String::new());
         // reads from the last known index, as the phone does
         let read = async || {
             let from = seen.lock().len();
-            let (total, entries) = page_in(vec![file.clone()], "/w/app".into(), "ses_1".into(), from).await.unwrap();
+            let Page { total, entries, mark: new_mark, from_mark } = page_in(vec![file.clone()], "/w/app".into(), "ses_1".into(), from).await.unwrap();
             assert_eq!(total, from + entries.len(), "only ever grows");
+            assert_eq!(from_mark, *mark.lock(), "what was read is still the log's start");
+            *mark.lock() = new_mark;
             seen.lock().extend(entries.iter().map(brief));
-            let (_, all) = page_in(vec![file.clone()], "/w/app".into(), "ses_1".into(), 0).await.unwrap();
+            let all = page_in(vec![file.clone()], "/w/app".into(), "ses_1".into(), 0).await.unwrap().entries;
             assert_eq!(all.iter().map(brief).collect::<Vec<_>>(), *seen.lock(), "what was read stays");
             entries.iter().map(brief).collect::<Vec<_>>()
         };
@@ -603,8 +614,48 @@ mod tests {
         }
         // `/undo`
         run(&mut db, "UPDATE session SET revert = '{\"messageID\":\"msg_3\"}' WHERE id = 'ses_1'").await;
-        let (total, _) = page_in(vec![file.clone()], "/w/app".into(), "ses_1".into(), 0).await.unwrap();
+        let total = page_in(vec![file.clone()], "/w/app".into(), "ses_1".into(), 0).await.unwrap().total;
         assert_eq!(total, 6);
+    }
+
+    /// `/undo`, then other messages, all between two reads of a phone: there are more entries than it
+    /// had, and they aren't the ones it had.
+    #[tokio::test]
+    async fn the_mark_tells_of_an_undo_that_more_was_written_after() {
+        let d = Dir::new();
+        let file = d.0.join("opencode.db");
+        let mut db = SqliteConnectOptions::new().filename(&file).create_if_missing(true).connect().await.unwrap();
+        run(&mut db, "CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT, revert TEXT); CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT); CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, data TEXT); INSERT INTO session VALUES ('ses_1', '/w/app', NULL, NULL)").await;
+        let user = json!({ "role": "user" });
+        let done = json!({ "role": "assistant", "time": { "completed": 2 } });
+        let text = |t: &str| json!({ "type": "text", "text": t, "time": { "start": 1, "end": 2 } });
+        let mut turn = async |n: u32, ask: &str, answer: &str| {
+            let (a, b, at) = (format!("msg_{n}"), format!("msg_{}", n + 1), i64::from(n) * 10);
+            put(&mut db, "message", &a, "", at, user.clone()).await;
+            put(&mut db, "part", &format!("prt_{n}"), &a, 0, text(ask)).await;
+            put(&mut db, "message", &b, "", at + 1, done.clone()).await;
+            put(&mut db, "part", &format!("prt_{}", n + 1), &b, 0, text(answer)).await;
+        };
+        let page = |from| page_in(vec![file.clone()], "/w/app".into(), "ses_1".into(), from);
+        turn(1, "say hello", "hello").await;
+        turn(3, "delete the table", "deleted it").await;
+        let had = page(0).await.unwrap();
+        assert_eq!((had.total, had.entries.len(), had.from_mark.as_str()), (4, 4, ""));
+        assert_eq!(page(4).await.unwrap().from_mark, had.mark, "nothing changed");
+        // (opencode deletes what was undone with the next message)
+        let mut db2 = SqliteConnectOptions::new().filename(&file).connect().await.unwrap();
+        run(&mut db2, "DELETE FROM message WHERE id >= 'msg_3'; DELETE FROM part WHERE message_id >= 'msg_3'").await;
+        turn(5, "rename the table", "renamed it").await;
+        turn(7, "say bye", "bye").await;
+        let now = page(4).await.unwrap();
+        assert_eq!(now.total, 6, "more than it had");
+        assert_ne!(now.from_mark, had.mark);
+        assert_eq!(page(0).await.unwrap().mark, now.mark);
+        // as many entries as before, and others
+        run(&mut db2, "DELETE FROM message WHERE id >= 'msg_7'; DELETE FROM part WHERE message_id >= 'msg_7'").await;
+        let same = page(4).await.unwrap();
+        assert_eq!((same.total, same.entries.len()), (4, 0));
+        assert_ne!(same.from_mark, had.mark);
     }
 
     #[test]

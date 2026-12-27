@@ -1,7 +1,8 @@
 //! The status of a terminal's agent CLI that writes it into its output (Codex and Antigravity,
-//! `notify::osc`), as the status and notifications Claude Code's hooks give. Followed by the DevCat that tells the
-//! user: a terminal in the terminal host (`host/`) is followed by the DevCat attached to it, the host
-//! itself only passes its output on.
+//! `notify::osc`), as the status and notifications Claude Code's hooks give. A terminal in the terminal
+//! host (`host/`) is followed by the DevCat attached to it, which tells the user. The host follows it too
+//! and only keeps the status, as it keeps the hooks': a DevCat that attaches later reads the kept output
+//! only, and what said the turn works may not be in it any more.
 use super::pty::PtyInfo;
 use crate::notify::osc::{Records, Report, Scanner, State};
 use std::sync::Arc;
@@ -41,7 +42,7 @@ fn reports(info: &PtyInfo) -> Option<(&'static str, &'static str)> {
 
 impl Reports {
     pub(super) fn for_terminal(info: &PtyInfo) -> Option<Reports> {
-        let (app, name) = reports(info).filter(|_| !super::host::is_host())?;
+        let (app, name) = reports(info)?;
         Some(Reports { who: Who { id: info.id.clone(), cwd: info.cwd.clone() }, app, name, scanner: Scanner::default(), records: Records::default(), latest: Default::default() })
     }
 
@@ -54,6 +55,8 @@ impl Reports {
     }
 
     pub(super) fn feed(&mut self, output: &[u8]) {
+        // (the host tells nobody)
+        let news = !super::host::is_host();
         for r in self.scanner.feed(output, self.app) {
             let r = self.records.apply(r);
             let n = self.latest.fetch_add(1, Ordering::SeqCst) + 1;
@@ -62,11 +65,11 @@ impl Reports {
                 crate::rt::spawn(async move {
                     tokio::time::sleep(SIGN_IN_HOLD).await;
                     if latest.load(Ordering::SeqCst) == n {
-                        apply(&who.id, &who.cwd, name, &r, true);
+                        apply(&who.id, &who.cwd, name, &r, news);
                     }
                 });
             } else {
-                apply(&self.who.id, &self.who.cwd, self.name, &r, true);
+                apply(&self.who.id, &self.who.cwd, self.name, &r, news);
             }
         }
     }

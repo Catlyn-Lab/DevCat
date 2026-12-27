@@ -86,13 +86,13 @@ impl AiStore {
         Ok(all)
     }
 
-    /// Where a Claude Code or Antigravity (OAuth) connection with its own login keeps it
-    /// (None: it uses the main login).
     /// The data folder its file is in.
     pub fn folder(&self) -> Option<PathBuf> {
         self.path.parent().map(Path::to_path_buf)
     }
 
+    /// Where a Claude Code or Antigravity (OAuth) connection with its own login keeps it
+    /// (None: it uses the main login).
     pub fn account_dir(&self, p: &AiProvider) -> Option<PathBuf> {
         if !p.own_login || !valid_id(&p.id) {
             return None;

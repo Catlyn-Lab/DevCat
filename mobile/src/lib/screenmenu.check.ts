@@ -70,6 +70,12 @@ eq(m?.options.map((o) => [o.label, o.keys, o.current]), [["Yes, I trust this fol
 eq(readMenu(trust), null, "Antigravity's only");
 const lower = trust.map((l) => l.replace("> Yes", "  Yes").replace("  No, exit", "> No, exit"));
 eq(readMenu(lower, true)?.options.map((o) => o.keys), ["\x1b[A\r", "\r"], "from where the mark is");
+// a wrapped option, or a description under one, would count as an option: a tap picked the wrong one
+const listed = (...rows: string[]) => readMenu(["Which model?", "", ...rows, "", "  ↑/↓ Navigate · enter Select"], true);
+eq(listed("> Gemini 3 Pro (High), best for long tasks and", "    large repositories", "  Gemini 3 Flash", "  Claude Sonnet"), null, "the marked one wraps");
+eq(listed("  Gemini 3 Pro (High), best for long tasks and", "    large repositories", "> Gemini 3 Flash", "  Claude Sonnet"), null, "another one wraps");
+eq(listed("> Gemini 3 Pro", "  Gemini 3 Flash", "    fast"), null, "a description");
+eq(listed("> Gemini 3 Pro", "  Gemini 3 Flash", "  Claude Sonnet")?.options.map((o) => o.label), ["Gemini 3 Pro", "Gemini 3 Flash", "Claude Sonnet"], "one line each");
 eq(readMenu([...trust.slice(0, -1), "  press any key"], true), null, "no hint, no list");
 eq(readMenu(["> a quoted line", "  and more", "", "Done."], true), null, "an answer's text");
 

@@ -67,6 +67,13 @@ beside it. Their menus show as buttons, and DevCat tells you when they finish or
 own log for the chat. It needs a DevCat new enough to do that: with an older one, the terminal opens as its screen.
 Terminals on SSH hosts show their screen only. Other agents show their screen.
 
+The chat is there for an open terminal only. When the terminal ends, the phone keeps the chat that it showed. After you
+undo or rewind in the agent (`/undo` in opencode, Esc Esc in Codex, `/rewind` in `agy`), the chat shows what the agent
+has now. For `agy`, that is after your next message.
+
+**Stop the answer** sends Esc (two presses for opencode). **Add image** gives the picture to Claude Code, `agy`, Codex and
+opencode. Other programs get the path of the file, and the phone says so.
+
 - **Antigravity**: the conversation comes from the log that `agy` holds open. On Windows that can't be read, so DevCat
   takes the newest conversation of that folder, and shows no chat while it can't tell two terminals apart.
 - **Codex**: the session comes from the files that `codex` holds open. DevCat starts it with `--no-daemon` for that. A

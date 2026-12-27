@@ -534,7 +534,8 @@ fn a_status_written_into_the_terminal_is_followed_through_the_host() {
     let d = data();
     let agy = d.join("agy");
     // stands for `agy`: each line typed comes out as its status
-    std::fs::write(&agy, "#!/bin/sh\nstty -echo\necho \"ready $AGY_CLI_OSC7501;\"\nwhile read l; do printf '\\033]7501;%s:app=antigravity\\007' \"$l\"; done\n").unwrap();
+    // (`flood`: more output than the host keeps)
+    std::fs::write(&agy, "#!/bin/sh\nstty -echo\necho \"ready $AGY_CLI_OSC7501;\"\nwhile read l; do if [ \"$l\" = flood ]; then yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | head -n 50000; echo flooded; else printf '\\033]7501;%s:app=antigravity\\007' \"$l\"; fi; done\n").unwrap();
     std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut a = App::start(&d, &[]);
     let id = a.ask(json!({ "do": "open", "program": agy, "args": [], "cwd": d })).as_str().unwrap().to_string();
@@ -552,7 +553,20 @@ fn a_status_written_into_the_terminal_is_followed_through_the_host() {
     status(&mut b, "waiting");
     say(&mut b, "state=done");
     status(&mut b, "idle");
-    b.quit();
+
+    // a turn whose start is no longer in the kept output still has its end after a restart
+    say(&mut b, "state=working");
+    status(&mut b, "working");
+    say(&mut b, "flood");
+    b.until(&id, "flooded");
+    b.die();
+    let mut c = App::start(&d, &[]);
+    c.ask(json!({ "do": "recover" }));
+    status(&mut c, "working");
+    say(&mut c, "state=done");
+    status(&mut c, "idle");
+    assert!(c.ask(json!({ "do": "agent", "id": id }))["lastTurnMs"].as_i64().is_some_and(|ms| ms > 0), "the turn was known to run");
+    c.quit();
     std::fs::remove_file(agy).unwrap();
     nothing_left(&d);
 }

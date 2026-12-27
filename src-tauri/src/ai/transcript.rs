@@ -3,13 +3,15 @@
 //! Claude Code's, and which conversation a terminal is on (`follow`).
 //!
 //! An agent is added here: its kind in [`KINDS`], its log's records as entries in [`page`] (in an
-//! order that only grows, each the same every time: the phone reads by index), and how a terminal's
+//! order that only grows while the log does, each the same every time: the phone reads by index, and
+//! a mark tells it when what it has is no longer the log's start), and how a terminal's
 //! conversation is found in [`follow`]. Each has its module: `antigravity_chat.rs`, `codex_chat.rs`,
 //! `opencode_chat.rs`.
 use crate::claude::pty::{self, PtyInfo};
-use crate::claude::sessions::{local_only, valid_session_id};
+use crate::claude::sessions::{LineEntry, LineStep, local_only, page_index, valid_session_id};
 use crate::error::{AppError, AppResult};
 use serde_json::{Value, json};
+use std::path::Path;
 
 /// The agent kinds (`PtyInfo::agent_kind`) whose logs can be shown as a chat. A phone is told
 /// (`agents`), so it offers no chat this computer can't fill. (Codex's terminal is tied to its
@@ -19,10 +21,62 @@ pub const KINDS: &[&str] = &["antigravity", "codex", "opencode"];
 #[cfg(not(unix))]
 pub const KINDS: &[&str] = &["antigravity", "opencode"];
 
+/// Entries of a conversation from one index on.
+#[derive(Debug, Default)]
+pub struct Page {
+    /// How many the conversation has.
+    pub total: usize,
+    /// Those after the first `from`.
+    pub entries: Vec<Value>,
+    /// What the last of them all is. A log that was rewound or written anew has another entry at
+    /// that place, so a phone that has `total` entries knows them by it.
+    pub mark: String,
+    /// The same of the first `from` (of all, when there are fewer): what the caller had.
+    pub from_mark: String,
+}
+
+/// A mark of an entry, by what says which one it is. Empty: of no entry.
+pub(super) fn mark_of(what: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    if what.is_empty() { String::new() } else { hex::encode(&Sha256::digest(what)[..8]) }
+}
+
+/// The page of a log that is one file, read a line at a time (`sessions.rs` `PageIndex`).
+pub(super) fn file_page(path: &Path, lines_as: LineEntry, step_of: Option<LineStep>, upto: Option<u64>, from: usize) -> AppResult<Page> {
+    let index = page_index(path);
+    let mut index = index.lock();
+    (index.lines_as, index.step_of, index.upto) = (Some(lines_as), step_of, upto);
+    let (total, entries) = index.page(path, from)?;
+    // (one that can't be told matches nothing: the phone reads from the top next time)
+    let mark = |n| index.identity(path, n).ok().flatten().map_or_else(|| uuid::Uuid::new_v4().to_string(), |what| mark_of(&what));
+    Ok(Page { total, entries, mark: mark(total), from_mark: mark(from.min(total)) })
+}
+
+/// Whether a terminal that is open now is on the conversation: one of this kind, in this folder.
+fn on_a_terminal(kind: &str, cwd: &str, session_id: &str) -> bool {
+    let folder = super::history::spellings(cwd);
+    pty::list().iter().any(|t| {
+        t.agent_kind.as_deref() == Some(kind)
+            && (t.session.as_deref() == Some(session_id) || crate::notify::hooks::get(&t.id).is_some_and(|s| s.session_id.as_deref() == Some(session_id)))
+            && super::history::spellings(&t.cwd).iter().any(|c| super::history::in_folder(&folder, c))
+    })
+}
+
+/// [`page`] for a paired device: only the conversation an open terminal is on, whose screen the
+/// device sees already. Any other one is "not found", as one that isn't there: past conversations
+/// are for Full access, with their secrets hidden (`history::for_device`).
+pub async fn page_for_device(kind: &str, cwd: String, session_id: String, provider_id: Option<String>, from: usize) -> AppResult<Page> {
+    // (an id or a kind that is wrong is said so by `page`)
+    if KINDS.contains(&kind) && valid_session_id(&session_id) && !on_a_terminal(kind, &cwd, &session_id) {
+        return Err(not_found(&session_id));
+    }
+    page(kind, cwd, session_id, provider_id, from).await
+}
+
 /// The number of entries of the conversation `session_id` of the folder `cwd`, and those after the
 /// first `from`. `provider_id`: the connection whose own login it belongs to, when the caller knows;
 /// else it's looked for in each.
-pub async fn page(kind: &str, cwd: String, session_id: String, provider_id: Option<String>, from: usize) -> AppResult<(usize, Vec<Value>)> {
+pub async fn page(kind: &str, cwd: String, session_id: String, provider_id: Option<String>, from: usize) -> AppResult<Page> {
     local_only(&cwd, "Reading the transcript")?;
     if !valid_session_id(&session_id) {
         return Err(AppError::msg(format!("Invalid session id: {session_id}")));
@@ -196,7 +250,7 @@ pub(super) mod real {
     }
 
     pub(crate) async fn show(kind: &str, cwd: &str, session: &str) -> Vec<serde_json::Value> {
-        let (total, entries) = super::page(kind, cwd.into(), session.into(), None, 0).await.unwrap();
+        let super::Page { total, entries, .. } = super::page(kind, cwd.into(), session.into(), None, 0).await.unwrap();
         for e in &entries {
             let blocks: Vec<String> = e["message"]["content"].as_array().into_iter().flatten().map(|b| format!("{}{}", b["type"].as_str().unwrap_or("?"), b["name"].as_str().map(|n| format!(":{n}")).unwrap_or_default())).collect();
             println!("entry {} {blocks:?}", e["type"]);

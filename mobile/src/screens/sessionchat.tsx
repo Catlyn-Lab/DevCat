@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type { Item } from "../../../src/features/agent/model";
-import { continueTranscript, emptyChat, fromTranscript, keepSent, withSent, type ClaudeChatState } from "../lib/claudechat";
+import { emptyChat, fromTranscript, keepSent, readEarlier, readNext, withPage, withSent, type ClaudeChatState, type Have, type Page } from "../lib/claudechat";
 import { newLines, shownText, type LiveScreen } from "../lib/livescreen";
 import { errMsg, tooOld } from "../lib/rpc";
 import { host } from "../lib/store";
@@ -18,7 +18,6 @@ const PAGE = 300;
 /** At most one read in this time while Claude Code writes. */
 const EVERY = 1500;
 
-interface Page { total: number; entries: unknown[]; /** A sub-agent's task, when asked for (`head`). */ prompt?: string | null }
 /** The entries after the first `from` (a computer too old for `from` sends them all): of the
  *  session, or of one of its sub-agents. */
 async function readFrom(cwd: string, sessionId: string, from: number, agentId?: string, head?: boolean, /** The task, if it was sent before. */ task: string | null = null, /** Another agent than Claude Code. */ kind?: string): Promise<Page> {
@@ -57,8 +56,8 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
   const task = useRef<string | null>(null);
   const [start, setStart] = useState(0);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
-  /** What's read of this session: entries `start`..`total`. A new object for another session. */
-  const at = useRef<{ start: number; total: number } | null>(null);
+  /** What's read of this session. A new object for another session. */
+  const at = useRef<Have | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const busy = useRef(false);
   const again = useRef(false);
@@ -78,34 +77,22 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
     // still the same session, and nothing else read it meanwhile ("Show earlier")
     const mine = () => live.current.sessionId === sessionId && at.current === before;
     try {
-      let have = before;
-      if (!have) {
-        // how long it is, without its entries; then only the last page
-        const { total } = await readFrom(cwd, sessionId, Number.MAX_SAFE_INTEGER, agentId, false, null, kind);
-        have = { start: Math.max(0, total - PAGE), total: -1 };
-      }
-      const from = have.total < 0 ? have.start : have.total;
-      // the first read of a long session takes the computer a while, later ones don't
-      began = Date.now();
-      const p = await readFrom(cwd, sessionId, from, agentId, have.total < 0, task.current, kind);
+      // `began`: the read's, not the one before it that only asks how long it is (the first read of
+      // a long session takes the computer a while, later ones don't)
+      const r = await readNext(before, (from, head) => { began = Date.now(); return readFrom(cwd, sessionId, from, agentId, head, task.current, kind); }, PAGE);
       if (!mine()) { again.current = true; return; }
-      if (p.prompt) {
-        task.current = p.prompt;
-        setPrompt(p.prompt);
-      }
-      if (p.total < from) {
-        at.current = null; // the file was written anew: from the top
+      if (!r) {
+        at.current = null; // another log than the one read: from the top
         again.current = true;
         return;
       }
-      const first = have.total < 0;
-      at.current = { start: have.start, total: p.total };
-      if (first) {
-        setStart(have.start);
-        setChat((c) => keepSent(fromTranscript(p.entries), c));
-      } else if (p.entries.length) {
-        setChat((c) => continueTranscript(c ?? emptyChat(), p.entries));
+      if (r.page.prompt) {
+        task.current = r.page.prompt;
+        setPrompt(r.page.prompt);
       }
+      at.current = r.have;
+      if (r.first) setStart(r.have.start);
+      setChat((c) => withPage(c, r));
       setError(null);
     } catch (e) {
       if (!mine()) return;
@@ -155,15 +142,21 @@ export function useSessionChat(cwd: string, sessionId: string | null, on: boolea
     if (!have || !id || loadingEarlier) return;
     setLoadingEarlier(true);
     try {
-      const from = Math.max(0, have.start - 2 * PAGE);
-      const p = await readFrom(cwd, id, from, agentId, false, task.current, kind);
+      const r = await readEarlier(have, (from) => readFrom(cwd, id, from, agentId, false, task.current, kind), PAGE);
       if (live.current.sessionId !== id) return;
-      at.current = { start: from, total: p.total };
-      setStart(from);
-      setChat((c) => keepSent(fromTranscript(p.entries), c));
+      if (!r) {
+        at.current = null;
+        void read();
+        return;
+      }
+      at.current = r.have;
+      setStart(r.have.start);
+      setChat((c) => keepSent(fromTranscript(r.page.entries), c));
       poke();
     } catch (e) {
-      setError(errMsg(e));
+      // its terminal ended: what's shown stays, and there's no more to get
+      if (/not found/i.test(errMsg(e))) setStart(0);
+      else setError(errMsg(e));
     } finally {
       setLoadingEarlier(false);
     }

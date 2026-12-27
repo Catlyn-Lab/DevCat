@@ -2,7 +2,9 @@
 //! transcript entries, and which conversation a terminal is on.
 //!
 //! **The log** is `brain/<id>/.system_generated/logs/transcript_full.jsonl` (`transcript.jsonl` cuts
-//! long texts), one JSON per step, only ever appended to. The result of the `k`th tool call of the
+//! long texts), one JSON per step, only ever appended to. `/rewind` appends too: the next message has
+//! the step number of the one it went back to, and what was from there on is not the chat any more
+//! ([`step`], `agy` 1.6.4). The result of the `k`th tool call of the
 //! step `S` is the step `S + 1 + k`, so a result names its call by its own step alone.
 //!
 //! **A terminal's conversation**: `agy` keeps its own log (`log/cli-*.log`) open and writes there
@@ -11,9 +13,9 @@
 //! conversation of the folder that changed since the terminal started and that no other terminal has,
 //! and none while another `agy` terminal of that folder has none either: no chat rather than another's.
 use super::history::{self, Chat};
-use super::transcript::{MAX_TEXT, clip, clipped};
+use super::transcript::{MAX_TEXT, Page, clip, clipped};
 use crate::claude::pty::{self, PtyInfo};
-use crate::claude::sessions::{page_index, valid_session_id};
+use crate::claude::sessions::valid_session_id;
 use crate::error::{AppError, AppResult};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -134,6 +136,17 @@ fn entry(raw: &[u8]) -> Option<Value> {
     }
 }
 
+/// The step a line is, and whether it's a message of the user's: `/rewind` goes back to one.
+fn step(raw: &[u8]) -> Option<(u64, bool)> {
+    #[derive(serde::Deserialize)]
+    struct Step {
+        step_index: u64,
+        #[serde(default, rename = "type")]
+        kind: String,
+    }
+    serde_json::from_slice::<Step>(raw).ok().map(|s| (s.step_index, s.kind == "USER_INPUT"))
+}
+
 /// The conversation's part in every id: the phone remembers things by them across chats.
 fn stamp(entries: &mut [Value], conversation: &str) {
     let short: String = conversation.chars().take(8).collect();
@@ -181,11 +194,11 @@ async fn belongs(root: &Path, id: &str, cwd: &str) -> bool {
 }
 
 /// [`super::transcript::page`], whose checks it relies on (a local folder, a valid id).
-pub(super) async fn page(cwd: String, id: String, provider_id: Option<String>, from: usize) -> AppResult<(usize, Vec<Value>)> {
+pub(super) async fn page(cwd: String, id: String, provider_id: Option<String>, from: usize) -> AppResult<Page> {
     page_in(history::agy_roots(), cwd, id, provider_id, from).await
 }
 
-async fn page_in(mut roots: Vec<(Option<String>, PathBuf)>, cwd: String, id: String, provider_id: Option<String>, from: usize) -> AppResult<(usize, Vec<Value>)> {
+async fn page_in(mut roots: Vec<(Option<String>, PathBuf)>, cwd: String, id: String, provider_id: Option<String>, from: usize) -> AppResult<Page> {
     // the connection the caller named first
     let wanted = provider_id.filter(|p| !p.is_empty());
     roots.sort_by_key(|(p, _)| *p != wanted);
@@ -194,16 +207,9 @@ async fn page_in(mut roots: Vec<(Option<String>, PathBuf)>, cwd: String, id: Str
         if !belongs(&root, &id, &cwd).await {
             continue;
         }
-        let (total, mut entries) = tokio::task::spawn_blocking(move || {
-            let index = page_index(&log);
-            let mut index = index.lock();
-            index.lines_as = Some(entry);
-            index.page(&log, from)
-        })
-        .await
-        .map_err(|e| AppError::msg(e.to_string()))??;
-        stamp(&mut entries, &id);
-        return Ok((total, entries));
+        let mut page = tokio::task::spawn_blocking(move || super::transcript::file_page(&log, entry, Some(step), None, from)).await.map_err(|e| AppError::msg(e.to_string()))??;
+        stamp(&mut page.entries, &id);
+        return Ok(page);
     }
     Err(super::transcript::not_found(&id))
 }
@@ -317,6 +323,12 @@ const UNNAMED: u32 = 5;
 
 /// Keep the terminal's session current until it's gone (`transcript::follow`).
 pub(super) async fn follow(info: PtyInfo, pid: u32) {
+    follow_in(info, pid, history::agy_roots).await
+}
+
+async fn follow_in(info: PtyInfo, pid: u32, roots: impl Fn() -> Vec<(Option<String>, PathBuf)> + Send) {
+    // the conversation last seen to be one of the terminal's folder
+    let mut ours: Option<String> = None;
     let mut log: Option<LogTail> = None;
     let mut session = info.session.clone();
     let mut tick = 0u32;
@@ -359,12 +371,23 @@ pub(super) async fn follow(info: PtyInfo, pid: u32) {
                 (others.iter().any(|t| !all.contains_key(t)), all.iter().filter(|(t, _)| **t != info.id).map(|(_, c)| c.clone()).collect::<HashSet<_>>())
             };
             if let (Some(since), false) = (since, unknown) {
-                session = newest_since(&history::agy_roots(), &info.cwd, since, &taken).await.or(session);
+                session = newest_since(&roots(), &info.cwd, since, &taken).await.or(session);
             }
         }
         let Some(id) = &session else { continue };
         TAKEN.lock().insert(info.id.clone(), id.clone());
-        super::transcript::show_session(&info.id, Some(id));
+        // `agy` can be on another folder's (`/resume` there): its pages are refused, so say none and
+        // the phone shows the screen, not an empty chat. (Asked again until it's known: a new one
+        // gets its folder written after it's named.)
+        if ours.as_ref() != Some(id) {
+            for (_, root) in roots() {
+                if belongs(&root, id, &info.cwd).await {
+                    ours = Some(id.clone());
+                    break;
+                }
+            }
+        }
+        super::transcript::show_session(&info.id, (ours.as_ref() == Some(id)).then_some(id.as_str()));
     }
     TAKEN.lock().remove(&info.id);
 }
@@ -486,16 +509,18 @@ mod tests {
         d.log(ID, &turn(0));
         let roots = || vec![(None, d.0.clone())];
         let page = |cwd: &str, from: usize| page_in(roots(), cwd.to_string(), ID.to_string(), None, from);
-        let (total, entries) = page("/w/app", 0).await.unwrap();
+        let Page { total, entries, mark, .. } = page("/w/app", 0).await.unwrap();
         assert_eq!((total, entries.len()), (3, 3));
         assert_eq!(entries[1]["message"]["content"][0]["id"], "agy-aaaaaaaa-2");
         assert_eq!(entries[2]["message"]["content"][0]["tool_use_id"], "agy-aaaaaaaa-2", "the result names its call");
         // it only grows, and what was read is where it was
         d.log(ID, &turn(4));
-        let (more, new) = page("/w/app", total).await.unwrap();
-        assert_eq!((more, new.len()), (6, 3));
-        assert_eq!(page("/w/app", 0).await.unwrap().1[..3], entries[..]);
-        assert_eq!(page("/w/app", usize::MAX).await.unwrap(), (6, vec![]));
+        let new = page("/w/app", total).await.unwrap();
+        assert_eq!((new.total, new.entries.len()), (6, 3));
+        assert_eq!(new.from_mark, mark, "what was read is still the log's start");
+        assert_eq!(page("/w/app", 0).await.unwrap().entries[..3], entries[..]);
+        let end = page("/w/app", usize::MAX).await.unwrap();
+        assert_eq!((end.total, end.entries.len(), end.mark == new.mark, end.from_mark == new.mark), (6, 0, true, true));
         for (cwd, why) in [("/w/other", "another folder"), ("/w", "a folder above")] {
             let e = page(cwd, 0).await.unwrap_err().to_string();
             assert_eq!(e, format!("Session {ID} not found"), "{why}");
@@ -503,7 +528,71 @@ mod tests {
         assert!(page_in(roots(), "/w/app".into(), "1111".into(), None, 0).await.is_err(), "no such conversation");
         // typed in another folder after `/resume` there: that folder's too
         d.append("history.jsonl", &[json!({ "conversationId": ID, "workspace": "/w/other", "display": "go on" })]);
-        assert_eq!(page("/w/other", 0).await.unwrap().0, 6);
+        assert_eq!(page("/w/other", 0).await.unwrap().total, 6);
+    }
+
+    /// `/rewind` appends: the next message has the step number of the one gone back to, as `agy`
+    /// 1.6.4 writes it (0 to 5, then 4 and 5 again).
+    #[tokio::test]
+    async fn a_rewound_conversation_loses_what_was_rewound() {
+        let d = Dir::new();
+        d.summaries(&[(ID, "/w/app", "2026-12-27 06:45:22+00:00")]).await;
+        let ask = |n: u64, t: &str| step(n, "USER_INPUT", json!({ "content": t }));
+        let answer = |n: u64, t: &str| step(n, "PLANNER_RESPONSE", json!({ "content": t }));
+        d.log(ID, &[ask(0, "say hello"), answer(1, "hello"), step(2, "SYSTEM_MESSAGE", json!({ "content": "x" })), ask(3, "delete the table"), answer(4, "deleted it")]);
+        let page = |from: usize| page_in(vec![(None, d.0.clone())], "/w/app".into(), ID.into(), None, from);
+        let texts = |p: &Page| p.entries.iter().map(|e| e["message"]["content"][0]["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let had = page(0).await.unwrap();
+        assert_eq!(texts(&had), ["say hello", "hello", "delete the table", "deleted it"]);
+        d.log(ID, &[ask(3, "rename the table"), answer(4, "renamed it")]);
+        let now = page(4).await.unwrap();
+        assert_eq!((now.total, now.entries.len()), (4, 0), "as many as before");
+        assert_ne!(now.from_mark, had.mark);
+        assert_eq!(texts(&page(0).await.unwrap()), ["say hello", "hello", "rename the table", "renamed it"]);
+        assert_eq!(texts(&page(2).await.unwrap()), ["rename the table", "renamed it"], "read from where the rewound lines lie between");
+        // to before the first message
+        d.log(ID, &[ask(0, "start over")]);
+        let again = page(0).await.unwrap();
+        assert_eq!((again.total, texts(&again)), (1, vec!["start over".to_string()]));
+    }
+
+    /// A terminal whose `agy` is on another folder's conversation (`/resume` there) is on none that
+    /// can be shown.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_conversation_of_another_folder_is_not_the_terminals() {
+        const OTHER: &str = "bbbbbbbb-1111-4222-8333-444444444444";
+        let d = Dir::new();
+        let folder = std::fs::canonicalize(&d.0).unwrap().to_string_lossy().into_owned();
+        d.summaries(&[(ID, &folder, "2026-12-27 06:45:22+00:00"), (OTHER, "/w/other", "2026-12-27 06:45:22+00:00")]).await;
+        let said = |id: &str| format!("I1227 13:45:14.604100     396 conversation_manager.go:2297] Streaming conversation {id}");
+        let log = d.append("antigravity-cli/log/cli-20261227_000000.log", &[]);
+        let append = |id: &str| std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(&log).unwrap(), format!("{}\n", said(id)).as_bytes()).unwrap();
+        append(OTHER);
+        let mut child = std::process::Command::new("sleep").arg("60").stdout(std::fs::File::options().append(true).open(&log).unwrap()).spawn().unwrap();
+        let sink: crate::events::Sink = std::sync::Arc::new(|_, _| {});
+        // (a plain program: nothing else follows it)
+        let id = pty::open(sink, &folder, Some("sleep".into()), vec!["60".into()], vec![], 80, 24, "desktop").await.unwrap();
+        let root = d.0.clone();
+        let task = tokio::spawn(follow_in(pty::info(&id).unwrap(), child.id(), move || vec![(None, root.clone())]));
+        let session = || pty::info(&id).unwrap().session;
+        tokio::time::sleep(TICK * 3).await;
+        assert_eq!(session(), None, "another folder's");
+        append(ID);
+        for _ in 0..50 {
+            if session().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(session().as_deref(), Some(ID));
+        append(OTHER);
+        tokio::time::sleep(TICK * 3).await;
+        assert_eq!(session(), None, "and away again");
+        let _ = child.kill();
+        let _ = child.wait();
+        pty::pty_close(id).await.unwrap();
+        task.await.unwrap();
     }
 
     #[tokio::test]
@@ -513,7 +602,7 @@ mod tests {
         own.log(ID, &[step(0, "USER_INPUT", json!({ "content": "hi" }))]);
         let roots = || vec![(None, main.0.clone()), (Some("p1".to_string()), own.0.clone())];
         for provider in [None, Some("p1".to_string()), Some("claude-less".to_string()), Some(String::new())] {
-            assert_eq!(page_in(roots(), "/w/app".into(), ID.into(), provider.clone(), 0).await.unwrap().0, 1, "{provider:?}");
+            assert_eq!(page_in(roots(), "/w/app".into(), ID.into(), provider.clone(), 0).await.unwrap().total, 1, "{provider:?}");
         }
     }
 
@@ -601,7 +690,7 @@ mod tests {
         pty::pty_write(id.clone(), "1".into()).await.unwrap();
         assert!(watch(&|status, session, _| status == "idle" && session.is_some(), &mut seen).await, "the turn ends");
         let session = pty::info(&id).unwrap().session.expect("its conversation");
-        let (total, entries) = crate::ai::transcript::page("antigravity", dir.clone(), session.clone(), None, 0).await.unwrap();
+        let crate::ai::transcript::Page { total, entries, .. } = crate::ai::transcript::page("antigravity", dir.clone(), session.clone(), None, 0).await.unwrap();
         for e in &entries {
             let blocks: Vec<String> = e["message"]["content"].as_array().into_iter().flatten().map(|b| format!("{}{}", b["type"].as_str().unwrap_or("?"), b["name"].as_str().map(|n| format!(":{n}")).unwrap_or_default())).collect();
             println!("entry {} {blocks:?}", e["type"]);

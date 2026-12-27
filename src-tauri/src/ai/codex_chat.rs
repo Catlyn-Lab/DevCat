@@ -2,7 +2,10 @@
 //! which session a terminal is on.
 //!
 //! **The log** is `$CODEX_HOME/sessions/Y/M/D/rollout-<time>-<id>.jsonl`, only ever appended to: one
-//! line, at most one entry.
+//! line, at most one entry. A rewind (Esc Esc) doesn't change that file: the thread goes on in another,
+//! `rollout-<time>-<id>_<segment>.jsonl`, whose first line names the file before and how far it counts
+//! (`history_base`, none when rewound to the start). So the log is the newest file of the thread, with
+//! the bases before it ([`chain`], Codex 0.179.0).
 //!
 //! **A terminal's session**: its `codex` keeps the lock (`thread-writer-locks/<id>.lock`) and the
 //! rollout of each session it has loaded open. A new one is the one on screen (a start, `/new`,
@@ -12,9 +15,9 @@
 //! without (`--no-daemon`, `claude::pty`), and shows no chat where it can't tell.
 #![cfg_attr(not(unix), allow(dead_code))]
 use super::history;
-use super::transcript::{self, MAX_TEXT, clip};
+use super::transcript::{self, MAX_TEXT, Page, clip};
 use crate::claude::pty::{self, PtyInfo};
-use crate::claude::sessions::{page_index, valid_session_id};
+use crate::claude::sessions::valid_session_id;
 use crate::error::{AppError, AppResult};
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
@@ -247,8 +250,13 @@ fn entry(raw: &[u8]) -> Option<Value> {
 
 /// `$CODEX_HOME`s that terminals were seen using (a connection may set its own).
 static HOMES: Lazy<Mutex<Vec<PathBuf>>> = Lazy::new(Default::default);
-/// Session → its rollout.
+/// Session → the rollout its thread goes on in (a terminal's `codex` says it: the one it holds).
 static ROLLOUTS: Lazy<Mutex<HashMap<String, PathBuf>>> = Lazy::new(Default::default);
+/// A file's own id → the file: what a later one goes on from.
+static SEGMENTS: Lazy<Mutex<HashMap<String, PathBuf>>> = Lazy::new(Default::default);
+/// (a file a rewind left, how far it counts) → its entries up to there and the last one's mark:
+/// neither changes any more.
+static LEFT: Lazy<Mutex<HashMap<(PathBuf, u64), (usize, String)>>> = Lazy::new(Default::default);
 
 fn homes() -> Vec<PathBuf> {
     let own = std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".codex"));
@@ -259,41 +267,99 @@ fn homes() -> Vec<PathBuf> {
     all
 }
 
-/// The first line of a rollout: its folder, and whether it is a helper's own thread.
-fn meta(path: &Path) -> Option<(String, bool)> {
+/// The first line of a rollout.
+fn first_line(path: &Path) -> Option<Value> {
     let mut line = String::new();
     std::io::BufReader::new(std::fs::File::open(path).ok()?.take(4 * 1024 * 1024)).read_line(&mut line).ok()?;
-    let v: Value = serde_json::from_str(&line).ok()?;
-    let p = &v["payload"];
-    let helper = p["thread_source"] == "subagent" || p["source"].get("subagent").is_some();
-    (v["type"] == "session_meta").then(|| (p["cwd"].as_str().unwrap_or_default().to_string(), helper))
+    serde_json::from_str::<Value>(&line).ok().filter(|v| v["type"] == "session_meta")
 }
 
-fn rollout_in(homes: &[PathBuf], id: &str) -> Option<PathBuf> {
+/// A rollout's folder, and whether it is a helper's own thread.
+fn meta(path: &Path) -> Option<(String, bool)> {
+    let v = first_line(path)?;
+    let p = &v["payload"];
+    let helper = p["thread_source"] == "subagent" || p["source"].get("subagent").is_some();
+    Some((p["cwd"].as_str().unwrap_or_default().to_string(), helper))
+}
+
+/// The thread a rollout is of and the file's own id, by its name (`rollout-<time>-<thread>.jsonl`,
+/// after a rewind `…-<thread>_<segment>.jsonl`).
+fn ids(path: &Path) -> Option<(&str, &str)> {
+    let stem = path.file_name()?.to_str()?.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let (first, segment) = stem.split_once('_').map_or((stem, None), |(f, s)| (f, Some(s)));
+    let thread = first.get(first.len().checked_sub(36)?..)?;
+    Some((thread, segment.unwrap_or(thread)))
+}
+
+/// The newest rollout `wanted` picks, remembered in `cache`.
+fn found(cache: &Mutex<HashMap<String, PathBuf>>, homes: &[PathBuf], id: &str, wanted: impl Fn((&str, &str)) -> bool) -> Option<PathBuf> {
     if id.len() != 36 {
         return None;
     }
-    if let Some(p) = ROLLOUTS.lock().get(id).filter(|p| p.is_file() && homes.iter().any(|h| p.starts_with(h))) {
+    if let Some(p) = cache.lock().get(id).filter(|p| p.is_file() && homes.iter().any(|h| p.starts_with(h))) {
         return Some(p.clone());
     }
-    let found = homes.iter().flat_map(|h| history::codex_files(h)).find(|p| p.file_stem().is_some_and(|s| s.to_string_lossy().ends_with(id)))?;
-    ROLLOUTS.lock().insert(id.to_string(), found.clone());
+    // (the names start with the time they were made)
+    let found = homes.iter().flat_map(|h| history::codex_files(h)).filter(|p| ids(p).is_some_and(&wanted)).max_by(|a, b| a.file_name().cmp(&b.file_name()))?;
+    cache.lock().insert(id.to_string(), found.clone());
     Some(found)
 }
 
+fn rollout_in(homes: &[PathBuf], id: &str) -> Option<PathBuf> {
+    found(&ROLLOUTS, homes, id, |(thread, _)| thread == id)
+}
+
+/// The files a thread's log is in, oldest first, each with how far it counts (None: all of it).
+fn chain(homes: &[PathBuf], current: PathBuf) -> Vec<(PathBuf, Option<u64>)> {
+    let mut files = vec![(current, None)];
+    while files.len() < 1000 {
+        let Some(first) = files.last().and_then(|(p, _)| first_line(p)) else { break };
+        let base = &first["payload"]["history_base"];
+        let (Some(id), Some(end)) = (base["thread_id"].as_str(), base["end_byte_offset"].as_u64()) else { break };
+        let Some(file) = found(&SEGMENTS, homes, id, |(_, segment)| segment == id) else { break };
+        if files.iter().any(|(p, _)| *p == file) {
+            break;
+        }
+        files.push((file, Some(end)));
+    }
+    files.reverse();
+    files
+}
+
 /// [`super::transcript::page`], whose checks it relies on (a local folder, a valid id).
-pub(super) async fn page(cwd: String, id: String, from: usize) -> AppResult<(usize, Vec<Value>)> {
+pub(super) async fn page(cwd: String, id: String, from: usize) -> AppResult<Page> {
     page_in(homes(), cwd, id, from).await
 }
 
-async fn page_in(homes: Vec<PathBuf>, cwd: String, id: String, from: usize) -> AppResult<(usize, Vec<Value>)> {
+async fn page_in(homes: Vec<PathBuf>, cwd: String, id: String, from: usize) -> AppResult<Page> {
     tokio::task::spawn_blocking(move || {
         let folder = history::spellings(&cwd);
         let path = rollout_in(&homes, &id).filter(|p| meta(p).is_some_and(|(cwd, helper)| !helper && history::in_folder(&folder, &cwd))).ok_or_else(|| transcript::not_found(&id))?;
-        let index = page_index(&path);
-        let mut index = index.lock();
-        index.lines_as = Some(entry);
-        index.page(&path, from)
+        let mut all = Page::default();
+        for (file, upto) in chain(&homes, path) {
+            // the entries of this file the caller has
+            let had = from.saturating_sub(all.total);
+            let left = upto.and_then(|u| LEFT.lock().get(&(file.clone(), u)).cloned()).filter(|(n, _)| had >= *n);
+            let page = match left {
+                Some((total, mark)) => Page { total, entries: vec![], from_mark: mark.clone(), mark },
+                None => {
+                    let page = transcript::file_page(&file, entry, None, upto, had)?;
+                    if let Some(u) = upto {
+                        LEFT.lock().insert((file, u), (page.total, page.mark.clone()));
+                    }
+                    page
+                }
+            };
+            if page.total > 0 {
+                if from > all.total {
+                    all.from_mark = page.from_mark;
+                }
+                all.mark = page.mark;
+            }
+            all.total += page.total;
+            all.entries.extend(page.entries);
+        }
+        Ok(all)
     })
     .await
     .map_err(|e| AppError::msg(e.to_string()))?
@@ -318,15 +384,15 @@ fn held(files: &[PathBuf]) -> Vec<Held> {
         let named = |p: Option<&Path>, want: &str| p.and_then(Path::file_name).is_some_and(|n| n == want);
         let (id, home, rollout) = if let Some(id) = name.strip_suffix(".lock").filter(|_| named(up(1), "thread-writer-locks")) {
             (id.to_string(), up(2), None)
-        } else if let Some(stem) = name.strip_prefix("rollout-").and_then(|n| n.strip_suffix(".jsonl")).filter(|_| named(up(4), "sessions")) {
-            let Some(id) = stem.len().checked_sub(36).and_then(|at| stem.get(at..)) else { continue };
-            (id.to_string(), up(5), Some(f.clone()))
+        } else if let Some((thread, _)) = ids(f).filter(|_| named(up(4), "sessions")) {
+            (thread.to_string(), up(5), Some(f.clone()))
         } else {
             continue;
         };
         let Some(home) = home.filter(|_| id.len() == 36 && valid_session_id(&id)) else { continue };
         match found.iter_mut().find(|h| h.id == id) {
-            Some(h) => h.rollout = h.rollout.take().or(rollout),
+            // (the newest of a thread's files: a rewind starts one)
+            Some(h) => h.rollout = h.rollout.take().max(rollout),
             None => found.push(Held { id, home: home.to_path_buf(), rollout }),
         }
     }
@@ -391,21 +457,27 @@ impl Log {
     }
 
     async fn resumes(&mut self, pid: u32) -> Vec<(String, String)> {
+        const MOST: usize = 500;
         let Ok(mut conn) = history::open_db(&self.db).await else { return vec![] };
+        // where this look ends: the next one starts there, whatever the rows before it are
+        let Ok(end) = sqlx::query("SELECT coalesce(max(id), 0) FROM logs").fetch_one(&mut conn).await.map(|r| r.get::<i64, _>(0)) else { return vec![] };
         let rows = sqlx::query(
-            "SELECT id, thread_id, substr(feedback_log_body, 1, 400) AS body FROM logs WHERE id > ?1 AND process_uuid >= ?2 AND process_uuid < ?3 \
-             AND thread_id IS NOT NULL AND instr(feedback_log_body, 'rpc.method=\"thread/resume\"') > 0 ORDER BY id LIMIT 500",
+            "SELECT id, thread_id, substr(feedback_log_body, 1, 400) AS body FROM logs WHERE id > ?1 AND id <= ?4 AND process_uuid >= ?2 AND process_uuid < ?3 \
+             AND thread_id IS NOT NULL AND instr(feedback_log_body, 'rpc.method=\"thread/resume\"') > 0 ORDER BY id LIMIT ?5",
         )
         .bind(self.after)
         .bind(format!("pid:{pid}:"))
         .bind(format!("pid:{pid};"))
+        .bind(end)
+        .bind(MOST as i64)
         .fetch_all(&mut conn)
-        .await
-        .unwrap_or_default();
+        .await;
         let _ = conn.close().await;
+        let Ok(rows) = rows else { return vec![] };
+        // (as many as asked for: there may be more after the last)
+        self.after = if rows.len() < MOST { end } else { rows.last().map_or(end, |r| r.get("id")) };
         rows.into_iter()
             .filter_map(|r| {
-                self.after = r.get("id");
                 let body: String = r.get("body");
                 let request = body.split_once("rpc.request_id=")?.1.split([' ', '}']).next()?.to_string();
                 Some((request, r.get("thread_id")))
@@ -458,13 +530,13 @@ pub(super) async fn follow(info: PtyInfo, pid: u32) {
         }
         // a helper's thread is not what the user sees; another folder's session isn't this chat
         for h in &loaded {
-            if let Some(p) = &h.rollout
-                && !metas.contains_key(p)
+            let Some(p) = &h.rollout else { continue };
+            if !metas.contains_key(p)
                 && let Some(m) = meta(p)
             {
-                ROLLOUTS.lock().insert(h.id.clone(), p.clone());
                 metas.insert(p.clone(), m);
             }
+            ROLLOUTS.lock().insert(h.id.clone(), p.clone());
         }
         let meta_of = |h: &Held| h.rollout.as_ref().and_then(|p| metas.get(p));
         loaded.retain(|h| !meta_of(h).is_some_and(|m| m.1));
@@ -613,15 +685,79 @@ mod tests {
         rollout(&d.0, &helper, "/w/app", "subagent");
         let homes = vec![d.0.clone()];
         let page = |cwd: &str, id: &str, from| page_in(homes.clone(), cwd.into(), id.into(), from);
-        let (total, entries) = page("/w/app", &id, 0).await.unwrap();
+        let Page { total, entries, mark, .. } = page("/w/app", &id, 0).await.unwrap();
         assert_eq!((total, entries.len()), (1, 1));
         let more = line(json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "Hello" }] }));
         std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(path).unwrap(), format!("{more}\n").as_bytes()).unwrap();
-        let (total, entries) = page("/w/app", &id, 1).await.unwrap();
+        let Page { total, entries, from_mark, .. } = page("/w/app", &id, 1).await.unwrap();
         assert_eq!((total, block(&entries[0])["text"].as_str()), (2, Some("Hello")));
+        assert_eq!(from_mark, mark, "what was read is still the log's start");
         for (cwd, id) in [("/w/other", id.as_str()), ("/w/app", helper.as_str()), ("/w/app", B)] {
             assert!(page(cwd, id, 0).await.unwrap_err().to_string().contains("not found"), "{cwd} {id}");
         }
+    }
+
+    /// A rewind leaves the file as it is and goes on in another, which names how much of it counts.
+    #[tokio::test]
+    async fn a_rewound_thread_is_its_newest_file_and_what_that_goes_on_from() {
+        let d = Dir(std::env::temp_dir().join(format!("devcat-codex-rewind-{}", uuid::Uuid::new_v4())));
+        let [id, second, third, fourth] = std::array::from_fn(|_| uuid::Uuid::new_v4().to_string());
+        let said = |t: &str| format!("{}\n", line(json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": t }] })));
+        let dir = d.0.join("sessions/2026/10/01");
+        std::fs::create_dir_all(&dir).unwrap();
+        let meta = |base: Option<(&str, u64)>| {
+            let mut p = json!({ "id": id, "cwd": "/w/app", "thread_source": "user" });
+            if let Some((of, end)) = base {
+                p["history_base"] = json!({ "thread_id": of, "end_byte_offset": end });
+            }
+            format!("{}\n", json!({ "type": "session_meta", "payload": p }))
+        };
+        let write = |name: String, text: String| {
+            let path = dir.join(format!("rollout-2026-10-01T{name}.jsonl"));
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let page = |from| page_in(vec![d.0.clone()], "/w/app".into(), id.clone(), from);
+        let texts = |p: &Page| p.entries.iter().map(|e| block(e)["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let kept = meta(None) + &said("say hello");
+        let first = write(format!("10-00-00-{id}"), kept.clone() + &said("delete the table") + &said("deleted it"));
+        let had = page(0).await.unwrap();
+        assert_eq!(texts(&had), ["say hello", "delete the table", "deleted it"]);
+        let one = page(1).await.unwrap().from_mark;
+
+        // back to the second message, and two new ones
+        let segment = meta(Some((&id, kept.len() as u64)));
+        let text = segment.clone() + &said("rename the table");
+        let newer = write(format!("10-05-00-{id}_{second}"), text.clone() + &said("renamed it") + &said("bye"));
+        // (the terminal's `codex` holds the new file: what its follower does)
+        ROLLOUTS.lock().insert(id.clone(), newer.clone());
+        let now = page(3).await.unwrap();
+        assert_eq!((now.total, texts(&now)), (4, vec!["bye".to_string()]));
+        assert_ne!(now.from_mark, had.mark, "what the phone has is not the log's start any more");
+        assert_eq!(texts(&page(0).await.unwrap()), ["say hello", "rename the table", "renamed it", "bye"]);
+        // the part that stayed is still where it was, and what's new after it is added as before
+        assert_eq!(page(1).await.unwrap().from_mark, one);
+        let two = page(2).await.unwrap().from_mark;
+        assert_eq!(page(4).await.unwrap().from_mark, now.mark);
+        assert_eq!(page(usize::MAX).await.unwrap().mark, now.mark);
+
+        // a second rewind, into the file of the first one
+        let at = text.len() as u64;
+        ROLLOUTS.lock().remove(&id);
+        write(format!("10-09-00-{id}_{third}"), meta(Some((&second, at))) + &said("drop it"));
+        let again = page(0).await.unwrap();
+        assert_eq!(texts(&again), ["say hello", "rename the table", "drop it"], "found by the files' names");
+        assert_eq!(page(2).await.unwrap().from_mark, two);
+        assert_ne!(page(4).await.unwrap().from_mark, now.mark);
+
+        // to before the first message: no base
+        ROLLOUTS.lock().remove(&id);
+        let last = write(format!("10-12-00-{id}_{fourth}"), meta(None) + &said("start over"));
+        assert_eq!(texts(&page(0).await.unwrap()), ["start over"]);
+
+        // what a process holds after it: one thread, its newest file
+        let lock = d.0.join(format!("thread-writer-locks/{id}.lock"));
+        assert_eq!(held(&[lock, last.clone(), first]), [Held { id: id.clone(), home: d.0.clone(), rollout: Some(last) }]);
     }
 
     #[tokio::test]
@@ -642,6 +778,12 @@ mod tests {
         add("pid:7:u", Some(B), resume).execute(&mut w).await.unwrap();
         assert_eq!(log.resumes(7).await, [("14".to_string(), B.to_string())]);
         assert!(log.resumes(7).await.is_empty(), "once");
+        // the next look starts after every row of this one, not after the last that was a resume
+        for _ in 0..3 {
+            add("pid:7:u", Some(A), "something else").execute(&mut w).await.unwrap();
+        }
+        assert!(log.resumes(7).await.is_empty());
+        assert_eq!(log.after, 8);
     }
 
     /// A real `codex` in a terminal of DevCat's: its status, its session and its chat. It uses the

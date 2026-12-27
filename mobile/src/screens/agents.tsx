@@ -23,7 +23,7 @@ import { SubAgentsRow, useSessionLife, useSubAgents } from "./subagents";
 import { EditedFiles } from "./agentchat";
 import { hasPrompt, menuOf, sameMenu, selectionOf, takesText, type Look, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
 import { useTermTitles } from "../lib/titles";
-import { agentKind, agentName, canChat } from "../lib/agentkind";
+import { agentKind, agentName, canChat, chatSession, imageInput, stopAnswer, type ChatSession } from "../lib/agentkind";
 import { Markdown } from "./files";
 
 
@@ -186,7 +186,11 @@ export function Terminal({ id }: { id: string }) {
   // Claude Code's chat, or another agent's that the computer says it can read
   const readable = useApp((s) => s.transcripts);
   const chats = canChat(term ?? info, readable);
-  const sessionId = agent?.sessionId || (term ?? info)?.session || null;
+  const told = agent?.sessionId || (term ?? info)?.session || null;
+  // another agent's chat stays as it was when its terminal ends
+  const shownSession = useRef<ChatSession>({ session: null, status: false });
+  shownSession.current = claude ? { session: told, status: !!agent } : chatSession(shownSession.current, told, !!agent, exited || !term);
+  const sessionId = shownSession.current.session;
   // without its session there's nothing to show as a chat, though the terminal may hold a long one
   const wantsChat = chats && view === "chat" && !!sessionId;
   const cwd = cwdOf(term ?? info ?? undefined, agent);
@@ -496,7 +500,15 @@ export function Terminal({ id }: { id: string }) {
   const refuses = (label: string) => (kind === "opencode" ? /^(reject|dismiss)\b/i : /^no\b/i).test(label);
   const choose = (c: MenuOption) => answerMenu(c.keys ?? c.n, c.checked === null && !staysOpen(c.label), !refuses(c.label), c.label);
 
-  // images: sent to the computer, then their path pasted in (Claude Code shows it as [Image #n])
+  /** "Stop the answer". */
+  const stopTurn = () => {
+    if (readonly) return;
+    const works = () => { const s = useApp.getState().agents[id]?.status; return !!s && s !== "idle"; };
+    void stopAnswer(kind, () => host("pty_write", { id, data: "\x1b" }), works).catch(toastErr);
+    if (!keyboard) (document.activeElement as HTMLElement | null)?.blur();
+  };
+
+  // images: sent to the computer, then their path pasted in (shown as [Image #n])
   const picker = useRef<HTMLInputElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -510,12 +522,14 @@ export function Terminal({ id }: { id: string }) {
   const [attached, setAttached] = useState(false);
   const attach = async (files: Blob[]) => {
     let added = 0;
+    let asImage = true;
     for (const f of files) {
       setSending((n) => n + 1);
       try {
         const path = await uploadPasteImage(f);
-        // As a paste (bracketed), like dropping the file on the terminal; a shell just gets the path.
-        write(term?.agent ? `\x1b[200~${path}\x1b[201~` : `${path.includes(" ") ? `"${path}"` : path} `);
+        const input = imageInput(kind, path, (term ?? info)?.cwd);
+        write(input.data);
+        asImage = input.image;
         added++;
       } catch (e) {
         toastErr(e);
@@ -524,7 +538,8 @@ export function Terminal({ id }: { id: string }) {
       }
     }
     if (added) setAttached(true);
-    if (added) toast(added > 1 ? `${added} images added` : "Image added", "ok");
+    const what = asImage ? ["Image added", "images added"] : ["The file's path was added", "file paths were added"];
+    if (added) toast(added > 1 ? `${added} ${what[1]}` : what[0], "ok");
   };
   const pastedImages = (e: ClipboardEvent) => {
     const imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
@@ -620,7 +635,7 @@ export function Terminal({ id }: { id: string }) {
                 if (e.key === "Enter" && (asChat ? e.metaKey || e.ctrlKey : !e.shiftKey)) { e.preventDefault(); send(); }
               }} />
             {asChat && working && !asked && !text.trim() && !attached ? (
-              <button aria-label="Stop the answer" onClick={() => press("\x1b")} disabled={!online} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-fg text-app active:opacity-85 disabled:opacity-40"><Square className="size-4 fill-current" /></button>
+              <button aria-label="Stop the answer" onClick={stopTurn} disabled={!online} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-fg text-app active:opacity-85 disabled:opacity-40"><Square className="size-4 fill-current" /></button>
             ) : (
               <button aria-label="Send" onClick={send} disabled={!online || (asChat && !text.trim() && !attached)} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg active:brightness-90 disabled:opacity-40"><Send className="size-5" /></button>
             )}
