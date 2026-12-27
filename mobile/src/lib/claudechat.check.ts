@@ -1,5 +1,5 @@
 // `pnpm mobile:check-claude`: Claude Code's stream-json and transcript entries become chat items.
-import { applyClaude, continueTranscript, emptyChat, fromTranscript, keepSent, notSent, sending, sentDuring, withRunInfo, withSent, type ClaudeChatState } from "./claudechat.ts";
+import { applyClaude, continueTranscript, emptyChat, fromTranscript, keepSent, notSent, readEarlier, readNext, sending, sentDuring, withPage, withRunInfo, withSent, type ClaudeChatState, type Have, type ReadPage } from "./claudechat.ts";
 import { runHolds } from "./follow.ts";
 import { agentEntries, agentState, cardOf, listShown, noSuchCommand, onPhoneClock, ordered, pollAfter, sessionLife, stateText, summaryText, wroteText, type Life, type SubAgent } from "./subagents.ts";
 
@@ -268,5 +268,80 @@ eq([card({}) === card({ finished: true }), shows({}) === shows({ finished: true 
 eq(card({}) === card({}, alive, T + 11 * MIN), false, "quiet by now, with the same answer");
 const quiet = { writtenMs: T - 12 * MIN };
 eq([card(quiet) === card(quiet, alive, T + 5_000), card(quiet) === card(quiet, alive, T + MIN)], [true, false], "a card's 'last wrote 12m ago' goes on by the minute");
+
+// ---- a chat read a page at a time, of a log that can be rewound (opencode's `/undo`, Codex, agy)
+const asked = (text: string) => ({ type: "user", isPlain: true, message: { role: "user", content: [{ type: "text", text }] } });
+const replied = (id: string, text: string) => ({ type: "assistant", message: { id, role: "assistant", content: [{ type: "text", text }] } });
+let log: unknown[] = [];
+/** A computer: `marks` false for one from before them. */
+const computer = (marks = true): ReadPage => async (from) => {
+  const mark = (n: number) => (n ? JSON.stringify(log[n - 1]) : "");
+  return { total: log.length, entries: log.slice(from), ...(marks ? { mark: mark(log.length), fromMark: mark(Math.min(from, log.length)) } : {}) };
+};
+/** A phone: what `useSessionChat` does at each read. */
+const phone = (read: ReadPage, size = 300) => {
+  const p = {
+    have: null as Have | null,
+    chat: null as ClaudeChatState | null,
+    async poll(): Promise<void> {
+      const r = await readNext(p.have, read, size);
+      p.have = r?.have ?? null;
+      if (!r) return p.poll();
+      p.chat = withPage(p.chat, r);
+    },
+    async earlier(): Promise<void> {
+      const r = await readEarlier(p.have!, read, size);
+      if (!r) { p.have = null; return p.poll(); }
+      p.have = r.have;
+      p.chat = keepSent(fromTranscript(r.page.entries), p.chat);
+    },
+    says: () => (p.chat?.items ?? []).map((i) => (i.kind === "user" || i.kind === "answer" ? i.text : i.kind)),
+  };
+  return p;
+};
+const hello = [asked("say hello"), replied("1", "hello")];
+const rewound = [...hello, asked("rename the table"), replied("3", "renamed it"), asked("say bye"), replied("4", "bye")];
+const undone = ["say hello", "hello", "rename the table", "renamed it", "say bye", "bye"];
+
+log = [...hello, asked("delete the table"), replied("2", "deleted it")];
+const locked = phone(computer());
+await locked.poll();
+// the phone is away while the user undoes and goes on: more entries than it had
+log = rewound;
+await locked.poll();
+eq(locked.says(), undone, "nothing of what was undone stays");
+log = [...rewound, asked("more"), replied("5", "sure")];
+await locked.poll();
+eq(locked.says(), [...undone, "more", "sure"], "and it goes on from there");
+// as many as before
+log = [...rewound, asked("other"), replied("6", "yes")];
+await locked.poll();
+eq(locked.says(), [...undone, "other", "yes"], "the same number, other entries");
+
+// an older computer sends no mark: read on as before
+log = [...hello];
+const older = phone(computer(false));
+await older.poll();
+log = [...hello, asked("go on"), replied("7", "on")];
+await older.poll();
+eq([older.says(), older.have?.mark], [["say hello", "hello", "go on", "on"], undefined], "an older computer");
+
+// "Show earlier": of a log that was rewound, only what it has now
+log = [...hello, asked("delete the table"), replied("2", "deleted it")];
+const scrolled = phone(computer(), 2);
+await scrolled.poll();
+eq(scrolled.says(), ["delete the table", "deleted it"], "the last page");
+log = rewound;
+await scrolled.earlier();
+eq(scrolled.says(), undone, "Show earlier after a rewind");
+await scrolled.poll();
+eq(scrolled.says(), undone, "and the next read goes on from it");
+// rewound to less than what "Show earlier" would start at: nothing there to show, so from the top
+log = rewound;
+const short = phone(computer(), 1);
+await short.poll();
+log = [...hello];
+await short.earlier();
+eq([short.says(), short.have?.total], [["hello"], 2], "a log that got shorter: from the top");
 
 console.log("Claude Code chat items OK");

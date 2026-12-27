@@ -472,12 +472,30 @@ const INDEXED: usize = 8;
 /// How many bytes before the end of what was read are compared, to see it's still the same file.
 const CHECKED: u64 = 4096;
 
+/// Another agent's log line as an entry of a Claude Code transcript (`ai::transcript`): at most one
+/// per line, and the same one every time, or the pages wouldn't add up.
+pub(crate) type LineEntry = fn(&[u8]) -> Option<Value>;
+
+/// For a log that can go back (`agy`'s `/rewind` appends from an earlier step): the step a line is,
+/// and whether a rewind goes back to such a line. One at or before an earlier step takes back that
+/// step and all after it.
+pub(crate) type LineStep = fn(&[u8]) -> Option<(u64, bool)>;
+
 /// What was read of a transcript, so that a phone's poll (`claude_transcript` with `from`) reads
 /// only what's new: a long session's file is hundreds of megabytes. Offsets, never entries.
 #[derive(Default)]
-pub(super) struct PageIndex {
+pub(crate) struct PageIndex {
     /// A sub-agent's own file: its `isSidechain` lines are the transcript.
     pub(super) own: bool,
+    /// Another agent's log, and what its lines are (else Claude Code's own, `kept_entry`).
+    pub(crate) lines_as: Option<LineEntry>,
+    /// The log is the file only up to here (a rewound Codex thread goes on in another one).
+    pub(crate) upto: Option<u64>,
+    /// Another agent's log that can go back.
+    pub(crate) step_of: Option<LineStep>,
+    /// With `step_of`: the step of each kept entry, and the last step the log came to.
+    steps: Vec<u64>,
+    high: Option<u64>,
     /// The file it is: device, inode, when it was made.
     file: (u64, u64, Option<SystemTime>),
     /// Its size and time when last read.
@@ -494,7 +512,7 @@ pub(super) struct PageIndex {
 /// The transcripts read last, newest first.
 static PAGE_INDEXES: Lazy<Mutex<Vec<(PathBuf, Arc<Mutex<PageIndex>>)>>> = Lazy::new(Default::default);
 
-pub(super) fn page_index(path: &Path) -> Arc<Mutex<PageIndex>> {
+pub(crate) fn page_index(path: &Path) -> Arc<Mutex<PageIndex>> {
     let mut all = PAGE_INDEXES.lock();
     let found = match all.iter().position(|(p, _)| p == path) {
         Some(n) => all.remove(n),
@@ -531,6 +549,14 @@ fn lines_between(file: &mut File, at: u64, to: u64, mut with: impl FnMut(&[u8]))
     }
 }
 
+/// The entry one line of a transcript is ([`PageIndex::lines_as`]).
+fn entry_of(raw: &[u8], own: bool, lines_as: Option<LineEntry>) -> Option<Value> {
+    match lines_as {
+        Some(f) => f(raw),
+        None => kept_entry(raw, own),
+    }
+}
+
 impl PageIndex {
     fn bytes_before_end(&self, file: &mut File) -> std::io::Result<Vec<u8>> {
         let mut tail = vec![0; self.end.min(CHECKED) as usize];
@@ -541,7 +567,7 @@ impl PageIndex {
 
     /// Whether `file` is still the one read before, only longer (or not touched at all).
     fn still_reads(&self, file: &mut File, md: &std::fs::Metadata) -> std::io::Result<bool> {
-        if self.file != file_id(md) || md.len() < self.size || (md.len() == self.size && md.modified().ok() != self.modified) {
+        if self.file != file_id(md) || md.len() < self.size || (md.len() == self.size && md.modified().ok() != self.modified) || self.upto.is_some_and(|u| u < self.end) {
             return Ok(false);
         }
         Ok(self.bytes_before_end(file)? == self.tail)
@@ -550,10 +576,14 @@ impl PageIndex {
     /// The number of kept entries in `file` and those after the first `from`, reading what's new
     /// and, of what was read before, only the entries asked for. None: they aren't where they were.
     fn read(&mut self, file: &mut File, md: &std::fs::Metadata, from: usize) -> std::io::Result<Option<(usize, Vec<Value>)>> {
+        let len = self.upto.map_or(md.len(), |u| u.min(md.len()));
+        if let Some(step_of) = self.step_of {
+            return self.read_steps(file, md, len, from, step_of);
+        }
         let mut entries = Vec::new();
-        let (own, known) = (self.own, self.starts.len());
+        let (own, known, lines_as) = (self.own, self.starts.len(), self.lines_as);
         if from < known {
-            lines_between(file, self.starts[from], self.end, |l| entries.extend(kept_entry(l, own)))?;
+            lines_between(file, self.starts[from], self.end, |l| entries.extend(entry_of(l, own, lines_as)))?;
             if entries.len() != known - from {
                 return Ok(None);
             }
@@ -561,9 +591,9 @@ impl PageIndex {
         // a last line without its newline counts while it reads as an entry, but is read again
         let mut unended = 0;
         let at = self.end;
-        lines_between(file, at, md.len(), |l| {
+        lines_between(file, at, len, |l| {
             let whole = l.ends_with(b"\n");
-            if let Some(v) = kept_entry(l, own) {
+            if let Some(v) = entry_of(l, own, lines_as) {
                 if self.starts.len() >= from {
                     entries.push(v);
                 }
@@ -582,24 +612,100 @@ impl PageIndex {
         Ok(Some((self.starts.len() + unended, entries)))
     }
 
+    /// [`Self::read`] for a log that can go back. What's new is looked at first, since it may take
+    /// back entries read before; a line counts once it's whole.
+    fn read_steps(&mut self, file: &mut File, md: &std::fs::Metadata, len: u64, from: usize, step_of: LineStep) -> std::io::Result<Option<(usize, Vec<Value>)>> {
+        let (own, lines_as) = (self.own, self.lines_as);
+        let at = self.end;
+        lines_between(file, at, len, |l| {
+            if !l.ends_with(b"\n") {
+                return;
+            }
+            let step = step_of(l);
+            if let Some((step, rewinds)) = step {
+                if rewinds && self.high.is_some_and(|h| step <= h) {
+                    let kept = self.steps.iter().position(|s| *s >= step).unwrap_or(self.steps.len());
+                    self.steps.truncate(kept);
+                    self.starts.truncate(kept);
+                    self.high = Some(step);
+                } else {
+                    self.high = self.high.max(Some(step));
+                }
+            }
+            if entry_of(l, own, lines_as).is_some() {
+                self.starts.push(self.end);
+                self.steps.push(step.map(|s| s.0).or(self.high).unwrap_or(0));
+            }
+            self.end += l.len() as u64;
+        })?;
+        let mut entries = Vec::new();
+        if let Some(&first) = self.starts.get(from) {
+            // (lines a rewind took back lie between the kept ones)
+            let (mut next, mut at) = (from, first);
+            lines_between(file, first, self.end, |l| {
+                if self.starts.get(next) == Some(&at) {
+                    entries.extend(entry_of(l, own, lines_as));
+                    next += 1;
+                }
+                at += l.len() as u64;
+            })?;
+            if entries.len() != self.starts.len() - from {
+                return Ok(None);
+            }
+        }
+        self.tail = self.bytes_before_end(file)?;
+        (self.file, self.size, self.modified) = (file_id(md), md.len(), md.modified().ok());
+        Ok(Some((self.starts.len(), entries)))
+    }
+
+    /// What the `n`th entry of the last page is: where its line starts in the file, and the line.
+    /// A log that was rewound or written anew has another one there. Empty for `n` = 0; None when
+    /// it can't be told.
+    pub(crate) fn identity(&self, path: &Path, n: usize) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(i) = n.checked_sub(1) else { return Ok(Some(vec![])) };
+        // the last line without its newline counts too
+        let Some(at) = self.starts.get(i).copied().or_else(|| (i == self.starts.len()).then_some(self.end)) else { return Ok(None) };
+        let mut file = File::open(path)?;
+        file.seek(SeekFrom::Start(at))?;
+        let mut what = at.to_le_bytes().to_vec();
+        BufReader::new(file).read_until(b'\n', &mut what)?;
+        if what.last() == Some(&b'\n') {
+            what.pop();
+        }
+        Ok(Some(what))
+    }
+
+    /// Nothing read yet, of the same kind of log.
+    fn anew(&self) -> Self {
+        Self { own: self.own, lines_as: self.lines_as, upto: self.upto, step_of: self.step_of, ..Self::default() }
+    }
+
     /// [`transcript_from`]'s number of entries and those after the first `from`. When the file may
     /// not be the one read before, it's read anew.
-    pub(super) fn page(&mut self, path: &Path, from: usize) -> AppResult<(usize, Vec<Value>)> {
-        let own = self.own;
+    pub(crate) fn page(&mut self, path: &Path, from: usize) -> AppResult<(usize, Vec<Value>)> {
+        let (own, lines_as) = (self.own, self.lines_as);
         let mut file = File::open(path)?;
         let md = file.metadata()?;
         if !self.still_reads(&mut file, &md).unwrap_or(false) {
-            *self = Self { own, ..Self::default() };
+            *self = self.anew();
         }
         let read = self.read(&mut file, &md, from);
         // nor is half a read kept
         if !matches!(read, Ok(Some(_))) {
-            *self = Self { own, ..Self::default() };
+            *self = self.anew();
         }
         if let Some(page) = read? {
             return Ok(page);
         }
-        let all = entries_of(path, own)?;
+        // a log that can go back has no whole read but this one
+        if self.step_of.is_some() || self.upto.is_some() {
+            let md = file.metadata()?;
+            return self.read(&mut file, &md, from)?.ok_or_else(|| AppError::msg("The log changed while it was read"));
+        }
+        let all: Vec<Value> = match lines_as {
+            Some(f) => read_lines(path)?.filter_map(|l| f(l.as_bytes())).collect(),
+            None => entries_of(path, own)?,
+        };
         Ok((all.len(), all.into_iter().skip(from).collect()))
     }
 }

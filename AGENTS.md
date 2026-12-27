@@ -332,6 +332,54 @@ These reads and the sub-agents' come every few seconds, and the audit log keeps 
 one row per device and chat or agent in 30 minutes, and every refusal (`dispatch::audited`). The computer decides that by
 itself, never by what the phone says of a read, or a changed app could read without a row.
 
+**Another agent's terminal** shows as a chat too (Antigravity, Codex, opencode; the seam is `ai/transcript.rs`:
+`KINDS`, `page`, `follow`). `PtyInfo::agent` stays Claude Code's; `agentKind` names the others, and Home lists both
+(`mobile/src/lib/agentkind.ts`, `pnpm mobile:check-kind`). Keep:
+
+- `ai_transcript` answers in Claude Code's transcript shape and goes where `claude_transcript` goes (never an SSH folder,
+  never a path from the phone, the conversation must be the folder's). Show no chat rather than another terminal's.
+- **Only an open terminal's conversation** (`transcript::page_for_device`), for every device: one of that kind, in that
+  folder (any spelling of it), must be on it now (`PtyInfo::session` or `AgentStatus::session_id`). Every other one is
+  `Session <id> not found`, as one that isn't there, so nothing is told about it. The device sees that terminal's screen
+  already. A past conversation is what `ai_conversation` is for: Full access, secrets hidden. Don't widen this. The phone
+  keeps the chat it showed when the terminal ends (`agentkind.ts` `chatSession`).
+- **The phone reads by index**, so while a log only grows, `total` does, and an entry never changes. A log can also go
+  back, so each page has a `mark` (which entry the last one is) and a `fromMark` (the same of the first `from`). A
+  `fromMark` that isn't the last `mark` means that what the phone has is no longer the log's start: it reads from the
+  top (`lib/claudechat.ts` `readNext`, `pnpm mobile:check-claude`). A computer without marks, and a phone that passes
+  them by, work as before. What goes back: opencode's `/undo` removes rows; a Codex rewind goes on in another file; `agy`'s
+  `/rewind` appends from an earlier step.
+- Never write to the user's settings or hooks of an agent. What DevCat needs comes from a per-launch argument, variable
+  or file of DevCat's own. Text from a terminal or a plugin is cleaned and cut (`notify::osc::clean`).
+- **Status**: `agy` (switched on by `AGY_CLI_OSC7501`) and `codex` (by itself) write OSC 7501 into their terminal
+  (`notify/osc.rs`; Codex keeps some under an `id` and takes them back with `state=clear`). opencode writes nothing, so
+  DevCat's plugin writes a file (`ai/opencode_status.js`, `ai/opencode_chat.rs`). The DevCat that tells the user follows
+  it (`claude/agent_status.rs`). The terminal host follows the OSC ones too, without telling: a state is written once,
+  and a DevCat that attaches later reads the kept output only.
+- **Antigravity**: the conversation is the one `agy`'s own open log names (`ai/antigravity_chat.rs`), if it is one of the
+  terminal's folder; else no chat, so the phone shows the screen. The fallback guesses only where no other terminal could
+  be meant. After `/rewind`, the next message has the step number of the one gone back to, so the steps from there on are
+  left out (checked with 1.6.4; nothing is written until that message).
+- **Codex** (`ai/codex_chat.rs`): the session is one whose lock and rollout the terminal's `codex` holds open; of
+  several (after `/new`), the last one loaded, or the last one resumed (its rows in `logs_N.sqlite`). That needs
+  `--no-daemon` (`claude/pty.rs`; only when `codex --help` lists it): with the shared server the server holds the files.
+  A rewind (Esc Esc) leaves the rollout as it is and goes on in `…-<thread>_<segment>.jsonl`, whose `history_base` names
+  the file before and how far it counts: the log is that chain, and the session stays the thread's id.
+  `codex` takes an Enter within 120 ms of typed text for a new line, so the phone waits longer. Checked against 0.179.0.
+- **opencode** (`ai/opencode_chat.rs`): the database's rows are written again while a step runs, so an entry is made
+  only of what is finished, in order, and the list stops at the first step that still runs. The plugin comes in by
+  `OPENCODE_TUI_CONFIG`; the user's own value stays. opencode stops a turn at a second Esc within 5 seconds, and two Esc
+  bytes in one read are neither: the phone's "Stop the answer" sends two presses (`agentkind.ts` `stopAnswer`). Checked
+  against 1.18.26.
+- **Images** from the phone are pasted as their path (`agentkind.ts` `imageInput`): `agy`, Codex and opencode take that
+  as the image (a path with a space in quotes). Other programs get the path typed, and the phone says so.
+- Menus are read from the screen by each agent's own rules (`menuOf`, `pnpm mobile:check-menu`): `agy` and Codex pick
+  by a digit; `agy`'s lists without numbers use the arrows; opencode's questions pick by a digit, and its permission
+  buttons say which is selected only by their background color, so the phone reads the color and uses the arrows.
+- A real one of each (it uses quota; a folder that the CLI trusts or needs no trust):
+  `DEVCAT_AGY_DIR=<folder> cargo test --lib real_agy -- --ignored --nocapture`, and likewise `DEVCAT_CODEX_DIR` with
+  `real_codex` and `DEVCAT_OPENCODE_DIR` with `real_opencode`.
+
 A session's **sub-agents** (`claude/subagents.rs`, `mobile/src/screens/subagents.tsx`, rules in `lib/subagents.ts`) are
 read from `<project>/<session>/subagents/` (`agent-<id>.jsonl` and `.meta.json`). View only. Keep:
 

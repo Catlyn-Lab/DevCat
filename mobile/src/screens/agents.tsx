@@ -21,8 +21,9 @@ import { Conversation as ChatView, ResumeSheet, useWaitedUntil } from "./claudec
 import { EarlierButton, LivePart, useSessionChat } from "./sessionchat";
 import { SubAgentsRow, useSessionLife, useSubAgents } from "./subagents";
 import { EditedFiles } from "./agentchat";
-import { hasPrompt, hasSelection, readMenu, sameMenu, takesText, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
+import { hasPrompt, menuOf, sameMenu, selectionOf, takesText, type Look, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
 import { useTermTitles } from "../lib/titles";
+import { agentKind, agentName, canChat, chatSession, imageInput, stopAnswer, type ChatSession } from "../lib/agentkind";
 import { Markdown } from "./files";
 
 
@@ -77,12 +78,16 @@ function setKeys(t: XTerm, on: boolean) {
   if (on) t.focus(); else ta.blur();
 }
 
-/** The numbered menu open on the terminal's screen (Claude Code's "❯ 1. Yes  2. No …"), or null. */
+/** The terminal's screen, top to bottom. */
 function screenLines(t: XTerm): string[] {
   const b = t.buffer.active;
   return Array.from({ length: t.rows }, (_, y) => b.getLine(b.baseY + y)?.translateToString(true) ?? "");
 }
-const scanMenu = (t: XTerm) => readMenu(screenLines(t));
+/** How the screen is drawn at a place: its background (opencode marks a selected button with it). */
+const screenLook = (t: XTerm): Look => (row, col) => {
+  const c = t.buffer.active.getLine(t.buffer.active.baseY + row)?.getCell(col);
+  return c ? `${c.isInverse()}:${c.getBgColorMode()}:${c.getBgColor()}` : "";
+};
 /** How long an answered menu that's still on the screen stays away (the answer is on its way). */
 const ANSWER_MS = 5000;
 
@@ -147,6 +152,9 @@ export function Terminal({ id }: { id: string }) {
     if (xt.current === t) t.resize(want.cols, want.rows);
     return true;
   };
+  /** The menu open on the terminal's screen (Claude Code's "❯ 1. Yes  2. No …"), or null. */
+  const kindRef = useRef<string | null>(null);
+  const scanMenu = (t: XTerm) => menuOf(kindRef.current, screenLines(t), screenLook(t));
   /** The menu the program shows, as buttons. */
   const [asked, setAsked] = useState<ScreenMenu | null>(null);
   const askedRef = useRef(asked);
@@ -161,28 +169,44 @@ export function Terminal({ id }: { id: string }) {
   /** Just answered: the computer says "waiting" until the step it allowed is done ("on"), or for a
    *  while after a no ("stopped"). */
   const [answered, setAnswered] = useState<"on" | "stopped" | null>(null);
-  /** Claude Code: the session as a chat, or its own screen. */
+  /** An agent: the session as a chat, or its own screen. */
   const [view, setViewState] = useState<"chat" | "screen">(() => (localStorage.getItem(KEY_VIEW) === "screen" ? "screen" : "chat"));
   const setView = (v: "chat" | "screen") => {
     setViewState(v);
     localStorage.setItem(KEY_VIEW, v);
     if (v === "screen") requestAnimationFrame(() => { applyRef.current(); toNewest(); });
   };
-  const claude = !!(term ?? info)?.agent;
-  const sessionId = agent?.sessionId || (term ?? info)?.session || null;
+  const kind = agentKind(term ?? info);
+  const claude = kind === "claude";
+  const claudeRef = useRef(claude);
+  claudeRef.current = claude;
+  kindRef.current = kind;
+  /** What the texts call it. */
+  const name = agentName(kind);
+  // Claude Code's chat, or another agent's that the computer says it can read
+  const readable = useApp((s) => s.transcripts);
+  const chats = canChat(term ?? info, readable);
+  const told = agent?.sessionId || (term ?? info)?.session || null;
+  // another agent's chat stays as it was when its terminal ends
+  const shownSession = useRef<ChatSession>({ session: null, status: false });
+  shownSession.current = claude ? { session: told, status: !!agent } : chatSession(shownSession.current, told, !!agent, exited || !term);
+  const sessionId = shownSession.current.session;
   // without its session there's nothing to show as a chat, though the terminal may hold a long one
-  const asChat = claude && view === "chat" && !!sessionId;
+  const wantsChat = chats && view === "chat" && !!sessionId;
+  const cwd = cwdOf(term ?? info ?? undefined, agent);
+  const session = useSessionChat(term?.cwd || cwd, sessionId, wantsChat && online, undefined, claude ? undefined : (kind ?? undefined));
+  // another agent's log that can't be read (never was): its own screen, until a read works again
+  const unread = !claude && !!session.error && !session.chat?.items.length;
+  const asChat = wantsChat && !unread;
   const asChatRef = useRef(asChat);
   asChatRef.current = asChat;
-  const cwd = cwdOf(term ?? info ?? undefined, agent);
-  const session = useSessionChat(term?.cwd || cwd, sessionId, asChat && online);
   const pokeRef = useRef(session.poke);
   pokeRef.current = session.poke;
   const title = useTermTitles()[id];
   // only whether there's a status line, or the whole chat would be drawn again at each of its ticks
   const statusLine = useStore(live, (s) => !!s?.status) && online;
   const working = terminalWorks(agent?.status, answered === "on", !!asked, statusLine) && !exited;
-  const helpers = useSubAgents(term?.cwd || cwd, sessionId, asChat && online, exited ? { live: false } : { live: true, since: (term ?? info)?.startedAt }, working, id);
+  const helpers = useSubAgents(term?.cwd || cwd, claude ? sessionId : null, claude && asChat && online, exited ? { live: false } : { live: true, since: (term ?? info)?.startedAt }, working, id);
   const chat = useMemo(() => session.chat && { ...session.chat, busy: working && !asked }, [session.chat, working, asked]);
   // asked: a menu, or something without the message box. Once that's gone, "waiting" goes on until the
   // allowed step is done.
@@ -253,7 +277,7 @@ export function Terminal({ id }: { id: string }) {
         scan = null;
         if (disposed) return;
         const lines = screenLines(t);
-        const now = readMenu(lines);
+        const now = scanMenu(t);
         const a = answeredMenu.current;
         if (a && sameMenu(now, a.menu) && Date.now() - a.at < ANSWER_MS) return;
         answeredMenu.current = null;
@@ -268,7 +292,8 @@ export function Terminal({ id }: { id: string }) {
       rescan();
       scanLive ??= setTimeout(() => {
         scanLive = null;
-        if (disposed) return;
+        // (the status line it reads is Claude Code's)
+        if (disposed || !claudeRef.current) return;
         const now = readLive(screenLines(t));
         if (JSON.stringify(now) !== JSON.stringify(live.getState())) live.setState(now, true);
       }, 500);
@@ -420,8 +445,8 @@ export function Terminal({ id }: { id: string }) {
     if (!online) return; // what's typed stays for when it's back
     const lines = xt.current ? screenLines(xt.current) : [];
     // It asks something that can't be read as a menu: Enter would pick what it has selected, unseen
-    if (asChat && !readMenu(lines) && !hasPrompt(lines) && (st === "waiting" || hasSelection(lines))) {
-      toast("Claude Code asks something on its screen. Open Screen to answer it first.");
+    if (asChat && !(xt.current && scanMenu(xt.current)) && !hasPrompt(lines) && (st === "waiting" || selectionOf(kind, lines))) {
+      toast(`${name} asks something on its screen. Open Screen to answer it first.`);
       return;
     }
     // an empty Send presses Enter, which would approve what a permission menu has selected
@@ -437,17 +462,18 @@ export function Terminal({ id }: { id: string }) {
       return;
     }
     write(text);
-    // A separate Enter, so the program doesn't treat it as part of a paste.
-    setTimeout(() => write("\r"), 60);
+    // A separate Enter, so the program doesn't treat it as part of a paste (Codex takes one that
+    // comes within 120 ms for a new line of it).
+    setTimeout(() => write("\r"), kind === "codex" ? 300 : 60);
     // a command isn't written to the transcript as it was typed
     if (asChat && !open && !text.trim().startsWith("/")) session.sent(text.trim(), working);
     setAttached(false);
     setText("");
   };
 
-  /** Answer the menu with a key, if it's still the one on the program's screen. `closes`: it goes away
+  /** Answer the menu with keys, if it's still the one on the program's screen. `closes`: it goes away
    *  (or the next one comes); a tick keeps it open. `goesOn`: Claude works on after it (not after a no). */
-  const answerMenu = (seq: string, closes: boolean, goesOn = true) => {
+  const answerMenu = (seq: string, closes: boolean, goesOn = true, /** The option picked, by its label. */ picked?: string) => {
     if (!online) return;
     const now = xt.current ? scanMenu(xt.current) : null;
     if (!now || !sameMenu(now, asked)) {
@@ -455,7 +481,13 @@ export function Terminal({ id }: { id: string }) {
       toast(now ? "The menu changed. Pick again." : "The menu is gone.");
       return;
     }
-    press(seq);
+    // arrows to the choice, then Enter on its own, so it isn't taken as pasted text
+    // (from where the selection is now: it may have been moved at the computer)
+    seq = now.options.find((o) => o.label === picked)?.keys ?? seq;
+    if (seq.length > 1 && seq.endsWith("\r")) {
+      press(seq.slice(0, -1));
+      setTimeout(() => write("\r"), 60);
+    } else press(seq);
     if (!closes) return;
     answeredMenu.current = { menu: now, at: Date.now() };
     setAsked(null);
@@ -463,9 +495,20 @@ export function Terminal({ id }: { id: string }) {
     // still there after a while: the key got lost
     setTimeout(() => { rescanRef.current(); setAnswered((a) => (a === "stopped" ? null : a)); }, ANSWER_MS + 100);
   };
-  const choose = (c: MenuOption) => answerMenu(c.n, c.checked === null, !/^no\b/i.test(c.label));
+  // (Antigravity's "Write-in" and opencode's own answer are typed under them: the menu stays)
+  const staysOpen = (label: string) => (kind === "antigravity" && /^write-in/i.test(label)) || (kind === "opencode" && /^type your own/i.test(label));
+  const refuses = (label: string) => (kind === "opencode" ? /^(reject|dismiss)\b/i : /^no\b/i).test(label);
+  const choose = (c: MenuOption) => answerMenu(c.keys ?? c.n, c.checked === null && !staysOpen(c.label), !refuses(c.label), c.label);
 
-  // images: sent to the computer, then their path pasted in (Claude Code shows it as [Image #n])
+  /** "Stop the answer". */
+  const stopTurn = () => {
+    if (readonly) return;
+    const works = () => { const s = useApp.getState().agents[id]?.status; return !!s && s !== "idle"; };
+    void stopAnswer(kind, () => host("pty_write", { id, data: "\x1b" }), works).catch(toastErr);
+    if (!keyboard) (document.activeElement as HTMLElement | null)?.blur();
+  };
+
+  // images: sent to the computer, then their path pasted in (shown as [Image #n])
   const picker = useRef<HTMLInputElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -479,12 +522,14 @@ export function Terminal({ id }: { id: string }) {
   const [attached, setAttached] = useState(false);
   const attach = async (files: Blob[]) => {
     let added = 0;
+    let asImage = true;
     for (const f of files) {
       setSending((n) => n + 1);
       try {
         const path = await uploadPasteImage(f);
-        // As a paste (bracketed), like dropping the file on the terminal; a shell just gets the path.
-        write(term?.agent ? `\x1b[200~${path}\x1b[201~` : `${path.includes(" ") ? `"${path}"` : path} `);
+        const input = imageInput(kind, path, (term ?? info)?.cwd);
+        write(input.data);
+        asImage = input.image;
         added++;
       } catch (e) {
         toastErr(e);
@@ -493,7 +538,8 @@ export function Terminal({ id }: { id: string }) {
       }
     }
     if (added) setAttached(true);
-    if (added) toast(added > 1 ? `${added} images added` : "Image added", "ok");
+    const what = asImage ? ["Image added", "images added"] : ["The file's path was added", "file paths were added"];
+    if (added) toast(added > 1 ? `${added} ${what[1]}` : what[0], "ok");
   };
   const pastedImages = (e: ClipboardEvent) => {
     const imgs = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
@@ -519,8 +565,9 @@ export function Terminal({ id }: { id: string }) {
       right={<button aria-label="Terminal menu" className="flex size-9 items-center justify-center text-muted" onClick={() => setMenu(true)}><MoreVertical className="size-5" /></button>}>
       <OfflineNote />
       {error && <ErrorBox error={error} />}
-      {claude && !sessionId && view === "chat" && <div className="shrink-0 rounded-lg bg-hover px-3 py-2 text-[12.5px] text-muted">This is Claude Code's own screen. The chat shows once the computer knows its session.</div>}
-      {claude && !!sessionId && <Seg value={view} onChange={setView} options={[{ value: "chat", label: "Chat" }, { value: "screen", label: "Screen" }]} />}
+      {chats && !sessionId && view === "chat" && <div className="shrink-0 rounded-lg bg-hover px-3 py-2 text-[12.5px] text-muted">This is {name}'s own screen. The chat shows once the computer knows its session.</div>}
+      {chats && !!sessionId && <Seg value={unread ? "screen" : view} onChange={(v) => { setView(v); if (v === "chat") session.poke(); }} options={[{ value: "chat", label: "Chat" }, { value: "screen", label: "Screen" }]} />}
+      {wantsChat && unread && <div className="shrink-0"><ErrorBox error={session.error!} onRetry={session.poke} /></div>}
       {/* the live terminal, keys, and the message box. Claude Code shows as a chat over it: the
           terminal stays there at its size, since its menus are read from it and answers typed into it */}
       <div className="relative min-h-0 flex-1">
@@ -530,7 +577,8 @@ export function Terminal({ id }: { id: string }) {
             {!chat ? !session.error && <Loading text="Opening the chat…" /> : (
               <ChatView chat={chat} cwd={cwd} watchOnly={readonly} onAnswer={() => {}} onSend={setText}
                 whole top={<EarlierButton session={session} />} waitedUntil={waitedUntil} helpers={helpers}
-                live={working && !asked && online ? (idle, grown) => <LivePart screen={live} items={chat.items} idle={idle} grown={grown} /> : undefined} />
+                empty={claude ? undefined : <Empty icon={<Bot className="size-8" />} title={`No messages from ${name} yet`}>Write one below, or open Screen to see it.</Empty>}
+                live={claude && working && !asked && online ? (idle, grown) => <LivePart screen={live} items={chat.items} idle={idle} grown={grown} /> : undefined} />
             )}
           </div>
         )}
@@ -548,7 +596,7 @@ export function Terminal({ id }: { id: string }) {
       </div>
       {asChat && chat && !asked && !typing && <div className="-mx-2 empty:hidden"><SubAgentsRow helpers={helpers} /><EditedFiles items={chat.items} cwd={cwd} partial={session.earlier} /></div>}
       {asked && (readonly || !(typing || keyboard) ? (
-        <MenuCard menu={asked} question={asChat} readonly={readonly} onPick={choose} onNext={() => answerMenu("\x1b[C", true)} onCancel={() => answerMenu("\x1b", true, false)} onScreen={asChat ? () => setView("screen") : undefined} />
+        <MenuCard menu={asked} question={asChat} readonly={readonly} onPick={choose} onNext={() => answerMenu(asked.submit ?? "\x1b[C", true)} onCancel={() => answerMenu("\x1b", true, false)} onScreen={asChat ? () => setView("screen") : undefined} />
       ) : (
         <button onClick={() => { (document.activeElement as HTMLElement | null)?.blur(); if (xt.current) setKeys(xt.current, false); setKeyboard(false); setTyping(false); }}
           className="flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-accent/50 bg-accent/10 py-1.5 text-[13px] font-semibold text-accent">
@@ -558,7 +606,7 @@ export function Terminal({ id }: { id: string }) {
       {/* it waits for something the phone can't show as buttons */}
       {asChat && !asked && !answered && !prompt && st === "waiting" && (
         <button onClick={() => setView("screen")} className="flex min-h-11 shrink-0 items-center gap-2 rounded-xl bg-warn/15 px-3 py-2 text-left text-[13px] font-semibold text-warn active:bg-warn/25">
-          <TriangleAlert className="size-4 shrink-0" /><span className="min-w-0 flex-1">{agent?.message ?? "Claude Code waits for you"}</span><span className="shrink-0 text-[12px] underline">Open its screen</span>
+          <TriangleAlert className="size-4 shrink-0" /><span className="min-w-0 flex-1">{agent?.message ?? `${name} waits for you`}</span><span className="shrink-0 text-[12px] underline">Open its screen</span>
         </button>
       )}
       {exited && <div className="rounded-lg bg-hover px-3 py-1.5 text-center text-[12px] text-muted">The program exited.</div>}
@@ -580,14 +628,14 @@ export function Terminal({ id }: { id: string }) {
             <button aria-label="Add image" disabled={sending > 0} onClick={() => picker.current?.click()} className="flex size-11 shrink-0 items-center justify-center rounded-full border border-line bg-hover text-muted active:bg-line disabled:opacity-60">
               {sending > 0 ? <Spinner /> : <ImagePlus className="size-5" />}
             </button>
-            <TextArea ref={composer} onPaste={pastedImages} rows={1} className="max-h-40 min-h-11 flex-1 resize-none" placeholder={term?.agent ? "Message Claude…" : "Type a command…"} value={text}
+            <TextArea ref={composer} onPaste={pastedImages} rows={1} className="max-h-40 min-h-11 flex-1 resize-none" placeholder={claude ? "Message Claude…" : kind ? `Message ${kind === "custom" ? "the agent" : name}…` : "Type a command…"} value={text}
               onFocus={() => setTyping(true)} onBlur={() => setTyping(false)}
               onChange={(e) => setText(e.target.value)} onKeyDown={(e) => {
                 // in a chat Enter is a new line (a phone keyboard has no Shift+Enter); Ctrl / ⌘+Enter sends
                 if (e.key === "Enter" && (asChat ? e.metaKey || e.ctrlKey : !e.shiftKey)) { e.preventDefault(); send(); }
               }} />
             {asChat && working && !asked && !text.trim() && !attached ? (
-              <button aria-label="Stop the answer" onClick={() => press("\x1b")} disabled={!online} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-fg text-app active:opacity-85 disabled:opacity-40"><Square className="size-4 fill-current" /></button>
+              <button aria-label="Stop the answer" onClick={stopTurn} disabled={!online} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-fg text-app active:opacity-85 disabled:opacity-40"><Square className="size-4 fill-current" /></button>
             ) : (
               <button aria-label="Send" onClick={send} disabled={!online || (asChat && !text.trim() && !attached)} className="flex size-11 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg active:brightness-90 disabled:opacity-40"><Send className="size-5" /></button>
             )}
@@ -607,12 +655,12 @@ export function Terminal({ id }: { id: string }) {
         </div>}
         <Item onClick={() => { setMenu(false); const dir = cwdOf(term ?? info ?? undefined, agent); nav.push({ s: "files", dir, root: dir }); }} icon={<FolderOpen className="size-4" />} title="Browse files" chevron />
         <Item onClick={() => { setMenu(false); nav.push({ s: "git", cwd }); }} icon={<GitBranch className="size-4" />} title="Changes & commit" meta="Git: diffs, commit and push" chevron />
-        {agent?.sessionId && agent.cwd && (
+        {claude && agent?.sessionId && agent.cwd && (
           <Item onClick={() => { setMenu(false); nav.push({ s: "transcript", cwd: agent.cwd!, sessionId: agent.sessionId!, title: folderName(agent.cwd) }); }} icon={<History className="size-4" />} title="History" meta="The whole session, as a chat you can scroll" chevron />
         )}
-        {!readonly && <Item onClick={() => { setMenu(false); setStop(true); }} icon={<Square className="size-4 text-danger" />} title={<span className="text-danger">{term?.agent ? "Stop agent" : "Close terminal"}</span>} />}
+        {!readonly && <Item onClick={() => { setMenu(false); setStop(true); }} icon={<Square className="size-4 text-danger" />} title={<span className="text-danger">{kind ? "Stop agent" : "Close terminal"}</span>} />}
       </Sheet>
-      <Confirm open={stop} danger title={term?.agent ? "Stop this agent?" : "Close this terminal?"} confirm="Stop"
+      <Confirm open={stop} danger title={kind ? "Stop this agent?" : "Close this terminal?"} confirm="Stop"
         onCancel={() => setStop(false)}
         onConfirm={() => { setStop(false); void host("pty_close", { id }).then(() => nav.back()).catch(toastErr); }}>
         {info && !startedFrom(info) ? <>It was started on the computer; it closes there too.</> : <>The program is ended on the computer.</>}
@@ -629,7 +677,8 @@ function MenuCard({ menu, question, readonly, onPick, onNext, onCancel, onScreen
       <div className="min-h-0 space-y-2 overflow-y-auto overscroll-contain">
         {question && menu.question && <div className="selectable max-h-[28vh] overflow-y-auto px-1 text-[14px] leading-snug break-words whitespace-pre-wrap">{menu.question}</div>}
         {menu.cut && onScreen && <button onClick={onScreen} className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-warn/15 px-3 py-2 text-left text-[13px] font-semibold text-warn"><TriangleAlert className="size-4 shrink-0" /><span className="flex-1">Part of the question may not show here</span><span className="shrink-0 text-[12px] underline">Open its screen</span></button>}
-        {menu.options.map((o) => (
+        {menu.writing && <p className="px-1 text-[13px] text-muted">Type your answer below and send it.</p>}
+        {!menu.writing && menu.options.map((o) => (
           <button key={o.n} disabled={readonly} onClick={() => onPick(o)} className={clsx("flex min-h-12 w-full items-start gap-2.5 rounded-xl border px-3 py-2.5 text-left active:bg-line", o.current ? "border-accent bg-accent/10" : "border-line bg-raised")}>
             {o.checked === null
               ? <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-hover font-mono text-[12px] font-bold">{o.n}</span>
@@ -641,7 +690,7 @@ function MenuCard({ menu, question, readonly, onPick, onNext, onCancel, onScreen
       {!readonly && (
         <div className="flex shrink-0 gap-2">
           <Btn size="sm" className="flex-1" onClick={onCancel}>Cancel</Btn>
-          {ticks && <Btn size="sm" className="flex-1" variant="primary" onClick={onNext}>Next</Btn>}
+          {ticks && !menu.writing && <Btn size="sm" className="flex-1" variant="primary" onClick={onNext}>{menu.submit ? "Submit" : "Next"}</Btn>}
         </div>
       )}
     </div>

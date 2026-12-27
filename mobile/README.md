@@ -57,6 +57,34 @@ A session that started sub-agents has a row for them under the chat. Each one op
 also from the card of the step that started it. Nothing can be sent to a sub-agent from the phone. The computer needs a
 DevCat new enough to list them.
 
+### Other coding agents
+
+The Chats tab lists every terminal that runs a coding agent (Antigravity, Codex, opencode, Cursor…), not only Claude
+Code. A plain shell stays in the Terminal tab.
+
+**Antigravity** (`agy`), **Codex** and **opencode** terminals on the computer open as a chat too, with **Screen**
+beside it. Their menus show as buttons, and DevCat tells you when they finish or ask. The computer reads each agent's
+own log for the chat. It needs a DevCat new enough to do that: with an older one, the terminal opens as its screen.
+Terminals on SSH hosts show their screen only. Other agents show their screen.
+
+The chat is there for an open terminal only. When the terminal ends, the phone keeps the chat that it showed. After you
+undo or rewind in the agent (`/undo` in opencode, Esc Esc in Codex, `/rewind` in `agy`), the chat shows what the agent
+has now. For `agy`, that is after your next message.
+
+**Stop the answer** sends Esc (two presses for opencode). **Add image** gives the picture to Claude Code, `agy`, Codex and
+opencode. Other programs get the path of the file, and the phone says so.
+
+- **Antigravity**: the conversation comes from the log that `agy` holds open. On Windows that can't be read, so DevCat
+  takes the newest conversation of that folder, and shows no chat while it can't tell two terminals apart.
+- **Codex**: the session comes from the files that `codex` holds open. DevCat starts it with `--no-daemon` for that. A
+  `codex` that you connect to a server (`--remote`) shows its screen. On Windows Codex shows its screen (its status
+  and notifications still work).
+- **opencode**: a plugin that DevCat loads into the terminal says which session is on screen. If you set
+  `OPENCODE_TUI_CONFIG` yourself, DevCat leaves it, and the terminal shows its screen. A step shows in the chat once
+  it has started, and a message once it is written out.
+
+A session of another folder (picked with the agent's own resume) shows as the screen.
+
 ## Building
 
 The frontend is `mobile/src` (React, built by `mobile/vite.config.ts`); the native side is `mobile/src-tauri` (Tauri 2). Both share the wire protocol in `crates/remote-proto` with the desktop app (`src-tauri/src/remote`).

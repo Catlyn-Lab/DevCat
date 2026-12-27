@@ -22,6 +22,7 @@
     "mobile:check-menu": "node --experimental-strip-types mobile/src/lib/screenmenu.check.ts",
     "mobile:check-live": "node --experimental-strip-types mobile/src/lib/livescreen.check.ts",
     "mobile:check-diff": "node --experimental-strip-types mobile/src/lib/gitdiff.check.ts",
+    "mobile:check-kind": "node --experimental-strip-types mobile/src/lib/agentkind.check.ts",
     "mobile:check-paths": "node --experimental-strip-types mobile/src/lib/filepaths.check.ts",
     "check:attention": "node --experimental-strip-types src/features/attention/logic.check.ts",
     "check:tree": "node --experimental-strip-types src/features/connections/tree/rows.check.ts",

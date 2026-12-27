@@ -97,14 +97,15 @@ function ownWords(raw: string): string {
 }
 
 /** What a user message says, without Claude Code's own wrappers. */
-function userText(content: unknown): { text: string; images: number } {
-  if (typeof content === "string") return { text: ownWords(content), images: 0 };
+function userText(content: unknown, /** Another agent's message (`ai_transcript`): the words as typed. */ plain: boolean): { text: string; images: number } {
+  const words = plain ? (s: string) => s.trim() : ownWords;
+  if (typeof content === "string") return { text: words(content), images: 0 };
   let images = 0;
   const parts: string[] = [];
   for (const b of arr(content)) {
     const o = obj(b);
     if (o?.type === "image") images++;
-    else if (o?.type === "text") parts.push(ownWords(str(o.text)));
+    else if (o?.type === "text") parts.push(words(str(o.text)));
   }
   return { text: parts.filter(Boolean).join("\n").trim(), images };
 }
@@ -169,7 +170,7 @@ function addAssistant(c: ClaudeChatState, m: Obj, parent: string | null, at?: un
 }
 
 /** Tool results in a user message finish their calls. Returns the user's own text, if any. */
-function addUser(c: ClaudeChatState, m: Obj, parent: string | null, history: boolean) {
+function addUser(c: ClaudeChatState, m: Obj, parent: string | null, history: boolean, plain = false) {
   const content = m.content;
   for (const b of arr(content)) {
     const o = obj(b);
@@ -184,7 +185,7 @@ function addUser(c: ClaudeChatState, m: Obj, parent: string | null, history: boo
   }
   // the user's own messages come back only in the transcript (live, the phone shows what it sent)
   if (history && !parent) {
-    const u = userText(content);
+    const u = userText(content, plain);
     if (u.text || u.images) c.items = [...c.items, { kind: "user", key: key(), text: u.text, attachments: Array.from({ length: u.images }, (_, i) => `image ${i + 1}`) }];
   }
 }
@@ -296,7 +297,7 @@ export function fromTranscript(entries: unknown[], base: ClaudeChatState = empty
       continue;
     }
     if (e.type === "assistant" && m) addAssistant(c, m, null, e.timestamp);
-    else if (e.type === "user" && m) addUser(c, m, null, true);
+    else if (e.type === "user" && m) addUser(c, m, null, true, !!e.isPlain);
     if (str(e.sessionId)) c.sessionId = str(e.sessionId);
   }
   return c;
@@ -352,6 +353,47 @@ export function continueTranscript(c: ClaudeChatState, entries: unknown[]): Clau
     if (n >= 0) next.items = next.items.filter((_, i) => i !== n);
   }
   return next;
+}
+
+// ---------------------------------------------------------------- a session read a page at a time (sessionchat.tsx)
+
+/** A page of a session's entries, as `claude_transcript` and `ai_transcript` send it. `mark` and
+ *  `fromMark`: which entry the last one is, of all and of the first `from` (`ai_transcript`, from a
+ *  computer after DevCat 0.43). */
+export interface Page { total: number; entries: unknown[]; /** A sub-agent's task, when asked for (`head`). */ prompt?: string | null; mark?: string; fromMark?: string }
+/** What's read of a session: entries `start`..`total` (`total` -1: none yet). */
+export interface Have { start: number; total: number; mark?: string }
+/** The computer's entries after the first `from`. `head`: the read that opens it. */
+export type ReadPage = (from: number, head: boolean) => Promise<Page>;
+
+/** Read what's new after `have` (null: nothing read yet, so the last `size` entries). null: what was
+ *  read is no longer the start of the log (written anew, or rewound and gone on): read from the top. */
+export async function readNext(have: Have | null, read: ReadPage, size: number): Promise<{ have: Have; page: Page; first: boolean } | null> {
+  let h = have;
+  if (!h) {
+    // how long it is, without its entries
+    const { total } = await read(Number.MAX_SAFE_INTEGER, false);
+    h = { start: Math.max(0, total - size), total: -1 };
+  }
+  const first = h.total < 0;
+  const from = first ? h.start : h.total;
+  const page = await read(from, first);
+  if (page.total < from || (!!h.mark && page.fromMark !== h.mark)) return null;
+  return { have: { start: h.start, total: page.total, mark: page.mark }, page, first };
+}
+
+/** The chat with what `readNext` got. */
+export function withPage(c: ClaudeChatState | null, r: { page: Page; first: boolean }): ClaudeChatState | null {
+  if (r.first) return keepSent(fromTranscript(r.page.entries), c);
+  return r.page.entries.length ? continueTranscript(c ?? emptyChat(), r.page.entries) : c;
+}
+
+/** "Show earlier": the entries from further up on, which take the chat's place, so nothing of another
+ *  log stays in it. null: the log got shorter, read from the top. */
+export async function readEarlier(have: Have, read: ReadPage, size: number): Promise<{ have: Have; page: Page } | null> {
+  const start = Math.max(0, have.start - 2 * size);
+  const page = await read(start, false);
+  return page.total < have.total ? null : { have: { start, total: page.total, mark: page.mark }, page };
 }
 
 /** The run's state as `claude_run_info` reports it (on open, and after reconnecting). */

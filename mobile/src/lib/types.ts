@@ -18,6 +18,8 @@ export interface PtyInfo {
   rows: number;
   /** The agent's session it was started on, if its arguments name one (DevCat since 0.40). */
   session?: string | null;
+  /** The coding agent other than Claude Code it runs: "antigravity", "codex"… (DevCat after 0.43). */
+  agentKind?: string | null;
 }
 
 export interface AgentStatus {

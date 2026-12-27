@@ -33,7 +33,7 @@ function screen(r: Route) {
     case "computers": return <Computers />;
     case "agents": return <Chats />;
     case "terminals": return <Terminals />;
-    case "terminal": return <Terminal id={r.id} />;
+    case "terminal": return <Terminal key={r.id} id={r.id} />;
     case "newchat": return <NewChat cwd={r.cwd} />;
     case "sessions": return <Sessions cwd={r.cwd} />;
     case "conversation": return <Conversation cwd={r.cwd} session={r.session} />;

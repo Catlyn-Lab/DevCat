@@ -2,6 +2,7 @@
 // given with /rename), so a list of terminals in the same folder can be told apart.
 import { useEffect } from "react";
 import { create } from "zustand";
+import { agentKind } from "./agentkind";
 import { host, useApp } from "./store";
 import type { AgentStatus, AiSessions, PtyInfo, SessionMeta } from "./types";
 
@@ -13,9 +14,12 @@ const useTitles = create<{ titles: Record<string, string> }>(() => ({ titles: {}
 /** How long a folder's list is good for; a session it doesn't have yet is looked for sooner. */
 const FRESH = 60_000;
 const RETRY = 10_000;
-/** The other coding agents' programs, as `ai_sessions` calls them. */
-const KINDS: Record<string, string> = { codex: "codex", agy: "antigravity", gemini: "gemini" };
-const kindOf = (t: PtyInfo) => (t.agent ? "claude" : KINDS[(t.program.split(/[\\/]/).pop() ?? "").replace(/\.exe$/i, "").toLowerCase()]);
+/** The kinds whose sessions have titles (`claude_sessions`, `ai_sessions`). */
+const TITLED = new Set(["claude", "codex", "antigravity", "gemini"]);
+const kindOf = (t: PtyInfo) => {
+  const kind = agentKind(t);
+  return kind && TITLED.has(kind) ? kind : undefined;
+};
 
 const sessionOf = (t: PtyInfo, a: AgentStatus | undefined) => a?.sessionId || t.session || null;
 /** Claude files a session under the folder it was started in; it may work in another one since. */
@@ -42,7 +46,7 @@ function titleOf(machine: string, t: PtyInfo, agents: Record<string, AgentStatus
   const lists = foldersOf(t, agents[t.id]).map((c) => known.get(`${machine}/${kind}/${c}`)?.list ?? []);
   const id = sessionOf(t, agents[t.id]);
   if (id) return real(lists.flat().find((s) => s.id === id)?.title);
-  // The other agents don't say which session they're on: the folder's newest one written since the
+  // Most other agents don't say which session they're on: the folder's newest one written since the
   // terminal started, when no other terminal there could have written it.
   if (kind === "claude" || terms.some((x) => x.id !== t.id && x.cwd === t.cwd && kindOf(x) === kind)) return undefined;
   const since = lists.flat().filter((s) => s.updatedAt && Date.parse(s.updatedAt) >= t.startedAt);

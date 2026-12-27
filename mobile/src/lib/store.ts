@@ -24,6 +24,8 @@ interface State {
   chats: AgentChatInfo[];
   /** Claude Code chats phones started on the current computer. */
   claudeRuns: ClaudeChatRow[];
+  /** The agent kinds besides Claude Code whose terminals the computer can read as a chat. */
+  transcripts: string[];
   /** The lists above came from the current computer at least once. */
   loaded: boolean;
   /** What was typed or filtered on a screen, kept while the app runs (`useKept`). */
@@ -46,6 +48,7 @@ export const useApp = create<State>(() => ({
   agents: {},
   chats: [],
   claudeRuns: [],
+  transcripts: [],
   loaded: false,
   drafts: {},
   stack: [{ s: "loading" }],
@@ -217,7 +220,7 @@ export async function loadMachines(): Promise<Machine[]> {
 
 export function selectMachine(id: string) {
   localStorage.setItem(LAST, id);
-  set({ current: id, terms: [], agents: {}, chats: [], claudeRuns: [], loaded: false });
+  set({ current: id, terms: [], agents: {}, chats: [], claudeRuns: [], transcripts: [], loaded: false });
   void refreshAgents();
 }
 
@@ -244,9 +247,9 @@ export function refreshAgents(): Promise<void> {
   agentsCall = mine;
   mine.done = (async () => {
     try {
-      const r = await call<{ terminals: PtyInfo[]; agents: AgentStatus[]; chats?: AgentChatInfo[]; claude?: ClaudeChatRow[] }>(id, "agents");
+      const r = await call<{ terminals: PtyInfo[]; agents: AgentStatus[]; chats?: AgentChatInfo[]; claude?: ClaudeChatRow[]; transcripts?: string[] }>(id, "agents");
       if (get().current !== id) return;
-      set({ terms: r.terminals, agents: Object.fromEntries(r.agents.map((a) => [a.ptyId, a])), chats: r.chats ?? [], claudeRuns: r.claude ?? [], loaded: true });
+      set({ terms: r.terminals, agents: Object.fromEntries(r.agents.map((a) => [a.ptyId, a])), chats: r.chats ?? [], claudeRuns: r.claude ?? [], transcripts: r.transcripts ?? [], loaded: true });
     } catch { /* offline: the connection state shows it */ } finally {
       if (agentsCall === mine) agentsCall = null;
     }

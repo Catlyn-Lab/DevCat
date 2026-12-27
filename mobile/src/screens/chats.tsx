@@ -12,6 +12,7 @@ import { uploadPasteImage } from "../lib/transfer";
 import { termSize } from "./agents";
 import { ProjectBar } from "./focus";
 import { useTermTitles } from "../lib/titles";
+import { isAgentTerminal } from "../lib/agentkind";
 
 const KEY_FOLDER = "devcat.mobile.lastFolder";
 const KEY_AGENT = "devcat.mobile.lastAgent";
@@ -321,7 +322,7 @@ export function Chats() {
   const inFolder = (t: PtyInfo) => (titles[t.id] ? `${folderName(cwdOf(t, agents[t.id]))} · ` : "");
 
   const g = useMemo(() => {
-    const agentTerms = terms.filter((t) => t.agent);
+    const agentTerms = terms.filter(isAgentTerminal);
     const st = (t: PtyInfo) => agents[t.id]?.status;
     // what needs you shows whatever the focus; the rest follows it
     const mine = agentTerms.filter((t) => shown(cwdOf(t, agents[t.id])));

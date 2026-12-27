@@ -3,9 +3,13 @@
 //! custom command). `pty_open(provider_id)` resolves program / args / env here, so API keys go
 //! from the keychain straight into the child's environment and never reach the frontend.
 pub mod antigravity_account;
+mod antigravity_chat;
+mod codex_chat;
+pub(crate) mod opencode_chat;
 pub mod claude_account;
 pub mod history;
 pub mod store;
+pub mod transcript;
 pub mod usage;
 
 use crate::claude::locate;
@@ -593,6 +597,16 @@ fn store() -> AppResult<&'static AiStore> {
 /// Called once from `lib.rs` setup (and the dev bridge).
 pub fn init(data_dir: PathBuf) {
     let _ = STORE.set(AiStore::new(data_dir, Box::new(crate::network::store::Keyring)));
+}
+
+/// DevCat's data folder; None before [`init`].
+pub(crate) fn data_dir() -> Option<PathBuf> {
+    store().ok()?.folder()
+}
+
+/// What a connection runs.
+pub(crate) fn kind_of(provider_id: &str) -> Option<AiKind> {
+    store().ok()?.get(provider_id).ok().map(|p| p.kind)
 }
 
 /// Resolved launch for a saved profile; `extra_args` go after the profile's own args.

@@ -4,7 +4,7 @@
 use super::{AiKind, AiProvider, BUILTIN_ID};
 use crate::error::{AppError, AppResult};
 use crate::network::store::Secrets;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct AiStore {
     path: PathBuf,
@@ -84,6 +84,11 @@ impl AiStore {
             p.has_api_key = self.secrets.get(&key_name(&p.id)).is_some();
         }
         Ok(all)
+    }
+
+    /// The data folder its file is in.
+    pub fn folder(&self) -> Option<PathBuf> {
+        self.path.parent().map(Path::to_path_buf)
     }
 
     /// Where a Claude Code or Antigravity (OAuth) connection with its own login keeps it

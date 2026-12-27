@@ -103,6 +103,60 @@ pub fn memory(pid: u32) -> Option<(u64, u64)> {
     Some(((kb("RssAnon:") + kb("VmSwap:")) * 1024, started))
 }
 
+/// The files a process of this user has open, to find the log an agent CLI writes to
+/// (`ai::antigravity_chat`). Empty when they can't be read (and always on Windows).
+#[cfg(target_os = "macos")]
+pub fn open_files(pid: u32) -> Vec<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    // `vnode_fdinfowithpath` of <sys/proc_info.h>, which libc doesn't have: a `proc_fileinfo` (24
+    // bytes), then the vnode and its path
+    #[repr(C)]
+    struct FdPath {
+        file: [u64; 3],
+        vnode: libc::vnode_info_path,
+    }
+    const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+    let Ok(pid) = i32::try_from(pid) else { return vec![] };
+    let one = size_of::<libc::proc_fdinfo>();
+    // SAFETY: without a buffer, the call only says how many bytes the list needs.
+    let need = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if need <= 0 {
+        return vec![];
+    }
+    // room for a few opened meanwhile
+    let mut fds = vec![libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 }; (need as usize / one + 8).min(4096)];
+    // SAFETY: the buffer holds as many bytes as the call is told it does.
+    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), (fds.len() * one) as libc::c_int) };
+    fds.truncate((got.max(0) as usize) / one);
+    let mut out = vec![];
+    for fd in fds.iter().filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32) {
+        let mut info = std::mem::MaybeUninit::<FdPath>::zeroed();
+        let size = size_of::<FdPath>() as libc::c_int;
+        // SAFETY: the flavor fills a `vnode_fdinfowithpath`, which `FdPath` lays out, plain numbers.
+        if unsafe { libc::proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEPATHINFO, info.as_mut_ptr().cast(), size) } != size {
+            continue;
+        }
+        // SAFETY: all of it was written (and it started zeroed).
+        let info = unsafe { info.assume_init() };
+        let path: Vec<u8> = info.vnode.vip_path.iter().flatten().map(|c| *c as u8).take_while(|b| *b != 0).collect();
+        if !path.is_empty() {
+            out.push(std::ffi::OsString::from_vec(path).into());
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+pub fn open_files(pid: u32) -> Vec<std::path::PathBuf> {
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else { return vec![] };
+    fds.flatten().filter_map(|f| std::fs::read_link(f.path()).ok()).filter(|p| p.is_absolute()).collect()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn open_files(_pid: u32) -> Vec<std::path::PathBuf> {
+    vec![]
+}
+
 /// A process's name, without its folder.
 #[cfg(unix)]
 pub fn name(pid: u32) -> Option<String> {
