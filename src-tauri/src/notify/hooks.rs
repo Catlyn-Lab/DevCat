@@ -222,7 +222,7 @@ pub fn report(pty_id: &str, cwd: &str, name: &str, r: &Report, now: i64) -> Opti
             set(a, "idle");
         }
         // at its prompt: after a start, `/clear`, or a turn the user stopped (no news)
-        State::Idle => {
+        State::Idle | State::Clear => {
             a.turn_started = None;
             a.message = None;
             set(a, "idle");
@@ -232,14 +232,15 @@ pub fn report(pty_id: &str, cwd: &str, name: &str, r: &Report, now: i64) -> Opti
     (!same).then(|| (a.clone(), change))
 }
 
-/// The terminal's agent is on another session now. None: it has no status, or was on it already.
-pub fn set_session(pty_id: &str, session: &str) -> Option<AgentStatus> {
+/// The terminal's agent is on another session now (None: one that can't be told). None: it has no
+/// status, or was on it already.
+pub fn set_session(pty_id: &str, session: Option<&str>) -> Option<AgentStatus> {
     let mut agents = AGENTS.lock();
     let a = agents.get_mut(pty_id)?;
-    if a.session_id.as_deref() == Some(session) {
+    if a.session_id.as_deref() == session {
         return None;
     }
-    a.session_id = Some(session.to_string());
+    a.session_id = session.map(str::to_string);
     Some(a.clone())
 }
 
@@ -426,7 +427,7 @@ mod tests {
     #[test]
     fn a_status_from_the_terminal_gives_the_same_news() {
         let id = "t-osc";
-        let r = |state, kind: Option<&str>, message: Option<&str>| Report { state, kind: kind.map(str::to_string), message: message.map(str::to_string) };
+        let r = |state, kind: Option<&str>, message: Option<&str>| Report { state, kind: kind.map(str::to_string), message: message.map(str::to_string), id: None };
         let report = |r: Report, at| report(id, "/w/app", "Antigravity", &r, at);
         let (s, c) = report(r(State::Idle, None, None), 1000).expect("the first one tells it's there");
         assert_eq!((s.status.as_str(), s.cwd.as_deref(), c), ("idle", Some("/w/app"), Change::Other));
@@ -445,9 +446,10 @@ mod tests {
         // a turn the user stopped isn't a finished one
         report(r(State::Working, None, None), 70_000);
         assert_eq!(report(r(State::Idle, None, None), 75_000).map(|(_, c)| c), Some(Change::Other));
-        assert_eq!(set_session(id, "c1").and_then(|a| a.session_id), Some("c1".into()));
-        assert_eq!(set_session(id, "c1"), None);
-        assert_eq!(set_session("t-osc-none", "c1"), None, "no status, none made up");
+        assert_eq!(set_session(id, Some("c1")).and_then(|a| a.session_id), Some("c1".into()));
+        assert_eq!(set_session(id, Some("c1")), None);
+        assert_eq!(set_session(id, None).map(|a| a.session_id), Some(None), "on one that can't be told");
+        assert_eq!(set_session("t-osc-none", Some("c1")), None, "no status, none made up");
         AGENTS.lock().remove(id);
     }
 

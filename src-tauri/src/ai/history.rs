@@ -329,21 +329,21 @@ fn remember(db: &Path, c: &Chat) {
     }
 }
 
-async fn open_db(path: &Path) -> AppResult<SqliteConnection> {
+pub(super) async fn open_db(path: &Path) -> AppResult<SqliteConnection> {
     let opts = SqliteConnectOptions::new().filename(path).read_only(true).create_if_missing(false).busy_timeout(Duration::from_secs(2));
     Ok(opts.connect().await?)
 }
 
 // ---------------------------------------------------------------- Codex
 
-fn codex_files(root: &Path) -> Vec<PathBuf> {
+pub(super) fn codex_files(root: &Path) -> Vec<PathBuf> {
     // sessions/2026/12/20/rollout-….jsonl
     let days = dirs_in(&root.join("sessions")).iter().flat_map(|y| dirs_in(y)).flat_map(|m| dirs_in(&m)).collect::<Vec<_>>();
     days.iter().flat_map(|d| files_in(d)).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect()
 }
 
 /// Text Codex puts in the conversation in the user's name.
-fn codex_injected(payload: &Value, text: &str) -> bool {
+pub(super) fn codex_injected(payload: &Value, text: &str) -> bool {
     if let Some(kinds) = payload.pointer("/internal_chat_message_metadata_passthrough/content_item_kinds").and_then(Value::as_array) {
         return !kinds.iter().any(|k| k.as_str().is_some_and(|k| k.starts_with("user.")));
     }

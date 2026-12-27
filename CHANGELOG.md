@@ -14,8 +14,10 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 - **DevCat Mobile and other coding agents**:
   - The phone's **Chats** tab lists every agent's terminal (Antigravity, Codex, opencode…), not only Claude Code's.
-  - An **Antigravity** terminal opens **as a chat** on the phone, with its menus as buttons and **Screen** beside it.
-  - An Antigravity terminal shows **working**, **done** and **needs you**, and notifies you as Claude Code does.
+  - **Antigravity**, **Codex** and **opencode** terminals open **as a chat** on the phone, with their menus as buttons and **Screen** beside it.
+  - These terminals show **working**, **done** and **needs you**, and notify you as Claude Code does.
+  - DevCat now starts `codex` with `--no-daemon` (macOS and Linux): each terminal runs its own Codex, without the background server that terminals share. A turn then stops when you close its terminal.
+  - DevCat now loads a small plugin of its own into the `opencode` terminals it starts, to know which session is on screen. Your opencode settings are not changed.
 
 ## 0.43.1 - 2026-12-25
 

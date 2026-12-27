@@ -11,6 +11,7 @@
 //! conversation of the folder that changed since the terminal started and that no other terminal has,
 //! and none while another `agy` terminal of that folder has none either: no chat rather than another's.
 use super::history::{self, Chat};
+use super::transcript::{MAX_TEXT, clip, clipped};
 use crate::claude::pty::{self, PtyInfo};
 use crate::claude::sessions::{page_index, valid_session_id};
 use crate::error::{AppError, AppResult};
@@ -22,27 +23,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The most characters of one text in an entry (a file a step writes, a command's output).
-const MAX_TEXT: usize = 20_000;
-
 // ---------------------------------------------------------------- the log as transcript entries
-
-fn clip(s: &str, max: usize) -> String {
-    match s.char_indices().nth(max) {
-        Some((i, _)) => format!("{}…", &s[..i]),
-        None => s.to_string(),
-    }
-}
-
-/// Every string in `v` cut to [`MAX_TEXT`].
-fn clipped(v: &Value) -> Value {
-    match v {
-        Value::String(s) => Value::String(clip(s, MAX_TEXT)),
-        Value::Array(a) => Value::Array(a.iter().map(clipped).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), clipped(v))).collect()),
-        v => v.clone(),
-    }
-}
 
 /// An `agy` tool call as Claude Code's tool of the same job, with its input's names. Others keep
 /// their own name and input.
@@ -224,8 +205,7 @@ async fn page_in(mut roots: Vec<(Option<String>, PathBuf)>, cwd: String, id: Str
         stamp(&mut entries, &id);
         return Ok((total, entries));
     }
-    // (as `claude_transcript` says it: the phone takes it for a chat nothing is written in yet)
-    Err(AppError::msg(format!("Session {id} not found")))
+    Err(super::transcript::not_found(&id))
 }
 
 // ---------------------------------------------------------------- which conversation a terminal is on
@@ -384,10 +364,7 @@ pub(super) async fn follow(info: PtyInfo, pid: u32) {
         }
         let Some(id) = &session else { continue };
         TAKEN.lock().insert(info.id.clone(), id.clone());
-        pty::set_session(&info.id, id);
-        if let Some(s) = crate::notify::hooks::set_session(&info.id, id) {
-            crate::notify::emit("agent-status", serde_json::to_value(&s).unwrap_or_default());
-        }
+        super::transcript::show_session(&info.id, Some(id));
     }
     TAKEN.lock().remove(&info.id);
 }

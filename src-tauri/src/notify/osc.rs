@@ -1,9 +1,12 @@
-//! OSC 7501: the status an agent CLI writes into its own terminal (Antigravity's `agy` with
-//! `AGY_CLI_OSC7501=on`, `claude::pty`), for the CLIs that have no hooks:
+//! OSC 7501: the status an agent CLI writes into its own terminal (Codex by itself, Antigravity's
+//! `agy` with `AGY_CLI_OSC7501=on`, `claude::pty`), for the CLIs that have no hooks:
 //!
 //! ```text
 //! ESC ] 7501;state=blocked:kind=permission:app=antigravity:title=<b64>:msg=<b64> BEL
 //! ```
+//!
+//! A status may carry an `id` (Codex's startup questions): it stands until `state=clear:id=…` takes
+//! it back, or the program reports without one (`Records`).
 //!
 //! The text comes from the terminal, so from whatever the program prints: it is bounded, its control
 //! characters are removed, and only the app the terminal runs is believed. It ends up as the status
@@ -23,6 +26,8 @@ pub enum State {
     Blocked,
     Done,
     Error,
+    /// Takes back the status of its `id`.
+    Clear,
 }
 
 /// One status the program wrote.
@@ -33,6 +38,44 @@ pub struct Report {
     pub kind: Option<String>,
     /// What it asks or answered, safe to show.
     pub message: Option<String>,
+    /// Which of the program's statuses it is, when it keeps several.
+    pub id: Option<String>,
+}
+
+/// The longest `id` read, and the most statuses kept under one.
+const MAX_ID: usize = 64;
+const MAX_KEPT: usize = 16;
+
+/// The statuses a program keeps, as the one that holds now.
+#[derive(Default)]
+pub struct Records {
+    main: Option<Report>,
+    /// Those with an `id`, oldest first.
+    keyed: Vec<Report>,
+}
+
+impl Records {
+    /// Take one report in; the status now.
+    pub fn apply(&mut self, r: Report) -> Report {
+        match (&r.id, r.state) {
+            (Some(id), state) => {
+                self.keyed.retain(|k| k.id.as_ref() != Some(id));
+                if state != State::Clear {
+                    self.keyed.push(r);
+                    if self.keyed.len() > MAX_KEPT {
+                        self.keyed.remove(0);
+                    }
+                }
+            }
+            (None, State::Clear) => (self.main, self.keyed) = (None, vec![]),
+            (None, _) => {
+                self.main = Some(r);
+                self.keyed.clear();
+            }
+        }
+        let idle = Report { state: State::Idle, kind: None, message: None, id: None };
+        self.keyed.iter().rev().find(|k| k.state == State::Blocked).or(self.main.as_ref()).cloned().unwrap_or(idle)
+    }
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -119,25 +162,34 @@ impl Scanner {
 /// another app's.
 fn parse(body: &str, app: &str) -> Option<Report> {
     let field = |name: &str| body.split(':').find_map(|f| f.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| v));
-    if field("app") != Some(app) {
-        return None;
-    }
     let state = match field("state")? {
         "idle" => State::Idle,
         "working" => State::Working,
         "blocked" => State::Blocked,
         "done" => State::Done,
         "error" => State::Error,
+        "clear" => State::Clear,
         _ => return None,
     };
-    let kind = field("kind").filter(|k| k.len() <= 32 && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-    Some(Report { state, kind: kind.map(str::to_string), message: field("msg").and_then(message) })
+    // (Codex takes a status back without saying who it is)
+    match field("app") {
+        Some(a) if a == app => {}
+        None if state == State::Clear => {}
+        _ => return None,
+    }
+    let word = |name: &str, max: usize| field(name).filter(|k| k.len() <= max && k.chars().all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))).map(str::to_string);
+    Some(Report { state, kind: word("kind", 32), message: field("msg").and_then(message), id: word("id", MAX_ID) })
 }
 
 /// A base64 `msg` as one line of plain text. None: not base64, or nothing to show.
 fn message(b64: &str) -> Option<String> {
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(b64)).ok()?;
-    let text: String = String::from_utf8_lossy(&bytes)
+    clean(&String::from_utf8_lossy(&bytes))
+}
+
+/// Text an agent wrote, as one line safe to show. None: nothing left.
+pub fn clean(text: &str) -> Option<String> {
+    let text: String = text
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         // control characters, and those that turn or hide the text around them
@@ -167,7 +219,7 @@ mod tests {
     #[test]
     fn reads_the_states_agy_writes() {
         let r = one(&format!("state=blocked:kind=permission:app=antigravity:title={}:msg={}", b64("Run it"), b64("Approve Bash: touch probe.txt"))).unwrap();
-        assert_eq!(r, Report { state: State::Blocked, kind: Some("permission".into()), message: Some("Approve Bash: touch probe.txt".into()) });
+        assert_eq!(r, Report { state: State::Blocked, kind: Some("permission".into()), message: Some("Approve Bash: touch probe.txt".into()), id: None });
         for (word, state) in [("idle", State::Idle), ("working", State::Working), ("done", State::Done), ("error", State::Error)] {
             assert_eq!(one(&format!("state={word}:app=antigravity")).map(|r| r.state), Some(state), "{word}");
         }
@@ -202,7 +254,7 @@ mod tests {
         assert_eq!(one("state=working:app=other"), None, "another app");
         assert_eq!(one("app=antigravity"), None, "no state");
         // bad base64: the state holds, without text
-        assert_eq!(one("state=blocked:app=antigravity:msg=!!!"), Some(Report { state: State::Blocked, kind: None, message: None }));
+        assert_eq!(one("state=blocked:app=antigravity:msg=!!!"), Some(Report { state: State::Blocked, kind: None, message: None, id: None }));
     }
 
     #[test]
@@ -228,5 +280,26 @@ mod tests {
         let mut text = b"\x1b]7501;state=working".to_vec();
         text.extend(seq("state=idle:app=antigravity"));
         assert_eq!(Scanner::default().feed(&text, "antigravity").first().map(|r| r.state), Some(State::Idle));
+    }
+
+    /// As `codex` writes them at its start: questions under an id, taken back without an app.
+    #[test]
+    fn statuses_kept_under_an_id() {
+        let mut s = Scanner::default();
+        let mut records = Records::default();
+        let mut now = |body: &str| {
+            let r = s.feed(&seq(body), "codex").pop().expect(body);
+            let held = records.apply(r);
+            (held.state, held.kind)
+        };
+        let blocked = |k: &str| (State::Blocked, Some(k.to_string()));
+        assert_eq!(now("state=blocked:app=codex:kind=question:id=startup/update"), blocked("question"));
+        assert_eq!(now("state=clear:id=startup/update"), (State::Idle, None));
+        assert_eq!(now("state=blocked:app=codex:kind=permission:id=startup/trust"), blocked("permission"));
+        // one without an id is newer than any question kept
+        assert_eq!(now("state=working:app=codex"), (State::Working, None));
+        assert_eq!(now("state=blocked:app=codex:kind=question:id=side"), blocked("question"));
+        assert_eq!(now("state=clear:id=side"), (State::Working, None));
+        assert_eq!(Scanner::default().feed(&seq("state=working:id=x"), "codex"), [], "only clear goes without an app");
     }
 }

@@ -332,22 +332,34 @@ These reads and the sub-agents' come every few seconds, and the audit log keeps 
 one row per device and chat or agent in 30 minutes, and every refusal (`dispatch::audited`). The computer decides that by
 itself, never by what the phone says of a read, or a changed app could read without a row.
 
-**Another agent's terminal** shows as a chat too (Antigravity now; the seam is `ai/transcript.rs`: `KINDS`, `page`,
-`follow`). `PtyInfo::agent` stays Claude Code's; `agentKind` names the others, and Home lists both
+**Another agent's terminal** shows as a chat too (Antigravity, Codex, opencode; the seam is `ai/transcript.rs`:
+`KINDS`, `page`, `follow`). `PtyInfo::agent` stays Claude Code's; `agentKind` names the others, and Home lists both
 (`mobile/src/lib/agentkind.ts`, `pnpm mobile:check-kind`). Keep:
 
 - `ai_transcript` answers in Claude Code's transcript shape and goes where `claude_transcript` goes (never an SSH folder,
-  never a path from the phone, the conversation must be the folder's). One log line gives at most one entry, always the
-  same one: the phone reads by index, so `total` only grows while the log does.
-- Antigravity's status comes from what `agy` writes into its terminal (OSC 7501, `notify/osc.rs`, switched on by
-  `AGY_CLI_OSC7501`). Never write to the user's `agy` settings or hooks. The text is from the terminal: it's cleaned and
-  cut. The DevCat that tells the user follows it, not the terminal host (`claude/agent_status.rs`).
-- A terminal's conversation is the one `agy`'s own open log names (`ai/antigravity_chat.rs`). The fallback guesses only
-  where no other terminal could be meant: no chat rather than another one's.
-- Its menus are read from the screen by their own rules (`readMenu(lines, true)`): a digit picks or ticks, Enter sends
-  ticks, a list without numbers is answered with the arrows. Checked against `agy` 1.6.4.
-- `DEVCAT_AGY_DIR=<a folder agy trusts> cargo test --lib real_agy -- --ignored --nocapture` runs a real one (it uses
-  quota).
+  never a path from the phone, the conversation must be the folder's). The phone reads by index, so `total` only grows
+  while the log does, and an entry never changes. Show no chat rather than another terminal's.
+- Never write to the user's settings or hooks of an agent. What DevCat needs comes from a per-launch argument, variable
+  or file of DevCat's own. Text from a terminal or a plugin is cleaned and cut (`notify::osc::clean`).
+- **Status**: `agy` (switched on by `AGY_CLI_OSC7501`) and `codex` (by itself) write OSC 7501 into their terminal
+  (`notify/osc.rs`; Codex keeps some under an `id` and takes them back with `state=clear`). opencode writes nothing, so
+  DevCat's plugin writes a file (`ai/opencode_status.js`, `ai/opencode_chat.rs`). The DevCat that tells the user follows
+  it, not the terminal host (`claude/agent_status.rs`).
+- **Antigravity**: the conversation is the one `agy`'s own open log names (`ai/antigravity_chat.rs`). The fallback
+  guesses only where no other terminal could be meant.
+- **Codex** (`ai/codex_chat.rs`): the session is one whose lock and rollout the terminal's `codex` holds open; of
+  several (after `/new`), the last one loaded, or the last one resumed (its rows in `logs_N.sqlite`). That needs
+  `--no-daemon` (`claude/pty.rs`; only when `codex --help` lists it): with the shared server the server holds the files.
+  `codex` takes an Enter within 120 ms of typed text for a new line, so the phone waits longer. Checked against 0.179.0.
+- **opencode** (`ai/opencode_chat.rs`): the database's rows are written again while a step runs, so an entry is made
+  only of what is finished, in order, and the list stops at the first step that still runs. The plugin comes in by
+  `OPENCODE_TUI_CONFIG`; the user's own value stays. Checked against 1.18.26.
+- Menus are read from the screen by each agent's own rules (`menuOf`, `pnpm mobile:check-menu`): `agy` and Codex pick
+  by a digit; `agy`'s lists without numbers use the arrows; opencode's questions pick by a digit, and its permission
+  buttons say which is selected only by their background color, so the phone reads the color and uses the arrows.
+- A real one of each (it uses quota; a folder that the CLI trusts or needs no trust):
+  `DEVCAT_AGY_DIR=<folder> cargo test --lib real_agy -- --ignored --nocapture`, and likewise `DEVCAT_CODEX_DIR` with
+  `real_codex` and `DEVCAT_OPENCODE_DIR` with `real_opencode`.
 
 A session's **sub-agents** (`claude/subagents.rs`, `mobile/src/screens/subagents.tsx`, rules in `lib/subagents.ts`) are
 read from `<project>/<session>/subagents/` (`agent-<id>.jsonl` and `.meta.json`). View only. Keep:

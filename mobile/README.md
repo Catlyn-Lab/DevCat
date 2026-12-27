@@ -62,13 +62,21 @@ DevCat new enough to list them.
 The Chats tab lists every terminal that runs a coding agent (Antigravity, Codex, opencode, Cursor…), not only Claude
 Code. A plain shell stays in the Terminal tab.
 
-An **Antigravity** terminal (`agy`) on the computer opens as a chat too, with **Screen** beside it. Its menus show as
-buttons, and DevCat tells you when it finishes or asks. The computer reads `agy`'s own conversation log for the chat.
-It needs a DevCat new enough to do that: with an older one, the terminal opens as its screen. Terminals on SSH hosts
-show their screen only. Other agents show their screen.
+**Antigravity** (`agy`), **Codex** and **opencode** terminals on the computer open as a chat too, with **Screen**
+beside it. Their menus show as buttons, and DevCat tells you when they finish or ask. The computer reads each agent's
+own log for the chat. It needs a DevCat new enough to do that: with an older one, the terminal opens as its screen.
+Terminals on SSH hosts show their screen only. Other agents show their screen.
 
-Which conversation a terminal is on comes from the log that `agy` holds open. On Windows that can't be read, so
-DevCat takes the newest conversation of that folder, and shows no chat while it can't tell two terminals apart.
+- **Antigravity**: the conversation comes from the log that `agy` holds open. On Windows that can't be read, so DevCat
+  takes the newest conversation of that folder, and shows no chat while it can't tell two terminals apart.
+- **Codex**: the session comes from the files that `codex` holds open. DevCat starts it with `--no-daemon` for that. A
+  `codex` that you connect to a server (`--remote`) shows its screen. On Windows Codex shows its screen (its status
+  and notifications still work).
+- **opencode**: a plugin that DevCat loads into the terminal says which session is on screen. If you set
+  `OPENCODE_TUI_CONFIG` yourself, DevCat leaves it, and the terminal shows its screen. A step shows in the chat once
+  it has started, and a message once it is written out.
+
+A session of another folder (picked with the agent's own resume) shows as the screen.
 
 ## Building
 

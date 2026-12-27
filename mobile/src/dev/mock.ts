@@ -39,6 +39,13 @@ const TRUST = new URLSearchParams(location.search).has("trust");
 terminals.push({ id: "T7", cwd: P("storefront"), program: "agy", agent: false, ...(OLD ? {} : { agentKind: "antigravity", session: TRUST ? undefined : "a1" }), origin: "desktop", startedAt: NOW - 8 * 60_000, cols: 60, rows: 30 });
 const agyStatus = { ptyId: "T7", cwd: P("storefront"), sessionId: TRUST ? "" : "a1", status: "waiting", since: NOW - 15_000, message: TRUST ? "Antigravity asks for your permission" : "Approve Bash: npm run build" };
 if (!OLD) statuses.push(agyStatus);
+// Codex (T5) and opencode (T8), each asking before a command. `?oq`: opencode asks a question.
+const OQ = new URLSearchParams(location.search).has("oq");
+if (!OLD) Object.assign(terminals.find((t) => t.id === "T5")!, { agentKind: "codex", session: "c1" });
+terminals.push({ id: "T8", cwd: P("storefront"), program: "opencode", agent: false, ...(OLD ? {} : { agentKind: "opencode", session: "o1" }), origin: "desktop", startedAt: NOW - 6 * 60_000, cols: 80, rows: 30 });
+const codexStatus = { ptyId: "T5", cwd: P("storefront"), sessionId: "c1", status: "waiting", since: NOW - 12_000, message: "Codex asks for your permission" };
+const ocStatus = { ptyId: "T8", cwd: P("storefront"), sessionId: "o1", status: "waiting", since: NOW - 9_000, message: OQ ? "opencode has a question" : "Approve bash: npm run build" };
+if (!OLD) statuses.push(codexStatus, ocStatus);
 const chats = [
   { sessionId: "demo-chat", cwd: P("storefront"), title: "Refunds in the last 30 days", providerId: "devcat-agent", providerName: "DevCat Agent", origin: "desktop", busy: false, waiting: null, since: NOW - 2 * 60_000 },
 ];
@@ -113,6 +120,66 @@ function agyKeys(data: string) {
     set("idle");
     print("T7", agyBox("  Done."));
   }, 2500);
+}
+
+// Codex's screens, laid out as `codex` draws them (made-up words)
+const CODEX_ASK = [
+  "\x1b[2J\x1b[H› Add a dark mode switch to the cart page\r\n\r\n• I added the switch. Now the build.\r\n\r\n    ▸ Running npm run build\r\n\r\n\r\n",
+  "  Would you like to run the following command?\r\n\r\n  Environment: local\r\n\r\n  Reason: May I write the build output?\r\n\r\n  $ npm run build\r\n\r\n\r\n",
+  "› 1. Yes, proceed (y)\r\n  2. Yes, and don't ask again for commands that start with\r\n     `npm` (p)\r\n  3. No, and tell Codex what to do differently (esc)\r\n\r\n  Press enter to confirm or esc to cancel\r\n",
+].join("");
+const codexBox = (top: string) => ["\x1b[2J\x1b[H", top, "\r\n\r\n", AGY_RULE, "\r\n› Ask Codex to do anything\r\n", AGY_RULE, "\r\n  GPT · ~/Projects/storefront\r\n"].join("");
+// opencode's, with its colors: which button is selected only the background says
+const OC_PLAIN = "\x1b[38;2;238;238;238;48;2;30;30;30m";
+const OC_MARK = "\x1b[38;2;10;10;10;48;2;245;167;66m";
+const OC_OFF = "\x1b[0m";
+const OC_BUTTONS = ["Allow once", "Allow always", "Reject"];
+let ocSelected = 0;
+const ocRow = (text = "") => `  ┃${OC_PLAIN}  ${text.padEnd(70)}${OC_OFF}\r\n`;
+const ocAsk = () => {
+  const buttons = OC_BUTTONS.map((b, i) => `${i === ocSelected ? OC_MARK : OC_PLAIN} ${b} ${OC_PLAIN} `).join("");
+  return ["\x1b[2J\x1b[H     $ npm run build\r\n\r\n", ocRow(), ocRow("△ Permission required"), ocRow("  # Shell command"), ocRow(), ocRow("$ npm run build"), ocRow(),
+    `  ┃${OC_PLAIN}  ${buttons}${OC_OFF}\r\n`, ocRow(), ocRow("ctrl+f fullscreen  ⇆ select  enter confirm"), ocRow()].join("");
+};
+const OC_QUESTION = ["\x1b[2J\x1b[H     → Asked 1 question\r\n  ▣  Build\r\n", ocRow(), ocRow("Where should the theme be kept?"), ocRow(), ocRow("1. In the browser"), ocRow("   It stays on this device"), ocRow("2. In the account"), ocRow("   It follows the user"),
+  ocRow("3. Type your own answer"), ocRow(), ocRow("↑↓ select  enter submit  esc dismiss"), ocRow()].join("");
+const ocBox = (top: string) => `\x1b[2J\x1b[H${top}\r\n\r\n${ocRow()}${ocRow("Ask anything...")}  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\r\n`;
+/** The same turn as `ai_transcript` sends it for both. */
+const turnOf = (p: string): unknown[] => [
+  { type: "user", isPlain: true, message: { role: "user", content: [{ type: "text", text: "Add a dark mode switch to the cart page" }] } },
+  agySaid([{ type: "text", text: "I'll read the cart page first." }]),
+  agySaid([{ type: "tool_use", id: `${p}-1`, name: "Edit", input: { file_path: `${P("storefront")}/src/checkout/Cart.tsx`, old_string: "<header>", new_string: "<header>\n  <ThemeSwitch />" } }]),
+  agyResult(`${p}-1`),
+  agySaid([{ type: "text", text: "I added the **switch**. Now the build." }]),
+  agySaid([{ type: "tool_use", id: `${p}-2`, name: "Bash", input: { command: "npm run build", description: "Build the app" } }]),
+];
+const transcripts: Record<string, unknown[]> = { codex: turnOf("cx"), opencode: turnOf("oc") };
+/** An answer to the menu goes on with the turn. */
+function answered(kind: "codex" | "opencode", no: boolean) {
+  const [id, status, box, done] = kind === "codex" ? ["T5", codexStatus, codexBox, "cx-2"] as const : ["T8", ocStatus, ocBox, "oc-2"] as const;
+  const set = (to: string) => { Object.assign(status, { status: to, message: undefined, since: Date.now() }); fromComputer("agent-status", { ...status }); };
+  setTimeout(() => { set("working"); print(id, box("  Working...")); }, 100);
+  setTimeout(() => {
+    transcripts[kind].push(agyResult(done, no ? "aborted by user" : "", no), agySaid([{ type: "text", text: no ? "I did not run the build." : "The build passes. The switch is in the cart's header." }]));
+    set("idle");
+    print(id, box("  Done."));
+  }, 2500);
+}
+function codexKeys(data: string) {
+  if (codexStatus.status === "waiting" && /^([123]|\x1b)$/.test(data)) answered("codex", data === "3" || data === "\x1b");
+}
+function ocKeys(data: string) {
+  if (ocStatus.status !== "waiting") return;
+  if (OQ) {
+    if (/^([12]|\x1b)$/.test(data)) answered("opencode", data === "\x1b");
+    return;
+  }
+  if (data === "\x1b") return answered("opencode", true);
+  if (data === "\r") return answered("opencode", OC_BUTTONS[ocSelected] === "Reject");
+  const moves = data.match(/\x1b\[[CD]/g);
+  if (!moves) return;
+  for (const m of moves) ocSelected = (ocSelected + (m.endsWith("C") ? 1 : OC_BUTTONS.length - 1)) % OC_BUTTONS.length;
+  print("T8", ocAsk());
 }
 
 // the transcript of that session (T2): its last command still runs
@@ -259,10 +326,11 @@ function gitCall(cmd: string, args: Record<string, unknown>): unknown {
 
 function phone(cmd: string, args: Record<string, unknown>): unknown {
   switch (cmd) {
-    case "agents": return { terminals, agents: statuses, chats, claude: chatRun ? [claudeRun] : [], ...(OLD ? {} : { transcripts: ["antigravity"] }) };
+    case "agents": return { terminals, agents: statuses, chats, claude: chatRun ? [claudeRun] : [], ...(OLD ? {} : { transcripts: ["antigravity", "codex", "opencode"] }) };
     case "ai_transcript": {
       const from = Number(args.from ?? 0);
-      return { total: agyEntries.length, entries: structuredClone(agyEntries.slice(from)) };
+      const entries = transcripts[String(args.kind)] ?? agyEntries;
+      return { total: entries.length, entries: structuredClone(entries.slice(from)) };
     }
     case "git_repos": case "git_state": case "git_file_diff": case "git_commit": case "git_push": return gitCall(cmd, args);
     case "claude_runs": return chatRun ? [{ runId: claudeRun.runId, mine: true, info: runInfo }] : [];
@@ -327,10 +395,14 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
     case "pty_attach": {
       const info = terminals.find((t) => t.id === args.id) ?? terminals[0];
       if (info.id === "T7") return { info, data: btoa(unescape(encodeURIComponent(agyStatus.status !== "waiting" ? agyBox("  Done.") : TRUST ? AGY_TRUST : AGY_ASK))) };
+      const screen = info.id === "T5" ? (codexStatus.status === "waiting" ? CODEX_ASK : codexBox("  Done.")) : info.id === "T8" ? (ocStatus.status !== "waiting" ? ocBox("  Done.") : OQ ? OC_QUESTION : ocAsk()) : null;
+      if (screen) return { info, data: btoa(unescape(encodeURIComponent(screen))) };
       return { info, data: btoa(unescape(encodeURIComponent(info.program === "zsh" ? "ava@macbook api-gateway % " : info.id === "T6" ? QUESTION : info.id === "T2" || info.id === "T3" ? WORKING : SCREEN))) };
     }
     case "pty_write":
       if (args.id === "T7") agyKeys(String(args.data));
+      if (args.id === "T5") codexKeys(String(args.data));
+      if (args.id === "T8") ocKeys(String(args.data));
       return null;
     case "pty_detach": return null;
     case "pty_resize": return { resized: true };

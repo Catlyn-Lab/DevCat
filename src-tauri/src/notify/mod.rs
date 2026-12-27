@@ -3,8 +3,8 @@
 //! (`to_phones`: an `agent-notify` event to the connected phones, which show it themselves, and
 //! `recent` for a phone that was offline) and to the notification channels and linked chats
 //! (`integrations::deliver`, which calls `to_phones`). No DevCat server or account.
-//! Agent status comes from Claude Code hooks (see hooks.rs), and from what Antigravity writes into
-//! its terminal (see osc.rs).
+//! Agent status comes from Claude Code hooks (see hooks.rs), from what Codex and Antigravity write
+//! into their terminals (see osc.rs), and from opencode's plugin (see ai/opencode_chat.rs).
 pub mod desktop;
 pub mod hooks;
 pub mod osc;

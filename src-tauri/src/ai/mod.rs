@@ -4,6 +4,8 @@
 //! from the keychain straight into the child's environment and never reach the frontend.
 pub mod antigravity_account;
 mod antigravity_chat;
+mod codex_chat;
+pub(crate) mod opencode_chat;
 pub mod claude_account;
 pub mod history;
 pub mod store;
@@ -595,6 +597,11 @@ fn store() -> AppResult<&'static AiStore> {
 /// Called once from `lib.rs` setup (and the dev bridge).
 pub fn init(data_dir: PathBuf) {
     let _ = STORE.set(AiStore::new(data_dir, Box::new(crate::network::store::Keyring)));
+}
+
+/// DevCat's data folder; None before [`init`].
+pub(crate) fn data_dir() -> Option<PathBuf> {
+    store().ok()?.folder()
 }
 
 /// What a connection runs.

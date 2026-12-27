@@ -21,7 +21,7 @@ import { Conversation as ChatView, ResumeSheet, useWaitedUntil } from "./claudec
 import { EarlierButton, LivePart, useSessionChat } from "./sessionchat";
 import { SubAgentsRow, useSessionLife, useSubAgents } from "./subagents";
 import { EditedFiles } from "./agentchat";
-import { hasPrompt, hasSelection, readMenu, sameMenu, takesText, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
+import { hasPrompt, menuOf, sameMenu, selectionOf, takesText, type Look, type MenuOption, type ScreenMenu } from "../lib/screenmenu";
 import { useTermTitles } from "../lib/titles";
 import { agentKind, agentName, canChat } from "../lib/agentkind";
 import { Markdown } from "./files";
@@ -83,6 +83,11 @@ function screenLines(t: XTerm): string[] {
   const b = t.buffer.active;
   return Array.from({ length: t.rows }, (_, y) => b.getLine(b.baseY + y)?.translateToString(true) ?? "");
 }
+/** How the screen is drawn at a place: its background (opencode marks a selected button with it). */
+const screenLook = (t: XTerm): Look => (row, col) => {
+  const c = t.buffer.active.getLine(t.buffer.active.baseY + row)?.getCell(col);
+  return c ? `${c.isInverse()}:${c.getBgColorMode()}:${c.getBgColor()}` : "";
+};
 /** How long an answered menu that's still on the screen stays away (the answer is on its way). */
 const ANSWER_MS = 5000;
 
@@ -148,8 +153,8 @@ export function Terminal({ id }: { id: string }) {
     return true;
   };
   /** The menu open on the terminal's screen (Claude Code's "❯ 1. Yes  2. No …"), or null. */
-  const agy = useRef(false);
-  const scanMenu = (t: XTerm) => readMenu(screenLines(t), agy.current);
+  const kindRef = useRef<string | null>(null);
+  const scanMenu = (t: XTerm) => menuOf(kindRef.current, screenLines(t), screenLook(t));
   /** The menu the program shows, as buttons. */
   const [asked, setAsked] = useState<ScreenMenu | null>(null);
   const askedRef = useRef(asked);
@@ -175,7 +180,7 @@ export function Terminal({ id }: { id: string }) {
   const claude = kind === "claude";
   const claudeRef = useRef(claude);
   claudeRef.current = claude;
-  agy.current = kind === "antigravity";
+  kindRef.current = kind;
   /** What the texts call it. */
   const name = agentName(kind);
   // Claude Code's chat, or another agent's that the computer says it can read
@@ -268,7 +273,7 @@ export function Terminal({ id }: { id: string }) {
         scan = null;
         if (disposed) return;
         const lines = screenLines(t);
-        const now = readMenu(lines, agy.current);
+        const now = scanMenu(t);
         const a = answeredMenu.current;
         if (a && sameMenu(now, a.menu) && Date.now() - a.at < ANSWER_MS) return;
         answeredMenu.current = null;
@@ -436,7 +441,7 @@ export function Terminal({ id }: { id: string }) {
     if (!online) return; // what's typed stays for when it's back
     const lines = xt.current ? screenLines(xt.current) : [];
     // It asks something that can't be read as a menu: Enter would pick what it has selected, unseen
-    if (asChat && !readMenu(lines, agy.current) && !hasPrompt(lines) && (st === "waiting" || hasSelection(lines))) {
+    if (asChat && !(xt.current && scanMenu(xt.current)) && !hasPrompt(lines) && (st === "waiting" || selectionOf(kind, lines))) {
       toast(`${name} asks something on its screen. Open Screen to answer it first.`);
       return;
     }
@@ -453,8 +458,9 @@ export function Terminal({ id }: { id: string }) {
       return;
     }
     write(text);
-    // A separate Enter, so the program doesn't treat it as part of a paste.
-    setTimeout(() => write("\r"), 60);
+    // A separate Enter, so the program doesn't treat it as part of a paste (Codex takes one that
+    // comes within 120 ms for a new line of it).
+    setTimeout(() => write("\r"), kind === "codex" ? 300 : 60);
     // a command isn't written to the transcript as it was typed
     if (asChat && !open && !text.trim().startsWith("/")) session.sent(text.trim(), working);
     setAttached(false);
@@ -463,7 +469,7 @@ export function Terminal({ id }: { id: string }) {
 
   /** Answer the menu with keys, if it's still the one on the program's screen. `closes`: it goes away
    *  (or the next one comes); a tick keeps it open. `goesOn`: Claude works on after it (not after a no). */
-  const answerMenu = (seq: string, closes: boolean, goesOn = true) => {
+  const answerMenu = (seq: string, closes: boolean, goesOn = true, /** The option picked, by its label. */ picked?: string) => {
     if (!online) return;
     const now = xt.current ? scanMenu(xt.current) : null;
     if (!now || !sameMenu(now, asked)) {
@@ -472,6 +478,8 @@ export function Terminal({ id }: { id: string }) {
       return;
     }
     // arrows to the choice, then Enter on its own, so it isn't taken as pasted text
+    // (from where the selection is now: it may have been moved at the computer)
+    seq = now.options.find((o) => o.label === picked)?.keys ?? seq;
     if (seq.length > 1 && seq.endsWith("\r")) {
       press(seq.slice(0, -1));
       setTimeout(() => write("\r"), 60);
@@ -483,8 +491,10 @@ export function Terminal({ id }: { id: string }) {
     // still there after a while: the key got lost
     setTimeout(() => { rescanRef.current(); setAnswered((a) => (a === "stopped" ? null : a)); }, ANSWER_MS + 100);
   };
-  // (Antigravity's "Write-in" takes the answer under itself: the menu stays)
-  const choose = (c: MenuOption) => answerMenu(c.keys ?? c.n, c.checked === null && !(agy.current && /^write-in/i.test(c.label)), !/^no\b/i.test(c.label));
+  // (Antigravity's "Write-in" and opencode's own answer are typed under them: the menu stays)
+  const staysOpen = (label: string) => (kind === "antigravity" && /^write-in/i.test(label)) || (kind === "opencode" && /^type your own/i.test(label));
+  const refuses = (label: string) => (kind === "opencode" ? /^(reject|dismiss)\b/i : /^no\b/i).test(label);
+  const choose = (c: MenuOption) => answerMenu(c.keys ?? c.n, c.checked === null && !staysOpen(c.label), !refuses(c.label), c.label);
 
   // images: sent to the computer, then their path pasted in (Claude Code shows it as [Image #n])
   const picker = useRef<HTMLInputElement>(null);

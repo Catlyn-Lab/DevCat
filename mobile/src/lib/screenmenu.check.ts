@@ -1,5 +1,5 @@
 // `pnpm mobile:check-menu`: a terminal's screen becomes the menu's question and options.
-import { hasPrompt, hasSelection, readMenu, sameMenu, takesText } from "./screenmenu.ts";
+import { hasPrompt, hasSelection, menuOf, readMenu, sameMenu, selectionOf, takesText } from "./screenmenu.ts";
 
 function eq(a: unknown, b: unknown, what: string) {
   if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`);
@@ -84,3 +84,56 @@ eq([m?.writing, takesText(m!)], [true, true], "the typed answer");
 eq(takesText(readMenu(several, true)!), false, "a menu still to be picked from");
 
 console.log("screenmenu: ok");
+
+// ---- Codex (laid out as codex 0.179 draws them, made-up words)
+const codexRule = "─".repeat(60);
+const codexAsk = [
+  "› Add a dark mode switch", "", "• I'll run the build.", "", "    ▸ Running npm run build", "", "", "  Would you like to run the following command?", "",
+  "  Environment: local", "", "  Reason: May I write the build output?", "", "  $ npm run build", "", "",
+  "› 1. Yes, proceed (y)", "  2. Yes, and don't ask again for commands that start with `npm`", "     (p)", "  3. No, and tell Codex what to do differently (esc)", "", "  Press enter to confirm or esc to cancel",
+];
+m = menuOf("codex", codexAsk);
+eq(m?.question, "Would you like to run the following command?\n\nEnvironment: local\n\nReason: May I write the build output?\n\n$ npm run build", "Codex: the question, without the chat above");
+eq([m?.cut, m?.options.map((o) => [o.n, o.current])], [false, [["1", true], ["2", false], ["3", false]]], "Codex: options");
+eq(m?.options[1].label, "Yes, and don't ask again for commands that start with `npm` (p)", "Codex: a wrapped option is one");
+eq(menuOf("codex", ["  Trust this folder? Codex can edit files here.", "", "› 1. Trust and continue", "  2. Back", "", "  enter continue · esc back"])?.options.length, 2, "Codex: the folder question");
+eq(menuOf("codex", ["• Steps:", "", "› 1. Read the file", "  2. Change it", codexRule, "› Ask Codex to do anything", codexRule]), null, "Codex: a list in the chat, over the message box");
+eq(menuOf("codex", ["• Steps:", "", "› 1. Read the file", "  2. Change it"]), null, "Codex: no hint under it");
+eq(hasPrompt(["• Done.", codexRule, "› Ask Codex to do anything", codexRule, "  GPT low · /w"]), true, "Codex: its message box");
+
+eq(selectionOf("codex", ["› 1. fix the header", "", "• Done.", "", "› Ask Codex to do anything", "", "  GPT low · /w"]), false, "Codex: a sent numbered message isn't a question");
+eq(selectionOf("codex", ["› 1. fix it", "• Working (5s • esc to interrupt)", "› Ask Codex to do anything", "  GPT"]), false, "Codex: nor while it works");
+eq(selectionOf("codex", ["› 2. Yes, always", "  3. No", "", "  Press enter to confirm or esc to cancel"]), true, "Codex: a dialog cut off at the top");
+eq(selectionOf("opencode", ["> 1. quoted"]), false, "opencode: nothing is selected by a sign");
+eq([selectionOf(null, ["❯ 2. No"]), selectionOf("antigravity", ["> 2. No"])], [true, true], "the others as before");
+
+// ---- opencode (as 1.18 draws them, made-up words)
+/** The selected button has another background: its column is given. */
+const look = (row: number, col: number) => (rows: string[], selected: string) => (rows[row].slice(col).startsWith(selected) ? "marked" : "plain");
+const ocMenu = (rows: string[], selected: string) => menuOf("opencode", rows, (r, c) => look(r, c)(rows, selected));
+const permission = [
+  "  ▣  Build · GLM", "  ┃", "  ┃  △ Permission required", "  ┃    # Shell command", "  ┃", "  ┃  $ npm run build", "  ┃", "  ┃", "  ┃   Allow once   Allow always   Reject   ctrl+f fullscreen  ⇆ select  enter confirm", "  ┃", "",
+];
+m = ocMenu(permission, "Allow once");
+eq(m?.question, "Permission required\n# Shell command\n$ npm run build", "opencode: what it asks");
+eq(m?.options.map((o) => [o.label, o.current, o.keys]), [["Allow once", true, "\r"], ["Allow always", false, "\x1b[C\r"], ["Reject", false, "\x1b[C\x1b[C\r"]], "opencode: buttons");
+eq(ocMenu(permission, "Reject")?.options.map((o) => o.keys), ["\x1b[D\x1b[D\r", "\x1b[D\r", "\r"], "opencode: from where the selection is");
+eq(menuOf("opencode", permission), null, "opencode: without colors there's no telling what's selected");
+eq(menuOf("opencode", permission, () => "plain"), null, "opencode: none marked");
+const narrow = ["  ┃  △ Permission required", "  ┃  $ ls", "  ┃", "  ┃   Allow once   Allow always   Reject", "  ┃", "  ┃  ctrl+f fullscreen  ⇆ select  enter confirm", "  ┃"];
+eq(ocMenu(narrow, "Allow always")?.options.map((o) => o.current), [false, true, false], "opencode: narrow");
+eq(ocMenu(["  ┃  △ Always allow", "  ┃", "  ┃  - npm *", "  ┃", "  ┃   Confirm   Cancel        ⇆ select  enter confirm"], "Confirm")?.options.map((o) => o.label), ["Confirm", "Cancel"], "opencode: allow always asks again");
+
+const ocQuestion = (...third: string[]) => [
+  "     → Asked 1 question", "  ▣  Build · GLM", "  ┃", "  ┃  Which login should we use?", "  ┃", "  ┃  1. OAuth", "  ┃     Sign in with the company account", "  ┃  2. Password", "  ┃     Simple",
+  "  ┃  3. Type your own answer", ...third, "  ┃", "  ┃  ↑↓ select  enter submit  esc dismiss", "  ┃", "",
+];
+m = menuOf("opencode", ocQuestion());
+eq([m?.question, m?.options.map((o) => [o.n, o.label, o.description, o.checked]), m?.writing], ["Which login should we use?", [["1", "OAuth", "Sign in with the company account", null], ["2", "Password", "Simple", null], ["3", "Type your own answer", "", null]], undefined], "opencode: a question");
+eq(menuOf("opencode", ocQuestion("  ┃     magic li"))?.writing, true, "opencode: its own answer is typed under it");
+m = menuOf("opencode", ["  ┃   Fruits   Confirm", "  ┃", "  ┃  Which fruits? (select all that apply)", "  ┃", "  ┃  1. [✓] Apple", "  ┃  2. [ ] Pear", "  ┃", "  ┃  ⇆ tab  ↑↓ select  enter toggle  esc dismiss", "  ┃"]);
+eq([m?.question, m?.options.map((o) => o.checked), m?.submit], ["Which fruits? (select all that apply)", [true, false], undefined], "opencode: several to tick, the right arrow goes on");
+m = menuOf("opencode", ["  ┃   Fruits   Confirm", "  ┃", "  ┃  Review", "  ┃", "  ┃  Fruits: Apple", "  ┃", "  ┃  ⇆ tab  enter submit  esc dismiss", "  ┃"]);
+eq([m?.question, m?.options.map((o) => [o.label, o.keys])], ["Review\nFruits: Apple", [["Submit answers", "\r"], ["Dismiss", "\x1b"]]], "opencode: the review of the answers");
+eq(menuOf("opencode", ["  1. OAuth", "  2. Password", "  ┃", "  ┃  Ask anything...", "  ╹▀▀▀▀▀▀"]), null, "opencode: a list in the chat");
+eq(menuOf("claude", ["❯ 1. Yes", "  2. No"])?.options.length, 2, "the others are read as before");

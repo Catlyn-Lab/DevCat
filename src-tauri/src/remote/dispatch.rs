@@ -852,14 +852,17 @@ mod tests {
             let ask = |cwd: &str, kind: &str, id: &str| json!({ "cwd": cwd, "kind": kind, "sessionId": id, "from": 0 });
             let refused = async |args: Value| call(&c, "ai_transcript", &args).await.unwrap_err().as_str().unwrap().to_string();
             // past the access check, to the conversation that isn't there
-            let e = refused(ask("/no/such/folder", "antigravity", &id)).await;
-            assert!(e.contains("not found"), "{access}: {e}");
-            assert!(refused(ask("ssh://devbox/srv/app", "antigravity", &id)).await.contains("SSH hosts"));
-            assert!(refused(ask("/w", "antigravity", "../../secret")).await.contains("Invalid session id"));
-            for kind in ["claude", "codex", "agent", ""] {
+            for kind in crate::ai::transcript::KINDS {
+                let e = refused(ask("/no/such/folder", kind, &id)).await;
+                assert!(e.contains("not found"), "{access} {kind}: {e}");
+                assert!(refused(ask("ssh://devbox/srv/app", kind, &id)).await.contains("SSH hosts"));
+                assert!(refused(ask("/w", kind, "../../secret")).await.contains("Invalid session id"));
+            }
+            for kind in ["claude", "gemini", "agent", ""] {
                 assert!(refused(ask("/w", kind, &id)).await.contains("can't show"), "{kind}");
             }
-            assert_eq!(call(&c, "agents", &json!({})).await.unwrap()["transcripts"], json!(["antigravity"]));
+            let kinds: &[&str] = if cfg!(unix) { &["antigravity", "codex", "opencode"] } else { &["antigravity", "opencode"] };
+            assert_eq!(call(&c, "agents", &json!({})).await.unwrap()["transcripts"], json!(kinds));
         }
     }
 

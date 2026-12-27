@@ -1,6 +1,7 @@
 // The numbered menu a terminal program shows (Claude Code's "❯ 1. Yes  2. No …"), read from the
 // lines on its screen, so the phone can show it as buttons. Antigravity's menus ("> 1. Yes…", and
-// lists without numbers, answered with the arrows) are read too (`agy`).
+// lists without numbers, answered with the arrows) are read too (`agy`), and Codex's and opencode's
+// dialogs have their own reading (`menuOf`).
 // No runtime imports: `pnpm mobile:check-menu` runs screenmenu.check.ts with plain node.
 
 export interface MenuOption {
@@ -136,3 +137,130 @@ export const sameMenu = (a: ScreenMenu | null, b: ScreenMenu | null) =>
 
 /** Whether the selected option takes text ("Type something", "No, and tell Claude what to do"). */
 export const takesText = (m: ScreenMenu) => !!m.writing || m.options.some((o) => o.current && /^type (something|your|here)\b|\btell claude\b/i.test(o.label));
+
+// ---------------------------------------------------------------- Codex
+
+/** The hint under a Codex dialog. */
+const CODEX_HINT = /\b(enter (to )?(confirm|continue|select|submit)|esc (to )?(cancel|skip|back|interrupt))\b/i;
+/** A line of the chat above a Codex dialog: a message, a step, how long a turn took. */
+const CODEX_CHAT = /^(•|›|▸|✔|✗|■|⚠)|^\s{4}▸|^\s*Worked for /;
+
+/** Codex's numbered dialog: the same options, under a question that no line sets apart. */
+function readCodexMenu(lines: string[]): ScreenMenu | null {
+  const menu = readMenu(lines);
+  if (!menu) return null;
+  let first = lines.length - 1;
+  while (first >= 0 && OPTION.exec(lines[first])?.[2] !== "1") first--;
+  // (without its hint it's a numbered list the agent wrote, or one already answered)
+  if (first < 0 || !lines.slice(first).some((l) => CODEX_HINT.test(l))) return null;
+  let top = first - 1;
+  while (top >= 0 && !RULE.test(lines[top]) && !CODEX_CHAT.test(lines[top])) top--;
+  const question = lines.slice(top + 1, first).map(bare).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  // a line under an option is the rest of its words, not a description
+  const options = menu.options.map((o) => (o.description ? { ...o, label: `${o.label} ${o.description}`, description: "" } : o));
+  return { ...menu, question, options, cut: top < 0 && !!bare(lines[0] ?? "") };
+}
+
+/** A dialog's own hint. ("esc to interrupt" is the line of a turn that runs.) */
+const CODEX_ASKS = /\b(enter (to )?(confirm|continue|select|submit)|esc (to )?(cancel|skip|back))\b/i;
+
+/** `hasSelection` for an agent of `kind`. Codex's message box has no rule over it and shows a sent
+ *  "1. …" as "› 1. …", so there a dialog's hint at the bottom has to say it asks. opencode marks
+ *  nothing with a sign: only its status says it asks. */
+export function selectionOf(kind: string | null, lines: string[]): boolean {
+  if (kind === "opencode" || !hasSelection(lines)) return false;
+  return kind !== "codex" || lines.filter(bare).slice(-3).some((l) => CODEX_ASKS.test(l));
+}
+
+// ---------------------------------------------------------------- opencode
+
+/** How a row of the screen is drawn at a column: the same text for the same background. */
+export type Look = (row: number, col: number) => string;
+
+/** A row of an opencode dialog. */
+const OC_ROW = /^\s*┃/;
+const OC_LIST_HINT = /\benter\s+(submit|toggle)\b.*\besc\s+dismiss\b/;
+const OC_BUTTON_HINT = /⇆\s*select\s+enter\s+confirm\b/;
+const OC_BUTTONS = ["Allow once", "Allow always", "Reject", "Confirm", "Cancel"];
+/** A dialog is at the bottom of opencode's screen: its hint is this close to the last row. */
+const OC_BOTTOM = 8;
+
+const ocText = (l: string) => l.replace(/^\s*┃/, "").trim();
+
+/** The row of the dialog's hint, or -1. */
+function ocHint(lines: string[], hint: RegExp): number {
+  let end = lines.length - 1;
+  while (end >= 0 && !ocText(lines[end])) end--;
+  for (let y = end; y >= 0 && y > end - OC_BOTTOM; y--) if (OC_ROW.test(lines[y]) && hint.test(lines[y])) return y;
+  return -1;
+}
+
+/** The buttons side by side on a row, and the column each starts at. */
+function ocButtons(line: string): { label: string; col: number }[] {
+  return OC_BUTTONS.map((label) => ({ label, col: line.search(new RegExp(`(?<=\\s{2})${label}(?=\\s{2}|\\s*$)`)) })).filter((b) => b.col >= 0).sort((a, b) => a.col - b.col);
+}
+
+/** "Allow once  Allow always  Reject": which one is selected only its color says, and it's answered
+ *  with the arrows and Enter. Without the colors there's nothing to offer (Screen). */
+function readOpencodeButtons(lines: string[], look?: Look): ScreenMenu | null {
+  const hint = ocHint(lines, OC_BUTTON_HINT);
+  if (hint < 0 || !look) return null;
+  let row = hint;
+  while (row > hint - 4 && row >= 0 && ocButtons(lines[row]).length < 2) row--;
+  const buttons = row < 0 ? [] : ocButtons(lines[row]);
+  if (buttons.length < 2) return null;
+  const plain = look(hint, lines[hint].search(OC_BUTTON_HINT));
+  const marked = buttons.map((b, i) => (look(row, b.col) === plain ? -1 : i)).filter((i) => i >= 0);
+  if (marked.length !== 1) return null;
+  const [at] = marked;
+  const options = buttons.map((b, i) => ({
+    n: String(i + 1), label: b.label, description: "", current: i === at, checked: null,
+    keys: `${(i < at ? "\x1b[D" : "\x1b[C").repeat(Math.abs(i - at))}\r`,
+  }));
+  let top = row - 1;
+  while (top >= 0 && OC_ROW.test(lines[top]) && !lines[top].includes("△")) top--;
+  const found = top >= 0 && lines[top].includes("△");
+  const question = lines.slice(found ? top : top + 1, row).map((l) => ocText(l).replace(/^△\s*/, "")).filter(Boolean).join("\n");
+  return { question, options, cut: !found };
+}
+
+/** opencode's questions: numbered choices (a digit picks or ticks), or the review of the answers. */
+function readOpencodeList(lines: string[]): ScreenMenu | null {
+  const hint = ocHint(lines, OC_LIST_HINT);
+  if (hint < 0) return null;
+  let top = hint;
+  while (top > 0 && OC_ROW.test(lines[top - 1])) top--;
+  const rows = lines.slice(top, hint).map((l) => l.replace(/^\s*┃/, ""));
+  const options: MenuOption[] = [];
+  let first = -1;
+  rows.forEach((l, y) => {
+    const m = /^\s*(\d{1,2})\.\s+(.+?)\s*$/.exec(l);
+    if (m && Number(m[1]) === (m[1] === "1" ? 1 : options.length + 1)) {
+      if (m[1] === "1") { options.length = 0; first = y; }
+      const box = BOX.exec(m[2]);
+      options.push({ n: m[1], label: box ? m[2].slice(box[0].length) : m[2], description: "", current: false, checked: box ? !!box[1] : null });
+    } else if (options.length && l.trim()) {
+      const o = options[options.length - 1];
+      o.description = o.description ? `${o.description} ${l.trim()}` : l.trim();
+    }
+  });
+  // the tabs of several questions ("Fruits   Confirm") aren't part of one
+  const asked = (end: number) => rows.slice(0, end).map((l) => l.trim()).filter((t) => t && !/\s{2,}Confirm$/.test(t)).join("\n");
+  if (!options.length) {
+    if (!rows.some((l) => l.trim() === "Review")) return null;
+    const answer = (n: string, label: string, keys: string) => ({ n, label, keys, description: "", current: false, checked: null });
+    return { question: asked(rows.length), options: [answer("1", "Submit answers", "\r"), answer("2", "Dismiss", "\x1b")], cut: false };
+  }
+  // its own answer is being typed: what's under it is what was typed so far
+  const writing = options.some((o) => /^type your own/i.test(o.label) && !!o.description && o.checked !== true);
+  return { question: asked(first), options, cut: false, ...(writing ? { writing } : {}) };
+}
+
+// ----------------------------------------------------------------
+
+/** The menu open on the screen of an agent of `kind` (`agentkind.ts`), or null. */
+export function menuOf(kind: string | null, lines: string[], look?: Look): ScreenMenu | null {
+  if (kind === "codex") return readCodexMenu(lines);
+  if (kind === "opencode") return readOpencodeButtons(lines, look) ?? readOpencodeList(lines);
+  return readMenu(lines, kind === "antigravity");
+}
