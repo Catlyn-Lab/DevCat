@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.44.0 - 2026-12-27
+
 - **DevCat Mobile and other coding agents**:
   - The phone's **Chats** tab lists every agent's terminal (Antigravity, Codex, opencode…), not only Claude Code's.
   - **Antigravity**, **Codex** and **opencode** terminals open **as a chat** on the phone, with their menus as buttons and **Screen** beside it.
