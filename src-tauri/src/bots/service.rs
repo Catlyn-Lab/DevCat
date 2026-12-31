@@ -94,7 +94,13 @@ mod sys {
     pub fn uninstall() -> Result<(), String> {
         let p = path()?;
         if p.exists() {
-            let _ = run("systemctl", if HERE.load(std::sync::atomic::Ordering::Relaxed) { &["--user", "disable"] } else { &["--user", "disable", "--now"] }.iter().copied().chain([unit().as_str()]).collect::<Vec<_>>().as_slice());
+            let unit = unit();
+            let mut args = vec!["--user", "disable"];
+            if !HERE.load(std::sync::atomic::Ordering::Relaxed) {
+                args.push("--now");
+            }
+            args.push(&unit);
+            let _ = run("systemctl", &args);
             std::fs::remove_file(&p).map_err(|e| e.to_string())?;
             let _ = run("systemctl", &["--user", "daemon-reload"]);
         }
