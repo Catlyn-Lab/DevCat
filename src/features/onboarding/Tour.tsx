@@ -30,7 +30,7 @@ const STEPS: Step[] = [
   { target: "ghost", title: "Ghost chat", body: "A fresh DevCat Agent chat in its own window: no project, no history, no memory. Close it and it's gone." },
   { target: "mobile", title: "Mobile pairing", body: "Follow and answer your agents from your phone, with DevCat Mobile or the phone's browser. No account, no server." },
   { target: "awake", title: "Keep awake", body: "Keeps the computer from sleeping while agents work; on macOS even with the lid closed." },
-  { target: "settings", title: "Settings", body: "Appearance, the memory every agent shares, agent bots for Telegram and Discord, and updates. The tour and the setup guide are here too." },
+  { target: "settings", title: "Settings", body: "Appearance, the memory every agent shares, chat apps (Telegram, Discord), and updates. The tour and the setup guide are here too." },
 ];
 
 const PAD = 6;

@@ -1,4 +1,4 @@
-// Agent bots: DevCat agents in Telegram and Discord. Add a bot (its token stays in the keychain), then
+// Chat apps: DevCat agents in Telegram and Discord. Add a bot (its token stays in the keychain), then
 // link a chat to a folder: the chat gets notifications, Allow / Deny buttons and the agent's
 // results, and can send requests and get files, as the link allows. Notification webhooks
 // (Discord, Slack) are in Mobile → Notifications.
@@ -217,7 +217,7 @@ export function IntegrationsDialog() {
   useEffect(() => { if (open) { startIntegrations(); void loadProviders(); } }, [open]);
   if (!open) return null;
   return (
-    <Dialog open onClose={closeIntegrations} width={760} title={<span className="flex items-center gap-2"><Bot className="size-4" />Agent bots</span>}>
+    <Dialog open onClose={closeIntegrations} width={760} title={<span className="flex items-center gap-2"><Bot className="size-4" />Chat apps</span>}>
       {!status ? <Spinner /> : (
         <div className="space-y-5">
           <p className="text-[12.5px] text-muted">

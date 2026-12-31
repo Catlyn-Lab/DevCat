@@ -76,6 +76,18 @@ pub fn of_group(leader: u32) -> Vec<Proc> {
     found.into_iter().map(|pid| Proc { pid, sid: sid_of(pid) }).filter(|p| p.sid > 0).collect()
 }
 
+/// End the group `leader` leads and what it started, also in a group of its own: an agent runs its
+/// commands that way, and ending only the agent leaves them running.
+pub async fn end_group(leader: u32) {
+    let _ = tokio::task::spawn_blocking(move || {
+        #[cfg(unix)]
+        end(&of_group(leader), Duration::from_secs(2));
+        #[cfg(windows)]
+        kill_tree(leader);
+    })
+    .await;
+}
+
 /// The process ids of each leader's terminal, in the same order (one look at the process table).
 #[cfg(unix)]
 pub fn of_sessions(leaders: &[u32]) -> Vec<Vec<u32>> {
@@ -355,6 +367,20 @@ pub fn kill_tree(pid: u32) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_command_in_its_own_group_ends_too() {
+        // like an agent: it leads a group, and its command another one (`set -m`)
+        let mut c = tokio::process::Command::new("/bin/sh");
+        c.args(["-c", "set -m; sleep 47 & echo $!; wait"]).process_group(0).stdout(std::process::Stdio::piped());
+        let mut c = c.spawn().unwrap();
+        let mut line = String::new();
+        tokio::io::AsyncBufReadExt::read_line(&mut tokio::io::BufReader::new(c.stdout.take().unwrap()), &mut line).await.unwrap();
+        let command: i32 = line.trim().parse().unwrap();
+        end_group(c.id().unwrap()).await;
+        let _ = c.wait().await;
+        assert_eq!(sid_of(command), -1, "it's gone");
+    }
 
     #[test]
     fn members_are_the_session_and_what_it_started() {

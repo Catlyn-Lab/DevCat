@@ -21,7 +21,7 @@ A ghost chat has no project. It works in an empty scratch folder of its own and 
 
 - Closing the window deletes the chat and its scratch folder. So does quitting DevCat, and if DevCat crashes,
   they're deleted the next time it starts.
-- It isn't listed in Sessions, on your phone, or in an [agent bot](agent-bots.md)'s chat.
+- It isn't listed in Sessions, on your phone, or in a [chat app](agent-bots.md).
 - What you type isn't kept for <kbd>↑</kbd>.
 
 > **Note:** "Keeps nothing" is about your computer. The model's provider still receives the conversation, as it

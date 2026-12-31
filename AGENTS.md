@@ -187,6 +187,14 @@ Full, and a Read-only pairing can only watch.
     **before** it's saved, and the user enters it again.
   - AI access starts **Off** for a new connection, and for one that moved, changed project or is no longer read-only,
     unless the user picks the other computer's in its row. A project's `mcp_writes`, folders and (for one that is here) allowed agents never come along.
+- **Pairing without a code** (`remote/server.rs` `may_ask`, `remote/tailscale.rs`): a computer may ask to pair without one
+  only if Tailscale says it's the user's own (`is_own`: same user, no tags, not shared in), one at a time, five in ten
+  minutes. Both sides show six digits made from that connection (`pair_number`), so someone in between shows others. It
+  always waits for a person: `devcat serve --approve` never answers it. `GET /devcat.json` (name, OS, version) is
+  answered to those computers only. A phone with **Full** access may answer (`pair_asks` in `FULL_ONLY`, `pair_ask_answer`
+  in `WRITES`); neither is in `CALLS`. The test `own_computers_pair_with_a_number_instead_of_a_code` guards it.
+- **Bots of a paired computer** go through `bots_read` / `bots_write` (`computers::bots`), a path of their own that
+  stays out of `CALLS`; the host checks them as it does a phone's (see Bots).
 - **`computers_call` has its own allowlist** (`computers::CALLS`: `pty_*`, `agents`, `home_dir`,
   `list_projects`, `claude_projects`, `claude_sessions`, `ai_sessions`, `ai_conversation`, `fs_list`,
   `ai_providers_list`, and for a pasted file `paste_dir`, `fs_upload`, `fs_upload_cancel`). Adding to it is a security change: say why in the PR, and keep the
@@ -602,7 +610,45 @@ hundreds of steps, where anything that can go wrong once will. Keep these rules:
 - **Effort is only sent when the user chose it** (`LlmConfig::effort`): Auto sends nothing, because servers that don't
   reason may refuse the field. `None` in `agent_send` keeps the chat's choice (phone, jobs, chat apps).
 
-## Agent bots and notification channels (`integrations/`)
+## Bots (`src-tauri/src/bots/`, `src/features/bots/`, `mobile/src/screens/bots.tsx`)
+
+Agents that work by themselves in a project, each with rules, AI accounts in order, and a chat. (Not the chat-app bots of
+`integrations/`, which Settings calls "Chat apps".) Keep these rules:
+
+- **One process works them**: `devcat bots` (`host.rs`; one per data folder, `bots/owner.lock`), started at login by
+  `service.rs`, so bots go on with DevCat closed. The app, `devcat serve`, `devcat mcp` and `devcat bot <tool>` only ask it
+  (`client.rs`: 127.0.0.1, a random port and token in `bots/host.json`, 0600). `engine.rs`, `telegram.rs` and `store.rs`
+  run only there. Never write the bots' files from another process.
+- **Three lists say who may ask what** (`bots/mod.rs`): `WINDOW`, `DEVICE_READ` and `DEVICE_WRITE` (phones, paired
+  computers; writing needs Full). How a bot is set up (accounts, mode, hours, Telegram, its rules by hand, its old program)
+  is for the computer's window only. A full-access phone may say yes to a card the Admin made. A device names a project,
+  never a folder, and may attach only files it may read.
+- **A bot's rules** are Claude Code's permission rules (`rules.rs`). Order: never, then the danger floor, then ask, then
+  the mode. `rules::guard` says how far a kind of agent can be held: Claude Code and the DevCat Agent ask DevCat
+  before each tool (`claude/bot.rs`, `--permission-prompt-tool stdio`); opencode and Antigravity get a refuse list, and the
+  bot asks with `bot_run`; the rest run in their own careful mode unless the user set `full_access`. A new kind starts as
+  `Guard::None` until a real run showed that its deny list holds.
+- **Only the user changes what a bot is told.** The Admin's `bot_draft` and `bot_change` make cards; nothing counts
+  before the user's yes, in the window or on a full-access phone, never through Telegram, another bot or another
+  computer. Each change is in the history with undo.
+- **Work from another bot or computer is a task, never a setting**: it has the five parts of `Handover`, a hop limit, and
+  the receiving bot's own rules. `sync.rs` talks only with a computer paired with Full access; each piece has an
+  id and is done once.
+- **`Scope::bot`** gives a bot the project's connections as the folder has them, the project's memory and its bot tools; no
+  rooms, SSH sessions, page review or anything only the window can answer.
+- **The chat is a summary**: tool calls and output go to the task's log (`bots/logs/`), shown by Details, never to the
+  chat, a phone's notification or Telegram.
+- **Screenshots and PDFs** (`browser.rs`) use an installed browser, headless, with an empty profile per page: never the
+  user's profile, cookies or logins. Files a bot shows must be in its folder or the temporary folder, and not secret-like.
+- **Notifications** go through the engine's `Tell` (all / needs me / off, per bot), then `notify::bot` →
+  `integrations::deliver`. Chat-app channels get only what needs the user.
+- **A bot that ran before DevCat** (`find.rs`): looking and connecting change nothing. Only the user's click stops a
+  program or gives the work back; never both at once. Command lines are shown without secrets.
+- `node --experimental-strip-types --test scripts/bots.test.mjs` checks the text rules the window and phone share
+  (`src/features/bots/logic.ts`; keep window code out of it, the phone imports it). `cargo test --lib bots` the rest;
+  `real_picture_and_pdf` needs a browser (`-- --ignored`).
+
+## Chat apps and notification channels (`integrations/`)
 
 `src-tauri/src/integrations/` puts DevCat in the user's chat apps: notification webhooks (Discord, Slack, plain) next
 to the phones' own notifications, and bots (Telegram long polling, Discord gateway) that run from this computer. A

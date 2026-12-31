@@ -1,8 +1,11 @@
 // More: this computer (address, access, keep awake), notifications, the activity log,
 // help, renaming this phone and unpairing.
-import { Bell, Boxes, ChevronRight, Coffee, Copy, Database, GitBranch, HelpCircle, History, Laptop, LogOut, Network, Pencil, Repeat, Server } from "lucide-react";
+import { Bell, Bot as BotIcon, Boxes, ChevronRight, Coffee, Copy, Database, GitBranch, HelpCircle, History, Laptop, LogOut, Network, Pencil, Repeat, Server } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
+import { TELL } from "../../../src/features/bots/logic";
+import { useBots } from "../lib/bots";
 import { IS_WEB } from "../lib/env";
+import { NotifySheet } from "./bots";
 import { setTheme, useTheme, type ThemeChoice } from "../lib/theme";
 import { phone, type Background } from "../lib/rpc";
 import { currentMachine, host, loadMachines, nav, toast, toastErr, useApp } from "../lib/store";
@@ -189,6 +192,8 @@ export function Notify() {
   const [v, setV] = useState<NotifySettings | null>(null);
   const [tested, setTested] = useState<string | null>(null);
   const readonly = currentMachine()?.access === "readonly";
+  const [bots, setBots] = useState(false);
+  const botsTell = useBots((x) => x.state?.settings.notify);
   useEffect(() => { if (s.data) setV(s.data); }, [s.data]);
   const intro = <div className="text-[13px] text-muted">This app shows a notification when an agent on your computer finishes or needs you, while it's connected to the computer.</div>;
   if (!v) return <Screen title="Notifications">{intro}<OnThisPhone />{s.error ? <ErrorBox error={s.error} /> : <Loading />}</Screen>;
@@ -208,7 +213,9 @@ export function Notify() {
       <Item title="An agent needs input" meta="permission prompts, questions" right={<Toggle on={v.onInput} disabled={readonly} onChange={(x) => void save({ ...v, onInput: x })} />} />
       <Item title="Only when I'm away" meta="not while DevCat is the active app on the computer" right={<Toggle on={v.onlyWhenAway} disabled={readonly} onChange={(x) => void save({ ...v, onlyWhenAway: x })} />} />
       <Item title="Send a test" meta={tested ? <span className="text-ok">✓ Sent {tested}. Did it show?</span> : "Check that notifications show on this phone"} right={<Btn size="sm" disabled={readonly} onClick={() => void test()}>Test</Btn>} />
-      <Note>These rules also decide what goes to Telegram, Discord, Slack and webhooks. Set those up in DevCat on the computer: 📱 → Notifications, and Agent bots.</Note>
+      <Item icon={<BotIcon className="size-4" />} title="Your bots" meta={TELL.find(([t]) => t === botsTell)?.[1] ?? "Every message"} chevron onClick={() => setBots(true)} />
+      <NotifySheet open={bots} onClose={() => setBots(false)} />
+      <Note>These rules also decide what goes to Telegram, Discord, Slack and webhooks. Set those up in DevCat on the computer: 📱 → Notifications, and Settings → Chat apps.</Note>
     </Screen>
   );
 }

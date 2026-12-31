@@ -172,6 +172,7 @@ pub struct FileVersions {
 
 pub mod runner;
 pub mod review;
+pub mod bot;
 pub mod headless;
 pub mod host;
 pub mod sessions;

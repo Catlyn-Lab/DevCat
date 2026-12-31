@@ -260,6 +260,77 @@ pub async fn computers_pair(link: String) -> AppResult<ComputerInfo> {
     Ok(info(&m, &c.online()))
 }
 
+/// One of the user's own computers on Tailscale, for Computers → Add a computer.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundComputer {
+    name: String,
+    os: String,
+    ip: String,
+    online: bool,
+    /// Its DevCat's version; none when none answers.
+    version: Option<String>,
+    /// It's here already.
+    paired: bool,
+    /// It can be asked to pair.
+    asks: bool,
+    /// What to do on it first.
+    problem: Option<String>,
+}
+
+/// The user's own computers on Tailscale, and whether DevCat answers there. Phones aren't computers.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_find() -> AppResult<Vec<FoundComputer>> {
+    use crate::remote::tailscale;
+    let own = tailscale::own().await.map_err(AppError::msg)?;
+    let paired: Vec<String> = if any_paired()? { client()?.store().machines().into_iter().map(|m| m.id).collect() } else { vec![] };
+    let look = own.into_iter().filter(|o| matches!(o.os.as_str(), "macos" | "windows" | "linux")).map(|o| {
+        let paired = &paired;
+        async move {
+            let who = if o.online { tailscale::who(o.ip).await } else { Err("It's offline".into()) };
+            let (w, problem) = match who {
+                Ok(Some(w)) if w.asks => (Some(w), None),
+                Ok(w) => (w, Some("Update DevCat there, then look again".to_string())),
+                Err(_) if o.online => (None, Some("No DevCat answers there: open it (or run `devcat serve`) and turn on Mobile → Remote access".to_string())),
+                Err(e) => (None, Some(e)),
+            };
+            FoundComputer {
+                paired: w.as_ref().is_some_and(|w| paired.contains(&w.id)),
+                asks: problem.is_none(),
+                version: w.as_ref().map(|w| w.version.clone()),
+                name: w.map(|w| w.name).filter(|n| !n.is_empty()).unwrap_or(o.name),
+                os: o.os,
+                ip: o.ip.to_string(),
+                online: o.online,
+                problem,
+            }
+        }
+    });
+    Ok(futures::future::join_all(look).await)
+}
+
+/// Ask that computer to pair, without a code: both show the same number, and its user (there, or on
+/// a phone paired with it) says yes. `ip` must be one [`computers_find`] gives.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn computers_ask(ip: String) -> AppResult<ComputerInfo> {
+    use crate::remote::tailscale;
+    let own = tailscale::own().await.map_err(AppError::msg)?;
+    let o = own.iter().find(|o| o.ip.to_string() == ip).ok_or_else(|| AppError::msg("That isn't one of your computers on Tailscale"))?;
+    let w = tailscale::who(o.ip).await.map_err(AppError::msg)?.filter(|w| w.asks).ok_or_else(|| AppError::msg("Update DevCat on that computer first"))?;
+    // only its Tailscale address, and no relay: that computer believes only what comes from there
+    let link = devcat_remote_proto::PairLink {
+        id: w.id,
+        code: devcat_remote_proto::ASK_CODE.into(),
+        name: w.name,
+        addrs: vec![format!("{}:{}", o.ip, devcat_remote_proto::DEFAULT_PORT)],
+        relay: None,
+        home: None,
+    };
+    let c = client()?;
+    let m = c.pair(&link.to_url(), None).await.map_err(AppError::msg)?;
+    Ok(info(&m, &c.online()))
+}
+
 #[cfg_attr(feature = "gui", tauri::command)]
 pub async fn computers_rename(id: String, name: String) -> AppResult<Vec<ComputerInfo>> {
     let name: String = name.trim().chars().take(60).collect();
@@ -301,6 +372,25 @@ pub(crate) async fn shared_connections(id: &str) -> Result<(String, Value), Stri
         if e.contains("isn't available from a paired device") { format!("DevCat on {name} is too old for this: update it there") } else { e }
     })?;
     Ok((name, r))
+}
+
+/// The paired computers this one has full access to that are connected now: (id, name).
+pub(crate) fn full_access_online() -> Vec<(String, String)> {
+    if !any_paired().unwrap_or(false) {
+        return vec![];
+    }
+    let Ok(c) = client() else { return vec![] };
+    list(&c, c.store()).into_iter().filter(|m| m.online && m.access == "full").map(|m| (m.id, m.name)).collect()
+}
+
+/// Ask a paired computer something about its bots (`bots_read`, `bots_write`, `bots_sync`; what
+/// each may do is `bots::from_device`'s there). Like `fs_download`, the calls stay out of `CALLS`.
+pub(crate) async fn bots(id: &str, call: &str, args: Value) -> Result<Value, String> {
+    let c = client().map_err(|e| e.to_string())?;
+    c.call(id, call, args).await.map_err(|e| {
+        let e = e.as_str().map_or_else(|| e.to_string(), String::from);
+        if e.contains("isn't available from a paired device") { "DevCat on that computer is too old for bots: update it there".into() } else { e }
+    })
 }
 
 /// Run an allowed call on a computer (`CALLS`). The error is what the computer said, or why it
@@ -795,7 +885,7 @@ mod tests {
             assert!(CALLS.contains(&c), "{c}");
         }
         // nothing that reaches past a terminal and the pickers
-        for c in ["fs_download", "fs_read", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "claude_transcript", "claude_subagents", "claude_subagent_transcript", "agent_open", "agent_send", "net_connect", "connections_share"] {
+        for c in ["fs_download", "fs_read", "fs_write", "ssh_connect", "db_query", "get_connection", "k8s_connect", "claude_start", "claude_transcript", "claude_subagents", "claude_subagent_transcript", "agent_open", "agent_send", "net_connect", "connections_share", "bots_read", "bots_write", "bots_sync", "pair_asks", "pair_ask_answer"] {
             assert!(!CALLS.contains(&c), "{c} must stay refused");
         }
         let (name, p) = translate("m-event", json!({ "id": "abc", "event": "pty-output", "payload": { "id": "T1" } })).unwrap();

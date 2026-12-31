@@ -368,6 +368,20 @@ pub fn run_config(project: Option<&str>, folder: &Path) -> AppResult<Value> {
     Ok(json!({ "mcpServers": { NAME: { "type": "stdio", "command": exe, "args": args, "env": {} } } }))
 }
 
+/// `--mcp-config` for one of the user's bots (`src/bots`): `devcat mcp --bot <id>`, for its
+/// project's connections and memory and its own tools.
+pub fn bot_config(bot: &str, project: &str, folder: &Path) -> AppResult<Value> {
+    let (exe, data_dir) = program()?;
+    let mut args = vec!["mcp".to_string(), "--bot".into(), bot.into(), "--folder".into(), folder.to_string_lossy().into_owned()];
+    if !project.is_empty() {
+        args.extend(["--project".to_string(), project.to_string()]);
+    }
+    if let Some(d) = data_dir {
+        args.extend(["--data-dir".to_string(), d]);
+    }
+    Ok(json!({ "mcpServers": { NAME: { "type": "stdio", "command": exe, "args": args, "env": {} } } }))
+}
+
 /// `--mcp-config` for Claude Code on this computer working on an SSH session's server
 /// (`claude/ssh_claude.rs`): `devcat mcp` as an agent of the window gets it (not unattended), in
 /// the session's project, so its `ssh_*` tools reach that session.

@@ -1,7 +1,7 @@
 // What a tab is, at a glance: an icon (the connection's kind for connection tabs) and a short
 // label for its tooltip, so agent chats, terminals, queries and files don't get mixed up.
 import {
-  ArrowDownUp, ArrowLeftRight, Code2, FileCode2, GitBranch, GitCompare, History, Home, Monitor, MousePointerClick, NotebookPen, PencilRuler, Shield, SquareTerminal, Table2, Ticket, Users, Workflow,
+  ArrowDownUp, ArrowLeftRight, Bot, Code2, FileCode2, GitBranch, GitCompare, History, Home, Monitor, MousePointerClick, NotebookPen, PencilRuler, Shield, SquareTerminal, Table2, Ticket, Users, Workflow,
 } from "lucide-react";
 import { KindIcon } from "../components/ui/KindIcon";
 import { AiTerminalIcon } from "../components/ui/AppIcons";
@@ -27,6 +27,7 @@ export function TabIcon({ tab }: { tab: Tab }) {
     case "git": return <GitBranch className={`${CLS} text-warn`} />;
     case "note": return <NotebookPen className={`${CLS} text-muted`} />;
     case "room": return <Users className={`${CLS} text-accent`} />;
+    case "bots": return <Bot className={`${CLS} text-accent`} />;
     case "tickets": return <Ticket className={`${CLS} text-accent`} />;
     case "review": return <MousePointerClick className={`${CLS} text-info`} />;
     case "network": return <Shield className={`${CLS} text-ok`} />;

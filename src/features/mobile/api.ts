@@ -50,6 +50,8 @@ export interface PairRequest {
   name: string;
   platform: string;
   addr?: string | null;
+  /** It has no code but asks from the user's own Tailscale network: the number it shows too. */
+  number?: string | null;
 }
 
 export interface RemoteStatus {

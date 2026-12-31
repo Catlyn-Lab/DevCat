@@ -35,6 +35,7 @@ memory**, and keep your agents going from **your phone** or a **Telegram / Disco
 | Area | Supported |
 | --- | --- |
 | AI | AI Workspace (terminal, diff, code review) running your installed coding agent: Claude Code (default), Cursor, OpenAI Codex, Gemini CLI, GitHub Copilot, Aider, opencode, Command Code, Hermes Agent or a custom CLI; or the built-in DevCat Agent (its own harness: tools, approvals, hooks, MCP, sandbox, helpers) with any OpenAI- or Anthropic-compatible model. Ask the agent about any connection, or start a ghost chat that keeps nothing |
+| Bots | Agents that work by themselves in a project, day and night, with their own rules, accounts and chat. An Admin per project makes them and gives them work; you follow and answer from the window, your phone or Telegram |
 | Memory | One memory every agent shares (Claude Code, Codex, Cursor, Gemini, DevCat Agent), synced between your own computers |
 | Rooms | Work with other people, peer to peer and end-to-end encrypted: files, docs, whiteboards, a thread, tasks, and everyone's agents |
 | MCP | Sync MCP: DevCat's MCP server in Claude Code, Codex, Cursor, Gemini CLI, Command Code and OpenCode: databases, Kubernetes, Docker, RabbitMQ, VPNs and tunnels, adding connections, scheduled jobs and tickets, with off / read-only / full access per connection and per VPN, and an activity log |
@@ -45,9 +46,9 @@ memory**, and keep your agents going from **your phone** or a **Telegram / Disco
 | Infrastructure | Kubernetes (any kubeconfig context), Docker (any context, or a host over SSH / TCP), RabbitMQ (management API) |
 | Networking | OpenVPN, WireGuard, SSH tunnels (local forwards + SOCKS proxy) |
 | SSH | Saved sessions (password, key, jump host, start folder), terminal tabs, quick-command bar, SFTP, port forwards, pasting images into agents on the server |
-| Mobile & chat | DevCat Mobile (Android, iPhone): agent notifications and control, databases, Redis, VPNs and Kubernetes through DevCat on your computer. Agent bots in Telegram and Discord: approve, send requests, get results and files. Notifications to ntfy, Discord, Slack or any webhook |
+| Mobile & chat | DevCat Mobile (Android, iPhone): agent notifications and control, databases, Redis, VPNs and Kubernetes through DevCat on your computer. Agents in Telegram and Discord: approve, send requests, get results and files. Notifications to ntfy, Discord, Slack or any webhook |
 
-**Contents:** [Download](#download) · [Tour](#tour) · [Mobile app](#mobile-app) · [Agent bots](#agent-bots) · [Features](#features) ·
+**Contents:** [Download](#download) · [Tour](#tour) · [Mobile app](#mobile-app) · [Bots](#bots) · [Chat apps](#chat-apps) · [Features](#features) ·
 [Development](#development) · [Building installers](#building-installers) · [Contributing](#contributing) ·
 [Third-party software](#third-party-software) · [Project layout](#project-layout)
 
@@ -92,7 +93,7 @@ picks a version, `--dir` the CLI's folder. The CLI is also attached to each rele
 <td><img src="assets/readme/chat-bot.png" alt="Approving from a chat app"><br><b>From anywhere</b>: allow what the agent asks, send requests and get the results in Telegram, Discord or DevCat Mobile.</td>
 </tr>
 <tr>
-<td><img src="assets/readme/bots.png" alt="Agent bots"><br><b>Agent bots</b>: link a Telegram or Discord chat to a project; approve, send requests and get results there.</td>
+<td><img src="assets/readme/bots.png" alt="Chat apps"><br><b>Chat apps</b>: link a Telegram or Discord chat to a project; approve, send requests and get results there.</td>
 <td><img src="assets/readme/memory.png" alt="Shared memory"><br><b>One memory</b> for Claude Code, Codex, Cursor, Gemini and the DevCat Agent, across your computers.</td>
 </tr>
 <tr>
@@ -134,7 +135,7 @@ logs and deployments.
   is in the **Activity** log on the computer.
 - **Notifications** ("finished", "needs you") show in DevCat Mobile itself; on Android, "Stay connected in the
   background" (More → Notifications) keeps it connected so they arrive while the app is closed too. They go to
-  Telegram, Discord, Slack or any webhook as well (Mobile pairing → Notifications, Agent bots). DevCat Agent chats report their state themselves; Claude Code's comes from hooks DevCat adds to
+  Telegram, Discord, Slack or any webhook as well (Mobile pairing → Notifications, Chat apps). DevCat Agent chats report their state themselves; Claude Code's comes from hooks DevCat adds to
   the terminals it starts (macOS and Linux).
 - **Get it**: releases don't include the Android APK for now. Build it yourself, or run the `mobile`
   workflow from the Actions tab. For iPhone, build it with Xcode. Until then, the browser version
@@ -168,9 +169,27 @@ needs `libdbus` (installed almost everywhere).
 - A `devcat serve` you can't reach any more (in the background, a closed terminal, from before an update):
   `devcat stop` stops it. Starting a new one while it has the port offers to stop it (`--replace`: without asking).
 
-## Agent bots
+## Bots
 
-Work with your agents from Telegram or Discord, without opening anything else. In ⚙️ Settings → **Agent bots**,
+Agents that work by themselves in a project, day and night, also while DevCat is closed. Open **Bots** in the
+sidebar (second, below AI Workspace), pick a project, and tell its **Admin** what you want done: it makes the bots,
+gives them work and suggests changes of their rules. Nothing is made or changed without your yes.
+
+- **They run on your own agents**: Claude Code, opencode, Antigravity, Codex, the DevCat Agent and any other AI
+  connection. A bot has its accounts in order and goes on with the next one when a limit is reached.
+- **The chat is a summary**: what a bot did, what it needs from you, screenshots, PDFs and other files. **Details**
+  shows every step of a task, and a Claude Code session opens in a terminal.
+- **Rules per bot**: what it does by itself, what it asks you before, and what it never does, with history and undo.
+- **On your phone** too (Chats → Your bots): follow, answer, instruct. Notifications for every message, only when a
+  bot needs you, or off.
+- **From any agent**: with Sync MCP on, tell Claude Code "give this to Mira" and it hands the work over.
+- **On several computers**: paired computers show each other's bots, and hand work and answers over.
+
+The [Bots page](https://devcat.ai.id/docs/bots.html) of the docs has the rest: Telegram per bot, moving bots you already run, and what is saved where.
+
+## Chat apps
+
+Work with your agents from Telegram or Discord, without opening anything else. In ⚙️ Settings → **Chat apps (Telegram, Discord)**,
 add a bot (its token stays in your keychain; the bot runs from your computer, no server) and **link a chat** to a
 project folder: DevCat shows a one-time code, you send `/link CODE` to the bot, and allow the chat in DevCat.
 
@@ -193,7 +212,7 @@ of these step by step, with every keyboard shortcut on
 [one page](https://devcat.ai.id/docs/shortcuts.html).
 
 - **Setup guide and tour**: a fresh install starts with a short guide (your coding agent, with what's installed and
-  how to install the rest; a project folder; connections; phone, agent bots, MCP and memory), then a tour of the
+  how to install the rest; a project folder; connections; phone, chat apps, MCP and memory), then a tour of the
   window. Both can be skipped, and are in ⚙️ Settings → **Set up DevCat…** / **Take the tour** any time.
 - **Projects**: group connections into projects and focus on one project at a time. In focus, tabs of other
   projects are hidden: their connections and notes, and chats, terminals, files and Git tabs of folders you haven't
@@ -379,7 +398,7 @@ pnpm dev:bridge                                 # http://localhost:1425
 ### Screenshots and demo video
 
 `pnpm dev:demo` runs the UI in the browser with made-up data: databases, VPNs, a cluster, a Claude Code session, a
-DevCat Agent chat and agent bots (`src/dev/demo.ts`); git and file screens use a sample repository. `promo/`
+DevCat Agent chat, bots and chat apps (`src/dev/demo.ts`); git and file screens use a sample repository. `promo/`
 captures the screens for the README, and turns a demo video into the README GIF:
 
 ```bash
@@ -519,7 +538,7 @@ src-tauri/src/
   instance.rs             another DevCat holding the port: find it, stop it
   events.rs               backend events to windows and phones
   notify/                 agent status from Claude Code hooks, notification rules, phone notifications
-  integrations/           agent bots (Telegram, Discord) and notification webhooks
+  integrations/           chat apps (Telegram, Discord) and notification webhooks
   agent.rs, agent_tools.rs  DevCat Agent chats and its tools for your connections
   memory/                 the memory every agent shares, and its sync between computers
   rooms.rs                Rooms (crates/rooms: the peer-to-peer document and transport)

@@ -189,12 +189,16 @@ pub const WRITES: &[&str] = &[
     "git_push",
     // the user's yes or no to an agent's change (mcp_gate.rs)
     "mcp_approval_answer",
+    // ... and to another computer that asks to pair (`pair_asks`)
+    "pair_ask_answer",
+    // the bots: talk to them, answer, stop them (src/bots, `DEVICE_WRITE`)
+    "bots_write",
 ];
 
 /// Reads that a read-only device is refused too: every coding agent's past conversations of a folder
 /// (`ai/history.rs`), and the folders they are in. Full access only is the owner's rule for these
 /// (AGENTS.md, "Remote computers"). The changes agents wait to make too: they show the statements.
-pub const FULL_ONLY: &[&str] = &["ai_sessions", "ai_conversation", "ai_folders", "mcp_approval_pending", "connections_share"];
+pub const FULL_ONLY: &[&str] = &["ai_sessions", "ai_conversation", "ai_folders", "mcp_approval_pending", "connections_share", "bots_sync", "pair_asks"];
 
 /// Whether a device with this access may make the call at all.
 fn may_call(readonly: bool, cmd: &str) -> bool {
@@ -208,7 +212,7 @@ const PHONE_MEDIA_CAP: usize = 12 * 1024 * 1024;
 pub const NOT_AUDITED: &[&str] = &["pty_write", "pty_resize", "pty_attach", "pty_detach", "net_traffic", "k8s_stream_stop", "agents", "home_dir", "agent_detach", "agent_models", "notify_recent", "focus_folders", "claude_attach", "claude_detach", "claude_runs", "claude_run_info"];
 
 /// Calls the log only has when they fail: what screens read again and again in the background.
-const READS: &[&str] = &["ai_folders", "mcp_approval_pending", "fs_list", "list_connections", "list_projects", "open_connection_ids", "host_info", "claude_projects", "claude_sessions", "claude_subagents", "ai_providers_list", "ai_usage", "keep_awake_status", "net_list", "net_status", "db_children", "db_list_databases", "saved_queries_list", "history_list", "k8s_connect", "k8s_namespaces", "k8s_list", "k8s_cluster_overview", "k8s_metrics", "db_table_structure"];
+const READS: &[&str] = &["pair_asks", "bots_read", "bots_sync", "ai_folders", "mcp_approval_pending", "fs_list", "list_connections", "list_projects", "open_connection_ids", "host_info", "claude_projects", "claude_sessions", "claude_subagents", "ai_providers_list", "ai_usage", "keep_awake_status", "net_list", "net_status", "db_children", "db_list_databases", "saved_queries_list", "history_list", "k8s_connect", "k8s_namespaces", "k8s_list", "k8s_cluster_overview", "k8s_metrics", "db_table_structure"];
 
 /// How long the reads of an open Claude Code chat or sub-agent stay one row of the audit log.
 const SAME_READ: std::time::Duration = std::time::Duration::from_secs(30 * 60);
@@ -589,6 +593,10 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         // ------------------------------------------------ changes agents ask to make (mcp_gate.rs)
         // a phone or browser with full access; never another computer
         "mcp_approval_pending" | "mcp_approval_answer" if !crate::mcp_gate::may_answer(client) => Err(json!("Answer this in DevCat on that computer, or on a phone paired with it.")),
+        // another computer of the user asks to pair, over Tailscale: the same phones answer
+        "pair_asks" | "pair_ask_answer" if !crate::mcp_gate::may_answer(client) => Err(json!("Answer this in DevCat on that computer, or on a phone paired with it.")),
+        "pair_asks" => Ok(json!(super::pair_asks())),
+        "pair_ask_answer" => out(super::answer_pair_ask(a!("id"), arg::<Option<String>>(args, "access")?).await),
         "mcp_approval_pending" => Ok(json!(crate::mcp_gate::pending_for_phone())),
         "mcp_approval_answer" => out(crate::mcp_gate::answer_from_phone(&arg::<String>(args, "id")?, a!("ok"))),
 
@@ -603,6 +611,19 @@ pub async fn call(client: &Arc<Client>, cmd: &str, args: &Value) -> CallResult {
         // (conn_share.rs; a named exception in AGENTS.md)
         "connections_share" if !client.is_computer() => Err(json!("Only DevCat on another computer can copy the connections.")),
         "connections_share" => out(crate::conn_share::share_this_computer(st())),
+        // The user's bots here (src/bots): how they are set up stays at this computer.
+        "bots_read" | "bots_write" => {
+            let (what, inner): (String, Value) = (a!("cmd"), args.get("args").cloned().unwrap_or(Value::Null));
+            let may_read = |f: &str| super::transfer::paste_dir().is_ok_and(|p| super::paths::check_within(f, std::path::Path::new(&p)).is_ok());
+            let r = Box::pin(crate::bots::from_device(cmd == "bots_write", if client.is_computer() { "computer" } else { "phone" }, &what, inner, may_read)).await;
+            match r {
+                Ok(v) if what == "file" && v["data"].as_str().is_some_and(|d| d.len() > PHONE_MEDIA_CAP * 4 / 3) && !client.is_computer() => Err(json!("This file is too big for the phone: open it on the computer")),
+                r => out(r),
+            }
+        }
+        // the bots of another computer of the user hand over work and answers (bots/sync.rs)
+        "bots_sync" if !client.is_computer() => Err(json!("Only DevCat on another computer can do this.")),
+        "bots_sync" => out(crate::bots::from_computer(&client.device.id, &client.device.name, args.get("said").cloned().unwrap_or(Value::Null)).await),
         "list_projects" => out(commands::projects::list_projects(st()).await),
         "open_connection_ids" => out(commands::connections::open_connection_ids(st()).await),
         "close_connection" => out(commands::connections::close_connection(st(), a!("id")).await),
@@ -752,6 +773,7 @@ pub fn audit_detail(cmd: &str, args: &Value) -> Option<String> {
         "db_delete_key" | "db_get_key" => s("key"),
         "pty_open" => s("cwd").map(|c| format!("{c} ({})", s("program").unwrap_or_else(|| "shell".into()))),
         "pty_close" => s("id"),
+        "bots_write" => s("cmd").map(|c| format!("{c} {}", args.pointer("/args/bot").and_then(Value::as_str).unwrap_or(""))),
         "claude_start" => s("cwd").map(|c| match args.pointer("/opts/resume").and_then(Value::as_str) {
             Some(r) => format!("{c} (Claude Code, resume {r})"),
             None => format!("{c} (Claude Code)"),
@@ -768,6 +790,7 @@ pub fn audit_detail(cmd: &str, args: &Value) -> Option<String> {
         }
         "k8s_logs_start" => s("pod"),
         c if super::git::COMMANDS.contains(&c) => super::git::audit(c, args),
+        "pair_ask_answer" => Some(s("access").unwrap_or_else(|| "denied".into())),
         "mcp_approval_answer" => s("id").and_then(|id| crate::mcp_gate::answered(&id)),
         _ => None,
     };
@@ -784,6 +807,36 @@ mod tests {
         assert!(local_folder("ssh://devcat-abc/srv/app".into()).is_err());
         assert!(local_folder("ssh://devbox/srv/app".into()).is_err());
         assert_eq!(local_folder("/Users/me/app".into()).unwrap(), "/Users/me/app");
+    }
+
+    /// Bots and pairing requests: every device may look at the bots, only full access talks to them;
+    /// a phone with full access answers a computer that asks to pair, a computer never does, and only
+    /// a computer takes part in the bots' own talk.
+    #[tokio::test]
+    async fn who_may_reach_bots_and_pair_computers() {
+        for (platform, kind) in [("macos", "app"), ("android", "app"), ("ios", "browser")] {
+            let c = Client::for_test("readonly", platform, kind);
+            for cmd in ["bots_write", "bots_sync", "pair_asks", "pair_ask_answer"] {
+                let e = call(&c, cmd, &json!({ "cmd": "send", "args": {}, "id": "x", "access": "full" })).await.unwrap_err();
+                assert!(e.as_str().unwrap().contains("read-only access"), "{platform} {cmd}: {e}");
+            }
+            // what sets bots up is at the computer only, whatever the access
+            let full = Client::for_test("full", platform, kind);
+            for what in ["set", "change", "undo", "delete", "settings", "telegram_token", "telegram_allow", "find", "connect", "service_power", "service_take", "copy_rules", "agent_tool", "restart", "attach", "file_path"] {
+                for cmd in ["bots_read", "bots_write"] {
+                    let e = call(&full, cmd, &json!({ "cmd": what, "args": { "bot": "b" } })).await.unwrap_err();
+                    assert!(e.to_string().contains("set up on the computer"), "{cmd} {what}: {e}");
+                }
+            }
+        }
+        let computer = Client::for_test("full", "macos", "app");
+        for cmd in ["pair_asks", "pair_ask_answer"] {
+            assert!(call(&computer, cmd, &json!({ "id": "x" })).await.unwrap_err().as_str().unwrap().contains("Answer this in DevCat"));
+        }
+        let phone = Client::for_test("full", "android", "app");
+        assert!(call(&phone, "bots_sync", &json!({})).await.unwrap_err().as_str().unwrap().contains("Only DevCat on another computer"));
+        assert_eq!(call(&phone, "pair_asks", &json!({})).await.unwrap(), json!([]));
+        assert!(call(&phone, "pair_ask_answer", &json!({ "id": "x", "access": "full" })).await.is_err(), "nothing asks");
     }
 
     /// The owner's rule: every coding agent's history goes to paired devices with full access, phones

@@ -3,6 +3,7 @@
 // app's Rust side shows them while this page is off screen).
 import { useEffect } from "react";
 import { phone, startEvents } from "./lib/rpc";
+import { startBots } from "./lib/bots";
 import { loadMachines, nav, selectMachine, startStateEvents, toast, useApp } from "./lib/store";
 import type { Route } from "./lib/types";
 import { Conversation, NewChat, Sessions, Terminal, Transcript } from "./screens/agents";
@@ -14,6 +15,7 @@ import { SubAgentPage } from "./screens/subagents";
 import { Browse, Data, Query, RedisKey, Row, Rows } from "./screens/data";
 import { Activity, Help, MachineSettings, More, Notify, Tools } from "./screens/more";
 import { FileView, Files, FilesHome } from "./screens/files";
+import { BotAbout, BotChat, BotJob, BotStart, BotTeam } from "./screens/bots";
 import { Git, GitHome } from "./screens/git";
 import { Cluster, NetLog, Network, Pod } from "./screens/ops";
 import { IS_MOCK, IS_WEB, isPairLink } from "./lib/env";
@@ -61,6 +63,11 @@ function screen(r: Route) {
     case "files": return <Files key={r.dir} dir={r.dir} root={r.root} />;
     case "file": return <FileView key={r.path} path={r.path} root={r.root} />;
     case "git": return r.cwd ? <Git key={r.cwd} cwd={r.cwd} /> : <GitHome />;
+    case "botteam": return <BotTeam key={r.projectId} projectId={r.projectId} />;
+    case "botchat": return <BotChat key={r.botId} botId={r.botId} />;
+    case "botjob": return <BotJob key={r.job} botId={r.botId} job={r.job} />;
+    case "botabout": return <BotAbout key={r.botId} botId={r.botId} />;
+    case "botstart": return <BotStart />;
   }
 }
 
@@ -130,7 +137,7 @@ async function watchDeepLinks() {
 }
 
 /** What a tapped notification opens (watch.rs in src-tauri): a chat or a terminal, on a computer. */
-interface NotifyOpen { machine?: string; kind?: string; sessionId?: string; cwd?: string; providerId?: string; ptyId?: string; runId?: string }
+interface NotifyOpen { machine?: string; kind?: string; sessionId?: string; cwd?: string; providerId?: string; ptyId?: string; runId?: string; botId?: string }
 /** A tap that came while the app was still starting: opened once it's ready. */
 let pendingOpen: NotifyOpen | null = null;
 let booted = false;
@@ -144,6 +151,8 @@ function openFromNotification(o: NotifyOpen) {
   } else if (o.kind === "claude" && o.cwd && (o.runId || o.sessionId)) {
     // a Claude Code chat that waits for an answer
     nav.reset([{ s: "computers" }, { s: "agents" }, { s: "claudechat", cwd: o.cwd, providerId: o.providerId ?? "", sessionId: o.sessionId ?? null, runId: o.runId }]);
+  } else if (o.kind === "bot" && o.botId) {
+    nav.reset([{ s: "computers" }, { s: "agents" }, { s: "botchat", botId: o.botId }]);
   } else if (o.kind === "terminal" && o.ptyId) {
     nav.reset([{ s: "computers" }, { s: "agents" }, { s: "terminal", id: o.ptyId }]);
   }
@@ -158,6 +167,7 @@ function ready() {
 async function boot() {
   await startEvents();
   startStateEvents();
+  startBots();
   if (IS_WEB) adoptCarried();
   const chatLink = takeWebChatLink();
   const webLink = takeWebLink();

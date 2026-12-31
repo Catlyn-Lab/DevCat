@@ -399,7 +399,9 @@ pub struct Note {
 pub async fn deliver(note: Note) {
     crate::notify::to_phones(&note.title, &note.body, note.needs_you, false, note.open.clone());
     let s = load();
-    for c in s.channels.iter().filter(|c| c.enabled && if note.needs_you { c.on_input } else { c.on_done }) {
+    // (a channel gets what bots need the user for, not every line of their chats)
+    let chatter = crate::notify::from_bot(&note.open);
+    for c in s.channels.iter().filter(|c| c.enabled && if note.needs_you { c.on_input } else { c.on_done && !chatter }) {
         if let Some(url) = crate::secrets::get(&channel_secret(&c.id))
             && let Err(e) = post_channel(c.kind, &url, &note).await
         {

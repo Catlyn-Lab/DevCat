@@ -76,6 +76,20 @@ export async function openExternal(path: string, name: string, progress: Progres
   }
 }
 
+/** Open a file the page already has (base64): in another app on Android, else the browser saves it. */
+export async function openData(name: string, data: string): Promise<void> {
+  if (CAN_OPEN_EXTERNAL) return invoke<void>("m_open_data", { name, data });
+  if (!SAVES_IN_BROWSER) throw "Open this file on the computer: this phone can't show it here.";
+  const url = URL.createObjectURL(new Blob([fromB64(data)], { type: name.toLowerCase().endsWith(".pdf") ? "application/pdf" : "application/octet-stream" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
 /** Send a file from the phone into `dir` on the computer. Throws `EXISTS: …` if it's there
  *  already and `overwrite` isn't set. Returns false if stopped. */
 export async function upload(dir: string, file: File, overwrite: boolean, progress: Progress, stop: Stop): Promise<boolean> {

@@ -35,6 +35,8 @@ interface State {
   offer: FileOffer | null;
   /** Of every connected computer that gave this phone full access. */
   asks: McpAsk[];
+  /** Computers that ask one of these to pair, over Tailscale (full access only). */
+  pairAsks: PairAsk[];
 }
 
 const LAST = "devcat.mobile.current";
@@ -55,6 +57,7 @@ export const useApp = create<State>(() => ({
   toasts: [],
   offer: null,
   asks: [],
+  pairAsks: [],
 }));
 
 const get = useApp.getState;
@@ -193,6 +196,19 @@ export async function loadAsks(machine: string) {
   } catch { /* an older DevCat there, or offline */ }
 }
 
+/** Another computer asks to pair with `machine`; both show `number`. */
+export interface PairAsk { requestId: string; name: string; platform: string; number: string; machine: string }
+/** The ones that wait now (an older computer has none). */
+export async function loadPairAsks(machine: string) {
+  const l = await call<Omit<PairAsk, "machine">[]>(machine, "pair_asks").catch(() => []);
+  set({ pairAsks: [...get().pairAsks.filter((a) => a.machine !== machine), ...(Array.isArray(l) ? l : []).map((a) => ({ ...a, machine }))] });
+}
+export const hidePairAsk = (id: string) => set({ pairAsks: get().pairAsks.filter((a) => a.requestId !== id) });
+export async function answerPairAsk(a: PairAsk, access: "full" | "readonly" | null) {
+  await call(a.machine, "pair_ask_answer", { id: a.requestId, access });
+  hidePairAsk(a.requestId);
+}
+
 export const hideAsk = (id: string) => set({ asks: get().asks.filter((a) => a.id !== id) });
 
 /** Fails when the answer didn't get through and the question still waits. */
@@ -278,9 +294,9 @@ export function startStateEvents() {
   onConn((id, state, error, unpaired) => {
     set({ conn: { ...get().conn, [id]: { state, error, path: state === "offline" ? null : get().conn[id]?.path } } });
     if (state === "online" && id === get().current) void refreshAgents();
-    if (state === "online") void loadMachines().then(() => loadAsks(id));
+    if (state === "online") void loadMachines().then(() => Promise.all([loadAsks(id), loadPairAsks(id)]));
     // nothing here can be answered now; what still waits comes back with the connection
-    if (state === "offline") set({ asks: get().asks.filter((a) => a.machine !== id) });
+    if (state === "offline") set({ asks: get().asks.filter((a) => a.machine !== id), pairAsks: get().pairAsks.filter((a) => a.machine !== id) });
     // Browser: the computer no longer knows this pairing, which is now forgotten. Back to pairing.
     if (unpaired) {
       void loadMachines().then((rest) => {
@@ -350,9 +366,11 @@ export function startStateEvents() {
   onEvent<Omit<McpAsk, "machine">>("mcp-approval", (a, machine) => {
     set({ asks: [...get().asks.filter((x) => x.id !== a.id), { ...a, machine }] });
   });
+  onEvent<Omit<PairAsk, "machine">>("pair-ask", (a, machine) => set({ pairAsks: [...get().pairAsks.filter((x) => x.requestId !== a.requestId), { ...a, machine }] }));
+  onEvent<{ requestId: string }>("pair-ask-resolved", (p) => hidePairAsk(p.requestId));
   onEvent<{ id: string }>("mcp-approval-resolved", (p) => hideAsk(p.id));
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) for (const m of get().machines) if (get().conn[m.id]?.state === "online") void loadAsks(m.id);
+    if (!document.hidden) for (const m of get().machines) if (get().conn[m.id]?.state === "online") { void loadAsks(m.id); void loadPairAsks(m.id); }
   });
   onEvent<PtyInfo>("remote-pty-opened", (p, mid) => {
     if (mid !== get().current) return;

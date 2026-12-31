@@ -50,7 +50,7 @@ export function SettingsMenu() {
       { label: "AI connections…", icon: <Plug className="size-3.5" />, onClick: () => openManageProviders() },
       { label: "AI memory…", icon: <Brain className="size-3.5" />, onClick: () => openMemory() },
       { label: "Terminals…", icon: <SquareTerminal className="size-3.5" />, onClick: openTerminalHost },
-      { label: "Agent bots…", icon: <Bot className="size-3.5" />, onClick: openIntegrations },
+      { label: "Chat apps (Telegram, Discord)…", icon: <Bot className="size-3.5" />, onClick: openIntegrations },
       { label: "GitHub images…", icon: <ImageUp className="size-3.5" />, onClick: openAlwaysUpload },
       paused
         ? { label: "Resume AI access", icon: <Play className="size-3.5" />, onClick: () => void pause(false) }

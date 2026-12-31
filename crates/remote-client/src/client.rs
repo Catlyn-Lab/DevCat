@@ -134,6 +134,13 @@ fn friendly(e: impl std::fmt::Display, name: &str) -> String {
     }
 }
 
+/// The number of this session ([`devcat_remote_proto::pair_number`]), the same on both ends.
+pub fn session_number(conn: &iroh::endpoint::Connection) -> Option<String> {
+    let mut key = [0u8; 8];
+    conn.export_keying_material(&mut key, devcat_remote_proto::PAIR_NUMBER_LABEL, b"").ok()?;
+    Some(devcat_remote_proto::pair_number(&key))
+}
+
 impl Client {
     pub fn new(store: Arc<Store>, sink: Sink, hello: Hello) -> Result<Arc<Self>, String> {
         let key = SecretKey::from_bytes(&store.secret_key()?);
@@ -238,11 +245,14 @@ impl Client {
         let (mut send, mut recv) = conn.open_bi().await.map_err(|e| friendly(e, name))?;
         let h = self.hello();
         let pairing = pair_code.is_some();
+        let asks = pair_code.as_deref() == Some(devcat_remote_proto::ASK_CODE);
         write_frame(&mut send, &ClientMsg::Hello { name: h.name, platform: h.platform, app_version: h.app_version, pair_code }).await.map_err(|e| friendly(e, name))?;
         let first_wait = if pairing { CONNECT_TIMEOUT * 2 } else { CONNECT_TIMEOUT };
         let mut first: Option<HostMsg> = tokio::time::timeout(first_wait, read_frame(&mut recv)).await.map_err(|_| friendly("timed out", name))?.map_err(|e| friendly(e, name))?;
         if let Some(HostMsg::Pairing { host_name }) = &first {
-            (self.sink)("m-pair", json!({ "stage": "waiting", "hostName": host_name }));
+            // without a code, both sides show the same number and the user compares them
+            let number = (asks).then(|| session_number(&conn)).flatten();
+            (self.sink)("m-pair", json!({ "stage": "waiting", "hostName": host_name, "number": number }));
             first = tokio::time::timeout(APPROVAL_TIMEOUT, read_frame(&mut recv))
                 .await
                 .map_err(|_| "Nobody approved this device on the computer in time. Try again.".to_string())?

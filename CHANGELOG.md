@@ -12,6 +12,25 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Bots** (new, in the sidebar below AI Workspace): agents that work by themselves in a project, day and night, also while
+  DevCat is closed.
+  - Every project has an **Admin**: tell it in a chat what you need, and it makes the bots, gives them work and suggests
+    changes of their rules. Nothing counts before your yes.
+  - Bots run on the agents of your AI connections. A bot has several accounts in order and goes on with the next one when a
+    limit is reached. You pick the model, the effort and the hours.
+  - The chat is a short summary with screenshots, PDFs and files. **Details** shows every step, and a Claude Code session
+    opens in a terminal.
+  - **Rules** say what a bot does by itself, asks you before, or never does, with history and undo. **Map** and **Today** show
+    how the bots work together and when.
+  - **Telegram** per bot, off until you turn it on: what it sends, what you may do there, quiet hours.
+  - Bots that already run on the computer can be connected and moved to DevCat in steps.
+  - With Sync MCP on, Claude Code and other agents hand work over: "give this to Mira".
+- **DevCat Mobile**: **Your bots** in Chats, with their chats, pictures, details and approvals. Notifications for every
+  message of a bot, only when it needs you, or off.
+- **Computers**: DevCat finds your own computers through Tailscale. Pair without a code: both screens show the same six
+  digits. A phone with full access may allow it too. Update DevCat on both computers first.
+- Settings → **Agent bots** is now **Chat apps (Telegram, Discord)**.
+
 ## 0.44.0 - 2026-12-27
 
 - **DevCat Mobile and other coding agents**:

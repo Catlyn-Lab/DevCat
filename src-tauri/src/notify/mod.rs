@@ -303,11 +303,27 @@ pub(crate) fn to_computers(title: &str, body: &str, needs_you: bool, open: Optio
     }
 }
 
+/// A note about one of the user's bots: their own setting (all, only what needs the user, off;
+/// `bots::engine::Tell`) decided about it already.
+pub(crate) fn from_bot(open: &Option<Value>) -> bool {
+    open.as_ref().is_some_and(|o| o["kind"] == "bot")
+}
+
+/// Something a bot said, or needs the user for: every phone, and this computer's own
+/// notifications while DevCat isn't the active app.
+pub(crate) async fn bot(title: String, body: String, needs_you: bool, bot: &str) {
+    let open = json!({ "kind": "bot", "botId": bot });
+    if load().desktop && !crate::events::headless() && !app_focused() {
+        desktop::show(title.clone(), body.clone(), json!({ "open": open }));
+    }
+    crate::integrations::deliver(crate::integrations::Note { title, body, needs_you, cwd: None, skip_links: vec![], url: None, open: Some(open) }).await;
+}
+
 /// Send a notification to the paired phones (DevCat Mobile shows it). Callers applied the
 /// rules already; "finished" / "needs you" turned off here stays off for phones too.
 pub(crate) fn to_phones(title: &str, body: &str, needs_you: bool, test: bool, open: Option<Value>) {
     let s = load();
-    if !test && !(if needs_you { s.on_input } else { s.on_done }) {
+    if !test && !from_bot(&open) && !(if needs_you { s.on_input } else { s.on_done }) {
         return;
     }
     let note = make_note(title, body, needs_you, test, open);

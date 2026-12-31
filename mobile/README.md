@@ -45,6 +45,13 @@ Both apps have a **Help** section for the usual problems (offline computer, fire
 
 Nothing to do with relays on (the default): pair and use it anywhere. Without relays, forward the port shown in DevCat → 📱 (47100 by default; **UDP** for the app, **TCP** for browsers) on your router to the computer, enter your public IP or host name as **Public address** there, and pair again (or add the address in the app under More → Computer settings). Only paired phones are let in.
 
+### Your bots
+
+**Chats → Your bots** has the bots of each project: what they do now, what they need from you, their chats with
+pictures and files, and the details of each task. With full access you can write to them, answer, stop and pause them.
+How a bot is set up (accounts, rules, Telegram) is changed on the computer. **More → Notifications → Your bots** says what
+you're notified of: every message, only when a bot needs you, or nothing.
+
 ### Claude Code sessions
 
 A Claude Code session in a terminal opens as a chat, read from its transcript; **Screen** shows the terminal. A step that

@@ -1,0 +1,332 @@
+//! A bot's own Telegram bot (made with @BotFather): long polling from the bots' process, one chat,
+//! one person. It's linked with a one-time code from DevCat **and** the user's OK in DevCat, as for
+//! `integrations/`. What comes from there is work or an answer, never a change of what a bot is
+//! told: drafts and rule changes are answered in DevCat.
+use super::engine::Engine;
+use super::model::*;
+use crate::error::{AppError, AppResult};
+use crate::integrations::transport::{Ack, Button, Inbound, Outgoing, Telegram, Transport};
+use once_cell::sync::Lazy;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub fn token_key(bot: &str) -> String {
+    format!("bot-telegram:{bot}")
+}
+
+const CODE_TIME: Duration = Duration::from_secs(10 * 60);
+
+/// Someone who sent the right code and waits for the user's OK in DevCat.
+#[derive(Debug, Clone)]
+struct Asking {
+    chat: String,
+    chat_name: String,
+    user: String,
+}
+
+#[derive(Default)]
+struct State {
+    /// Bot → its polling task and the token it uses.
+    polls: HashMap<String, (tokio::task::JoinHandle<()>, String)>,
+    codes: HashMap<String, (String, Instant)>,
+    asking: HashMap<String, Asking>,
+    problems: HashMap<String, String>,
+}
+static STATE: Lazy<Mutex<State>> = Lazy::new(Default::default);
+
+/// What the window shows of a bot's Telegram besides its settings.
+pub fn status(bot: &str) -> Value {
+    let s = STATE.lock();
+    json!({
+        "code": s.codes.get(bot).filter(|(_, t)| t.elapsed() < CODE_TIME).map(|(c, _)| c.clone()),
+        "asking": s.asking.get(bot).map(|a| a.chat_name.clone()),
+        "problem": s.problems.get(bot),
+        "running": s.polls.contains_key(bot),
+        "hasToken": crate::secrets::get(&token_key(bot)).is_some(),
+    })
+}
+
+/// Save a token (checked with Telegram first) and make a code to link the chat.
+pub async fn set_token(e: &Arc<Engine>, bot: &str, token: &str) -> AppResult<Value> {
+    e.store.lock().bot(bot)?;
+    let token = token.trim();
+    let name = Telegram::new(token).check().await?;
+    let taken = e.store.lock().bots.iter().filter(|b| b.id != bot).any(|b| crate::secrets::get(&token_key(&b.id)).as_deref() == Some(token));
+    if taken {
+        return Err(AppError::msg("Another of your bots uses this Telegram bot already: each needs its own"));
+    }
+    crate::secrets::set(&token_key(bot), token)?;
+    e.set(bot, |b| {
+        b.telegram.enabled = true;
+        b.telegram.username = format!("@{name}");
+        b.telegram.chat.clear();
+        b.telegram.user.clear();
+        b.telegram.chat_name.clear();
+    })?;
+    new_code(e, bot)
+}
+
+pub fn new_code(e: &Arc<Engine>, bot: &str) -> AppResult<Value> {
+    let code = uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase();
+    STATE.lock().codes.insert(bot.into(), (code, Instant::now()));
+    follow(e);
+    e.changed();
+    Ok(status(bot))
+}
+
+/// The user's OK (or no) for whoever sent the code.
+pub async fn allow(e: &Arc<Engine>, bot: &str, yes: bool) -> AppResult<()> {
+    let a = STATE.lock().asking.remove(bot).ok_or_else(|| AppError::msg("Nobody waits any more"))?;
+    if yes {
+        e.set(bot, |b| {
+            b.telegram.chat = a.chat.clone();
+            b.telegram.chat_name = a.chat_name.clone();
+            b.telegram.user = a.user.clone();
+        })?;
+        let name = e.store.lock().bot(bot)?.name.clone();
+        send(bot, &a.chat, Outgoing::text(format!("Linked. I'm {name}: write to me here."))).await;
+    } else {
+        send(bot, &a.chat, Outgoing::text("This wasn't allowed in DevCat.")).await;
+        e.changed();
+    }
+    Ok(())
+}
+
+pub fn remove(e: &Arc<Engine>, bot: &str) -> AppResult<()> {
+    crate::secrets::delete(&token_key(bot));
+    e.set(bot, |b| b.telegram = TelegramSettings { instructions: b.telegram.instructions.clone(), ..Default::default() })?;
+    follow(e);
+    Ok(())
+}
+
+async fn send(bot: &str, chat: &str, m: Outgoing) {
+    let Some(token) = crate::secrets::get(&token_key(bot)) else { return };
+    let r = Telegram::new(&token).send(chat, &m).await;
+    let mut s = STATE.lock();
+    match r {
+        Ok(()) => drop(s.problems.remove(bot)),
+        Err(e) => drop(s.problems.insert(bot.into(), e.to_string())),
+    }
+}
+
+/// Start polling for bots that have Telegram on, stop it for the others.
+pub fn follow(e: &Arc<Engine>) {
+    let want: HashMap<String, String> = e.store.lock().bots.iter().filter(|b| b.telegram.enabled).filter_map(|b| Some((b.id.clone(), crate::secrets::get(&token_key(&b.id))?))).collect();
+    let mut s = STATE.lock();
+    s.polls.retain(|id, (task, token)| {
+        let keep = want.get(id) == Some(token) && !task.is_finished();
+        if !keep {
+            task.abort();
+        }
+        keep
+    });
+    for (id, token) in want {
+        if s.polls.contains_key(&id) {
+            continue;
+        }
+        let (e, bot, t) = (e.clone(), id.clone(), token.clone());
+        let task = tokio::spawn(async move {
+            loop {
+                let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+                let tg = Telegram::new(&t);
+                let poll = tg.run(tx);
+                tokio::pin!(poll);
+                let ended = loop {
+                    tokio::select! {
+                        r = &mut poll => break r,
+                        Some(m) = rx.recv() => heard(&e, &bot, &t, m).await,
+                    }
+                };
+                if let Err(why) = ended {
+                    // (a token that another program reads: the bot's old program, most likely)
+                    STATE.lock().problems.insert(bot.clone(), why.to_string());
+                    e.changed();
+                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        });
+        s.polls.insert(id, (task, token));
+    }
+}
+
+async fn heard(e: &Arc<Engine>, bot: &str, token: &str, m: Inbound) {
+    if STATE.lock().problems.remove(bot).is_some() {
+        e.changed();
+    }
+    let Ok(b) = e.store.lock().bot(bot).cloned() else { return };
+    let t = &b.telegram;
+    let reply = |text: String| async move { send(bot, &t.chat, Outgoing::text(text)).await };
+    match m {
+        Inbound::Message { chat, chat_name, private, from, text } => {
+            let code = text.trim().strip_prefix("/link").or(text.trim().strip_prefix("/start")).map(|c| c.trim().to_uppercase());
+            if let Some(code) = code.filter(|c| !c.is_empty()) {
+                let right = private && STATE.lock().codes.get(bot).is_some_and(|(c, at)| at.elapsed() < CODE_TIME && crate::remote::constant_time_eq(c.as_bytes(), code.as_bytes()));
+                if right {
+                    let mut s = STATE.lock();
+                    s.codes.remove(bot);
+                    s.asking.insert(bot.into(), Asking { chat: chat.clone(), chat_name, user: from.id });
+                }
+                send(bot, &chat, Outgoing::text(if right { "Now allow this chat in DevCat on your computer." } else { "That code isn't right, or it's too old. Make a new one in DevCat." })).await;
+                e.changed();
+                return;
+            }
+            // strangers get no answer
+            if t.chat.is_empty() || chat != t.chat || from.id != t.user {
+                return;
+            }
+            if text.trim() == "/stop" {
+                e.stop(bot);
+                return reply("Stopping.".into()).await;
+            }
+            if text.trim() == "/start" {
+                return reply(format!("I'm {}. Write to me here; /stop stops what I'm doing.", b.name)).await;
+            }
+            if !t.allow_messages {
+                return reply("Giving me work from Telegram is off (DevCat → my page → Telegram).".into()).await;
+            }
+            // the open question of the bot, answered in words
+            let open = e.store.lock().chat(bot).iter().rev().find(|i| i.state == "open").filter(|i| i.kind == "question").cloned();
+            let r = match open.and_then(|i| Some((i.id.clone(), i.data["questions"][0]["question"].as_str()?.to_string()))) {
+                Some((id, q)) => {
+                    let mut a = serde_json::Map::new();
+                    a.insert(q, json!(text.trim()));
+                    e.answer(bot, &id, json!({ "answers": a }), "telegram")
+                }
+                None => e.send(bot, &text, &[], "telegram"),
+            };
+            if let Err(why) = r {
+                reply(why.to_string()).await;
+            }
+        }
+        Inbound::Press { chat, from, data, ack } => {
+            if t.chat.is_empty() || chat != t.chat || from.id != t.user {
+                return;
+            }
+            let done = press(e, &b, &data).unwrap_or_else(|why| why);
+            answered(token, &ack, &done).await;
+        }
+    }
+}
+
+async fn answered(token: &str, ack: &Ack, done: &str) {
+    let _ = Telegram::new(token).ack(ack, done).await;
+}
+
+/// A button under a message: checked against the settings as they are now.
+fn press(e: &Arc<Engine>, b: &Bot, data: &str) -> Result<String, String> {
+    let mut p = data.splitn(3, ':');
+    let (what, id, n) = (p.next().unwrap_or(""), p.next().unwrap_or(""), p.next().and_then(|n| n.parse::<usize>().ok()));
+    let item = e.store.lock().chat(&b.id).iter().find(|i| i.id == id).cloned().ok_or("That isn't there any more")?;
+    let (answer, said) = match (what, item.kind.as_str()) {
+        ("y" | "n", "approval") => {
+            if !b.telegram.allow_approvals {
+                return Err("Answering this from Telegram is off: answer in DevCat.".into());
+            }
+            (json!({ "decision": if what == "y" { "allow" } else { "deny" } }), if what == "y" { "✅ Allowed" } else { "❌ Not allowed" }.to_string())
+        }
+        ("o", "question") => {
+            let q = &item.data["questions"][0];
+            let label = q["options"][n.unwrap_or(usize::MAX)]["label"].as_str().ok_or("That isn't an answer")?;
+            let mut a = serde_json::Map::new();
+            a.insert(q["question"].as_str().unwrap_or("").into(), json!(label));
+            (json!({ "answers": a }), format!("✅ {label}"))
+        }
+        _ => return Err("Answer this in DevCat.".into()),
+    };
+    e.answer(&b.id, id, answer, "telegram").map_err(|e| e.to_string())?;
+    Ok(said)
+}
+
+/// What a new entry of the chat looks like on Telegram; None: it isn't sent.
+fn message(b: &Bot, i: &Item, needs: bool, quiet: bool) -> Option<Outgoing> {
+    let t = &b.telegram;
+    if !t.enabled || t.chat.is_empty() || (quiet && !needs) {
+        return None;
+    }
+    match i.kind.as_str() {
+        "text" | "say" if t.send_answers => Some(Outgoing::text(&i.text)),
+        "problem" if t.send_problems => Some(Outgoing::text(format!("⚠️ {}", i.text))),
+        "file" if t.send_files => Some(Outgoing::text(&i.text)),
+        "approval" if needs && t.send_questions => {
+            let detail = i.data["detail"].as_str().or(i.data["run"].as_str()).unwrap_or("");
+            // the whole of it must be readable before it can be allowed here
+            let whole = detail.chars().count() <= 1500;
+            let mut m = Outgoing::text(format!("🙋 {}\n\n{}", if i.data["run"].is_string() { i.text.as_str() } else { "May I do this?" }, detail.chars().take(1500).collect::<String>()));
+            if t.allow_approvals && whole {
+                m.buttons.push(vec![Button::action("Allow", &format!("y:{}", i.id)), Button::action("Don't allow", &format!("n:{}", i.id))]);
+            } else {
+                m.text.push_str("\n\nAnswer in DevCat.");
+            }
+            Some(m)
+        }
+        "question" if needs && t.send_questions => {
+            let mut m = Outgoing::text(format!("🙋 {}", i.text));
+            let questions = i.data["questions"].as_array().map_or(0, Vec::len);
+            if t.allow_messages && questions == 1 {
+                for (n, o) in i.data["questions"][0]["options"].as_array().into_iter().flatten().enumerate() {
+                    m.buttons.push(vec![Button::action(o["label"].as_str().unwrap_or("?"), &format!("o:{}:{n}", i.id))]);
+                }
+                m.text.push_str("\n\nPick one, or write your answer.");
+            } else {
+                m.text.push_str("\n\nAnswer in DevCat.");
+            }
+            Some(m)
+        }
+        "draft" | "change" if needs && t.send_questions => Some(Outgoing::text(format!("🙋 {}\n\nLook at it in DevCat.", i.text))),
+        _ => None,
+    }
+}
+
+pub fn tell(e: &Engine, b: &Bot, i: &Item, needs: bool) {
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    let quiet = between(&b.telegram.quiet_from, &b.telegram.quiet_to, now.hour() * 60 + now.minute(), false);
+    let Some(mut m) = message(b, i, needs, quiet) else { return };
+    m.text = crate::integrations::text::clip(&m.text, 3900);
+    let file = (i.kind == "file").then(|| e.file(&b.id, i.data["file"].as_str().unwrap_or("")).ok()).flatten();
+    let (id, chat, name) = (b.id.clone(), b.telegram.chat.clone(), i.data["name"].as_str().unwrap_or("file").to_string());
+    // (in the order they were said)
+    static ORDER: Lazy<tokio::sync::Mutex<()>> = Lazy::new(Default::default);
+    tokio::spawn(async move {
+        let _g = ORDER.lock().await;
+        match file {
+            Some(p) => {
+                if let (Some(token), Ok(bytes)) = (crate::secrets::get(&token_key(&id)), tokio::fs::read(p).await) {
+                    let _ = Telegram::new(&token).send_file(&chat, &name, bytes, &m.text).await;
+                }
+            }
+            None => send(&id, &chat, m).await,
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_goes_to_telegram() {
+        let mut b = Bot { telegram: TelegramSettings { enabled: true, chat: "1".into(), ..Default::default() }, ..Default::default() };
+        let item = |kind: &str, data: Value| Item { state: "open".into(), ..Engine::item(From::default(), kind, "hello", data) };
+        assert!(message(&b, &item("text", Value::Null), false, false).is_some());
+        // quiet hours: only what needs the user
+        assert!(message(&b, &item("text", Value::Null), false, true).is_none());
+        let ask = item("approval", json!({ "detail": "git push" }));
+        let m = message(&b, &ask, true, true).unwrap();
+        assert!(m.buttons.is_empty() && m.text.contains("Answer in DevCat"));
+        b.telegram.allow_approvals = true;
+        assert_eq!(message(&b, &ask, true, true).unwrap().buttons.len(), 1);
+        // one that can't be read whole is never allowed from there
+        assert!(message(&b, &item("approval", json!({ "detail": "x".repeat(1501) })), true, false).unwrap().buttons.is_empty());
+        // what a bot is told changes in DevCat only
+        for k in ["draft", "change"] {
+            assert!(message(&b, &item(k, Value::Null), true, false).unwrap().buttons.is_empty());
+        }
+        assert!(message(&b, &item("file", Value::Null), false, false).is_none(), "files are off at first");
+        b.telegram.chat.clear();
+        assert!(message(&b, &ask, true, false).is_none());
+    }
+}

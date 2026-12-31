@@ -73,6 +73,16 @@ pub fn main(args: &[String]) -> i32 {
                 }
                 None => Err(format!("Not a room id: {v:?}")),
             }),
+            // one of the user's bots (src/bots): the connection tools an unattended run gets, its
+            // project's memory, and the bots' own tools
+            "--bot" => value("--bot").and_then(|v| match room_id(&v) {
+                Some(id) => {
+                    scope.bot = Some(id);
+                    scope.unattended = true;
+                    Ok(())
+                }
+                None => Err(format!("Not a bot id: {v:?}")),
+            }),
             "-h" | "--help" | "help" => {
                 eprint!("{HELP}");
                 return 0;
@@ -111,6 +121,7 @@ pub fn main(args: &[String]) -> i32 {
     crate::agent_bridge::use_from(dir.clone());
     crate::memory::init(dir.clone());
     crate::todos::init(dir.clone());
+    crate::bots::client::init(dir.clone());
     // which DevCat Agent connections take delegated work (`agent_delegate` is offered only then)
     crate::ai::init(dir.clone());
     crate::mcp_audit::init(dir.clone());
@@ -212,6 +223,12 @@ pub(crate) fn tools_for(scope: &Scope, client: &str, in_app: bool) -> Vec<Arc<dy
     }
     let mut tools = crate::memory::tools::for_scope(scope, client);
     tools.extend(agent_tools::for_scope(scope));
+    // (never through the open DevCat: the bots have a process of their own)
+    if let Some(bot) = scope.bot.as_deref().filter(|_| !in_app) {
+        tools.extend(crate::bots::tools::for_bot(bot));
+    } else if !in_app {
+        tools.extend(crate::bots::tools::for_scope(scope, client));
+    }
     if scope.unattended {
         return tools;
     }
@@ -440,7 +457,8 @@ async fn logged(server: &Server, what: &str, name: &str, input: Value) -> ToolOu
             let cwd = std::env::current_dir().unwrap_or_default();
             let client = server.client.lock().clone();
             let limit = crate::mcp_gate::limit(t.as_ref(), &input);
-            match crate::agent_bridge::call(&scope, &client, name, &input, &cwd, limit).await {
+            let in_app = if name.starts_with("bot_") { None } else { crate::agent_bridge::call(&scope, &client, name, &input, &cwd, limit).await };
+            match in_app {
                 Some(out) => out,
                 None => call(t, input.clone()).await,
             }
@@ -556,7 +574,8 @@ fn instructions(server: &Server) -> String {
     // nothing about the To do list while it's off (the default): its tools aren't offered either
     let todo = if server.scope.unattended || !crate::todos::enabled() { "" } else { TODO };
     // first: agents cut long instructions (Claude Code does), and the brief and connection list run long
-    format!("{delegate}{brief}{todo}\n# Connections (DevCat)\n{}{rooms}", connections(&server.scope()))
+    let bots = crate::bots::tools::brief(&server.scope());
+    format!("{delegate}{bots}{brief}{todo}\n# Connections (DevCat)\n{}{rooms}", connections(&server.scope()))
 }
 
 /// Told to agents when the user lets them hand work to other models (`agent_delegate`): only when
