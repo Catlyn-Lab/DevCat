@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.45.0 - 2027-01-01
+
 - **Bots** (new, in the sidebar below AI Workspace): agents that work by themselves in a project, day and night, also while
   DevCat is closed.
   - Every project has an **Admin**: tell it in a chat what you need, and it makes the bots, gives them work and suggests
