@@ -122,7 +122,7 @@ export default function Welcome() {
           <div className="grid grid-cols-4 gap-2">
             <Card icon={<Smartphone className="size-5 text-accent" />} title="Mobile pairing" desc="Follow and answer your agents on your phone"
               onClick={() => useMobile.getState().show()} />
-            <Card icon={<Bot className="size-5 text-info" />} title="Agent bots" desc="Approve, ask and get results in Telegram or Discord"
+            <Card icon={<Bot className="size-5 text-info" />} title="Chat apps" desc="Approve, ask and get results in Telegram or Discord"
               onClick={openIntegrations} />
             <Card icon={<Cable className="size-5 text-ok" />} title="Sync MCP" desc="Your connections in Claude Code, Codex, Cursor and Gemini"
               onClick={openMcpSync} />

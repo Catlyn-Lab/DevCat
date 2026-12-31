@@ -948,6 +948,12 @@ async fn build(cwd: &str, provider_id: &str, session: Session, origin: &str, own
     if ghost.is_none() && connections {
         tools.add(devcat_harness::tools::ChatSearch { dir: sessions_dir()?.clone(), cwd: cwd.to_string(), current: Some(id.clone()) });
     }
+    // a bot's chat (bots/): talk to the user and its team, show files, make screenshots and PDFs
+    if let Some(bot) = origin.strip_prefix("bot:") {
+        for t in crate::bots::tools::for_bot(bot) {
+            tools.add_arc(t);
+        }
+    }
     // the rooms the user lets coding agents use (rooms_tools.rs)
     if ghost.is_none() && crate::rooms_tools::allowed_anywhere() {
         for t in crate::rooms_tools::tools("devcat-agent", false) {
@@ -1559,6 +1565,16 @@ pub async fn agent_sandbox() -> AppResult<SandboxInfo> {
 /// For scheduled jobs (agent_jobs.rs).
 pub async fn run_turn(session_id: &str, text: &str, policy: Policy, context_window: Option<u64>, sandbox: bool) -> AppResult<(String, Option<String>)> {
     let done = start_turn(session_id, text.to_string(), policy, None, vec![], context_window, Some(sandbox), None, None, false)
+        .await?
+        .ok_or_else(|| AppError::msg("The agent is still working. Stop it or wait for it to finish."))?;
+    let (end, error) = done.await.map_err(|e| AppError::msg(e.to_string()))?;
+    Ok((end.as_str().unwrap_or("error").to_string(), error))
+}
+
+/// [`run_turn`] for a bot (`bots/harness.rs`), with the model and effort the user gave it.
+pub async fn run_bot_turn(session_id: &str, text: &str, policy: Policy, model: Option<String>, context_window: Option<u64>, effort: Option<String>) -> AppResult<(String, Option<String>)> {
+    let effort = effort.map(|e| devcat_harness::Effort::parse(&e));
+    let done = start_turn(session_id, text.to_string(), policy, model, vec![], context_window, None, effort, None, false)
         .await?
         .ok_or_else(|| AppError::msg("The agent is still working. Stop it or wait for it to finish."))?;
     let (end, error) = done.await.map_err(|e| AppError::msg(e.to_string()))?;

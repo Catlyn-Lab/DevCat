@@ -277,6 +277,25 @@ pub fn set_pair_asker(f: impl Fn(PairRequest) + Send + Sync + 'static) {
     let _ = ASK.set(Box::new(f));
 }
 
+/// To the phones that may answer (`mcp_gate::may_answer`: full access, never another computer).
+fn to_answering_phones(event: &str, payload: Value) {
+    connected_clients().into_iter().filter(|c| crate::mcp_gate::may_answer(c)).for_each(|c| c.send_event(event, payload.clone()));
+}
+
+/// The computers that ask to pair without a code, for a phone that connects meanwhile.
+pub(crate) fn pair_asks() -> Vec<PairRequest> {
+    REMOTE.get().map(|r| r.pending.lock().iter().filter(|p| p.number.is_some()).cloned().collect()).unwrap_or_default()
+}
+
+/// A phone's answer. Only to those: one with a pairing code is answered at the computer, where the
+/// code is.
+pub(crate) async fn answer_pair_ask(id: String, access: Option<String>) -> AppResult<()> {
+    if !pair_asks().iter().any(|p| p.request_id == id) {
+        return Err(AppError::msg("It doesn't ask any more"));
+    }
+    remote_pair_answer(id, access).await
+}
+
 struct AppBackend;
 
 #[async_trait::async_trait]
@@ -322,12 +341,25 @@ impl Backend for AppBackend {
         if let Some(ask) = ASK.get() {
             ask(req.clone());
         }
+        // one that asks from Tailscale: a phone with full access may answer too, after comparing
+        // the number (the note names neither: it may go to chat apps, which can't answer)
+        if req.number.is_some() {
+            to_answering_phones("pair-ask", json!(req));
+            crate::rt::spawn(async { crate::notify::job("DevCat: needs you", "Another computer asks to pair with this one. Compare the number in DevCat or DevCat Mobile.", true).await });
+        }
         let answer = tokio::time::timeout(APPROVE_TIMEOUT, rx).await.ok().and_then(Result::ok).flatten();
         rm.approvals.lock().remove(&req.request_id);
         rm.pending.lock().retain(|p| p.request_id != req.request_id);
         crate::events::emit("remote-pair-resolved", json!({ "requestId": req.request_id }));
+        if req.number.is_some() {
+            to_answering_phones("pair-ask-resolved", json!({ "requestId": req.request_id }));
+        }
         push_status();
         answer
+    }
+
+    async fn own_computer(&self, addr: &str) -> bool {
+        tailscale::is_own(addr).await
     }
 
     fn host_info(&self) -> HostInfo {

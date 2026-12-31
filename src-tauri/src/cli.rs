@@ -132,6 +132,12 @@ pub fn main(args: &[String]) -> Option<i32> {
         }
         // no console attached: stdin / stdout are the agent's pipes
         "mcp" => crate::mcp_server::main(&args[1..]),
+        // the bots' process, and a bot's DevCat tools as commands (src/bots)
+        "bots" => crate::bots::host::main(&args[1..]),
+        "bot" => {
+            attach_console();
+            crate::bots::tools::cli_main(&args[1..])
+        }
         // dev builds: `pnpm dev:copy-data` (devdata.rs)
         "dev-copy-data" if cfg!(debug_assertions) => {
             attach_console();
@@ -536,7 +542,8 @@ async fn serve(o: Opts, approve: String, interactive: bool, dir: PathBuf) -> i32
             _ = tokio::signal::ctrl_c() => return 0,
             _ = term.recv() => return 0,
             Some(req) = req_rx.recv() => {
-                if approve == "ask" {
+                // (one without a code is always asked about: `--allow` is for who has the code)
+                if approve == "ask" || req.number.is_some() {
                     let first = asking.is_empty();
                     asking.push(req);
                     if first {
@@ -667,6 +674,9 @@ fn access_word(a: &str) -> &'static str {
 
 fn ask(r: &PairRequest) {
     let from = r.addr.as_deref().map(|a| format!(" from {a}")).unwrap_or_default();
+    if let Some(n) = &r.number {
+        println!("\n{} ({}){from} asks to pair, without a code. It shows this number: {n}. Another number, or you didn't ask? Answer n.", r.name, r.platform);
+    }
     println!("\n{} ({}){from} wants to pair. Allow it? [f]ull access / [r]ead-only / [n]o", r.name, r.platform);
 }
 

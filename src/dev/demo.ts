@@ -2,6 +2,7 @@
 // that need a database, VPN, cluster or agent with made-up data; everything else (git, files)
 // still goes to the Rust devbridge. Nothing here is real: names, hosts and rows are invented.
 import { demoComputers } from "./demoComputers";
+import { demoBots } from "./demoBots";
 import type {
   Bookmark, ColumnInfo, ConnectionConfig, GithubImageAlways, NetProfile, NetStatus, Note, Project, QueryResult, TableDataPage, TableStructure, TreeNode,
 } from "../lib/types";
@@ -390,6 +391,7 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
   if (c !== undefined) return c;
   switch (cmd) {
     case "list_projects": return projects;
+    case "bots_call": return args.computer ? null : demoBots(String(args.cmd), (args.args ?? {}) as Record<string, unknown>, emit);
     case "list_connections": return connections;
     case "list_bookmarks": return bookmarks;
     case "add_bookmark": {

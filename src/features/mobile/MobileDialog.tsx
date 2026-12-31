@@ -369,7 +369,7 @@ function NotifyTab() {
   );
 }
 
-/** Where else notifications go: Discord / Slack / plain webhooks, and the chats linked in Agent bots. */
+/** Where else notifications go: Discord / Slack / plain webhooks, and the chats linked in Chat apps. */
 function ChannelsSection() {
   useEffect(() => startIntegrations(), []);
   const status = useIntegrations((s) => s.status);
@@ -418,7 +418,7 @@ function ChannelsSection() {
       <div className="text-[12px] text-muted">
         {notifying ? `${notifying} linked chat${notifying === 1 ? "" : "s"} also get${notifying === 1 ? "s" : ""} these. ` : ""}
         To answer approvals, send requests and get results from a chat app, link a chat in{" "}
-        <button className="text-accent hover:underline" onClick={() => { useMobile.getState().close(); openIntegrations(); }}>Agent bots</button>.
+        <button className="text-accent hover:underline" onClick={() => { useMobile.getState().close(); openIntegrations(); }}>Chat apps</button>.
       </div>
     </Section>
   );

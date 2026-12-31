@@ -220,7 +220,7 @@ async fn run(call: Call) -> Reply {
     if crate::mcp_gate::paused() {
         return Reply::of(ToolOutput::err(crate::mcp_gate::PAUSED));
     }
-    let scope = Scope { project: call.project.clone(), folder: call.folder.clone(), mcp: true, unattended, room: call.room.clone(), ssh: !unattended, review: !unattended, agent: Some(call.client.clone()) };
+    let scope = Scope { project: call.project.clone(), folder: call.folder.clone(), mcp: true, unattended, room: call.room.clone(), bot: None, ssh: !unattended, review: !unattended, agent: Some(call.client.clone()) };
     let tool = crate::mcp_server::tools_for(&scope, &call.client, true).into_iter().find(|t| t.spec().name == call.tool);
     let Some(tool) = tool else { return Reply::unknown() };
     run_tool(tool.as_ref(), call).await

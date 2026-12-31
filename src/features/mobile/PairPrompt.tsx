@@ -41,8 +41,14 @@ export function PairPrompt() {
             </div>
           </div>
         </div>
+        {req.number && (
+          <div className="space-y-1 rounded-md border border-accent/50 bg-accent/5 px-3 py-2.5 text-center">
+            <div className="text-[12px] text-muted">{req.name} must show the same number:</div>
+            <div className="font-mono text-2xl font-semibold tracking-widest">{req.number}</div>
+          </div>
+        )}
         <p className="text-[12px] text-muted">
-          It has this computer's pairing code. It will see your connections, agents, VPNs and clusters, and with full access it can run queries, edit data and type into terminals. Passwords never leave this computer.
+          {req.number ? "It asks from your own Tailscale network. " : "It has this computer's pairing code. "}It will see your connections, agents, VPNs and clusters, and with full access it can run queries, edit data and type into terminals. Passwords never leave this computer.
         </p>
         <div className="flex rounded-md border border-line bg-app p-0.5">
           {(["full", "readonly"] as Access[]).map((a) => (
@@ -51,7 +57,7 @@ export function PairPrompt() {
             </button>
           ))}
         </div>
-        <p className="text-[11px] text-faint">Didn't scan a code just now? Click Deny.</p>
+        <p className="text-[11px] text-faint">{req.number ? "Another number, or you didn't ask for this just now? Click Deny." : "Didn't scan a code just now? Click Deny."}</p>
       </div>
     </Dialog>
   );

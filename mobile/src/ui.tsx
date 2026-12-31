@@ -3,6 +3,7 @@
 import clsx from "clsx";
 import { ChevronLeft, ChevronRight, FileText, FolderOpen, Loader2, MessageCircle, MoreHorizontal, TerminalSquare, Wrench, X } from "lucide-react";
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref, type RefObject, type TextareaHTMLAttributes } from "react";
+import { useBotsWaiting } from "./lib/bots";
 import { holdBack, nav, openOffer, useApp, waitingCount } from "./lib/store";
 import type { TabRoot } from "./lib/types";
 
@@ -15,7 +16,7 @@ const TABS: { id: TabRoot; label: string; icon: ReactNode }[] = [
 ];
 
 export function TabBar({ active }: { active: TabRoot }) {
-  const waiting = useApp(waitingCount);
+  const waiting = useApp(waitingCount) + useBotsWaiting();
   return (
     <nav className="flex shrink-0 justify-around border-t border-line bg-panel pt-1.5" style={{ paddingBottom: "max(10px, env(safe-area-inset-bottom))" }}>
       {TABS.map((t) => (

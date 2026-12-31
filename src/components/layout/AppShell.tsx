@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AppWindow, ArrowUpCircle, Cable, ChevronDown, Crosshair, DoorOpen, Folder, Ghost, Layers, FolderPlus, GitBranch, ListChecks, LogOut, Monitor, MousePointerClick, NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Shield, SquareArrowOutUpRight, Ticket, Trash2, Users } from "lucide-react";
+import { AppWindow, ArrowUpCircle, Bot, Cable, ChevronDown, Crosshair, DoorOpen, Folder, Ghost, Layers, FolderPlus, GitBranch, ListChecks, LogOut, Monitor, MousePointerClick, NotebookPen, PanelLeftClose, PanelLeftOpen, Plus, Shield, SquareArrowOutUpRight, Ticket, Trash2, Users } from "lucide-react";
 import { openGhostChat } from "../../features/agent/ghost";
 import { useEffect, useState, type ReactNode } from "react";
 import { Group, Panel, Separator, usePanelRef } from "react-resizable-panels";
@@ -64,6 +64,9 @@ import { TerminalHostDialog } from "../../features/terminal/TerminalHostDialog";
 import "../../features/terminal/memoryGuard";
 import { openQuickOpen, QuickOpen, useQuickOpen } from "../../features/files/QuickOpen";
 import { openTab, useTabs } from "../../store/tabs";
+import BotsPanel, { BotsActions } from "../../features/bots/BotsPanel";
+import { FindBotsDialog } from "../../features/bots/FindBots";
+import { startBots, useBots, waiting } from "../../features/bots/store";
 import { useUi, type SidebarView } from "../../store/ui";
 import { IconButton } from "../ui";
 import { AiTerminalIcon } from "../ui/AppIcons";
@@ -104,6 +107,7 @@ export default function AppShell() {
   useEffect(() => installTabShortcuts(), []);
   useEffect(() => startMobileStatus(), []);
   useEffect(() => startComputers(), []);
+  useEffect(() => startBots(), []);
   useEffect(() => {
     startRooms();
     void useRooms.getState().refresh(false).catch(() => {});
@@ -227,6 +231,7 @@ export default function AppShell() {
       <MemoryPairPrompt />
       <PairPrompt />
       <AddComputerDialog />
+      <FindBotsDialog />
       <ShortcutsDialog />
       <TerminalHostDialog />
       <FolderDialog />
@@ -257,6 +262,8 @@ function ActivityBar() {
   useEffect(() => { void useTodos.getState().load(todoFocus); }, [todoFocus]);
   // (not while the To do list is off: agents don't keep it then, so what it says may be old)
   const waitingOnYou = useTodos((s) => (s.enabled ? s.list?.items.filter((i) => i.group === "waiting_on_you").length ?? 0 : 0));
+  // The user's bots: a dot while one waits for an answer.
+  const botsWait = useBots((s) => waiting(s.states[""]));
   const item = (v: SidebarView, icon: ReactNode, title: string) => (
     <button
       data-tour={`sidebar-${v}`}
@@ -274,6 +281,7 @@ function ActivityBar() {
   return (
     <div className="glass-side flex w-11 shrink-0 flex-col items-center border-r border-line bg-app pt-1">
       {item("claude", <AiTerminalIcon className="size-5" />, "AI Workspace")}
+      {item("bots", <span className="relative"><Bot className="size-5" />{botsWait > 0 && <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-warn" />}</span>, botsWait > 0 ? `Bots: ${botsWait} waiting for you` : "Bots: agents that work by themselves in your projects")}
       {item("connections", <Cable className="size-5" />, "Connections")}
       {item("network", <Shield className="size-5" />, "VPN & SSH tunnels")}
       {item("git", <GitBranch className="size-5" />, "Git repositories")}
@@ -301,12 +309,13 @@ function Sidebar() {
     <div className="flex h-full flex-col bg-panel">
       <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-3">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-          {sidebar === "connections" ? "Connections" : sidebar === "network" ? "VPN & Tunnels" : sidebar === "claude" ? "AI Workspace" : sidebar === "git" ? "Git" : sidebar === "notes" ? "Notes" : sidebar === "todos" ? "To do" : sidebar === "tickets" ? "Tickets" : sidebar === "computers" ? "Computers" : "Rooms"}
+          {sidebar === "connections" ? "Connections" : sidebar === "network" ? "VPN & Tunnels" : sidebar === "claude" ? "AI Workspace" : sidebar === "bots" ? "Bots" : sidebar === "git" ? "Git" : sidebar === "notes" ? "Notes" : sidebar === "todos" ? "To do" : sidebar === "tickets" ? "Tickets" : sidebar === "computers" ? "Computers" : "Rooms"}
         </span>
         {sidebar === "connections" && (
           <IconButton title="New connection" onClick={() => openDialog(null)}><Plus className="size-4" /></IconButton>
         )}
         {sidebar === "claude" && <ProviderPicker />}
+        {sidebar === "bots" && <BotsActions />}
         {sidebar === "notes" && (
           <IconButton title="New note" onClick={() => void createNote()}><Plus className="size-4" /></IconButton>
         )}
@@ -324,7 +333,7 @@ function Sidebar() {
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-hidden">
-        {sidebar === "connections" ? <ConnectionsSidebar /> : sidebar === "network" ? <NetworkPanel /> : sidebar === "claude" ? <ClaudePanel /> : sidebar === "git" ? <GitPanel /> : sidebar === "notes" ? <NotesPanel /> : sidebar === "todos" ? <TodoPanel /> : sidebar === "tickets" ? <TicketsPanel /> : sidebar === "computers" ? <ComputersPanel /> : <RoomsPanel />}
+        {sidebar === "connections" ? <ConnectionsSidebar /> : sidebar === "network" ? <NetworkPanel /> : sidebar === "claude" ? <ClaudePanel /> : sidebar === "bots" ? <BotsPanel /> : sidebar === "git" ? <GitPanel /> : sidebar === "notes" ? <NotesPanel /> : sidebar === "todos" ? <TodoPanel /> : sidebar === "tickets" ? <TicketsPanel /> : sidebar === "computers" ? <ComputersPanel /> : <RoomsPanel />}
       </div>
     </div>
   );

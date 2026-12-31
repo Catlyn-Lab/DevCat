@@ -41,7 +41,7 @@ export function LinkPrompt() {
         <p className="text-[12px] text-muted">
           {req.user.name} sent the link code. They'll be able to {can.join(", ")} for <span className="font-mono text-fg">{req.folder}</span>. Others in the chat are ignored.
         </p>
-        <p className="text-[11px] text-faint">Didn't send a code just now? Click Deny. (Settings → Agent bots)</p>
+        <p className="text-[11px] text-faint">Didn't send a code just now? Click Deny. (Settings → Chat apps)</p>
       </div>
     </Dialog>
   );

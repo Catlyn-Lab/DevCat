@@ -23,7 +23,7 @@ const PAIR_MAX_ATTEMPTS: u32 = 5;
 const MAX_QUEUED_OUTPUT: usize = 4 * 1024 * 1024;
 
 /// Events every phone gets.
-const BROADCAST_EVENTS: &[&str] = &["pty-exit", "agent-status", "agent-gone", "agent-chat", "agent-chat-gone", "agent-notify", "net-status", "net-traffic", "net-log", "keep-awake", "remote-pty-opened"];
+const BROADCAST_EVENTS: &[&str] = &["pty-exit", "agent-status", "agent-gone", "agent-chat", "agent-chat-gone", "agent-notify", "net-status", "net-traffic", "net-log", "keep-awake", "remote-pty-opened", "bots-event"];
 /// Events only the phone that started the stream gets (matched on `streamId`).
 const STREAM_EVENTS: &[&str] = &["k8s-log", "k8s-log-end", "k8s-watch"];
 
@@ -35,6 +35,10 @@ pub struct PairRequest {
     pub name: String,
     pub platform: String,
     pub addr: Option<String>,
+    /// It has no pairing code, but asks from the user's own Tailscale network: the number it shows
+    /// too ([`devcat_remote_proto::pair_number`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -42,6 +46,11 @@ pub trait Backend: Send + Sync + 'static {
     async fn call(&self, client: &Arc<Client>, cmd: &str, args: Value) -> Result<Value, Value>;
     /// Ask the user whether this phone may pair. `Some(access)` = allowed.
     async fn approve(&self, req: PairRequest) -> Option<String>;
+    /// Whether this address ("ip:port") is another of the user's own computers on Tailscale: only
+    /// those may ask to pair without a code, or hear what this computer is.
+    async fn own_computer(&self, _addr: &str) -> bool {
+        false
+    }
     fn host_info(&self) -> HostInfo;
     /// Phones connected / disconnected / paired.
     fn changed(&self);
@@ -201,6 +210,17 @@ pub fn conn_path(conn: &Connection) -> Option<ConnPath> {
     Some(ConnPath { direct: p.is_ip(), rtt_ms: p.rtt().as_millis() as u64, relay })
 }
 
+/// Whether a computer without a code asks the user now, and when the last ones did.
+type Asks = (bool, Vec<Instant>);
+const ASKS_WINDOW: std::time::Duration = std::time::Duration::from_secs(600);
+const MAX_ASKS: usize = 5;
+struct Asking<'a>(&'a Mutex<Asks>);
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.0.lock().0 = false;
+    }
+}
+
 struct Pairing {
     code: String,
     /// What the browser link carries instead of the code (never sent over the network).
@@ -233,6 +253,7 @@ pub struct Host {
     pub store: Arc<RemoteStore>,
     backend: Arc<dyn Backend>,
     pairing: Mutex<Option<Pairing>>,
+    asks: Mutex<Asks>,
     clients: Mutex<HashMap<u64, Arc<Client>>>,
     next_id: AtomicU64,
     running: Mutex<Option<Running>>,
@@ -252,6 +273,7 @@ impl Host {
             store,
             backend,
             pairing: Mutex::new(None),
+            asks: Mutex::new((false, Vec::new())),
             clients: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             running: Mutex::new(None),
@@ -473,10 +495,37 @@ impl Host {
         }
     }
 
+    /// Whether a computer without a code may ask the user now: one of the user's own, one at a time,
+    /// and not again and again.
+    async fn may_ask(&self, addr: Option<&str>) -> Result<Asking<'_>, String> {
+        if !self.backend.own_computer(addr.unwrap_or("")).await {
+            return Err("Only your own computers on Tailscale can pair without a code. On that computer open DevCat → Mobile, click New code, then Copy link, and use the link here.".into());
+        }
+        let mut a = self.asks.lock();
+        a.1.retain(|t| t.elapsed() < ASKS_WINDOW);
+        if a.0 {
+            return Err("Another device is asking there right now. Answer that first, then try again.".into());
+        }
+        if a.1.len() >= MAX_ASKS {
+            return Err("It was asked too often. Wait a few minutes, or use a pairing link.".into());
+        }
+        a.0 = true;
+        a.1.push(Instant::now());
+        Ok(Asking(&self.asks))
+    }
+
+    pub(crate) async fn is_own_computer(&self, addr: &str) -> bool {
+        self.backend.own_computer(addr).await
+    }
+
+    pub(crate) fn host_info(&self) -> HostInfo {
+        self.backend.host_info()
+    }
+
     /// Ask the user on the computer, then remember the phone. `gone` resolves if the phone
     /// gives up while waiting. Returns the saved device, or the reason it wasn't.
-    pub(crate) async fn approve_new(&self, mut d: Device, addr: Option<String>, gone: impl std::future::Future<Output = ()> + Send) -> Result<Device, String> {
-        let req = PairRequest { request_id: uuid::Uuid::new_v4().to_string(), device_id: d.id.clone(), name: d.name.clone(), platform: d.platform.clone(), addr: addr.clone() };
+    pub(crate) async fn approve_new(&self, mut d: Device, addr: Option<String>, number: Option<String>, gone: impl std::future::Future<Output = ()> + Send) -> Result<Device, String> {
+        let req = PairRequest { request_id: uuid::Uuid::new_v4().to_string(), device_id: d.id.clone(), name: d.name.clone(), platform: d.platform.clone(), addr: addr.clone(), number };
         let answer = tokio::select! {
             a = self.backend.approve(req) => a,
             _ = gone => None,
@@ -516,6 +565,22 @@ impl Host {
             Some(d) => Ok(d),
             None => match pair_code {
                 None => Err(format!("This device isn't paired with {}. On the computer open DevCat → Mobile and pair it again with a new code.", self.backend.host_info().name)),
+                Some(code) if code == devcat_remote_proto::ASK_CODE => match self.may_ask(addr.as_deref()).await {
+                    Err(why) => Err(why),
+                    Ok(_one) => {
+                        // (without the number the user couldn't tell which device asks)
+                        let Some(number) = devcat_remote_client::client::session_number(&conn) else { return };
+                        if write_frame(&mut send, &HostMsg::Pairing { host_name: self.backend.host_info().name }).await.is_err() {
+                            return;
+                        }
+                        let new = Device { id: device_id.clone(), name, platform, access: String::new(), paired_at: 0, last_seen: None, kind: "app".into(), secret: None };
+                        let c2 = conn.clone();
+                        self.approve_new(new, addr.clone(), Some(number), async move {
+                            c2.closed().await;
+                        })
+                        .await
+                    }
+                },
                 Some(code) if !self.take_code(&code) => Err("The pairing code is wrong or expired. On the computer click New code and scan again.".into()),
                 Some(_) => {
                     let host_name = self.backend.host_info().name;
@@ -526,7 +591,7 @@ impl Host {
                     let kind = if hello.3 == "web" { "browser" } else { "app" };
                     let new = Device { id: device_id.clone(), name, platform, access: String::new(), paired_at: 0, last_seen: None, kind: kind.into(), secret: None };
                     let c2 = conn.clone();
-                    self.approve_new(new, addr.clone(), async move {
+                    self.approve_new(new, addr.clone(), None, async move {
                         c2.closed().await;
                     })
                     .await
@@ -741,6 +806,85 @@ pub(crate) mod tests {
                 return port;
             }
         }
+    }
+
+    /// The user's own computer asks (127.0.0.1 stands in for its Tailscale address): it waits with
+    /// a number until the user answers.
+    struct AskBackend {
+        own: bool,
+        number: tokio::sync::watch::Sender<Option<String>>,
+        answer: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl Backend for AskBackend {
+        async fn call(&self, _: &Arc<Client>, _: &str, _: Value) -> Result<Value, Value> {
+            Ok(Value::Null)
+        }
+        async fn approve(&self, req: PairRequest) -> Option<String> {
+            self.number.send_replace(req.number);
+            self.answer.notified().await;
+            Some("full".into())
+        }
+        async fn own_computer(&self, addr: &str) -> bool {
+            self.own && addr.starts_with("127.0.0.1:")
+        }
+        fn host_info(&self) -> HostInfo {
+            HostInfo { id: String::new(), name: "Test Mac".into(), os: "macos".into(), app_version: "0".into(), addrs: vec![], relay: None, home: None }
+        }
+        fn changed(&self) {}
+        async fn disconnected(&self, _: &Arc<Client>) {}
+    }
+
+    #[tokio::test]
+    async fn own_computers_pair_with_a_number_instead_of_a_code() {
+        use devcat_remote_client::client::session_number;
+        use devcat_remote_proto::ASK_CODE;
+        async fn hello(host_id: &str, port: u16) -> (Endpoint, Connection, iroh::endpoint::SendStream, iroh::endpoint::RecvStream, HostMsg) {
+            let ep = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).secret_key(SecretKey::generate()).bind().await.unwrap();
+            let addr = EndpointAddr::new(host_id.parse().unwrap()).with_ip_addr(format!("127.0.0.1:{port}").parse().unwrap());
+            let conn = ep.connect(addr, ALPN).await.unwrap();
+            let (mut send, mut recv) = conn.open_bi().await.unwrap();
+            write_frame(&mut send, &ClientMsg::Hello { name: "Laptop".into(), platform: "macos".into(), app_version: "1".into(), pair_code: Some(ASK_CODE.into()) }).await.unwrap();
+            let first = read_frame(&mut recv).await.unwrap().unwrap();
+            (ep, conn, send, recv, first)
+        }
+        let (number, mut asked) = tokio::sync::watch::channel(None);
+        let backend = Arc::new(AskBackend { own: true, number, answer: Default::default() });
+        let host = Host::new(tmp_store(), backend.clone());
+        let port = free_port();
+        host.start(port, false, None).await.unwrap();
+        let id = host.endpoint_id().unwrap();
+        // asking doesn't touch a pairing code that waits
+        let (code, _, _) = host.pair_start();
+
+        let (_ep, conn, _send, mut recv, first) = hello(&id, port).await;
+        assert!(matches!(first, HostMsg::Pairing { .. }), "{first:?}");
+        asked.changed().await.unwrap();
+        let shown = asked.borrow().clone().unwrap();
+        assert_eq!(Some(shown.clone()), session_number(&conn), "both sides show the same number");
+        assert_eq!(shown.len(), 7);
+
+        // another one meanwhile: only one asks at a time
+        let (_e2, c2, _s2, _r2, second) = hello(&id, port).await;
+        assert!(matches!(second, HostMsg::Denied { ref reason } if reason.contains("right now")), "{second:?}");
+        assert_ne!(session_number(&c2), Some(shown), "another session, another number");
+
+        backend.answer.notify_one();
+        let m: HostMsg = read_frame(&mut recv).await.unwrap().unwrap();
+        assert!(matches!(m, HostMsg::Welcome { ref device, .. } if device.access == "full"), "{m:?}");
+        assert!(host.take_code(&code), "the code still works");
+        host.stop().await;
+
+        // from anywhere else: refused, and nobody is asked
+        let (number, asked) = tokio::sync::watch::channel(None);
+        let host = Host::new(tmp_store(), Arc::new(AskBackend { own: false, number, answer: Default::default() }));
+        let port = free_port();
+        host.start(port, false, None).await.unwrap();
+        let (_e, _c, _s, _r, m) = hello(&host.endpoint_id().unwrap(), port).await;
+        assert!(matches!(m, HostMsg::Denied { ref reason } if reason.contains("Tailscale")), "{m:?}");
+        assert!(!asked.has_changed().unwrap() && host.store.devices().is_empty());
+        host.stop().await;
     }
 
     #[tokio::test]

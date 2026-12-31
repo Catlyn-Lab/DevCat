@@ -110,4 +110,12 @@ export type Route =
   | { s: "files"; dir: string; root?: string }
   | { s: "file"; path: string; root?: string }
   /** Changes, commit and push of the repository `cwd` is in; without it, the projects to pick from. */
-  | { s: "git"; cwd?: string };
+  | { s: "git"; cwd?: string }
+  /** The user's bots (bots.tsx): a project's team, one bot's chat, a task's steps, and what a bot
+   *  is told. */
+  | { s: "botteam"; projectId: string }
+  | { s: "botchat"; botId: string }
+  | { s: "botjob"; botId: string; job: string }
+  | { s: "botabout"; botId: string }
+  /** The first bots of the computer: which project. */
+  | { s: "botstart" };

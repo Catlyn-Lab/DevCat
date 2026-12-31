@@ -3,7 +3,7 @@
 //!
 //! Commands (all errors are user-facing strings):
 //!   m_info, m_set_name, m_machines, m_pair, m_call, m_connect, m_disconnect, m_forget,
-//!   m_set_addrs, m_network_changed, m_resume, m_download, m_open_file, m_visible, m_background, m_background_set,
+//!   m_set_addrs, m_network_changed, m_resume, m_download, m_open_file, m_open_data, m_visible, m_background, m_background_set,
 //!   m_battery_settings
 //! Events: `m-conn` ({ id, state: connecting|online|offline, error? }),
 //!         `m-event` ({ id, event, payload }), `m-pair` ({ stage, hostName }),
@@ -306,6 +306,27 @@ async fn m_open_file(app: State<'_, App>, handle: tauri::AppHandle, id: String, 
     ka.view_file(&file.to_string_lossy(), mime_for(&name))
 }
 
+/// Open a file the page already has (`data`: base64), like a PDF a bot made: the same as
+/// `m_open_file` from there on.
+#[tauri::command]
+async fn m_open_data(handle: tauri::AppHandle, name: String, data: String) -> Result<(), String> {
+    use base64::Engine as _;
+    let ka = handle.keep_alive();
+    if !ka.supported() {
+        return Err("Opening a file in another app is for Android. Open it on the computer.".into());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).map_err(|e| e.to_string())?;
+    let root = handle.path().app_cache_dir().map_err(|e| e.to_string())?.join("open");
+    remove_old_opens(&root);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = root.join(stamp.to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let name = safe_name(&name);
+    let file = dir.join(&name);
+    std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    ka.view_file(&file.to_string_lossy(), mime_for(&name))
+}
+
 /// The same commands without Tauri, for the browser bridge (examples/bridge.rs).
 pub async fn bridge_call(app: &App, version: &str, cmd: &str, args: Value) -> Result<Value, Value> {
     let s = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
@@ -429,7 +450,7 @@ pub fn run() {
             app.manage(App { client, store });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![m_info, m_set_name, m_machines, m_pair, m_connect, m_call, m_disconnect, m_forget, m_set_addrs, m_network_changed, m_resume, m_download, m_open_file, m_visible, m_background, m_background_set, m_battery_settings])
+        .invoke_handler(tauri::generate_handler![m_info, m_set_name, m_machines, m_pair, m_connect, m_call, m_disconnect, m_forget, m_set_addrs, m_network_changed, m_resume, m_download, m_open_file, m_open_data, m_visible, m_background, m_background_set, m_battery_settings])
         .run(tauri::generate_context!())
         .expect("error while running DevCat Mobile");
 }

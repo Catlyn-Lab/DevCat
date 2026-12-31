@@ -100,9 +100,11 @@ jobs:
         working-directory: src-tauri
         # RUSTSEC-2026-0459: SQLite's CVE-2026-119375, fixed in libsqlite3-sys 0.39; sqlx 0.9.1
         # only allows 0.37.
+        # RUSTSEC-2026-0724, -0740 (phone app): zbus is only in a Linux build, and the app is built
+        # for Android and iOS. The fixed zbus 6.10 needs a newer libc than the app pins.
         run: |
           cargo audit --ignore RUSTSEC-2026-0459
-          cargo audit --file ../mobile/src-tauri/Cargo.lock
+          cargo audit --file ../mobile/src-tauri/Cargo.lock --ignore RUSTSEC-2026-0724 --ignore RUSTSEC-2026-0740
           cargo audit --file ../mobile/web-iroh/Cargo.lock
       - name: pnpm audit
         if: always()

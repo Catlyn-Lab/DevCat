@@ -23,7 +23,7 @@ interface ComputersStore {
   /** How each computer's connection travels (direct / relay, round-trip time), for the badge on its tabs. */
   paths: Record<string, ConnPath | null>;
   /** Pairing progress: waiting for the other side's user to click Allow. */
-  pairStage: { stage: string; hostName?: string } | null;
+  pairStage: { stage: string; hostName?: string; /** Without a code: what both sides show. */ number?: string | null } | null;
   load: () => Promise<void>;
   set: (computers: Computer[]) => void;
 }
@@ -70,7 +70,7 @@ export function startComputers() {
   void listen<{ computer: string; path: ConnPath | null }>("computer-path", (e) => {
     useComputers.setState((s) => ({ paths: { ...s.paths, [e.payload.computer]: e.payload.path } }));
   });
-  void listen<{ stage: string; hostName?: string }>("computer-pair", (e) => {
+  void listen<{ stage: string; hostName?: string; number?: string | null }>("computer-pair", (e) => {
     useComputers.setState({ pairStage: e.payload.stage === "done" ? null : e.payload });
   });
 }

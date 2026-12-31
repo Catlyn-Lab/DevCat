@@ -587,7 +587,7 @@ pub async fn start(cwd: &str, opts: StartOptions, owner: &str) -> AppResult<Stri
 /// A connection's own arguments without the ones that choose permissions: a chat's permission
 /// mode is the one it's started with (`StartOptions::permission_mode`, which a phone may only
 /// pick as the dispatcher allows), never one a connection's arguments add behind it.
-fn without_permission_args(args: Vec<String>) -> Vec<String> {
+pub(super) fn without_permission_args(args: Vec<String>) -> Vec<String> {
     let mut out = Vec::with_capacity(args.len());
     let mut it = args.into_iter();
     while let Some(a) = it.next() {

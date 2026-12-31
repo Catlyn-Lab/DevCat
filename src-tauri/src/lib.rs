@@ -10,6 +10,7 @@ mod agent_ssh;
 mod agent_tools;
 mod ai;
 mod bookmarks;
+mod bots;
 mod claude;
 mod cli;
 mod commands;
@@ -148,6 +149,7 @@ fn init_backend(dir: std::path::PathBuf) {
     agent_bridge::start(dir.clone());
     // agents' MCP configs point at this program: right again if DevCat moved, and kept so
     mcp_sync::watch();
+    bots::init(dir.clone());
     rooms::init(dir);
     // run folders of a DevCat that was killed
     rooms_hermes::init();
@@ -252,6 +254,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            // the bots (sidebar → Bots)
+            bots::bots_call,
             // page review (the Review tab)
             review::commands::review_start,
             review::commands::review_place,
@@ -505,6 +509,8 @@ pub fn run() {
             remote::remote_reset_identity,
             computers::computers_list,
             computers::computers_pair,
+            computers::computers_find,
+            computers::computers_ask,
             computers::computers_rename,
             computers::computers_forget,
             computers::computers_connect,

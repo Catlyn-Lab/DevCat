@@ -1,0 +1,608 @@
+// The user's bots on the phone: a project's team, each bot's chat (what it did and what it needs,
+// in a few words) with its cards to answer, the steps behind a task, their last 24 hours, and what
+// a bot is told. Setting bots up stays at the computer; a rule changes here only by saying yes to
+// the Admin's card.
+import clsx from "clsx";
+import { ArrowDown, ArrowUp, ArrowUpRight, Bell, BellOff, Bot as BotIcon, Check, ChevronRight, CircleHelp, Clock, FileText, ImagePlus, Info, ListTree, OctagonX, Paperclip, PencilLine, Play, Power, Send, ShieldQuestion, Square, TriangleAlert, Users, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { whenNext } from "../../../src/features/agent/scheduleText";
+import { useFollow } from "../../../src/features/bots/follow";
+import type { Answer, Bot, BotStatus, Item as Entry, Job, Rule, Step, Tell, Told } from "../../../src/features/bots/api";
+import { DAY, OUTCOME, TELL, agentName, bar, changes, hm, links, plainTool, statusText } from "../../../src/features/bots/logic";
+import { basename } from "../../../src/features/agent/model";
+import { bots, loadBots, loadChat, useBots } from "../lib/bots";
+import { focusedProject, loadFocus, useFocus } from "../lib/focus";
+import { errMsg } from "../lib/rpc";
+import { nav, toast, toastErr, useApp, useKept } from "../lib/store";
+import { openData, uploadPasteImage } from "../lib/transfer";
+import { Badge, Btn, Card, Confirm, Empty, ErrorBox, IconBtn, Input, Item, Loading, Note, OfflineNote, Screen, Section, Seg, Sheet, Spinner, TextArea, duration, useLoad } from "../ui";
+import { Markdown } from "./files";
+
+const TONE: Record<BotStatus, string> = { working: "bg-accent", asks: "bg-warn", paused: "bg-faint/40", queued: "bg-info", noTokens: "bg-danger", elsewhere: "bg-faint", idle: "bg-ok" };
+const Dot = ({ status }: { status: BotStatus }) => <span className={clsx("inline-block size-2.5 shrink-0 rounded-full", TONE[status])} />;
+/** Changes are for a phone with full access. */
+const useReadonly = () => useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
+const useBot = (id: string) => useBots((s) => s.state?.bots.find((b) => b.id === id));
+const openBot = (b: Bot) => nav.push({ s: "botchat", botId: b.id });
+
+async function tried(f: () => Promise<unknown>, done?: string): Promise<boolean> {
+  try { await f(); if (done) toast(done, "ok"); return true; } catch (e) { toastErr(e); return false; }
+}
+
+/** Every minute: times and bars move on. */
+function useMinute() {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(t); }, []);
+  return now;
+}
+
+const summary = (list: Bot[]) => {
+  const n = (s: BotStatus) => list.filter((b) => b.status === s).length;
+  const of = [[n("asks"), "needs you", "need you"], [n("working"), "working", "working"], [n("noTokens"), "out of tokens", "out of tokens"]] as const;
+  return of.filter(([x]) => x > 0).map(([x, one, many]) => `${x} ${x === 1 ? one : many}`).join(" · ") || `${list.length} ${list.length === 1 ? "bot" : "bots"}, all quiet`;
+};
+
+// ------------------------------------------------------------------ on the Chats tab
+
+/** What bots wait for, above everything else (whatever the focus). */
+export function BotsNeedYou() {
+  const all = useBots((s) => s.state?.bots);
+  return (all ?? []).filter((b) => b.needs > 0).map((b) => (
+    <button key={b.id} onClick={() => openBot(b)} className="flex w-full items-center gap-3 rounded-2xl border border-warn/50 bg-warn/[0.08] p-3 text-left active:bg-warn/15">
+      <BotIcon className="size-5 shrink-0 text-warn" />
+      <span className="min-w-0 flex-1"><b className="block truncate">{b.name} needs you</b><span className="line-clamp-2 text-[13px]">{b.last?.text ?? b.project}</span></span>
+      <span className="shrink-0 rounded-full bg-warn px-3 py-1 text-[12.5px] font-bold text-accent-fg">Review</span>
+    </button>
+  ));
+}
+
+/** The projects' bot teams. */
+export function BotTeams() {
+  const all = useBots((s) => s.state?.bots);
+  const readonly = useReadonly();
+  const focus = focusedProject(useFocus());
+  if (!all) return null;
+  const mine = focus ? all.filter((b) => b.projectId === focus.id) : all;
+  const teams = [...new Set(mine.map((b) => b.projectId))].map((id) => mine.filter((b) => b.projectId === id));
+  if (!teams.length && readonly) return null;
+  return (
+    <>
+      <Section>Bots</Section>
+      {teams.map((t) => (
+        <Item key={t[0].projectId} icon={<Users className="size-5 text-accent" />} title={t[0].project} meta={summary(t)} chevron onClick={() => nav.push({ s: "botteam", projectId: t[0].projectId })}
+          right={<span className="flex shrink-0 gap-1">{t.slice(0, 6).map((b) => <Dot key={b.id} status={b.status} />)}</span>} />
+      ))}
+      {!teams.length && <Item icon={<BotIcon className="size-5 text-accent" />} title={focus ? `Bots for ${focus.name}` : "Your first bot"} meta="Agents that work by themselves, day and night" chevron onClick={() => nav.push({ s: "botstart" })} />}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ first steps
+
+export function BotStart() {
+  const focus = useFocus();
+  const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
+  const [busy, setBusy] = useState<string | null>(null);
+  useEffect(() => { if (online) void loadFocus(); }, [online]);
+  const open = async (id: string) => {
+    setBusy(id);
+    await tried(async () => {
+      const b = await bots.admin(id);
+      await loadBots();
+      nav.back();
+      nav.push({ s: "botchat", botId: b.id });
+    });
+    setBusy(null);
+  };
+  return (
+    <Screen title="Your bots" sub="Agents that work by themselves">
+      <Card>
+        <div className="space-y-1.5 text-[13px] text-muted">
+          <p>Each project has an <b className="text-fg">Admin</b>. Tell it in your own words what you need: it makes the bots, gives them work and tells you how it goes.</p>
+          <p>They run on the computer, also while DevCat is closed there. You get a notification when one writes to you.</p>
+        </div>
+      </Card>
+      <Section>For which project?</Section>
+      {focus.projects.map((p) => (
+        <Item key={p.id} icon={<span className="size-3 rounded-full" style={{ background: p.color ?? "var(--color-accent)" }} />} title={p.name}
+          meta={p.folders?.length ? p.folders.map(basename).join(" · ") : "Needs a folder: set it on the computer"}
+          onClick={p.folders?.length && !busy ? () => void open(p.id) : undefined} chevron={!!p.folders?.length} right={busy === p.id ? <Spinner /> : undefined} className={p.folders?.length ? undefined : "opacity-60"} />
+      ))}
+      <Note>A bot works in its project's folder. A project is made in DevCat on the computer: the project menu at the top left, then its code folder.</Note>
+    </Screen>
+  );
+}
+
+// ------------------------------------------------------------------ a team
+
+export function BotTeam({ projectId }: { projectId: string }) {
+  const state = useBots((s) => s.state);
+  const error = useBots((s) => s.error);
+  const now = useMinute();
+  const [view, setView] = useKept<"bots" | "day">(`team:${projectId}`, "bots");
+  const [bell, setBell] = useState(false);
+  const team = state?.bots.filter((b) => b.projectId === projectId) ?? [];
+  const admin = team.find((b) => b.admin);
+  const others = team.filter((b) => !b.admin);
+  const jobs = state?.jobs.filter((j) => team.some((b) => b.id === j.bot)) ?? [];
+  return (
+    <Screen title={team[0]?.project ?? "Bots"} sub={summary(team)} right={<BellButton onClick={() => setBell(true)} />} className="space-y-2.5 p-3">
+      <OfflineNote />
+      {error && !state && <ErrorBox error={error} onRetry={() => void loadBots()} />}
+      {admin && <Item icon={<Dot status={admin.status} />} title="Ask the team" meta={admin.needs ? "The Admin needs you" : "The Admin makes bots, gives them work and answers for all"} chevron onClick={() => openBot(admin)} className="!border-accent/40" />}
+      <Seg value={view} onChange={setView} options={[{ value: "bots", label: "Bots" }, { value: "day", label: "Today" }]} />
+      {view === "bots" ? (
+        <>
+          {others.map((b) => <Item key={b.id} icon={<Dot status={b.status} />} title={b.name} meta={statusText(b)} right={b.needs > 0 ? <Badge tone="warn">needs you</Badge> : undefined} chevron onClick={() => openBot(b)} />)}
+          {others.length === 0 && <Empty icon={<BotIcon className="size-8" />} title="No bots yet">Tell the Admin what you need, like "a bot that looks after our pull requests".</Empty>}
+          <Together team={team} jobs={jobs} now={now} />
+        </>
+      ) : <Today team={team} jobs={jobs} now={now} />}
+      <NotifySheet open={bell} onClose={() => setBell(false)} />
+    </Screen>
+  );
+}
+
+/** Who gave whom work in the last day. */
+function Together({ team, jobs, now }: { team: Bot[]; jobs: Job[]; now: number }) {
+  const list = links(jobs, team, now);
+  const name = (id: string) => team.find((b) => b.id === id)?.name ?? "";
+  if (!list.length) return null;
+  return (
+    <>
+      <Section>Worked together, last 24 hours</Section>
+      <Card>{list.map((l) => (
+        <div key={l.a + l.b} className="flex items-center gap-2 py-1 text-[13px]">
+          <span className="font-semibold">{name(l.a)}</span><span className={clsx("h-px flex-1", l.active ? "bg-accent" : "bg-line")} />
+          <span className={clsx("text-[11.5px]", l.active ? "text-accent" : "text-muted")}>{l.active ? "now" : `${l.n} ${l.n === 1 ? "task" : "tasks"}`}</span>
+          <span className={clsx("h-px flex-1", l.active ? "bg-accent" : "bg-line")} /><span className="font-semibold">{name(l.b)}</span>
+        </div>
+      ))}</Card>
+    </>
+  );
+}
+
+function Today({ team, jobs, now }: { team: Bot[]; jobs: Job[]; now: number }) {
+  const recent = jobs.filter((j) => bar(j, now)).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+  const next = team.flatMap((b) => b.plans.filter((p) => p.enabled && p.nextMs).map((p) => ({ b, p, at: p.nextMs! }))).sort((a, b) => a.at - b.at).slice(0, 5);
+  const name = (id: string) => team.find((b) => b.id === id)?.name ?? "";
+  return (
+    <>
+      <Card>
+        {team.map((b) => (
+          <div key={b.id} className="flex h-8 items-center gap-2.5">
+            <span className="w-16 shrink-0 truncate text-[12.5px]">{b.name}</span>
+            <span className="relative h-full flex-1 border-b border-line/60">
+              {jobs.filter((j) => j.bot === b.id).map((j) => { const x = bar(j, now); return x && <span key={j.id} className={clsx("absolute top-2 h-4 min-w-[3px] rounded-sm", j.state === "failed" ? "bg-danger" : j.state === "working" ? "bg-accent" : "bg-info")} style={{ left: `${x.left}%`, width: `calc(${x.width}% - 1px)` }} />; })}
+            </span>
+          </div>
+        ))}
+        <div className="flex gap-2.5 pt-1 text-[10.5px] text-faint"><span className="w-16 shrink-0" /><span className="flex flex-1 justify-between">{[0, 1, 2, 3, 4].map((i) => <span key={i}>{i === 4 ? "now" : hm(now - DAY + (i * DAY) / 4)}</span>)}</span></div>
+      </Card>
+      {next.length > 0 && <Section>Next by the clock</Section>}
+      {next.map(({ b, p, at }) => <Item key={b.id + p.id} icon={<Clock className="size-4" />} title={p.text} meta={`${b.name} · ${whenNext(at, now)}`} />)}
+      {recent.length > 0 && <Section>Tasks</Section>}
+      {recent.map((j) => (
+        <Item key={j.id} title={j.title} meta={<>{name(j.bot)} · {hm(j.startedAt!)}, {duration((j.finishedAt ?? now) - j.startedAt!)}{j.state === "failed" ? <span className="text-danger"> · didn't work out</span> : j.state === "working" ? <span className="text-accent"> · working</span> : ""}</>}
+          chevron onClick={() => nav.push({ s: "botjob", botId: j.bot, job: j.id })} />
+      ))}
+      {recent.length === 0 && <Empty title="Nothing in the last 24 hours" />}
+    </>
+  );
+}
+
+// ------------------------------------------------------------------ notifications
+
+function BellButton({ onClick }: { onClick: () => void }) {
+  const tell = useBots((s) => s.state?.settings.notify);
+  return <IconBtn label="Notifications of your bots" onClick={onClick}>{tell === "off" ? <BellOff className="size-5" /> : <Bell className="size-5" />}</IconBtn>;
+}
+
+const HINT: Record<Tell, string> = { all: "Everything a bot writes in its chat", needs: "Questions, and what waits for your yes", off: "No notifications of bots" };
+/** One choice of the three (`none`: a first row that leaves it to the setting for all). */
+function Choices({ value, none, onPick }: { value: Tell | undefined; none?: string; onPick: (t: Tell | null) => void }) {
+  const readonly = useReadonly();
+  const row = (on: boolean, title: string, hint: string, pick: Tell | null) => (
+    <Item key={title} title={title} meta={hint} onClick={readonly ? undefined : () => onPick(pick)} right={on ? <Check className="size-5 shrink-0 text-accent" /> : undefined} className={on ? "!border-accent/60" : undefined} />
+  );
+  return <div className="space-y-1.5">{none && row(!value, "As for all bots", none, null)}{TELL.map(([v, l]) => row(value === v, l, HINT[v], v))}</div>;
+}
+
+export function NotifySheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const s = useBots((x) => x.state?.settings);
+  return (
+    <Sheet open={open} onClose={onClose} title="Notifications of your bots">
+      <Choices value={s?.notify} onPick={(t) => { if (t) void tried(() => bots.notify({ notify: t })).then(() => loadBots()); }} />
+      <Note>For every phone paired with this computer. A single bot can have its own: open its chat, then <b>About</b>.</Note>
+    </Sheet>
+  );
+}
+
+// ------------------------------------------------------------------ one bot's chat
+
+const day = (ms: number) => new Date(ms).toDateString();
+const dayLabel = (ms: number) => (day(ms) === day(Date.now()) ? "Today" : day(ms) === day(Date.now() - DAY) ? "Yesterday" : new Date(ms).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }));
+
+export function BotChat({ botId }: { botId: string }) {
+  const bot = useBot(botId);
+  const chat = useBots((s) => s.chats[botId]);
+  const live = useBots((s) => s.live[botId]);
+  const loaded = useBots((s) => !!s.state);
+  const readonly = useReadonly();
+  useEffect(() => { void loadChat(botId); }, [botId]);
+  const items = chat?.items ?? [];
+  const last = items[items.length - 1];
+  const { scroller, inner, up: away, toEnd, hold, onScroll } = useFollow([items.length, last?.state, live, bot?.status]);
+  if (!bot) return <Screen title="Bot">{loaded ? <Empty icon={<BotIcon className="size-8" />} title="This bot isn't there any more" /> : <Loading />}</Screen>;
+  const working = !!bot.job && (bot.status === "working" || bot.status === "asks");
+  const writing = live?.writing || bot.writing;
+  // the first page again after a longer look back would jump: more is only read on a tap
+  const older = async () => {
+    const el = scroller.current;
+    const from = el ? el.scrollHeight - el.scrollTop : 0;
+    hold();
+    await loadChat(botId, true);
+    requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight - from; });
+  };
+  return (
+    <Screen title={bot.admin ? "Admin" : bot.name} sub={<span className="flex items-center gap-1.5"><Dot status={bot.status} /><span className="truncate">{bot.project} · {statusText({ ...bot, doing: live?.doing || bot.doing })}</span></span>}
+      right={<IconBtn label="About this bot" onClick={() => nav.push({ s: "botabout", botId })}><Info className="size-5" /></IconBtn>} scroll={false} className="relative">
+      <OfflineNote className="m-2" />
+      <div className="relative min-h-0 flex-1">
+        <div ref={scroller} className="h-full overflow-y-auto overscroll-contain px-3 py-3" onScroll={onScroll}>
+          <div ref={inner} className="flex flex-col gap-3">
+            {chat?.more && <Btn size="sm" variant="ghost" className="self-center" onClick={() => void older()}>Earlier messages</Btn>}
+            {!chat ? <Loading /> : items.length === 0 ? <Welcome bot={bot} /> : items.map((i, n) => (
+              <div key={i.id} className="flex flex-col gap-3">
+                {(n === 0 || day(items[n - 1].at) !== day(i.at)) && <div className="self-center text-[11px] text-faint">{dayLabel(i.at)}</div>}
+                <EntryView item={i} bot={bot} readonly={readonly} last={items[n + 1]?.job !== i.job && i.job !== bot.job} />
+              </div>
+            ))}
+            {working && (
+              <div className="flex items-start gap-2.5 text-[13px] text-muted">
+                <Spinner className="mt-0.5 size-4 shrink-0 text-accent" />
+                <div className="min-w-0 flex-1"><div className="truncate">{bot.status === "asks" ? "Waiting for your answer" : plainTool(live?.doing || bot.doing || "") || "Working"}</div>{writing && <div className="line-clamp-2 text-[12px] text-faint">{writing.slice(-220)}</div>}</div>
+                <button className="flex items-center gap-1 px-1 py-0.5 text-[12.5px] active:text-fg" onClick={() => nav.push({ s: "botjob", botId, job: bot.job! })}><ListTree className="size-4" />Details</button>
+                {!readonly && <button aria-label="Stop" className="px-1.5 py-1 active:text-danger" onClick={() => void tried(() => bots.stop(botId))}><Square className="size-3.5" /></button>}
+              </div>
+            )}
+          </div>
+        </div>
+        {away && <button onClick={toEnd} className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-raised/95 px-3 py-1.5 text-[12.5px] font-semibold shadow-lg active:bg-hover"><ArrowDown className="size-3.5" />Latest</button>}
+      </div>
+      {readonly ? <div className="border-t border-line p-3 text-center text-[12px] text-faint">This phone can only watch. Give it full access on the computer to talk to bots.</div>
+        : bot.status === "elsewhere" ? <div className="border-t border-line p-3 text-center text-[12px] text-faint">{bot.name} still runs in its old program. Move it to DevCat on the computer to talk to it here.</div>
+          : <Composer bot={bot} first={!!chat && items.length < 3} onSent={toEnd} />}
+    </Screen>
+  );
+}
+
+function Welcome({ bot }: { bot: Bot }) {
+  return (
+    <div className="flex flex-col items-center gap-2 px-3 pt-[6vh] pb-4 text-center">
+      <div className="flex size-11 items-center justify-center rounded-xl bg-accent/15 text-accent"><BotIcon className="size-6" /></div>
+      <h2 className="text-[17px] font-semibold">{bot.admin ? `The Admin of ${bot.project}` : bot.name}</h2>
+      <p className="text-[13px] text-muted">{bot.admin ? "Tell me in your own words what you need. I make the bots, give each task to the right one, and tell you how it goes." : bot.role || "Tell it what to do."}</p>
+      {bot.admin && (
+        <div className="mt-2 space-y-1.5 rounded-xl border border-line bg-raised p-3 text-left text-[12.5px] text-muted [&_b]:text-fg">
+          <p><b>One job.</b> "Reviews our pull requests", not "helps with everything".</p>
+          <p><b>A way to tell it's done.</b> Tests pass, a report every Monday.</p>
+          <p><b>Clear limits.</b> What it does by itself, what it asks you first, what it never does.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const VIA: Record<string, string> = { phone: "", app: "from the computer", telegram: "from Telegram", computer: "from another computer" };
+
+function EntryView({ item: i, bot, readonly, last }: { item: Entry; bot: Bot; readonly: boolean; last: boolean }) {
+  if (i.kind === "notice") return <div className="selectable self-center text-center text-[12px] text-faint">{i.text}</div>;
+  if (i.from.kind === "user") return (
+    <div className="flex max-w-[85%] flex-col items-end gap-1 self-end">
+      <div className="selectable rounded-2xl rounded-br-sm bg-hover px-3.5 py-2 text-[14px] break-words whitespace-pre-wrap">{i.text}
+        {i.data?.attached?.map((f: string) => <span key={f} className="mt-1 flex items-center gap-1 text-[12px] text-muted"><Paperclip className="size-3" />{basename(f)}</span>)}
+      </div>
+      {VIA[i.from.via] && <span className="text-[11px] text-faint">{VIA[i.from.via]} · {hm(i.at)}</span>}
+    </div>
+  );
+  const answer = (a: Answer) => tried(() => bots.answer(bot.id, i.id, a));
+  const p = { item: i, readonly, answer };
+  return (
+    <div className="flex flex-col gap-1.5">
+      {i.data?.about && <div className="truncate text-[12px] text-faint">{i.from.name || bot.name} answered on “{i.data.about}”</div>}
+      {i.kind === "text" ? <Markdown text={i.text} cwd={bot.folder} />
+        : i.kind === "say" ? <div className="selectable text-[14px] whitespace-pre-wrap text-muted">{i.text}</div>
+        : i.kind === "file" ? <FileView bot={bot.id} item={i} />
+        : i.kind === "task" ? <Task item={i} bot={bot} />
+        : i.kind === "problem" ? <div className="selectable flex items-start gap-2 rounded-xl border border-danger/40 bg-danger/10 px-3 py-2 text-[13.5px]"><TriangleAlert className="mt-0.5 size-4 shrink-0 text-danger" /><span className="min-w-0 break-words whitespace-pre-wrap">{i.text}</span></div>
+        : i.kind === "approval" ? <Approval {...p} />
+        : i.kind === "question" ? <Question {...p} />
+        : i.kind === "draft" ? <Draft {...p} />
+        : i.kind === "change" ? <Change {...p} /> : null}
+      {last && i.job && <button className="flex items-center gap-1 self-start py-0.5 text-[11.5px] text-faint active:text-fg" onClick={() => nav.push({ s: "botjob", botId: bot.id, job: i.job })}><ListTree className="size-3.5" />Details · {hm(i.at)}</button>}
+    </div>
+  );
+}
+
+function Task({ item: i, bot }: { item: Entry; bot: Bot }) {
+  const [open, setOpen] = useState(false);
+  const h = i.data?.handover;
+  const to = i.data?.to;
+  const head = to ? `Asked ${to}${i.data.computer ? ` (on ${i.data.computer})` : ""}` : i.from.kind === "schedule" ? "It's time for" : `${agentName(i.from.name) || "Someone"} gave ${bot.name} a task`;
+  return (
+    <Card onClick={h ? () => setOpen(!open) : undefined}>
+      <div className="flex items-center gap-2.5">
+        {to ? <ArrowUpRight className="size-4 shrink-0 text-info" /> : i.from.kind === "schedule" ? <Clock className="size-4 shrink-0 text-muted" /> : <Play className="size-4 shrink-0 text-accent" />}
+        <span className="min-w-0 flex-1"><span className="block text-[11.5px] text-muted">{head}</span><span className={clsx("block text-[13.5px]", !open && "line-clamp-2")}>{i.text}</span></span>
+        {h && <ChevronRight className={clsx("size-4 shrink-0 text-faint", open && "rotate-90")} />}
+      </div>
+      {open && h && <dl className="mt-2 space-y-1.5 border-t border-line pt-2 text-[12.5px]">{([["Done already", h.done], ["Left to do", h.left], ["Finished when", h.finishedWhen], ["Branch", h.branch]] as const).filter(([, v]) => v).map(([k, v]) => <div key={k}><dt className="text-[11px] text-muted">{k}</dt><dd className="break-words whitespace-pre-wrap">{v}</dd></div>)}</dl>}
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ files
+
+const files = new Map<string, Promise<string>>();
+/** A chat's file, read once while the app runs. */
+function fileOf(bot: string, file: string): Promise<string> {
+  const key = `${useApp.getState().current}/${bot}/${file}`;
+  let p = files.get(key);
+  if (!p) {
+    p = bots.file(bot, file).then((r) => r.data);
+    p.catch(() => files.delete(key));
+    files.set(key, p);
+    // (pictures are large: only the newest stay)
+    if (files.size > 24) files.delete(files.keys().next().value!);
+  }
+  return p;
+}
+const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+
+function FileView({ bot, item: i }: { bot: string; item: Entry }) {
+  const d = i.data as { file: string; name: string; size: number; image: boolean };
+  const [src, setSrc] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [big, setBig] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!d.image) return;
+    let on = true;
+    fileOf(bot, d.file).then((x) => { if (on) setSrc(`data:${MIME[d.name.split(".").pop()?.toLowerCase() ?? ""] ?? "image/png"};base64,${x}`); }, (e) => { if (on) setError(errMsg(e)); });
+    return () => { on = false; };
+  }, [bot, d.file, d.image, d.name]);
+  const open = async () => { setBusy(true); await tried(async () => openData(d.name, await fileOf(bot, d.file))); setBusy(false); };
+  return (
+    <div className="flex flex-col gap-1.5">
+      {i.text && <div className="selectable text-[14px] whitespace-pre-wrap">{i.text}</div>}
+      {d.image ? (
+        <button aria-label={`Open ${d.name}`} onClick={() => src && setBig(true)} className="w-fit max-w-full overflow-hidden rounded-xl border border-line bg-raised">
+          {src ? <img src={src} alt={i.text || d.name} className="max-h-72 max-w-full object-contain" /> : <span className="flex h-32 w-56 items-center justify-center px-3 text-[12px] text-faint">{error ?? <Spinner />}</span>}
+        </button>
+      ) : (
+        <Item icon={<FileText className={clsx("size-5", d.name.toLowerCase().endsWith(".pdf") && "text-danger")} />} title={d.name} meta={d.size > 1e6 ? `${(d.size / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(d.size / 1000))} KB`} right={busy ? <Spinner /> : undefined} chevron={!busy} onClick={() => { if (!busy) void open(); }} />
+      )}
+      {big && src && (
+        <div role="dialog" aria-label={d.name} className="fixed inset-0 z-50 flex flex-col bg-black/95" style={{ paddingTop: "env(safe-area-inset-top)", paddingBottom: "env(safe-area-inset-bottom)" }}>
+          <button aria-label="Close" onClick={() => setBig(false)} className="m-2 flex size-10 items-center justify-center self-end rounded-full bg-white/10 text-white"><X className="size-5" /></button>
+          <div className="min-h-0 flex-1 overflow-auto" style={{ touchAction: "pan-x pan-y pinch-zoom" }}><img src={src} alt={i.text || d.name} className="mx-auto max-w-none min-w-full" /></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ cards to answer
+
+type CardProps = { item: Entry; readonly: boolean; answer: (a: Answer) => Promise<boolean> };
+
+function Outcome({ item: i }: { item: Entry }) {
+  const yes = i.state === "allowed" || i.state === "answered";
+  return <div className={clsx("flex items-center gap-1.5 text-[12.5px]", yes ? "text-ok" : "text-faint")}>{yes ? <Check className="size-4" /> : <X className="size-4" />}{OUTCOME[i.state]}</div>;
+}
+
+/** A card: what it asks, then the buttons (`yes`, more in `children`) or how it was answered. */
+function Ask({ item: i, readonly, answer, icon, title, body, yes, no, why, more }: CardProps & { icon: ReactNode; title: ReactNode; body?: ReactNode; yes: string; no: string; why: string; more?: (busy: boolean, go: (a: Answer) => void) => ReactNode }) {
+  const [busy, setBusy] = useState(false);
+  const [refusing, setRefusing] = useState(false);
+  const [note, setNote] = useState("");
+  // a tap meant for what was there before the card can't answer it
+  const shown = useRef(Date.now());
+  const go = async (a: Answer) => { if (Date.now() - shown.current < 500) return; setBusy(true); await answer(a); setBusy(false); };
+  const open = i.state === "open";
+  return (
+    <div className={clsx("flex flex-col gap-2.5 rounded-xl border p-3", open ? "border-warn/50 bg-warn/[0.07]" : "border-line bg-raised")}>
+      <div className="flex items-start gap-2 text-[14px] font-semibold"><span className="mt-0.5 shrink-0">{icon}</span><span className="selectable min-w-0 break-words">{title}</span></div>
+      {body}
+      {!open ? <Outcome item={i} /> : readonly ? <div className="text-[12px] text-faint">Answer it on the computer or on a phone with full access.</div> : refusing ? (
+        <div className="flex gap-2"><Input autoFocus value={note} placeholder={why} onChange={(e) => setNote(e.target.value)} /><Btn loading={busy} onClick={() => void go({ decision: "deny", note: note.trim() })}>Send</Btn></div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          <div className="flex gap-2"><Btn variant="primary" className="flex-1" loading={busy} onClick={() => void go({ decision: "allow" })}>{yes}</Btn><Btn className="flex-1" disabled={busy} onClick={() => setRefusing(true)}>{no}</Btn></div>
+          {more?.(busy, (a) => void go(a))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Approval(p: CardProps) {
+  const d = p.item.data;
+  const command = d.run ?? d.detail ?? "";
+  return (
+    <Ask {...p} icon={<ShieldQuestion className="size-4 text-warn" />} title={d.run ? p.item.text : "May I do this?"} yes="Yes" no="No" why="What should it do instead?"
+      body={<>{command && <pre className="selectable max-h-56 overflow-auto rounded-lg border border-line bg-app px-2.5 py-2 font-mono text-[12px] break-words whitespace-pre-wrap">{command}</pre>}{d.why && <div className="text-[12px] text-muted">It asks because {d.why}</div>}</>}
+      more={(busy, go) => d.always && <Btn block disabled={busy} onClick={() => go({ decision: "always" })}>Yes, for this whole task</Btn>} />
+  );
+}
+
+function RuleList({ rules }: { rules: Rule[] }) {
+  const groups = [["auto", "Does by itself", <Check key="i" className="size-4 text-ok" />], ["ask", "Asks you first", <ShieldQuestion key="i" className="size-4 text-warn" />], ["never", "Never does", <OctagonX key="i" className="size-4 text-danger" />]] as const;
+  return (
+    <div className="space-y-2.5">{groups.map(([kind, label, icon]) => {
+      const list = rules.filter((r) => r.kind === kind);
+      return list.length > 0 && <div key={kind}><div className="flex items-center gap-1.5 text-[13px] font-semibold">{icon}{label}</div><ul className="selectable mt-1 space-y-1 pl-[22px] text-[13px] text-muted">{list.map((r, n) => <li key={n}>{r.text}</li>)}</ul></div>;
+    })}</div>
+  );
+}
+
+function Draft(p: CardProps) {
+  const b = p.item.data.bot as Bot;
+  return (
+    <Ask {...p} icon={<BotIcon className="size-4 text-accent" />} title={`New bot: ${b.name}`} yes={`Create ${b.name}`} no="Change…" why="What should be different?"
+      body={<><div className="selectable text-[13.5px]">{b.role}</div><RuleList rules={b.rules} />{b.plans?.length > 0 && <div className="text-[12.5px] text-muted">By the clock: {b.plans.map((x) => x.text).join("; ")}</div>}{b.instructions && <details className="text-[12.5px] text-muted"><summary>How it works</summary><div className="selectable mt-1 whitespace-pre-wrap">{b.instructions}</div></details>}</>} />
+  );
+}
+
+function Change(p: CardProps) {
+  const d = p.item.data as { bot: string; what: string; before: Told; after: Told };
+  return (
+    <Ask {...p} icon={<PencilLine className="size-4 text-accent" />} title={`${d.bot}: ${d.what}`} yes="Yes, change it" no="No" why="What should be different?"
+      body={<div className="selectable space-y-1">{changes(d.before, d.after).map((c, n) => (
+        <div key={n} className={clsx("rounded-lg px-2.5 py-1.5 text-[12.5px] break-words whitespace-pre-wrap", c.sign === "-" ? "bg-danger/10" : "bg-ok/10")}><span className={c.sign === "-" ? "text-danger" : "text-ok"}>{c.sign} </span><span className="text-muted">{c.label}: </span>{c.text}</div>
+      ))}</div>} />
+  );
+}
+
+type Q = { question: string; multiSelect?: boolean; options?: { label: string; description?: string }[] };
+function Question({ item: i, readonly, answer }: CardProps) {
+  const qs: Q[] = i.data.questions ?? [];
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const shown = useRef(Date.now());
+  const open = i.state === "open";
+  const said: Record<string, string> = i.data.answer?.answers ?? {};
+  const go = async (a: Answer) => { if (Date.now() - shown.current < 500) return; setBusy(true); await answer(a); setBusy(false); };
+  const one = qs.length === 1 && !qs[0].multiSelect;
+  return (
+    <div className={clsx("flex flex-col gap-2.5 rounded-xl border p-3", open ? "border-warn/50 bg-warn/[0.07]" : "border-line bg-raised")}>
+      <div className="flex items-start gap-2 text-[14px] font-semibold"><CircleHelp className="mt-0.5 size-4 shrink-0 text-info" /><span className="selectable min-w-0">{qs.length === 1 ? qs[0].question : "A few questions"}</span></div>
+      {qs.map((q) => (
+        <div key={q.question} className="space-y-1.5">
+          {qs.length > 1 && <div className="selectable text-[13px]">{q.question}</div>}
+          {!open ? <div className="selectable text-[13px] text-muted">{said[q.question] ?? ""}</div> : !readonly && (
+            <>
+              {q.options?.map((o) => {
+                const now = (picked[q.question] ?? "").split(", ").filter(Boolean);
+                const on = q.multiSelect ? now.includes(o.label) : picked[q.question] === o.label;
+                return (
+                  <button key={o.label} disabled={busy} className={clsx("block w-full rounded-lg border px-3 py-2 text-left active:bg-hover disabled:opacity-50", on ? "border-accent bg-accent/10" : "border-line bg-raised")} onClick={() => {
+                    if (one) return void go({ answers: { [q.question]: o.label } });
+                    setPicked({ ...picked, [q.question]: q.multiSelect ? (on ? now.filter((x) => x !== o.label) : [...now, o.label]).join(", ") : o.label });
+                  }}><span className="block text-[13.5px] font-semibold">{o.label}</span>{o.description && <span className="block text-[12px] text-muted">{o.description}</span>}</button>
+                );
+              })}
+              <Input value={picked[q.question] ?? ""} placeholder={q.options?.length ? "Or type an answer" : "Type your answer"} onChange={(e) => setPicked({ ...picked, [q.question]: e.target.value })} />
+            </>
+          )}
+        </div>
+      ))}
+      {!open ? <Outcome item={i} /> : readonly ? <div className="text-[12px] text-faint">Answer it on the computer or on a phone with full access.</div> : <Btn variant="primary" block disabled={!qs.every((q) => picked[q.question]?.trim())} loading={busy} onClick={() => void go({ answers: picked })}>Answer</Btn>}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ writing to it
+
+const NONE: File[] = [];
+const STARTERS = ["I need a bot that…", "What is everyone doing?"];
+function Composer({ bot, first, onSent }: { bot: Bot; first: boolean; onSent: () => void }) {
+  const [text, setText] = useKept(`bot:${bot.id}`, "");
+  const [images, setImages] = useKept(`bot:${bot.id}:images`, NONE);
+  const [busy, setBusy] = useState(false);
+  const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
+  const picker = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => { const el = box.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 160)}px`; } }, [text]);
+  const send = async () => {
+    if (!text.trim() && !images.length) return;
+    setBusy(true);
+    const ok = await tried(async () => {
+      const paths: string[] = [];
+      for (const f of images) paths.push(await uploadPasteImage(f));
+      await bots.send(bot.id, text.trim(), paths);
+    });
+    setBusy(false);
+    if (ok) { setText(""); setImages(NONE); onSent(); }
+  };
+  return (
+    <div className="shrink-0 border-t border-line bg-panel p-2">
+      {bot.admin && first && !text && <div className="flex gap-1.5 overflow-x-auto pb-2">{STARTERS.map((s) => <button key={s} className="shrink-0 rounded-full border border-line px-3 py-1.5 text-[12.5px] text-muted active:bg-hover" onClick={() => { setText(s.replace("…", " ")); box.current?.focus(); }}>{s}</button>)}</div>}
+      {images.length > 0 && <div className="flex flex-wrap gap-1.5 pb-2">{images.map((f, n) => <span key={n} className="flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-1 text-[12px]"><Paperclip className="size-3" /><span className="max-w-32 truncate">{f.name || "Picture"}</span><button aria-label="Remove" onClick={() => setImages((x) => x.filter((y) => y !== f))}><X className="size-3.5" /></button></span>)}</div>}
+      <div className="flex items-end gap-1.5">
+        <input ref={picker} type="file" accept="image/*" multiple hidden onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ""; setImages((x) => [...x, ...fs]); }} />
+        <button aria-label="Add image" disabled={busy || !online} onClick={() => picker.current?.click()} className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted active:bg-hover disabled:opacity-40"><ImagePlus className="size-5" /></button>
+        <TextArea ref={box} rows={1} value={text} placeholder={bot.admin ? "Ask or instruct the team" : `Tell ${bot.name} what to do`} onChange={(e) => setText(e.target.value)} className="max-h-40 min-h-10 flex-1 resize-none !py-2"
+          onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); } }} />
+        <button aria-label="Send" disabled={busy || !online || (!text.trim() && !images.length)} onClick={() => void send()} className="flex size-10 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg active:brightness-90 disabled:opacity-40">{busy ? <Spinner className="text-accent-fg" /> : <ArrowUp className="size-5" />}</button>
+      </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ the steps of a task
+
+export function BotJob({ botId, job }: { botId: string; job: string }) {
+  const bot = useBot(botId);
+  const working = bot?.job === job;
+  const log = useLoad(() => bots.log(job), [job, working], working ? 3000 : undefined);
+  const el = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const n = log.data?.steps.length ?? 0;
+  useLayoutEffect(() => { if (stick.current && el.current) el.current.scrollTop = el.current.scrollHeight; }, [n]);
+  const j = log.data?.job;
+  return (
+    <Screen title={j?.title ?? "Details"} sub={j ? `${bot?.name ?? ""} · ${hm(j.startedAt ?? j.createdAt)}${j.finishedAt ? `, took ${duration(j.finishedAt - (j.startedAt ?? j.createdAt))}` : working ? " · working" : ""}` : undefined} scroll={false} className="">
+      <div ref={el} className="selectable min-h-0 flex-1 overflow-y-auto bg-app px-3 py-2 font-mono text-[12px] leading-[1.55]" onScroll={(e) => { const x = e.currentTarget; stick.current = x.scrollHeight - x.scrollTop - x.clientHeight < 60; }}>
+        {log.data ? n === 0 ? <Empty title={j?.state === "queued" ? "It hasn't started yet" : "The steps of this task aren't kept any more"} /> : log.data.steps.map((s, k) => <Line key={k} s={s} />) : log.error ? <ErrorBox error={log.error} onRetry={log.reload} /> : <Loading />}
+      </div>
+    </Screen>
+  );
+}
+
+function Line({ s }: { s: Step }) {
+  const [all, setAll] = useState(false);
+  if (s.kind === "output") {
+    const lines = s.text.split("\n");
+    const long = lines.length > 6;
+    return (
+      <div className="mb-1 border-l-2 border-line pl-2 break-words whitespace-pre-wrap text-faint">
+        {all || !long ? s.text : lines.slice(0, 6).join("\n")}
+        {long && <button className="block py-0.5 text-muted" onClick={() => setAll(!all)}>{all ? "Less" : `… ${lines.length - 6} more lines`}</button>}
+      </div>
+    );
+  }
+  return <div className={clsx("mt-1 break-words whitespace-pre-wrap", s.kind === "tool" ? "text-info" : s.kind === "problem" ? "text-danger" : s.kind === "start" ? "mt-3 text-faint first:mt-0" : "text-fg")}>{s.kind === "tool" ? `› ${plainTool(s.text)}` : s.kind === "start" ? `${hm(s.at)} · ${s.text}` : s.text}</div>;
+}
+
+// ------------------------------------------------------------------ about a bot
+
+export function BotAbout({ botId }: { botId: string }) {
+  const bot = useBot(botId);
+  const settings = useBots((s) => s.state?.settings);
+  const readonly = useReadonly();
+  const [off, setOff] = useState(false);
+  if (!bot) return <Screen title="Bot"><Loading /></Screen>;
+  const set = (t: Tell | null) => {
+    const notifyBots = { ...settings?.notifyBots };
+    if (t) notifyBots[botId] = t; else delete notifyBots[botId];
+    void tried(() => bots.notify({ notifyBots })).then(() => loadBots());
+  };
+  const pause = (paused: boolean) => void tried(() => bots.pause(botId, paused)).then(() => loadBots());
+  return (
+    <Screen title={bot.name} sub={`${bot.project} · ${statusText(bot)}`}>
+      {bot.role && <Card><div className="text-[11.5px] text-muted">What it's responsible for</div><div className="selectable text-[14px]">{bot.role}</div></Card>}
+      {bot.rules.length > 0 && <Card><RuleList rules={bot.rules} /></Card>}
+      {bot.instructions && <Card><div className="text-[11.5px] text-muted">Special instructions</div><div className="selectable text-[13.5px] whitespace-pre-wrap">{bot.instructions}</div></Card>}
+      {!bot.admin && <Note>To change a rule, tell the Admin in a sentence. It shows you the change, and it counts after your yes.</Note>}
+      <Section>Notifications on your phone</Section>
+      <Choices value={settings?.notifyBots[botId]} none={TELL.find(([v]) => v === settings?.notify)?.[1] ?? ""} onPick={set} />
+      <Section>How it runs</Section>
+      <Item icon={<Clock className="size-4" />} title={bot.hours.from ? `${bot.hours.from} to ${bot.hours.to}` : "Day and night"} meta={bot.plans.filter((p) => p.enabled).map((p) => p.text).join("; ") || "No plans by the clock"} />
+      <Item icon={<Send className="size-4" />} title={`Telegram ${bot.telegram.enabled ? "on" : "off"}`} meta={bot.telegram.enabled ? bot.telegram.username || "Connected" : "Set it up on the computer"} />
+      {!readonly && bot.status !== "elsewhere" && <Item icon={<Power className="size-4" />} title={bot.paused ? "It's switched off" : "Switched on"} meta={bot.paused ? "It does nothing until you switch it on" : "It takes messages, tasks and plans"} right={<Btn size="sm" onClick={() => (bot.paused ? pause(false) : setOff(true))}>{bot.paused ? "Switch on" : "Switch off"}</Btn>} />}
+      <Confirm open={off} title={`Switch ${bot.name} off?`} confirm="Switch off" onCancel={() => setOff(false)} onConfirm={() => { setOff(false); pause(true); }}>It stops what it does now, and does nothing until you switch it on again.</Confirm>
+    </Screen>
+  );
+}

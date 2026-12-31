@@ -1,0 +1,329 @@
+// A bot's chat: what it did, what it needs, in a few words. Every step behind it is one click away
+// (Details.tsx), like the agent's own terminal.
+import { open as pickFiles } from "@tauri-apps/plugin-dialog";
+import clsx from "clsx";
+import { ArrowDown, ArrowUp, ArrowUpRight, Bot as BotIcon, Check, ChevronRight, CircleHelp, Clock, ListTree, Paperclip, PencilLine, Play, ShieldQuestion, Square, TriangleAlert, X } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Button, Spinner } from "../../components/ui";
+import { errMsg } from "../../lib/api";
+import { toast } from "sonner";
+import { Markdown } from "../claude/Markdown";
+import { basename } from "../files/format";
+import { botsApi, type Answer, type Bot, type Item, type Told, type Where } from "./api";
+import { act, chatKey, loadChat, useBots } from "./store";
+import { OUTCOME, agentName, changes, hm, plainTool } from "./logic";
+import { useFollow } from "./follow";
+import { FileCard } from "./parts";
+import { RuleLists } from "./Rules";
+
+const day = (ms: number) => new Date(ms).toDateString();
+const dayLabel = (ms: number) => (day(ms) === day(Date.now()) ? "Today" : day(ms) === day(Date.now() - 86_400_000) ? "Yesterday" : new Date(ms).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }));
+
+export function Chat({ bot, computer, team, onDetails, starters }: { bot: Bot; computer: Where; team: Bot[]; onDetails: (job: string) => void; starters: string[] }) {
+  const key = chatKey(computer, bot.id);
+  const chat = useBots((s) => s.chats[key]);
+  const live = useBots((s) => s.live[key]);
+  useEffect(() => { void loadChat(computer, bot.id); }, [computer, bot.id]);
+  const items = chat?.items ?? [];
+  const { scroller, inner, up, toEnd, onScroll } = useFollow([items.length, items[items.length - 1]?.state, live, bot.status]);
+
+  const working = bot.job && (bot.status === "working" || bot.status === "asks");
+  return (
+    <div className="relative flex h-full min-h-0 flex-col">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-4" onScroll={onScroll}>
+        <div ref={inner} className="mx-auto flex max-w-[740px] flex-col gap-3 py-5">
+          {chat?.more && <Button size="sm" variant="ghost" className="self-center" onClick={() => void loadChat(computer, bot.id, true)}>Earlier messages</Button>}
+          {!chat?.loaded ? <Spinner className="self-center" /> : items.length === 0 ? <Welcome bot={bot} /> : items.map((i, n) => (
+            <div key={i.id} className="flex flex-col gap-3">
+              {(n === 0 || day(items[n - 1].at) !== day(i.at)) && <div className="self-center text-[11px] text-faint">{dayLabel(i.at)}</div>}
+              <Entry item={i} bot={bot} computer={computer} onDetails={onDetails} last={items[n + 1]?.job !== i.job && i.job !== bot.job} first={n === 0 || items[n - 1].from.id !== i.from.id || items[n - 1].from.kind !== i.from.kind} />
+            </div>
+          ))}
+          {working && (
+            <div className="flex items-start gap-2 text-muted">
+              <Spinner className="mt-0.5 size-3.5 text-accent" />
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate">{bot.status === "asks" ? "Waiting for your answer" : plainTool(live?.doing || bot.doing || "") || "Working"}</span>
+                {(live?.writing ?? bot.writing) && <span className="line-clamp-2 text-xs text-faint">{(live?.writing ?? bot.writing ?? "").slice(-220)}</span>}
+              </div>
+              <button className="flex items-center gap-1 text-xs hover:text-fg" onClick={() => onDetails(bot.job!)}><ListTree className="size-3.5" />Details</button>
+              <button className="flex items-center gap-1 text-xs hover:text-danger" onClick={() => void act(() => botsApi.stop(computer, bot.id))}><Square className="size-3" />Stop</button>
+            </div>
+          )}
+        </div>
+      </div>
+      {up && <button title="To the newest message" className="absolute bottom-36 left-1/2 flex size-7 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-raised text-muted shadow-lg hover:text-fg" onClick={toEnd}><ArrowDown className="size-4" /></button>}
+      <Composer bot={bot} computer={computer} team={team} starters={items.length < 3 ? starters : []} />
+    </div>
+  );
+}
+
+function Welcome({ bot }: { bot: Bot }) {
+  if (!bot.admin) return (
+    <div className="flex flex-col items-center gap-1.5 py-10 text-center text-muted">
+      <BotIcon className="size-7 text-accent" />
+      <span className="font-medium text-fg">{bot.name}</span>
+      <span className="max-w-md text-xs">{bot.role || "Tell it what to do."}</span>
+    </div>
+  );
+  return (
+    <div className="flex flex-col gap-3 py-6">
+      <div className="flex items-center gap-2 text-[15px] font-semibold"><BotIcon className="size-5 text-accent" />Hi, I'm the Admin of {bot.project}</div>
+      <p className="text-muted">Tell me in your own words what you need. I make the bots, give each task to the right one, and tell you how it goes. There's no form to fill in.</p>
+      <div className="flex flex-col gap-2 rounded-lg border border-line bg-panel p-3 text-xs text-muted">
+        <span className="font-medium text-fg">A good bot has</span>
+        <span><b className="text-fg">One job.</b> "Reviews our pull requests", not "helps with everything".</span>
+        <span><b className="text-fg">A way to tell it's done.</b> Tests pass, a page looks right, a report every Monday.</span>
+        <span><b className="text-fg">Clear limits.</b> What it does by itself, what it asks you first, what it never does. New bots ask before anything leaves this computer.</span>
+        <span><b className="text-fg">Hours, if you like.</b> It can work day and night, or check something every morning at 9.</span>
+      </div>
+    </div>
+  );
+}
+
+const Who = ({ children }: { children: ReactNode }) => <div className="flex items-center gap-1.5 text-xs text-muted"><BotIcon className="size-3.5 text-accent" />{children}</div>;
+
+const Entry = memo(function Entry({ item: i, bot, computer, onDetails, first, last }: { item: Item; bot: Bot; computer: Where; onDetails: (job: string) => void; first: boolean; /** The last entry of its task. */ last: boolean }) {
+  const mine = i.from.kind === "user";
+  const details = last && i.job && !mine && i.kind !== "notice" && (
+    <button title="Every step of this task" className="flex items-center gap-1 self-start text-[11px] text-faint hover:text-fg" onClick={() => onDetails(i.job)}><ListTree className="size-3" />Details · {hm(i.at)}</button>
+  );
+  if (i.kind === "notice") return <div className="selectable self-center text-center text-xs text-faint">{i.text}</div>;
+  if (mine) return (
+    <div className="flex max-w-[80%] flex-col items-end gap-1 self-end">
+      <div className="selectable rounded-2xl rounded-br-sm bg-raised px-3.5 py-2 whitespace-pre-wrap">{i.text}
+        {i.data?.attached?.map((f: string) => <span key={f} className="mt-1 flex items-center gap-1 text-xs text-muted"><Paperclip className="size-3" />{basename(f)}</span>)}
+      </div>
+      {i.from.via !== "app" && <span className="text-[11px] text-faint">from {i.from.via === "phone" ? "the phone" : i.from.via === "telegram" ? "Telegram" : "another computer"} · {hm(i.at)}</span>}
+    </div>
+  );
+  const name = i.from.name || (i.from.kind === "schedule" ? "Its plan" : bot.name);
+  return (
+    <div className="flex flex-col gap-1.5">
+      {(first || i.from.id !== bot.id) && i.kind !== "task" && <Who>{name}{i.data?.about && <span className="truncate text-faint">answered on “{i.data.about}”</span>}</Who>}
+      {i.kind === "text" ? <div className="selectable"><Markdown text={i.text} cwd={computer ? null : bot.folder} /></div>
+        : i.kind === "say" ? <div className="selectable whitespace-pre-wrap text-muted">{i.text}</div>
+        : i.kind === "file" ? <FileCard computer={computer} bot={bot.id} data={i.data} text={i.text} />
+        : i.kind === "task" ? <Task item={i} bot={bot} />
+        : i.kind === "problem" ? <div className="selectable flex items-start gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2"><TriangleAlert className="mt-0.5 size-4 shrink-0 text-danger" /><span className="whitespace-pre-wrap">{i.text}</span></div>
+        : i.kind === "approval" ? <Approval item={i} bot={bot} computer={computer} />
+        : i.kind === "question" ? <Question item={i} bot={bot} computer={computer} />
+        : i.kind === "draft" ? <Draft item={i} bot={bot} computer={computer} />
+        : i.kind === "change" ? <ChangeCard item={i} bot={bot} computer={computer} /> : null}
+      {details}
+    </div>
+  );
+});
+
+function Task({ item: i, bot }: { item: Item; bot: Bot }) {
+  const [open, setOpen] = useState(false);
+  const h = i.data?.handover;
+  const gave = i.data?.to;
+  const head = gave ? `Asked ${gave}${i.data.computer ? ` (on ${i.data.computer})` : ""}` : i.from.kind === "schedule" ? "It's time for" : `${agentName(i.from.name) || "Someone"} gave ${bot.name} a task`;
+  return (
+    <div className="rounded-lg border border-line bg-panel">
+      <button className="flex w-full items-center gap-2 px-3 py-2 text-left" onClick={() => setOpen(!open)} disabled={!h}>
+        {gave ? <ArrowUpRight className="size-4 shrink-0 text-info" /> : i.from.kind === "schedule" ? <Clock className="size-4 shrink-0 text-muted" /> : <Play className="size-4 shrink-0 text-accent" />}
+        <span className="flex min-w-0 flex-1 flex-col"><span className="text-xs text-muted">{head}</span><span className={clsx("selectable", !open && "line-clamp-2")}>{i.text}</span></span>
+        {h && <ChevronRight className={clsx("size-4 shrink-0 text-faint", open && "rotate-90")} />}
+      </button>
+      {open && h && (
+        <dl className="selectable grid grid-cols-[110px_1fr] gap-x-3 gap-y-1.5 border-t border-line px-3 py-2.5 text-xs">
+          {([["Done already", h.done], ["Left to do", h.left], ["Finished when", h.finishedWhen], ["Branch", h.branch]] as const).map(([k, v]) => [<dt key={k} className="text-muted">{k}</dt>, <dd key={`${k}v`} className="whitespace-pre-wrap">{v}</dd>])}
+        </dl>
+      )}
+    </div>
+  );
+}
+
+function Outcome({ item }: { item: Item }) {
+  const by = item.data?.answeredBy;
+  return <span className={clsx("flex items-center gap-1 text-xs", item.state === "allowed" || item.state === "answered" ? "text-ok" : "text-faint")}>{item.state === "allowed" || item.state === "answered" ? <Check className="size-3.5" /> : <X className="size-3.5" />}{OUTCOME[item.state]}{by && by !== "app" ? ` (${by === "phone" ? "on the phone" : by === "telegram" ? "on Telegram" : "elsewhere"})` : ""}</span>;
+}
+
+function useAnswer(item: Item, bot: Bot, computer: Where) {
+  const [busy, setBusy] = useState(false);
+  return { busy, answer: async (a: Answer) => { setBusy(true); await act(() => botsApi.answer(computer, bot.id, item.id, a)); setBusy(false); } };
+}
+
+const Card = ({ icon, title, children, open }: { icon: ReactNode; title: ReactNode; children: ReactNode; open: boolean }) => (
+  <div className={clsx("flex flex-col gap-2.5 rounded-lg border p-3", open ? "border-warn/50 bg-warn/5" : "border-line bg-panel")}>
+    <div className="flex items-start gap-2 font-medium"><span className="mt-0.5 shrink-0">{icon}</span><span className="selectable min-w-0">{title}</span></div>
+    {children}
+  </div>
+);
+
+/** Says no with a reason, or asks for something else. */
+function Note({ label, send, onCancel }: { label: string; send: (t: string) => void; onCancel: () => void }) {
+  const [text, setText] = useState("");
+  return (
+    <div className="flex gap-2">
+      <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder={label} className="h-7 flex-1 rounded-md border border-line bg-app px-2 focus:border-accent focus:outline-none"
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) send(text.trim()); if (e.key === "Escape") onCancel(); }} />
+      <Button onClick={() => send(text.trim())}>Send</Button>
+    </div>
+  );
+}
+
+function Approval({ item: i, bot, computer }: { item: Item; bot: Bot; computer: Where }) {
+  const { busy, answer } = useAnswer(i, bot, computer);
+  const [no, setNo] = useState(false);
+  const open = i.state === "open";
+  const command = i.data.run ?? i.data.detail ?? "";
+  return (
+    <Card open={open} icon={<ShieldQuestion className="size-4 text-warn" />} title={i.data.run ? i.text : "May I do this?"}>
+      {command && <pre className="selectable max-h-48 overflow-auto rounded-md border border-line bg-app px-2.5 py-1.5 font-mono text-xs whitespace-pre-wrap">{command}</pre>}
+      {i.data.why && <span className="text-xs text-muted">It asks because {i.data.why}</span>}
+      {!open ? <Outcome item={i} /> : no ? <Note label="What should it do instead? (you can leave this empty)" send={(note) => void answer({ decision: "deny", note })} onCancel={() => setNo(false)} /> : (
+        <div className="flex flex-wrap gap-2">
+          <Button variant="primary" loading={busy} onClick={() => void answer({ decision: "allow" })}>Yes</Button>
+          {i.data.always && <Button disabled={busy} onClick={() => void answer({ decision: "always" })} title="Not asked again for this until the task is done">Yes, for this whole task</Button>}
+          <Button disabled={busy} onClick={() => setNo(true)}>No</Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+type Q = { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] };
+function Question({ item: i, bot, computer }: { item: Item; bot: Bot; computer: Where }) {
+  const { busy, answer } = useAnswer(i, bot, computer);
+  const qs: Q[] = i.data.questions ?? [];
+  const [picked, setPicked] = useState<Record<string, string>>({});
+  const open = i.state === "open";
+  const one = qs.length === 1 && !qs[0].multiSelect;
+  const said: Record<string, string> = i.data.answer?.answers ?? {};
+  const ready = qs.every((q) => picked[q.question]?.trim());
+  return (
+    <Card open={open} icon={<CircleHelp className="size-4 text-info" />} title={qs.length === 1 ? qs[0].question : "A few questions"}>
+      {qs.map((q) => (
+        <div key={q.question} className="flex flex-col gap-1.5">
+          {qs.length > 1 && <span className="selectable text-xs">{q.question}</span>}
+          {!open ? <span className="selectable text-xs text-muted">{said[q.question] ?? ""}</span> : (
+            <>
+              <div className="flex flex-wrap gap-1.5">
+                {q.options?.map((o) => {
+                  const now = (picked[q.question] ?? "").split(", ").filter(Boolean);
+                  const on = q.multiSelect ? now.includes(o.label) : picked[q.question] === o.label;
+                  return <Button key={o.label} disabled={busy} title={o.description} className={clsx(on && "!border-accent text-accent")} onClick={() => {
+                    if (one) return void answer({ answers: { [q.question]: o.label } });
+                    setPicked({ ...picked, [q.question]: q.multiSelect ? (on ? now.filter((x) => x !== o.label) : [...now, o.label]).join(", ") : o.label });
+                  }}>{o.label}</Button>;
+                })}
+              </div>
+              <input value={picked[q.question] ?? ""} onChange={(e) => setPicked({ ...picked, [q.question]: e.target.value })} placeholder={q.options?.length ? "Or type an answer" : "Type your answer"}
+                className="h-7 rounded-md border border-line bg-app px-2 focus:border-accent focus:outline-none"
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && ready) void answer({ answers: picked }); }} />
+            </>
+          )}
+        </div>
+      ))}
+      {!open ? <Outcome item={i} /> : <Button variant="primary" className="self-start" disabled={!ready} loading={busy} onClick={() => void answer({ answers: picked })}>Answer</Button>}
+    </Card>
+  );
+}
+
+function Draft({ item: i, bot, computer }: { item: Item; bot: Bot; computer: Where }) {
+  const { busy, answer } = useAnswer(i, bot, computer);
+  const [other, setOther] = useState(false);
+  const b = i.data.bot as Bot;
+  const open = i.state === "open";
+  return (
+    <Card open={open} icon={<BotIcon className="size-4 text-accent" />} title={<>New bot: {b.name}</>}>
+      <span className="selectable">{b.role}</span>
+      <RuleLists rules={b.rules} />
+      {b.plans?.length > 0 && <span className="text-xs text-muted">By the clock: {b.plans.map((p) => p.text).join("; ")}</span>}
+      {b.instructions && <details className="text-xs text-muted"><summary className="cursor-pointer hover:text-fg">How it works</summary><div className="selectable mt-1 whitespace-pre-wrap">{b.instructions}</div></details>}
+      {!open ? <Outcome item={i} /> : other ? <Note label="What should be different?" send={(note) => void answer({ decision: "deny", note })} onCancel={() => setOther(false)} /> : (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="primary" loading={busy} onClick={() => void answer({ decision: "allow" })}>Create {b.name}</Button>
+          <Button disabled={busy} onClick={() => setOther(true)}>Change something</Button>
+          <span className="text-xs text-faint">You can change all of it later.</span>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ChangeCard({ item: i, bot, computer }: { item: Item; bot: Bot; computer: Where }) {
+  const { busy, answer } = useAnswer(i, bot, computer);
+  const [no, setNo] = useState(false);
+  const { before, after } = i.data as { before: Told; after: Told };
+  const open = i.state === "open";
+  const row = (sign: "-" | "+", label: string, text: string, key: string) => (
+    <div key={key} className={clsx("selectable flex gap-2 rounded px-2 py-1 text-xs whitespace-pre-wrap", sign === "-" ? "bg-danger/10" : "bg-ok/10")}><span className={sign === "-" ? "text-danger" : "text-ok"}>{sign}</span><span className="shrink-0 text-muted">{label}</span><span className="min-w-0">{text}</span></div>
+  );
+  return (
+    <Card open={open} icon={<PencilLine className="size-4 text-accent" />} title={<>{i.data.bot}: {i.data.what}</>}>
+      <div className="flex max-h-72 flex-col gap-1 overflow-auto">
+        {changes(before, after).map((c, n) => row(c.sign, c.label, c.text, String(n)))}
+      </div>
+      {!open ? <Outcome item={i} /> : no ? <Note label="What should be different?" send={(note) => void answer({ decision: "deny", note })} onCancel={() => setNo(false)} /> : (
+        <div className="flex gap-2">
+          <Button variant="primary" loading={busy} onClick={() => void answer({ decision: "allow" })}>Yes, change it</Button>
+          <Button disabled={busy} onClick={() => setNo(true)}>No</Button>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+const drafts = new Map<string, string>();
+function Composer({ bot, computer, team, starters }: { bot: Bot; computer: Where; team: Bot[]; starters: string[] }) {
+  const key = chatKey(computer, bot.id);
+  const [text, setText] = useState(drafts.get(key) ?? "");
+  const [files, setFiles] = useState<string[]>([]);
+  // (the team chat can write to one bot directly)
+  const [to, setTo] = useState("");
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { drafts.set(key, text); }, [key, text]);
+  useLayoutEffect(() => { const el = box.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; } }, [text]);
+  const target = team.find((b) => b.id === to) ?? bot;
+  const away = target.status === "elsewhere";
+
+  const send = async () => {
+    if (!text.trim() && !files.length) return;
+    const [t, f] = [text, files];
+    setText(""); setFiles([]);
+    if (!(await act(() => botsApi.send(computer, target.id, t, f)))) { setText(t); setFiles(f); return; }
+    if (target.id !== bot.id) toast.success(`${target.name} has it`);
+  };
+  const add = async (list: File[]) => {
+    for (const f of list) {
+      try {
+        const data = await new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1] ?? ""); r.onerror = () => no(r.error); r.readAsDataURL(f); });
+        const path = await botsApi.attach(bot.id, f.name || "pasted.png", data);
+        setFiles((x) => [...x, path]);
+      } catch (e) { toast.error(errMsg(e)); }
+    }
+  };
+  return (
+    <div className="shrink-0 px-4 pb-3">
+      <div className="mx-auto flex max-w-[740px] flex-col gap-2">
+        {starters.length > 0 && !text && <div className="flex flex-wrap gap-1.5">{starters.map((s) => <button key={s} className="rounded-full border border-line px-3 py-1 text-xs text-muted hover:bg-hover hover:text-fg" onClick={() => { setText(s); box.current?.focus(); }}>{s}</button>)}</div>}
+        <div className="flex flex-col gap-1.5 rounded-xl border border-line bg-panel p-2.5 focus-within:border-accent/60"
+          onDragOver={(e) => { if (!computer) e.preventDefault(); }}
+          onDrop={(e) => { if (computer) return; e.preventDefault(); void add([...e.dataTransfer.files]); }}>
+          {files.length > 0 && <div className="flex flex-wrap gap-1.5">{files.map((f) => <span key={f} className="flex items-center gap-1 rounded bg-raised px-2 py-0.5 text-xs"><Paperclip className="size-3" />{basename(f)}<button title="Remove" onClick={() => setFiles(files.filter((x) => x !== f))}><X className="size-3" /></button></span>)}</div>}
+          <textarea ref={box} rows={1} value={text} disabled={away} onChange={(e) => setText(e.target.value)}
+            placeholder={away ? `${target.name} still runs in its old program: move it to DevCat first (Settings → Where it runs)` : bot.admin && target.id === bot.id ? "Ask or instruct the team" : `Tell ${target.name} what to do`}
+            className="max-h-56 w-full resize-none bg-transparent px-1 leading-5 outline-none placeholder:text-faint"
+            onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.length && !computer) { e.preventDefault(); void add(f); } }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+          <div className="flex items-center gap-1.5">
+            {team.length > 0 && (
+              <select value={to} onChange={(e) => setTo(e.target.value)} title="Who gets this message" className="h-6 rounded-full border border-line bg-transparent px-2 text-xs text-muted outline-none hover:text-fg">
+                <option value="">To: {bot.name}</option>
+                {team.map((b) => <option key={b.id} value={b.id}>To: {b.name}</option>)}
+              </select>
+            )}
+            {!computer && <button title="Attach files" className="flex size-6 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg" onClick={() => void pickFiles({ multiple: true }).then((r) => { if (r) setFiles((x) => [...x, ...(Array.isArray(r) ? r : [r])]); })}><Paperclip className="size-3.5" /></button>}
+            <span className="flex-1" />
+            {target.queued > 0 && <span className="text-[11px] text-faint">{target.queued} waiting</span>}
+            <button title="Send (Enter)" disabled={away || (!text.trim() && !files.length)} onClick={() => void send()} className="flex size-7 items-center justify-center rounded-full bg-accent text-accent-fg disabled:opacity-40"><ArrowUp className="size-4" /></button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

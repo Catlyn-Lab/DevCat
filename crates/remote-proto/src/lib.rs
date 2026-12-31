@@ -193,6 +193,22 @@ pub struct PairLink {
 
 pub const PAIR_SCHEME: &str = "devcat://pair";
 
+/// `pairCode` of a computer that has no code and asks the user instead: only from the user's own
+/// computers on Tailscale, and both sides show [`pair_number`] so the user can tell it's that one.
+/// (A real code only has letters and digits.)
+pub const ASK_CODE: &str = "?ask";
+/// Where a host tells the user's own computers on Tailscale what it is (HTTP GET on its port).
+pub const WHO_PATH: &str = "/devcat.json";
+/// Label of the key both sides take from their encrypted session for [`pair_number`].
+pub const PAIR_NUMBER_LABEL: &[u8] = b"devcat pair number 1";
+
+/// The six digits both sides show while the user decides, from the session's own exported key
+/// (TLS exporter): another device's session has another number, and none can choose its own.
+pub fn pair_number(key: &[u8; 8]) -> String {
+    let n = u64::from_be_bytes(*key) % 1_000_000;
+    format!("{:03} {:03}", n / 1000, n % 1000)
+}
+
 impl PairLink {
     pub fn to_url(&self) -> String {
         let mut s = format!("{PAIR_SCHEME}?v=1&id={}&code={}&name={}", enc(&self.id), enc(&self.code), enc(&self.name));
@@ -328,6 +344,8 @@ mod tests {
         assert_eq!(call, ClientMsg::Call { id: 7, cmd: "net_status".into(), args: Value::Null });
         let r = HostMsg::Result { id: 7, ok: Some(json!([1])), err: None };
         assert_eq!(serde_json::to_value(&r).unwrap(), json!({ "t": "result", "id": 7, "ok": [1] }));
+        assert_eq!(pair_number(&[0; 8]), "000 000");
+        assert_eq!(pair_number(&1_042_007u64.to_be_bytes()), "042 007");
         assert_eq!(serde_json::to_value(HostMsg::Pairing { host_name: "Mac".into() }).unwrap(), json!({ "t": "pairing", "hostName": "Mac" }));
     }
 

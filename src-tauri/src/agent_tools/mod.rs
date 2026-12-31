@@ -77,6 +77,9 @@ pub struct Scope {
     /// `rooms_agent.rs`): it gets that room's agent tools and nothing else of DevCat's (no
     /// connections, memory, notes, boards or jobs). Always with `unattended` too.
     pub room: Option<String>,
+    /// One of the user's bots (`devcat mcp --bot <id>`, `src/bots`): its own tools too. Always with
+    /// `unattended`: nobody sits in front of it.
+    pub bot: Option<String>,
     /// It may use the user's SSH sessions whose AI access they turned on (`ssh.rs`): the DevCat
     /// Agent in a chat on this computer's window, and `devcat mcp` for agents on this computer.
     /// Never a phone's or a chat app's chat, nor an unattended run (AGENTS.md).

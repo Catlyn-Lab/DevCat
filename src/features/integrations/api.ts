@@ -1,4 +1,4 @@
-// Agent bots (src-tauri/src/integrations): chat-app bots linked to folders, and notification
+// Chat apps (src-tauri/src/integrations): chat-app bots linked to folders, and notification
 // webhooks. Desktop only: never through the phone dispatcher.
 import { invoke } from "@tauri-apps/api/core";
 

@@ -153,6 +153,12 @@ export function demoComputers(cmd: string, args: Record<string, unknown>, emit: 
     case "ai_folders": return [{ cwd: `${HOME}/acme/search`, lastActive: ago(55) }, { cwd: CWD, lastActive: ago(2) }];
     case "ai_conversation": return demoConversation(args);
     case "computers_list": return computers;
+    case "computers_find": return new Promise((r) => setTimeout(() => r([
+      { name: "Ava's Mac mini", os: "macos", ip: "100.64.0.2", online: true, version: "0.45.0", paired: false, asks: true, problem: null },
+      { name: "build-box", os: "linux", ip: "100.64.0.3", online: true, version: null, paired: false, asks: false, problem: "Update DevCat there, then look again" },
+      { name: "old-laptop", os: "windows", ip: "100.64.0.4", online: false, version: null, paired: false, asks: false, problem: "It's offline" },
+    ]), 600));
+    case "computers_ask": emit("computer-pair", { stage: "waiting", hostName: "Ava's Mac mini", number: "482 107" }); return new Promise(() => {});
     case "computers_connect": {
       const c = computers.find((x) => x.id === args.id)!;
       if (!c.online) throw `Couldn't reach ${c.name}`;

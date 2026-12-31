@@ -35,9 +35,16 @@ export interface ConnPath { direct: boolean; rttMs: number; relay?: string | nul
 export interface RemoteEntry { name: string; path: string; isDir: boolean }
 export interface RemoteProject { id: string; name: string; folders?: string[] }
 
+/** One of the user's own computers on Tailscale. `problem`: what to do on it first. */
+export interface FoundComputer { name: string; os: string; ip: string; online: boolean; version: string | null; paired: boolean; asks: boolean; problem: string | null }
+
 export const computersApi = {
   list: () => invoke<Computer[]>("computers_list"),
   pair: (link: string) => invoke<Computer>("computers_pair", { link }),
+  /** The user's own computers on Tailscale, and whether DevCat answers there. */
+  find: () => invoke<FoundComputer[]>("computers_find"),
+  /** Ask one of them to pair, without a code: both sides show the same number. */
+  ask: (ip: string) => invoke<Computer>("computers_ask", { ip }),
   rename: (id: string, name: string) => invoke<Computer[]>("computers_rename", { id, name }),
   forget: (id: string) => invoke<Computer[]>("computers_forget", { id }),
   /** Connect now; rejects with why not. */

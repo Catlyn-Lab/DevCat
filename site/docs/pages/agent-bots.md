@@ -1,8 +1,8 @@
-# Agent bots
+# Chat apps (Telegram, Discord)
 
 Work with your agents from Telegram or Discord: approve what they ask, send new requests and get the results back.
 
-An agent bot is a Telegram or Discord bot that runs from DevCat on your computer. There's no server in between, and
+It takes a Telegram or Discord bot that runs from DevCat on your computer. There's no server in between, and
 the bot's token stays in your system keychain. You link a chat to a project folder, and that chat gets the folder's
 agents: their "allow this?" with buttons to tap, their questions, and their answers when they finish.
 
@@ -10,7 +10,7 @@ agents: their "allow this?" with buttons to tap, their questions, and their answ
 
 ## Add a bot
 
-Open ⚙️ **Settings → Agent bots → Add a Telegram or Discord bot**.
+Open ⚙️ **Settings → Chat apps (Telegram, Discord) → Add a Telegram or Discord bot**.
 
 **Telegram**
 
@@ -76,7 +76,7 @@ memory. `/help` lists the commands the link allows:
 - The `/open` link only opens the chat on a phone or browser that's already paired. DevCat never sends a pairing
   link or code to a chat app.
 
-To stop a chat, click **Unlink** next to it in Settings → Agent bots, or send `/unlink`. Removing a bot unlinks all
+To stop a chat, click **Unlink** next to it in Settings → Chat apps (Telegram, Discord), or send `/unlink`. Removing a bot unlinks all
 its chats.
 
 ## Notifications without a bot

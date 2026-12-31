@@ -3,12 +3,12 @@
 // on it as tabs here (ComputerWorkspace.tsx).
 import clsx from "clsx";
 import { ChevronRight, DatabaseBackup, FolderSearch, Monitor, MoreHorizontal, Plus } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Button, Dialog, Input } from "../../components/ui";
+import { Button, Dialog, Input, Spinner } from "../../components/ui";
 import { errMsg } from "../../lib/api";
 import { useContextMenu } from "../connections/ContextMenu";
-import { callError, computersApi, type Computer } from "./api";
+import { callError, computersApi, type Computer, type FoundComputer } from "./api";
 import { computerForgotten } from "../terminal/ptyBackend";
 import { openCopyConnections } from "./ConnectionsDialog";
 import { ComputerWorkspace } from "./ComputerWorkspace";
@@ -49,7 +49,7 @@ export default function ComputersPanel() {
       {loaded && computers.length === 0 && (
         <div className="space-y-2 p-3 text-[12px] text-muted">
           <p>Continue Claude Code sessions, start new ones and run terminals on another computer of yours, as tabs here.</p>
-          <p>On that computer: DevCat → Mobile → turn remote access on, <b>New code</b>, <b>Copy link</b>. Then add it here.</p>
+          <p>On that computer turn on DevCat → Mobile → Remote access. If both use your Tailscale network, it's found here; else copy its pairing link.</p>
           <Button variant="primary" size="sm" onClick={() => useComputers.setState({ adding: {} })}><Plus className="size-3.5" />Add a computer</Button>
         </div>
       )}
@@ -122,42 +122,87 @@ function RenameDialog({ c, onClose }: { c: Computer; onClose: () => void }) {
   );
 }
 
-/** "Add a computer": paste the link from DevCat → Mobile → Copy link on the other computer. */
+/** "Add a computer": pick one of yours that Tailscale knows, or paste the link from DevCat → Mobile →
+ *  Copy link on the other computer. */
 export function AddComputerDialog() {
   const adding = useComputers((s) => s.adding);
   const stage = useComputers((s) => s.pairStage);
   const [link, setLink] = useState("");
-  const [busy, setBusy] = useState(false);
+  /** The computer asked now ("" = through the link). */
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   if (!adding) return null;
-  const close = () => { if (!busy) { useComputers.setState({ adding: null, pairStage: null }); setLink(""); setError(null); } };
-  const pair = async () => {
-    setBusy(true);
+  const close = () => { if (busy === null) { useComputers.setState({ adding: null, pairStage: null }); setLink(""); setError(null); } };
+  const pair = async (ask: () => Promise<Computer>, who: string) => {
+    setBusy(who);
     setError(null);
+    useComputers.setState({ pairStage: null });
     try {
-      const c = await computersApi.pair(link.trim());
+      const c = await ask();
       await useComputers.getState().load();
       toast.success(`${c.name} is paired`, { description: c.access === "readonly" ? "Read-only: terminals there can be watched, not opened or typed into." : "Full access" });
-      setBusy(false);
       useComputers.setState({ adding: null, pairStage: null });
       setLink("");
     } catch (e) {
-      setBusy(false);
       setError(callError(e) || errMsg(e));
     }
+    setBusy(null);
   };
+  const go = () => { if (link.trim() && busy === null) void pair(() => computersApi.pair(link.trim()), ""); };
+  const host = stage?.hostName ?? "the other computer";
   return (
-    <Dialog open onClose={close} title={adding.again ? `Pair ${adding.again.name} again` : "Add a computer"} width={500}
-      footer={<><Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button><Button variant="primary" loading={busy} disabled={!link.trim()} onClick={() => void pair()}>Pair</Button></>}>
-      <div className="space-y-3 text-[13px]">
-        <p className="text-[12px] text-muted">
-          On the other computer open DevCat → Mobile, turn remote access on, click <b>New code</b>, then <b>Copy link</b>, and paste it here. That computer asks "Allow …?" with Full or Read-only access: this computer can start any program there and type into its terminals, so pair it <b>Full</b>.
-        </p>
-        <Input autoFocus value={link} placeholder="devcat://pair?…" className="font-mono" disabled={busy} onChange={(e) => setLink(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && link.trim() && !busy) void pair(); }} />
-        {busy && <div className="text-[12px] text-muted">{stage?.stage === "waiting" ? `Waiting for someone to click Allow on ${stage.hostName ?? "the other computer"}…` : "Connecting…"}</div>}
+    <Dialog open onClose={close} title={adding.again ? `Pair ${adding.again.name} again` : "Add a computer"} width={520}
+      footer={<><Button variant="ghost" disabled={busy !== null} onClick={close}>Cancel</Button><Button variant="primary" loading={busy === ""} disabled={!link.trim() || busy !== null} onClick={go}>Pair with the link</Button></>}>
+      <div className="space-y-4 text-[13px]">
+        {busy && stage?.stage === "waiting" && stage.number ? (
+          <div className="space-y-1.5 rounded-md border border-accent/50 bg-accent/5 px-3 py-3 text-center">
+            <div className="text-[12px] text-muted">{host} must show the same number:</div>
+            <div className="font-mono text-2xl font-semibold tracking-widest">{stage.number}</div>
+            <div className="text-[12px] text-muted">Then click Allow there, or on your phone if it's paired with {host}. This computer can start any program there and type into its terminals.</div>
+          </div>
+        ) : <OnTailscale busy={busy} onPair={(c) => void pair(() => computersApi.ask(c.ip), c.ip)} />}
+        <div className="space-y-2">
+          <div className="font-medium">With a link</div>
+          <p className="text-[12px] text-muted">
+            On the other computer open DevCat → Mobile, turn remote access on, click <b>New code</b>, then <b>Copy link</b>, and paste it here. That computer asks "Allow …?" with Full or Read-only access: this computer can start any program there and type into its terminals, so pair it <b>Full</b>.
+          </p>
+          <Input value={link} placeholder="devcat://pair?…" className="font-mono" disabled={busy !== null} onChange={(e) => setLink(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") go(); }} />
+          {busy === "" && <div className="text-[12px] text-muted">{stage?.stage === "waiting" ? `Waiting for someone to click Allow on ${host}…` : "Connecting…"}</div>}
+        </div>
         {error && <div className="text-[12px] text-danger">{error}</div>}
         <p className="text-[11px] text-faint">The other computer must stay reachable: DevCat → Mobile → "Stay reachable when the screen is off" keeps it awake while computers are paired. Same Tailscale network, same Wi-Fi, or through the relay.</p>
       </div>
     </Dialog>
+  );
+}
+
+/** The user's own computers on their Tailscale network. */
+function OnTailscale({ busy, onPair }: { busy: string | null; onPair: (c: FoundComputer) => void }) {
+  const [found, setFound] = useState<FoundComputer[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [n, again] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setFound(null);
+    setProblem(null);
+    computersApi.find().then((l) => { if (live) setFound(l); }, (e) => { if (live) setProblem(errMsg(e)); });
+    return () => { live = false; };
+  }, [n]);
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2"><span className="flex-1 font-medium">Your computers on Tailscale</span><Button size="sm" variant="ghost" disabled={busy !== null || (!found && !problem)} onClick={() => again((x) => x + 1)}>Look again</Button></div>
+      {problem ? <div className="text-[12px] text-muted">{problem}. With Tailscale on both computers, DevCat finds them by itself.</div> : !found ? <div className="flex items-center gap-2 text-[12px] text-muted"><Spinner className="size-3.5" />Looking…</div>
+        : found.length === 0 ? <div className="text-[12px] text-muted">Tailscale is on, and has no other computer of yours.</div> : (
+          <div className="divide-y divide-line rounded-md border border-line">
+            {found.map((c) => (
+              <div key={c.ip} className="flex items-center gap-2.5 px-3 py-2">
+                <Monitor className={clsx("size-4 shrink-0", c.online ? "text-muted" : "text-faint")} />
+                <span className="min-w-0 flex-1"><span className="block truncate">{c.name}</span><span className="block text-[11px] text-muted">{c.paired ? "Paired already" : c.problem ?? `DevCat ${c.version} · ${c.os}`}</span></span>
+                {c.asks && <Button size="sm" variant={c.paired ? "ghost" : "primary"} loading={busy === c.ip} disabled={busy !== null} onClick={() => onPair(c)}>{c.paired ? "Pair again" : "Pair"}</Button>}
+              </div>
+            ))}
+          </div>
+        )}
+    </div>
   );
 }

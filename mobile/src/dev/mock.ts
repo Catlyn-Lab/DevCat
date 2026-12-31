@@ -4,6 +4,7 @@
 // src/dev/demo.ts, the phone's own ones (agents, terminals, sessions, files) from here.
 // `?screen=<route>` opens a screen straight away (see App.tsx `mockStart`). Nothing here is real.
 import { demoInvoke } from "../../../src/dev/demo";
+import { demoBots } from "../../../src/dev/demoBots";
 
 const MACHINE = "mock-macbook";
 const NOW = Date.now();
@@ -422,6 +423,9 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
     // `?ask`: an agent waits to change data
     case "mcp_approval_pending": return new URLSearchParams(location.search).has("ask") ? [{ id: "ask-1", agent: "codex", connection: "shop-db", tool: "db_query", statement: "query:\nDELETE FROM carts\nWHERE updated_at < now() - interval '90 days'\ndatabase: shop", tooLong: false }] : [];
     case "mcp_approval_answer": return null;
+    // `?pairask`: another computer asks to pair
+    case "pair_asks": return new URLSearchParams(location.search).has("pairask") ? [{ requestId: "pr1", name: "Ava's Mac mini", platform: "macos", number: "482 107" }] : [];
+    case "pair_ask_answer": return null;
     case "notify_recent": return { boot: "mock", notes: [] };
     case "audit": return [{ at: NOW - 120_000, device: "", deviceName: "Pixel 9", action: "pty_open", detail: "~/Projects/api-gateway (claude)", ok: true }];
     case "agent_decide": case "agent_answer": case "agent_approve": case "agent_models": return cmd === "agent_models" ? [] : null;
@@ -431,6 +435,10 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
       { id: "p-new", name: "interopera", color: "#8b5cf6", order: 2 },
       { id: "p-ui", name: "UI", color: "#eab308", order: 3 },
     ];
+    // `?nobots`: a computer without bots yet
+    case "bots_read": case "bots_write":
+      if (args.cmd === "state" && new URLSearchParams(location.search).has("nobots")) return { bots: [], jobs: [], limits: {}, settings: { notify: "all", notifyBots: {}, keepAlive: true }, others: [], keptAlive: false, running: false, version: "" };
+      return demoBots(String(args.cmd), (args.args ?? {}) as Record<string, unknown>, fromComputer) ?? null;
     case "agent_close": return null;
     case "agent_open": {
       if (args.ghost) return { ...(demoInvoke("agent_open", { ghostWindow: "mock" }, fromComputer) as object), sessionId: "mock-ghost" };

@@ -65,7 +65,14 @@ async fn handle(host: Arc<Host>, mut sock: TcpStream, peer: String) -> std::io::
     // Plain HTTP: consume the request, answer, close.
     let mut drain = vec![0u8; head.len() + 4];
     let _ = sock.read_exact(&mut drain).await;
-    let resp = respond(method, path);
+    let resp = if path == devcat_remote_proto::WHO_PATH && host.is_own_computer(&peer).await {
+        // (what Computers → Add a computer shows on the user's other computers, tailscale.rs)
+        let i = host.host_info();
+        let who = serde_json::json!({ "devcat": 1, "id": i.id, "name": i.name, "os": i.os, "version": i.app_version, "asks": true });
+        http("200 OK", "application/json", "no-store", who.to_string().as_bytes())
+    } else {
+        respond(method, path)
+    };
     sock.write_all(&resp).await?;
     sock.shutdown().await
 }
@@ -230,7 +237,7 @@ async fn session(host: Arc<Host>, ws: Ws, peer: String) {
             let secret: [u8; w::SECRET_LEN] = super::store::random_bytes();
             let id = format!("web-{}", hex::encode(super::store::random_bytes::<8>()));
             let new = Device { id: id.clone(), name, platform, access: String::new(), paired_at: 0, last_seen: None, kind: "web".into(), secret: Some(w::b64url(&secret)) };
-            match host.approve_new(new, Some(peer.clone()), std::future::pending()).await {
+            match host.approve_new(new, Some(peer.clone()), None, std::future::pending()).await {
                 Ok(d) => {
                     if !tx.send(&HostMsg::Paired { device_id: id, secret: w::b64url(&secret) }).await {
                         return;
