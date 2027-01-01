@@ -268,6 +268,9 @@ async fn handle_it(cmd: &str, a: Value) -> AppResult<Value> {
     match cmd {
         "state" => Ok(e.state()),
         "chat" => e.chat(&bot, a["before"].as_str(), a["limit"].as_u64().unwrap_or(60) as usize),
+        "topic" => e.topic(&s("topic"), a["before"].as_str(), a["limit"].as_u64().unwrap_or(60) as usize),
+        "topic_rename" => e.topic_rename(&s("topic"), &s("name")),
+        "topic_hide" => e.topic_hide(&s("topic")).map(|_| Value::Null),
         "log" => e.log(&s("job"), a["from"].as_u64().unwrap_or(0)),
         "file" => {
             let path = e.file(&bot, &s("file"))?;
@@ -290,7 +293,11 @@ async fn handle_it(cmd: &str, a: Value) -> AppResult<Value> {
             Ok(json!(path))
         }
         "send" => {
-            e.send(&bot, &s("text"), &get_arg::<Option<Vec<String>>>(&a, "files")?.unwrap_or_default(), &via)?;
+            e.send(&bot, &s("text"), &get_arg::<Option<Vec<String>>>(&a, "files")?.unwrap_or_default(), &via, a["topic"].as_str())?;
+            done
+        }
+        "hand_over" => {
+            e.hand_over(&bot, &serde_json::from_value(a["chat"].clone())?, &via)?;
             done
         }
         "answer" => {

@@ -9,6 +9,8 @@ clusters on the go.
 
 - **Agents**: see which agents are running, open one's live terminal and answer it, start a new chat or resume an
   old session.
+- **Bots**: [your bots](bots.md), the topics they work on together as group chats, what they ask you, and every step of a
+  task.
 - **Files**: browse a project, preview code, Markdown, images, PDFs and spreadsheets, and edit text files.
 - **Data**: browse and edit tables, run queries, edit Redis keys.
 - **Network**: switch VPNs and tunnels on and off.

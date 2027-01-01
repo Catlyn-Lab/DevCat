@@ -28,6 +28,7 @@ export interface Bot extends Told {
   history: Change[]; createdAt: number;
   // what it does now
   status: BotStatus; needs: number; queued: number; job: string | null; doing: string | null; writing: string | null;
+  /** What the agents it started work on now. None from a DevCat before them. */ agents?: string[];
   /** Every AI account waits for tokens: until then (ms). */
   tokensAt: number | null;
   telegramNow: TelegramNow | null;
@@ -49,17 +50,30 @@ export interface Item {
   /** "open" waits for the user; then answered, allowed, denied or expired. */
   state: "" | "open" | "answered" | "allowed" | "denied" | "expired"; job: string;
 }
+/** What bots do together ("Checkout"): a group chat of their tasks' entries. Work a bot does alone is in none. */
+export interface Topic {
+  id: string; projectId: string; project: string; name: string; /** Its earlier names. */ was: string[];
+  /** `id` is empty for a bot on another computer (`computer`: that one's name). */
+  bots: { id: string; name: string; computer: string }[];
+  createdAt: number; at: number; /** Its tasks that go on or wait. */ jobs: string[]; needs: number;
+}
+export interface Said { bot: string; item: Item }
 export type Tell = "all" | "needs" | "off";
 export interface BotSettings { notify: Tell; notifyBots: Record<string, Tell>; keepAlive: boolean }
 export interface BotsState {
-  bots: Bot[]; jobs: Job[]; /** AI connection → no tokens until (ms). */ limits: Record<string, number>;
-  settings: BotSettings; others: { computer: string; name: string; bots: unknown[]; heardAt: number; waiting: number }[];
+  bots: Bot[]; jobs: Job[]; /** None from a DevCat before topics. */ topics?: Topic[]; /** AI connection → no tokens until (ms). */ limits: Record<string, number>;
+  settings: BotSettings; others: { computer: string; name: string; bots: Pick<Bot, "name" | "role" | "project" | "status" | "admin">[]; heardAt: number; waiting: number }[];
   keptAlive: boolean; running: boolean; version: string;
 }
-export interface Step { at: number; kind: "start" | "text" | "tool" | "output" | "problem"; text: string }
+/** `agent`: one the bot started did it (its id). That one starts with "agent" (the text: what for) and ends with
+ *  "agentEnd" (the text: "done", "failed" or "stopped"). */
+export interface Step { at: number; kind: "start" | "text" | "tool" | "output" | "problem" | "agent" | "agentEnd"; text: string; agent?: string }
 export interface JobLog { job: Job; steps: Step[]; total: number; session: { id: string; folder: string } | null }
 export interface Found { label: string; path: string; command: string; folder: string; variables: string[]; ruleFiles: string[]; running: boolean; known: boolean }
 export interface Answer { decision?: "allow" | "always" | "deny"; note?: string; answers?: Record<string, string> }
+
+/** A chat with an agent that the user hands to a bot. `elsewhere`: the computer it was on, when that isn't the bot's. */
+export interface Handed { task: string; agent: string; title: string; folder: string; branch: string; elsewhere: string; conversation: string }
 
 export type Where = string | null | undefined;
 const call = <T>(computer: Where, cmd: string, args: Record<string, unknown> = {}) => invoke<T>("bots_call", { computer: computer ?? null, cmd, args });
@@ -67,12 +81,18 @@ const call = <T>(computer: Where, cmd: string, args: Record<string, unknown> = {
 export const botsApi = {
   state: (c: Where) => call<BotsState>(c, "state"),
   chat: (c: Where, bot: string, before?: string, limit = 60) => call<{ items: Item[]; more: boolean }>(c, "chat", { bot, before: before ?? null, limit }),
+  topic: (c: Where, topic: string, before?: string, limit = 60) => call<{ items: Said[]; more: boolean }>(c, "topic", { topic, before: before ?? null, limit }),
+  /** Its id from then on (a name that is there already takes it in). */
+  topicRename: (topic: string, name: string) => call<string>(null, "topic_rename", { topic, name }),
+  topicHide: (topic: string) => call<void>(null, "topic_hide", { topic }),
   log: (c: Where, job: string, from = 0) => call<JobLog>(c, "log", { job, from }),
   file: (c: Where, bot: string, file: string) => call<{ data: string }>(c, "file", { bot, file }),
   /** Where a chat's file is kept on this computer. */
   filePath: (bot: string, file: string) => call<string>(null, "file_path", { bot, file }),
   attach: (bot: string, name: string, data: string) => call<string>(null, "attach", { bot, name, data }),
-  send: (c: Where, bot: string, text: string, files: string[] = []) => call<void>(c, "send", { bot, text, files }),
+  /** `topic`: written in that topic's group chat. */
+  send: (c: Where, bot: string, text: string, files: string[] = [], topic?: string) => call<void>(c, "send", { bot, text, files, topic: topic ?? null }),
+  handOver: (c: Where, bot: string, chat: Handed) => call<void>(c, "hand_over", { bot, chat }),
   answer: (c: Where, bot: string, item: string, answer: Answer) => call<void>(c, "answer", { bot, item, answer }),
   stop: (c: Where, bot: string) => call<void>(c, "stop", { bot }),
   cancel: (c: Where, job: string) => call<void>(c, "cancel", { job }),

@@ -621,7 +621,8 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
   run only there. Never write the bots' files from another process.
 - **Three lists say who may ask what** (`bots/mod.rs`): `WINDOW`, `DEVICE_READ` and `DEVICE_WRITE` (phones, paired
   computers; writing needs Full). How a bot is set up (accounts, mode, hours, Telegram, its rules by hand, its old program)
-  is for the computer's window only. A full-access phone may say yes to a card the Admin made. A device names a project,
+  is for the computer's window only. A full-access phone may say yes to a card the Admin made. Of the bots on other computers
+  a device gets names, roles and states only (`others`), no ids. A device names a project,
   never a folder, and may attach only files it may read.
 - **A bot's rules** are Claude Code's permission rules (`rules.rs`). Order: never, then the danger floor, then ask, then
   the mode. `rules::guard` says how far a kind of agent can be held: Claude Code and the DevCat Agent ask DevCat
@@ -636,6 +637,17 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
   id and is done once.
 - **`Scope::bot`** gives a bot the project's connections as the folder has them, the project's memory and its bot tools; no
   rooms, SSH sessions, page review or anything only the window can answer.
+- **Topics** (`topics.rs`, `topics.json`): what bots do together is a group chat. A topic is made only when a bot gives another
+  one work (here or from another computer) and holds task ids, never copies of messages: the chat is made of the bots' own
+  chats (`topics::chat`, `logic.ts` `talk`, which shows a task and its answer once). Work from the user, a plan or an agent in
+  a terminal makes none. Renaming and hiding are the window's.
+- **An agent that a bot's agent starts** is a part of the same task: `Ev::Agent` / `AgentEnd` / `Of`, steps with `agent` (its id),
+  put together by `logic.ts` `helpers`. What it says is never the bot's answer. Claude Code's may work on in the background
+  after a `result`, and ask: `RunState` keeps stdin open until none is left (`agents`), not for background commands, which
+  may never end.
+- **Handing a chat over** (`hand_over`): the window or phone reads the chat with `ai_conversation` (its checks hold: Full access,
+  secrets hidden, no SSH folder) and sends the text. It's a message of the user, never something an agent can start;
+  the folder and branch in it are text for the bot, not a path DevCat opens.
 - **The chat is a summary**: tool calls and output go to the task's log (`bots/logs/`), shown by Details, never to the
   chat, a phone's notification or Telegram.
 - **Screenshots and PDFs** (`browser.rs`) use an installed browser, headless, with an empty profile per page: never the
@@ -644,6 +656,9 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
   `integrations::deliver`. Chat-app channels get only what needs the user.
 - **A bot that ran before DevCat** (`find.rs`): looking and connecting change nothing. Only the user's click stops a
   program or gives the work back; never both at once. Command lines are shown without secrets.
+- **The background DevCat after an update** (`serve_bg.rs`): the service restarts itself once its program changed on disk and
+  nothing runs in it (`Update`, `busy`). `background_old` / `background_restart` are the window's; keep them out of the phone
+  dispatcher.
 - `node --experimental-strip-types --test scripts/bots.test.mjs` checks the text rules the window and phone share
   (`src/features/bots/logic.ts`; keep window code out of it, the phone imports it). `cargo test --lib bots` the rest;
   `real_picture_and_pdf` needs a browser (`-- --ignored`).

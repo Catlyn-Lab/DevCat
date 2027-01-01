@@ -10,7 +10,6 @@ import type { AgentChatInfo, AgentStatus, AiProvider, AiUsage, ClaudeChatRow, Cl
 import { Btn, Empty, ErrorBox, Input, Loading, Screen, Section, Sheet, Spinner, TextArea, ago, duration, folderName, useLoad } from "../ui";
 import { uploadPasteImage } from "../lib/transfer";
 import { termSize } from "./agents";
-import { BotTeams, BotsNeedYou } from "./bots";
 import { ProjectBar } from "./focus";
 import { useTermTitles } from "../lib/titles";
 import { isAgentTerminal } from "../lib/agentkind";
@@ -357,7 +356,6 @@ export function Chats() {
       <ProjectBar />
       {!online && conn?.error && <ErrorBox error={conn.error} onRetry={() => void refreshAgents()} />}
 
-      <BotsNeedYou />
       {needs > 0 && (
         <div className="space-y-2">
           {g.waitingChats.map((c) => (
@@ -373,8 +371,6 @@ export function Chats() {
       )}
 
       <Composer readonly={readonly} offline={!online} />
-
-      <BotTeams />
 
       {running > 0 && <Section>Running</Section>}
       {running > 0 && (

@@ -65,8 +65,8 @@ export interface ClaudeChatRow {
   mine: boolean;
 }
 
-/** The bottom tabs: Chats ("agents"), Terminal, Files, Tools, More. */
-export type TabRoot = "agents" | "terminals" | "fileshome" | "tools" | "more";
+/** The bottom tabs: Chats ("agents"), Bots, Terminal, Files, Tools, More. */
+export type TabRoot = "agents" | "bots" | "terminals" | "fileshome" | "tools" | "more";
 
 export type Route =
   | { s: "loading" }
@@ -111,9 +111,10 @@ export type Route =
   | { s: "file"; path: string; root?: string }
   /** Changes, commit and push of the repository `cwd` is in; without it, the projects to pick from. */
   | { s: "git"; cwd?: string }
-  /** The user's bots (bots.tsx): a project's team, one bot's chat, a task's steps, and what a bot
-   *  is told. */
+  /** The user's bots (bots.tsx): a project's last day, a topic's group chat, one bot's chat, a
+   *  task's steps, and what a bot is told. */
   | { s: "botteam"; projectId: string }
+  | { s: "botroom"; topic: string }
   | { s: "botchat"; botId: string }
   | { s: "botjob"; botId: string; job: string }
   | { s: "botabout"; botId: string }

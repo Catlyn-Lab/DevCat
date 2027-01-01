@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use once_cell::sync::Lazy;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +32,28 @@ pub enum Ev {
     Output(String),
     Image { media_type: String, data: String },
     Session(String),
+    /// It started an agent of its own (`name`: what for), or that one works again.
+    Agent { id: String, name: String },
+    /// An agent it started ended: `done`, `failed` or `stopped`.
+    AgentEnd { id: String, state: &'static str },
+    /// What an agent it started did.
+    Of(String, Box<Ev>),
+}
+
+impl Ev {
+    /// This, of the agent `id` (None: the bot's own).
+    pub fn of(self, id: Option<&str>) -> Ev {
+        match id {
+            Some(id) => Ev::Of(id.into(), Box::new(self)),
+            None => self,
+        }
+    }
+}
+
+/// What an agent is started for, from the input of the call that starts it.
+pub fn agent_name(input: &Value) -> String {
+    let said = ["description", "prompt", "subagent_type"].iter().find_map(|k| input[*k].as_str().map(str::trim).filter(|t| !t.is_empty())).unwrap_or("Agent");
+    said.lines().next().unwrap_or("").chars().take(120).collect()
 }
 
 /// Who follows a turn: the engine.
@@ -168,6 +190,7 @@ async fn agent(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
     let id = opened.session_id;
     on.event(Ev::Session(id.clone()));
     let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut helpers = HashSet::new();
     HEARD.lock().insert(id.clone(), tx);
     let window = crate::ai::provider_context_window(&t.provider.id).await.unwrap_or(128_000);
     let text = format!("<bot-instructions>\n{}\n</bot-instructions>\n\n{}", t.instructions, t.text);
@@ -187,12 +210,12 @@ async fn agent(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
                     let _ = crate::agent::agent_stop(id.clone(), Some(true)).await;
                 }
             }
-            Some(e) = rx.recv() => heard_agent(&id, e, &on),
+            Some(e) = rx.recv() => heard_agent(&id, e, &on, &mut helpers),
         }
     };
     HEARD.lock().remove(&id);
     while let Ok(e) = rx.try_recv() {
-        heard_agent(&id, e, &on);
+        heard_agent(&id, e, &on, &mut helpers);
     }
     let (end, error) = end.map_err(other)?;
     let answer = crate::agent::last_answer(&id).unwrap_or_default();
@@ -207,13 +230,27 @@ async fn agent(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
     }
 }
 
-fn heard_agent(id: &str, e: Value, on: &Arc<dyn Listener>) {
+/// `helpers`: the `subagent` calls that run.
+fn heard_agent(id: &str, e: Value, on: &Arc<dyn Listener>, helpers: &mut HashSet<String>) {
     match e["type"].as_str().unwrap_or("") {
         "text" => on.event(Ev::Delta(e["text"].as_str().unwrap_or("").into())),
         "step" => {
             for b in e["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text") {
                 on.event(Ev::Text(b["text"].as_str().unwrap_or("").into()));
             }
+        }
+        "toolCall" if e["name"] == devcat_harness::tools::SUBAGENT => {
+            let id = e["id"].as_str().unwrap_or("").to_string();
+            helpers.insert(id.clone());
+            on.event(Ev::Agent { id, name: agent_name(&e["input"]) });
+        }
+        "helperTool" => on.event(Ev::Activity(crate::claude::headless::tool_line(e["name"].as_str().unwrap_or("tool"), &e["input"])).of(e["id"].as_str())),
+        "toolResult" if helpers.remove(e["id"].as_str().unwrap_or("")) => {
+            let id = e["id"].as_str().unwrap_or("");
+            let failed = e["is_error"] == json!(true);
+            let said = e["content"].as_str().unwrap_or("").to_string();
+            on.event(if failed { Ev::Output(said) } else { Ev::Text(said) }.of(Some(id)));
+            on.event(Ev::AgentEnd { id: id.into(), state: if failed { "failed" } else { "done" } });
         }
         "toolCall" => on.event(Ev::Activity(format!("{} {}", e["name"].as_str().unwrap_or("tool"), e["summary"].as_str().unwrap_or("")).trim().into())),
         "toolResult" => on.event(Ev::Output(e["content"].as_str().unwrap_or("").into())),
@@ -421,6 +458,8 @@ struct Reader {
     error: Option<String>,
     /// Lines that are no JSON (programs that print their answer).
     plain: String,
+    /// Codex's agents that run.
+    agents: HashSet<String>,
 }
 
 impl Reader {
@@ -464,6 +503,15 @@ impl Reader {
         let p = &v["part"];
         match v["type"].as_str().unwrap_or("") {
             "text" => out.extend(self.said(p["text"].as_str().unwrap_or(""))),
+            "tool_use" if matches!(p["tool"].as_str(), Some("task" | "subagent")) => {
+                // (it says so only once the helper is done)
+                self.text.clear();
+                let id = p["callID"].as_str().or(p["id"].as_str()).unwrap_or("agent").to_string();
+                let failed = p["state"]["status"] == "error";
+                out.push(Ev::Agent { id: id.clone(), name: agent_name(&p["state"]["input"]) });
+                out.extend(p["state"]["output"].as_str().map(|o| Ev::Text(o.into())).or(p["state"]["error"].as_str().map(|o| Ev::Output(o.into()))).map(|e| e.of(Some(&id))));
+                out.push(Ev::AgentEnd { id, state: if failed { "failed" } else { "done" } });
+            }
             "tool_use" => {
                 out.push(self.tool(crate::claude::headless::tool_line(p["tool"].as_str().unwrap_or("tool").trim_start_matches("devcat_"), &p["state"]["input"])));
                 out.extend(p["state"]["output"].as_str().or(p["state"]["error"].as_str()).map(|o| Ev::Output(o.into())));
@@ -515,6 +563,7 @@ impl Reader {
             ("item.started", "command_execution") => vec![self.tool(crate::claude::headless::tool_line("shell", i))],
             ("item.started", "mcp_tool_call") => vec![self.tool(i["tool"].as_str().unwrap_or("tool").into())],
             ("item.started" | "item.completed", "web_search") => vec![self.tool(format!("web_search {}", i["query"].as_str().unwrap_or("")))],
+            ("item.started" | "item.completed", "collab_tool_call") => self.codex_agents(v["type"] == "item.completed", i),
             ("item.completed", "command_execution") => i["aggregated_output"].as_str().map(|o| Ev::Output(o.into())).into_iter().collect(),
             ("item.completed", "file_change") => i["changes"].as_array().into_iter().flatten().map(|c| self.tool(format!("edit {}", c["path"].as_str().unwrap_or("")))).collect(),
             ("turn.failed", _) => {
@@ -535,6 +584,31 @@ impl Reader {
         }
     }
 
+    /// Codex names its agents by their thread, and says what became of each with every call about them.
+    fn codex_agents(&mut self, done: bool, i: &Value) -> Vec<Ev> {
+        self.text.clear();
+        let mut out = vec![];
+        if done && i["tool"] == "spawn_agent" {
+            for id in i["receiver_thread_ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                self.agents.insert(id.into());
+                out.push(Ev::Agent { id: id.into(), name: agent_name(i) });
+            }
+        }
+        for (id, a) in i["agents_states"].as_object().into_iter().flatten() {
+            let state = match a["status"].as_str().unwrap_or("") {
+                "completed" => "done",
+                "errored" | "not_found" => "failed",
+                "interrupted" | "shutdown" => "stopped",
+                _ => continue,
+            };
+            if self.agents.remove(id) {
+                out.extend(a["message"].as_str().filter(|m| !m.trim().is_empty()).map(|m| Ev::Text(m.into()).of(Some(id))));
+                out.push(Ev::AgentEnd { id: id.clone(), state });
+            }
+        }
+        out
+    }
+
     fn cursor(&mut self, v: &Value) -> Vec<Ev> {
         let mut out: Vec<Ev> = v["session_id"].as_str().map(|id| Ev::Session(id.into())).into_iter().collect();
         match v["type"].as_str().unwrap_or("") {
@@ -542,6 +616,11 @@ impl Reader {
                 for b in v["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text") {
                     out.extend(self.said(b["text"].as_str().unwrap_or("")));
                 }
+            }
+            "tool_call" if v["tool_call"]["taskToolCall"].is_object() => {
+                let (id, c) = (v["call_id"].as_str().unwrap_or("agent").to_string(), &v["tool_call"]["taskToolCall"]);
+                self.text.clear();
+                out.push(if v["subtype"] == "started" { Ev::Agent { id, name: agent_name(&c["args"]) } } else { Ev::AgentEnd { id, state: if c["result"]["error"].is_null() { "done" } else { "failed" } } });
             }
             "tool_call" if v["subtype"] == "started" => {
                 let call = v["tool_call"].as_object().and_then(|o| o.iter().next());
@@ -690,6 +769,20 @@ mod tests {
         let mut r = Reader::default();
         let ev = lines.iter().flat_map(|l| r.line(kind, l)).collect();
         (ev, r)
+    }
+
+    /// What the other programs say about the agents they start.
+    #[test]
+    fn agents_of_the_other_programs() {
+        let (ev, _) = read(AiKind::Opencode, &[r#"{"type":"tool_use","part":{"callID":"c1","tool":"task","state":{"status":"completed","input":{"description":"Read file a","prompt":"…"},"output":"It says hello"}}}"#]);
+        assert_eq!(ev, [Ev::Agent { id: "c1".into(), name: "Read file a".into() }, Ev::Text("It says hello".into()).of(Some("c1")), Ev::AgentEnd { id: "c1".into(), state: "done" }]);
+        let (ev, _) = read(AiKind::Codex, &[
+            r#"{"type":"item.started","item":{"type":"collab_tool_call","tool":"spawn_agent","receiver_thread_ids":[],"prompt":"Read a\nand b","agents_states":{},"status":"in_progress"}}"#,
+            r#"{"type":"item.completed","item":{"type":"collab_tool_call","tool":"spawn_agent","receiver_thread_ids":["t2"],"prompt":"Read a\nand b","agents_states":{"t2":{"status":"running","message":null}},"status":"completed"}}"#,
+            r#"{"type":"item.completed","item":{"type":"collab_tool_call","tool":"wait","receiver_thread_ids":["t2"],"prompt":null,"agents_states":{"t2":{"status":"completed","message":"It says hello"}},"status":"completed"}}"#,
+            r#"{"type":"item.completed","item":{"type":"collab_tool_call","tool":"close_agent","receiver_thread_ids":["t2"],"prompt":null,"agents_states":{"t2":{"status":"completed","message":"It says hello"}},"status":"completed"}}"#,
+        ]);
+        assert_eq!(ev, [Ev::Agent { id: "t2".into(), name: "Read a".into() }, Ev::Text("It says hello".into()).of(Some("t2")), Ev::AgentEnd { id: "t2".into(), state: "done" }]);
     }
 
     #[test]

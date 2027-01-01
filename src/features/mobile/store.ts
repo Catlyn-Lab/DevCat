@@ -6,11 +6,13 @@ import { create } from "zustand";
 import { isFallbackWindow } from "../../lib/windows";
 import { useTabs } from "../../store/tabs";
 import { basename, chatTabTitle, claudeTabKey } from "../claude/open";
-import { mobileApi, type PtyInfo, type RemoteStatus } from "./api";
+import { mobileApi, type OldBackground, type PtyInfo, type RemoteStatus } from "./api";
 
 export type MobileTab = "remote" | "notify" | "activity" | "help";
 
 interface MobileStore {
+  /** The DevCat in the background is from before an update (OldBackground.tsx). */
+  old: OldBackground | null;
   status: RemoteStatus | null;
   open: boolean;
   tab: MobileTab;
@@ -20,6 +22,7 @@ interface MobileStore {
 }
 
 export const useMobile = create<MobileStore>((set) => ({
+  old: null,
   status: null,
   open: false,
   tab: "remote",

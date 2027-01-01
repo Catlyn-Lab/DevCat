@@ -1,6 +1,6 @@
 // What the bots' views on the computer and on the phone both need, without anything of a window
 // (checked by scripts/bots.test.mjs).
-import type { Bot, Item, Job, Rule, Tell, Told } from "./api";
+import type { Bot, BotsState, Item, Job, Rule, Said, Step, Tell, Told } from "./api";
 
 export const DAY = 86_400_000;
 export const hm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -75,4 +75,105 @@ export function changes(before: Told, after: Told): { sign: "-" | "+"; label: st
   for (const r of before.rules) if (!after.rules.some((x) => same(x, r))) out.push({ sign: "-", label: KIND[r.kind], text: words(r) });
   for (const r of after.rules) if (!before.rules.some((x) => same(x, r))) out.push({ sign: "+", label: KIND[r.kind], text: words(r) });
   return out;
+}
+
+// ------------------------------------------------------------------ the agents a bot starts
+
+/** An agent that the bot's own agent started for a part of a task, with what it did. */
+export interface Helper { kind: "helper"; id: string; name: string; state: "working" | "done" | "failed" | "stopped"; at: number; end: number | null; steps: Step[] }
+
+/** A task's steps with each agent's own put together, where it was started. `working`: the task goes on. */
+export function helpers(steps: Step[], working: boolean): (Step | Helper)[] {
+  const out: (Step | Helper)[] = [];
+  const by = new Map<string, Helper>();
+  const close = () => by.forEach((h) => { if (h.state === "working") { h.state = "stopped"; h.end = h.steps[h.steps.length - 1]?.at ?? h.at; } });
+  for (const s of steps) {
+    // (the agent was started anew: what the one before it had running ended with it)
+    if (s.kind === "start") close();
+    if (!s.agent) { out.push(s); continue; }
+    let h = by.get(s.agent);
+    if (!h) { h = { kind: "helper", id: s.agent, name: s.kind === "agent" ? s.text : "Agent", state: "working", at: s.at, end: null, steps: [] }; by.set(s.agent, h); out.push(h); }
+    if (s.kind === "agentEnd") { h.state = s.text === "failed" || s.text === "stopped" ? s.text : "done"; h.end = s.at; }
+    else if (s.kind === "agent") { h.state = "working"; h.end = null; }
+    else h.steps.push(s);
+  }
+  if (!working) close();
+  return out;
+}
+export const HELPER = { working: "working", done: "done", failed: "failed", stopped: "stopped" };
+/** "2 agents: Read the cart, Count the tests". */
+export const agentsText = (names: string[]) => `${names.length === 1 ? "An agent" : `${names.length} agents`}: ${names.join(", ")}`;
+
+// ------------------------------------------------------------------ handing a chat over
+
+/** The most of a chat that is sent to a bot: its end. (DevCat there keeps 2 MB.) */
+export const HAND_MAX = 1_500_000;
+/** A chat's title from its Markdown ("# Speed up the search"); "" when it has none. */
+export const chatTitle = (markdown: string) => { const t = /^# (.+)/.exec(markdown)?.[1].trim() ?? ""; return t === "Conversation" ? "" : t; };
+/** Whether DevCat `version` can take a chat over (0.46 and later; a development version can). */
+export const canHandOver = (version: string | undefined) => { const m = /^(\d+)\.(\d+)/.exec(version ?? ""); return !m || Number(m[1]) > 0 || Number(m[2]) >= 46; };
+
+// ------------------------------------------------------------------ topics
+
+/** One person of a topic's group chat. `id`: a bot that can be written to (on `computer`, "" = here). */
+export interface RoomMember { name: string; computer: string; id: string; /** The other computer's name. */ where: string; admin: boolean }
+/** A topic as it is shown: the same one on several computers is one. */
+export interface Room { key: string; name: string; project: string; parts: { computer: string; id: string }[]; members: RoomMember[]; at: number; needs: number; /** "computer/task" that go on. */ jobs: string[] }
+
+const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** The topics of all computers, the newest first. The same subject in the same project (by name, also an
+ *  earlier one) is one topic. `where`: a computer's name. */
+export function rooms(states: Record<string, Pick<BotsState, "bots" | "topics">>, where: (computer: string) => string): Room[] {
+  const out: (Room & { names: string[] })[] = [];
+  // (this computer's first: its name for a topic is the one shown)
+  for (const [computer, s] of Object.entries(states).sort(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))) {
+    for (const t of s.topics ?? []) {
+      const names = [t.name, ...t.was];
+      let r = out.find((x) => same(x.project, t.project) && !x.parts.some((p) => p.computer === computer) && names.some((n) => x.names.some((m) => same(m, n))));
+      if (!r) out.push((r = { key: `${computer}/${t.id}`, name: t.name, project: t.project, parts: [], members: [], at: 0, needs: 0, jobs: [], names: [] }));
+      r.parts.push({ computer, id: t.id });
+      r.names.push(...names);
+      r.at = Math.max(r.at, t.at);
+      r.needs += t.needs;
+      r.jobs.push(...t.jobs.map((j) => `${computer}/${j}`));
+      for (const m of t.bots) {
+        const b = m.id ? s.bots.find((x) => x.id === m.id) : undefined;
+        r.members.push({ name: m.name, computer, id: b?.id ?? "", where: m.id ? (computer ? where(computer) : "") : m.computer, admin: !!b?.admin });
+      }
+    }
+  }
+  // a bot that one computer knows only by name is there itself when its own computer is
+  return out.map(({ names: _, ...r }) => ({ ...r, members: r.members.filter((m, n) => m.id ? true : !r.members.some((o, k) => same(o.name, m.name) && (o.id ? o.computer !== m.computer : k < n))).sort((a, b) => Number(b.admin) - Number(a.admin)) })).sort((a, b) => b.at - a.at);
+}
+
+/** A topic's newest page, read again: what was loaded before it stays above. */
+export function newest(old: { items: Said[]; more: boolean } | undefined, page: { items: Said[]; more: boolean }): { items: Said[]; more: boolean } {
+  const ids = new Set(page.items.map((x) => x.item.id));
+  // (nothing in common: more came than fits a page, and a gap must not look like the whole talk)
+  if (!old?.items.some((x) => ids.has(x.item.id))) return page;
+  const above = old.items.slice(0, old.items.findIndex((x) => ids.has(x.item.id)));
+  return { items: [...above, ...page.items], more: above.length ? old.more : page.more };
+}
+
+export interface RoomEntry extends Said { computer: string }
+const words = (i: Item) => i.text.replace(/^(I|It) couldn't do it: /, "").slice(0, 300).trim();
+
+/** The group chat of a topic: what each computer has of it, in order. A task or an answer is in two chats
+ *  (who wrote it, who got it): it's shown once. Nothing before what every part has loaded. */
+export function talk(parts: { computer: string; items: Said[]; more: boolean }[]): RoomEntry[] {
+  const all = parts.flatMap((p) => p.items.map((x) => ({ ...x, computer: p.computer })));
+  const from = Math.max(0, ...parts.filter((p) => p.more && p.items.length).map((p) => p.items[0].item.at));
+  const given = new Set(all.filter((x) => x.item.kind === "task" && !x.item.data?.to).map((x) => x.item.text));
+  const answers = new Set(all.filter((x) => (x.item.kind === "text" || x.item.kind === "problem") && !x.item.data?.about).map((x) => words(x.item)));
+  return all
+    .filter(({ item: i }) => i.at >= from && !(i.kind === "task" && i.data?.to && given.has(i.text)) && !(i.data?.about && answers.has(words(i))))
+    .map((x, n) => ({ x, n })).sort((a, b) => a.x.item.at - b.x.item.at || a.n - b.n).map(({ x }) => x);
+}
+
+/** "14:05", "Mon 14:05", "3 Dec": short, for a list. */
+export function when(ms: number, now: number): string {
+  const d = new Date(ms);
+  if (d.toDateString() === new Date(now).toDateString()) return hm(ms);
+  return now - ms < 6 * DAY ? d.toLocaleDateString([], { weekday: "short" }) : d.toLocaleDateString([], { day: "numeric", month: "short" });
 }

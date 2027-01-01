@@ -67,7 +67,9 @@ export type TabSpec =
   | { type: "room"; roomId: string }
   /** The user's bots (see features/bots): a project's team chat (its Admin), or one bot. No botId: the
    *  project has none yet (first steps). `computer`: a paired computer's bot. */
-  | { type: "bots"; projectId: string; botId?: string; computer?: string; view?: "chat" | "map" | "memory" | "setup" }
+  | { type: "bots"; projectId: string; botId?: string; computer?: string; view?: "chat" | "map" | "memory" | "setup";
+      /** The group chat of a topic several bots work on (`computer` "" = this one). */
+      topic?: { computer: string; id: string } }
   /** Jira / Trello / Linear boards whose tickets the agent works on (see features/tickets). */
   | { type: "tickets" }
   /** Page review: a web page or a local .html file, commented element by element (see features/review). */

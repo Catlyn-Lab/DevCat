@@ -204,6 +204,11 @@ pub fn profiles_changed() {
 }
 
 /// The live status of one profile (idle when it never connected).
+/// Is a VPN or tunnel up, or on its way?
+pub fn any_up() -> bool {
+    registry::statuses().values().any(|s| s.state != "disconnected" && s.state != "error")
+}
+
 pub fn status_of(id: &str) -> NetStatus {
     registry::status(id)
 }

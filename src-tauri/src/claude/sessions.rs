@@ -1054,7 +1054,7 @@ mod tests {
 
     #[test]
     fn encodes_cwd() {
-        assert_eq!(encode_cwd("/Users/a/Projects/Interopera/.pr-worktrees/x_y"), "-Users-a-Projects-Interopera--pr-worktrees-x-y");
+        assert_eq!(encode_cwd("/Users/a/Projects/Example/.pr-worktrees/x_y"), "-Users-a-Projects-Example--pr-worktrees-x-y");
         assert_eq!(encode_cwd(r"C:\Users\a b"), "C--Users-a-b");
     }
 

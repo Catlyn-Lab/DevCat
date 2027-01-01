@@ -29,6 +29,11 @@ const HANDOVER: &[(&str, &str, &str, bool)] = &[
     ("branch", "string", "The git branch with the work; \"none\" if there's none", true),
 ];
 
+const GIVE: &[(&str, &str, &str, bool)] = &[
+    HANDOVER[0], HANDOVER[1], HANDOVER[2], HANDOVER[3], HANDOVER[4], HANDOVER[5],
+    ("topic", "string", "The subject in one to three words, as you'd name a group chat about it (\"Checkout\", \"Accounting\"), not the task itself. The user follows the work of you and the others there. Use a topic that is there already when it's about the same", true),
+];
+
 pub const BOT: &[Spec] = &[
     Spec { name: "bot_say", about: "Tell the user in the chat how your work goes, in a sentence or two, while you go on. Your last answer is shown by itself: don't repeat it here.", inputs: &[("text", "string", "What to say", true)] },
     Spec { name: "bot_show", about: "Show the user a file in the chat: a picture, a PDF, a report. It must be in your project folder or the temporary folder.", inputs: &[("path", "string", "The file", true), ("text", "string", "A line about it", false)] },
@@ -45,7 +50,7 @@ pub const BOT: &[Spec] = &[
     Spec { name: "bot_ask", about: "Ask the user something you can't decide yourself. This doesn't wait: end your turn after it, and the answer comes as your next message.", inputs: &[("question", "string", "The question", true), ("options", "array", "Answers to pick from (the user can also type one)", false)] },
     Spec { name: "bot_run", about: "Ask the user to allow a command that your rules make you ask for or that was refused. If they say yes, DevCat runs it in your folder and its output comes as your next message. This doesn't wait: end your turn after it.", inputs: &[("command", "string", "The exact command", true), ("why", "string", "Why it's needed, in a sentence", true)] },
     Spec { name: "bot_team", about: "The bots of your project: what each is responsible for, whether it works, waits or is off, and what it did last.", inputs: &[] },
-    Spec { name: "bot_give", about: "Give another bot of your team a task, or ask it something. It works on it by itself; what it answers comes to you as a message.", inputs: HANDOVER },
+    Spec { name: "bot_give", about: "Give another bot of your team a task, or ask it something. It works on it by itself; what it answers comes to you as a message.", inputs: GIVE },
 ];
 
 pub const ADMIN: &[Spec] = &[

@@ -18,6 +18,7 @@ pub mod store;
 pub mod sync;
 pub mod telegram;
 pub mod tools;
+pub mod topics;
 
 use crate::error::{AppError, AppResult};
 use model::Bot;
@@ -42,18 +43,18 @@ pub fn shell_call(b: &Bot) -> String {
 
 /// What the window asks of its own bots.
 const WINDOW: &[&str] = &[
-    "state", "chat", "log", "file", "file_path", "attach", "send", "answer", "stop", "cancel", "admin", "set", "change", "undo", "delete", "settings", "telegram_token", "telegram_code", "telegram_allow",
-    "telegram_remove", "find", "connect", "service", "service_power", "service_take", "copy_rules",
+    "state", "chat", "log", "file", "file_path", "attach", "send", "hand_over", "answer", "stop", "cancel", "admin", "set", "change", "undo", "delete", "settings", "telegram_token", "telegram_code", "telegram_allow",
+    "telegram_remove", "topic", "topic_rename", "topic_hide", "find", "connect", "service", "service_power", "service_take", "copy_rules",
 ];
 /// What a paired phone or computer may look at.
-const DEVICE_READ: &[&str] = &["state", "chat", "log", "file"];
+const DEVICE_READ: &[&str] = &["state", "chat", "topic", "log", "file"];
 /// What one with full access may do: talk, answer, stop, switch a bot or its notifications off. How
 /// bots are set up (accounts, rules, Telegram, the login service) stays at the computer; a rule
 /// changes from a phone by saying yes to the Admin's card.
-const DEVICE_WRITE: &[&str] = &["send", "answer", "stop", "cancel", "admin", "pause", "notify"];
+const DEVICE_WRITE: &[&str] = &["send", "hand_over", "answer", "stop", "cancel", "admin", "pause", "notify"];
 
 fn empty() -> Value {
-    json!({ "bots": [], "jobs": [], "limits": {}, "settings": engine::Settings::default(), "others": [], "keptAlive": false, "running": false, "version": env!("DEVCAT_VERSION") })
+    json!({ "bots": [], "jobs": [], "topics": [], "limits": {}, "settings": engine::Settings::default(), "others": [], "keptAlive": false, "running": false, "version": env!("DEVCAT_VERSION") })
 }
 
 async fn ask(cmd: &str, args: Value) -> AppResult<Value> {
@@ -126,7 +127,10 @@ pub async fn from_device(write: bool, via: &str, cmd: &str, mut args: Value, may
                 b["telegram"] = json!({ "enabled": b["telegram"]["enabled"], "username": b["telegram"]["username"] });
                 b["telegramNow"] = Value::Null;
             }
-            v["others"] = json!([]);
+            // the bots of the other computers: who they are, nothing to reach them by (a device talks
+            // only to the computer it's paired with)
+            let named = |b: &Value| json!({ "name": b["name"], "role": b["role"], "project": b["project"], "status": b["status"], "admin": b["admin"] });
+            v["others"] = v["others"].as_array().into_iter().flatten().map(|o| json!({ "computer": "", "name": o["name"], "heardAt": o["heardAt"], "waiting": 0, "bots": o["bots"].as_array().into_iter().flatten().map(named).collect::<Vec<_>>() })).collect();
             Ok(v)
         }
         _ => ask(cmd, args).await,
@@ -210,7 +214,7 @@ mod tests {
 
     #[test]
     fn devices_never_set_bots_up() {
-        for cmd in ["set", "change", "undo", "delete", "settings", "telegram_token", "telegram_code", "telegram_allow", "telegram_remove", "find", "connect", "service", "service_power", "service_take", "copy_rules", "file_path", "attach", "tool", "agent_tool", "sync_hear", "restart"] {
+        for cmd in ["set", "change", "undo", "delete", "settings", "telegram_token", "telegram_code", "telegram_allow", "telegram_remove", "find", "connect", "service", "service_power", "service_take", "copy_rules", "topic_rename", "topic_hide", "file_path", "attach", "tool", "agent_tool", "sync_hear", "restart"] {
             assert!(!DEVICE_READ.contains(&cmd) && !DEVICE_WRITE.contains(&cmd), "{cmd}");
         }
         // what only the bots' own tools and DevCat's own side ask

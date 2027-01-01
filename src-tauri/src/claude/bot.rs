@@ -2,9 +2,9 @@
 //! calls DevCat allows, refuses or asks the user about (`bots::rules::decide`).
 use super::runner::{Sink, Spawn, claude_permission, claude_stop, spawn_run, user_message, write_to};
 use super::*;
-use crate::bots::harness::{Ev, Fail, Listener, STUCK, limit_said, login_said};
+use crate::bots::harness::{Ev, Fail, Listener, STUCK, agent_name, limit_said, login_said};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub struct Turn {
@@ -29,6 +29,90 @@ fn is_picture_tool(name: &str) -> bool {
     let n = name.to_lowercase();
     ["screenshot", "capture", "browser", "chrome", "playwright", "puppeteer", "generate_image"].iter().any(|w| n.contains(w)) && !n.contains("bot_")
 }
+
+/// The agents Claude Code starts in a turn, by the id of the call that started each. One works while
+/// its call waits for it, or in the background, where the call comes back at once.
+#[derive(Default)]
+struct Agents {
+    known: HashSet<String>,
+    running: HashSet<String>,
+    background: HashSet<String>,
+    /// Said something itself: its result is that again.
+    spoke: HashSet<String>,
+    /// Claude Code's own id of one → ours.
+    tasks: HashMap<String, String>,
+    /// A later call that goes on with one → the one it started as.
+    same: HashMap<String, String>,
+}
+
+impl Agents {
+    /// Whose message this is; None: the bot's own.
+    fn of(&self, m: &Value) -> Option<String> {
+        let id = m["parent_tool_use_id"].as_str()?;
+        Some(self.same.get(id).cloned().unwrap_or_else(|| id.into()))
+    }
+
+    fn call(&mut self, name: &str, id: &str, input: &Value) -> Option<Ev> {
+        if !matches!(name, "Agent" | "Task") || id.is_empty() {
+            return None;
+        }
+        self.known.insert(id.into());
+        self.running.insert(id.into());
+        Some(Ev::Agent { id: id.into(), name: agent_name(input) })
+    }
+
+    /// The result of a call that started one: what it shows instead of the plain output. None: another tool's.
+    fn result(&mut self, id: &str, m: &Value, failed: bool, said: &str) -> Option<Vec<Ev>> {
+        if !self.known.contains(id) {
+            return None;
+        }
+        if !failed && (self.background.contains(id) || m["tool_use_result"]["status"] == "async_launched") {
+            self.background.insert(id.into());
+            return Some(vec![]);
+        }
+        let mut out = vec![];
+        if !said.trim().is_empty() && (failed || !self.spoke.contains(id)) {
+            out.push(if failed { Ev::Output(said.into()) } else { Ev::Text(said.into()) }.of(Some(id)));
+        }
+        out.extend(self.end(id, if failed { "failed" } else { "done" }));
+        Some(out)
+    }
+
+    fn end(&mut self, id: &str, state: &'static str) -> Option<Ev> {
+        self.running.remove(id).then(|| Ev::AgentEnd { id: id.into(), state })
+    }
+
+    /// Claude Code's messages about its tasks (its background commands are some of them too).
+    fn system(&mut self, m: &Value) -> Option<Ev> {
+        let task = m["task_id"].as_str()?;
+        match m["subtype"].as_str()? {
+            "task_started" if m["task_type"] == "local_agent" => {
+                let call = m["tool_use_id"].as_str()?.to_string();
+                let id = self.tasks.entry(task.into()).or_insert_with(|| call.clone()).clone();
+                if id != call {
+                    self.same.insert(call, id.clone());
+                }
+                if m["is_backgrounded"] == json!(true) {
+                    self.background.insert(id.clone());
+                }
+                self.known.insert(id.clone());
+                self.running.insert(id.clone()).then(|| Ev::Agent { id, name: agent_name(m) })
+            }
+            "task_updated" if m["patch"]["is_backgrounded"] == json!(true) => {
+                self.background.insert(self.tasks.get(task)?.clone());
+                None
+            }
+            "task_notification" => {
+                let id = self.tasks.get(task)?.clone();
+                self.end(&id, match m["status"].as_str() { Some("completed") => "done", Some("failed") => "failed", _ => "stopped" })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// How long Claude Code may say nothing after an answer, with no agent left, before its input is closed.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// One turn: what it answered, or why it didn't.
 pub async fn turn(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
@@ -57,6 +141,7 @@ pub async fn turn(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
     let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
     let mut heard = tokio::time::Instant::now();
     let mut tools: HashMap<String, String> = HashMap::new();
+    let mut agents = Agents::default();
     let mut limit: Option<u64> = None;
     let mut result: Option<Value> = None;
     // the mode it really runs in: auto mode isn't there for every login and model
@@ -73,6 +158,10 @@ pub async fn turn(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
                     }
                     let _ = claude_stop(run.clone()).await;
                     return Err(if on.stopped() { Fail::Stopped } else { Fail::Other("Claude Code said nothing for an hour and was stopped".into()) });
+                }
+                // (its agents ended without the turn that usually follows)
+                if !waits && result.is_some() && agents.running.is_empty() && heard.elapsed() > QUIET {
+                    runner::end_input(&run).await;
                 }
                 continue;
             }
@@ -92,12 +181,16 @@ pub async fn turn(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
         if let Some(id) = m["session_id"].as_str().filter(|s| !s.is_empty()) {
             on.event(Ev::Session(id.into()));
         }
-        // what a helper says is its own: only its tools show
-        let main = m["parent_tool_use_id"].is_null();
+        // what an agent it started does is that one's, never the bot's answer
+        let of = agents.of(m);
+        let (main, of) = (of.is_none(), of.as_deref());
         match m["type"].as_str().unwrap_or("") {
             "system" => {
                 if let Some(mode) = m["permissionMode"].as_str() {
                     auto = mode == "auto";
+                }
+                if let Some(e) = agents.system(m) {
+                    on.event(e);
                 }
             }
             "assistant" => {
@@ -105,10 +198,14 @@ pub async fn turn(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
                     match b["type"].as_str() {
                         Some("tool_use") => {
                             let name = b["name"].as_str().unwrap_or("tool");
-                            tools.insert(b["id"].as_str().unwrap_or("").into(), name.into());
-                            on.event(Ev::Activity(headless::tool_line(name.trim_start_matches("mcp__devcat__"), &b["input"])));
+                            let id = b["id"].as_str().unwrap_or("");
+                            tools.insert(id.into(), name.into());
+                            on.event(agents.call(name, id, &b["input"]).unwrap_or_else(|| Ev::Activity(headless::tool_line(name.trim_start_matches("mcp__devcat__"), &b["input"]))).of(of));
                         }
-                        Some("text") if main => on.event(Ev::Text(b["text"].as_str().unwrap_or("").into())),
+                        Some("text") => {
+                            agents.spoke.extend(of.map(String::from));
+                            on.event(Ev::Text(b["text"].as_str().unwrap_or("").into()).of(of));
+                        }
                         _ => {}
                     }
                 }
@@ -120,10 +217,13 @@ pub async fn turn(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
             }
             "user" => {
                 for b in m["message"]["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "tool_result") {
-                    let name = tools.get(b["tool_use_id"].as_str().unwrap_or("")).cloned().unwrap_or_default();
+                    let id = b["tool_use_id"].as_str().unwrap_or("");
+                    let name = tools.get(id).cloned().unwrap_or_default();
                     let said = b["content"].as_str().map(String::from).unwrap_or_else(|| b["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).filter(|t| !t.starts_with("[Image: source:")).collect::<Vec<_>>().join("\n"));
-                    if !said.trim().is_empty() {
-                        on.event(Ev::Output(said));
+                    match agents.result(id, m, b["is_error"] == json!(true), &said) {
+                        Some(es) => es.into_iter().for_each(|e| on.event(e)),
+                        None if !said.trim().is_empty() => on.event(Ev::Output(said).of(of)),
+                        None => {}
                     }
                     if !is_picture_tool(&name) {
                         continue;
@@ -185,4 +285,47 @@ fn sort(why: &str, limit: Option<u64>) -> Fail {
         return Fail::Limit { until: limit.filter(|t| *t > 0), why: why.into() };
     }
     if login_said(why) { Fail::Login(why.into()) } else { Fail::Other(why.into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(id: &str) -> Value {
+        json!({ "description": format!("Look at {id}"), "prompt": "…" })
+    }
+
+    #[test]
+    fn an_agent_in_the_background_ends_when_claude_code_says_so() {
+        let mut a = Agents::default();
+        assert_eq!(a.call("Read", "t0", &json!({})), None);
+        assert_eq!(a.call("Agent", "t1", &call("x")), Some(Ev::Agent { id: "t1".into(), name: "Look at x".into() }));
+        let started = json!({ "subtype": "task_started", "task_id": "k1", "tool_use_id": "t1", "task_type": "local_agent", "is_backgrounded": true, "description": "Look at x" });
+        assert_eq!(a.system(&started), None);
+        // the call comes back at once, with a note that is no answer
+        assert_eq!(a.result("t1", &json!({}), false, "Async agent launched"), Some(vec![]));
+        assert_eq!(a.of(&json!({ "parent_tool_use_id": "t1" })).as_deref(), Some("t1"));
+        assert_eq!(a.of(&json!({ "parent_tool_use_id": null })), None);
+        assert_eq!(a.system(&json!({ "subtype": "task_notification", "task_id": "k1", "status": "completed" })), Some(Ev::AgentEnd { id: "t1".into(), state: "done" }));
+        assert!(a.running.is_empty());
+        // the bot writes to it again: the same agent works on, under another call
+        let again = json!({ "subtype": "task_started", "task_id": "k1", "tool_use_id": "t9", "task_type": "local_agent", "description": "Look at x" });
+        assert_eq!(a.system(&again), Some(Ev::Agent { id: "t1".into(), name: "Look at x".into() }));
+        assert_eq!(a.of(&json!({ "parent_tool_use_id": "t9" })).as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn an_agent_the_bot_waits_for_ends_with_its_result() {
+        let mut a = Agents::default();
+        a.call("Task", "t1", &call("x"));
+        a.call("Task", "t2", &call("y"));
+        a.call("Task", "t3", &call("z"));
+        a.spoke.insert("t1".into());
+        assert_eq!(a.result("t0", &json!({}), false, "a file"), None);
+        assert_eq!(a.result("t1", &json!({}), false, "Found it"), Some(vec![Ev::AgentEnd { id: "t1".into(), state: "done" }]));
+        assert_eq!(a.result("t2", &json!({}), false, "Found it"), Some(vec![Ev::Text("Found it".into()).of(Some("t2")), Ev::AgentEnd { id: "t2".into(), state: "done" }]));
+        assert_eq!(a.result("t3", &json!({}), true, "Not allowed"), Some(vec![Ev::Output("Not allowed".into()).of(Some("t3")), Ev::AgentEnd { id: "t3".into(), state: "failed" }]));
+        // a command left running is no agent
+        assert_eq!(a.system(&json!({ "subtype": "task_started", "task_id": "k2", "tool_use_id": "t7", "task_type": "local_bash" })), None);
+    }
 }

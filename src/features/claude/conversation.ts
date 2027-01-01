@@ -6,6 +6,7 @@ import type { AiConversation, AiKind, AiSession, AiSessions, SessionMeta } from 
 import { useTabs } from "../../store/tabs";
 import type { Tab } from "../../tabs/types";
 import { useAgent } from "../agent/store";
+import { useBots } from "../bots/store";
 import { callError, computersApi } from "../computers/api";
 import { notSupported, programBase, runningSessions, type AgentsAnswer } from "../computers/running";
 import { useComputers } from "../computers/store";
@@ -118,6 +119,17 @@ export async function sessionOfOpenTab(t: Tab): Promise<{ place: Place; session:
 }
 
 export const copyTabConversation = (t: Tab) => copyConversation(() => sessionOfOpenTab(t).then(({ place, session }) => loadConversation(place, session)));
+
+/** "Hand over to a bot…": asks which bot goes on with this chat (bots/HandOver.tsx). */
+export const handOver = (p: Place, s: AiSession, load = () => loadConversation(p, s)) => useBots.setState({
+  handing: { agent: KINDS[s.kind].label, title: s.title, folder: p.cwd, branch: s.gitBranch ?? "", computer: p.computer ?? "", computerName: p.computerName ?? "", load },
+});
+export function handOverTab(t: Tab) {
+  const kind = agentKindOf(t);
+  if (!kind || (t.type !== "claude" && t.type !== "terminal")) return;
+  handOver({ cwd: t.cwd, ...(t.type === "terminal" ? { computer: t.computer, computerName: t.computerName } : {}) }, { id: "", kind, title: t.title, messageCount: 0, resume: [] },
+    () => sessionOfOpenTab(t).then(({ place, session }) => loadConversation(place, session)));
+}
 
 /** The resume command of the session a tab is on; its session id for an agent without one. */
 export async function copyTabResume(t: Tab) {

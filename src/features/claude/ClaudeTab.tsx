@@ -32,7 +32,7 @@ import {
   setTabAgent, startReview, useClaude, type CursorMode, type Finding,
 } from "./store";
 import { followPty, setTabVisible, useTabActivity } from "./activity";
-import { copyTabConversation } from "./conversation";
+import { copyTabConversation, handOverTab } from "./conversation";
 import { TerminalPane } from "./TerminalPane";
 import { basename, contextHint, fmtTokens, LARGE_CONTEXT, modelOptions, PERMISSION_MODES } from "./util";
 import { api } from "../../lib/api";
@@ -489,7 +489,10 @@ export default function ClaudeTab({ tab }: { tab: ClaudeTabT }) {
           <MessageSquarePlus className="size-3.5" /><span className="@max-7xl:hidden">New session</span>
         </Button>
         {!tab.ghost && !isCursor && provider?.kind !== "custom" && (
-          <IconButton title="Copy conversation (as Markdown)" onClick={() => void copyTabConversation(tab)}><ClipboardCopy className="size-3.5" /></IconButton>
+          <>
+            <IconButton title="Hand over to a bot: it goes on from where this chat stops" onClick={() => handOverTab(tab)}><Bot className="size-3.5" /></IconButton>
+            <IconButton title="Copy conversation (as Markdown)" onClick={() => void copyTabConversation(tab)}><ClipboardCopy className="size-3.5" /></IconButton>
+          </>
         )}
         {!tab.ghost && (
           <Button size="sm" variant="ghost" className="shrink-0" title="New ghost chat (DevCat Agent), in a window of its own: no history or memory is kept once you close it"

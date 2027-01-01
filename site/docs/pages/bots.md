@@ -3,8 +3,11 @@
 Agents that work by themselves in a project, day and night, also while DevCat is closed.
 
 A bot is one of your coding agents (Claude Code, opencode, Antigravity, Codex, the DevCat Agent and others) with a
-name, a responsibility, its own rules, and a chat. Open **Bots** in the sidebar, right below AI Workspace, or
-**Chats → Your bots** in DevCat Mobile.
+name, a responsibility, its own rules, and a chat. Open **Bots** in the sidebar, right below AI Workspace, or the
+**Bots** tab in DevCat Mobile.
+
+The list keeps itself up to date, with the bots of your other computers too. **Refresh** at its top reads everything
+again.
 
 ## Your first bot
 
@@ -21,6 +24,22 @@ You can also tell the Admin what you want done. It gives the work to the bot tha
 
 The chat holds the short version: what a bot did, what it needs from you, and its screenshots, PDFs and files.
 **Details** on a task shows every step. When Claude Code did the task, you can also open its session in a terminal.
+
+A bot's agent may start agents of its own for parts of a task. The chat says which ones work now. In **Details** each is
+a line with its name and whether it still works; click it to see what it did. Claude Code and Codex say when such an
+agent starts and ends, and Claude Code shows each of its steps. opencode names one only when it's done.
+
+## Topics: what bots do together
+
+When bots give each other work, it gets a **topic**, like "Checkout" or "Accounting". Topics stay in the list under the
+project's bots, also after the work is done. Click one for its group chat: who gave whom what, what came back, and the
+questions you can answer. You can write there too, to any bot of the topic.
+
+Work a bot does alone stays in its own chat and makes no topic.
+
+The bots name a topic themselves, and use one that's there when the work is about the same. Rename it with the pencil;
+a topic renamed to the name of another becomes one with it. You can take a topic off the list: it comes back when a
+bot works on it again. The same topic on two of your computers shows as one.
 
 When a bot needs you it shows a card: a question with its answers, a command to allow, or a change of its rules.
 
@@ -67,6 +86,21 @@ A bot's page → **Telegram**: turn it on with a token from @BotFather and link 
 it sends, what you may do from there, quiet hours, and special instructions for its messages. Nobody can change a
 bot's rules from Telegram.
 
+## Hand a chat over to a bot
+
+You worked on something with Claude Code, Codex, the DevCat Agent or another agent, and a bot should go on with it:
+
+- In DevCat, click **Hand over to a bot** at the top of the chat, or right-click its tab or a session in the Sessions
+  list, also of another computer.
+- In DevCat Mobile, open the chat's menu or a past session and tap **Hand over to a bot**.
+
+Pick the bot, or the Admin, who gives it to the right one. Say what it should do, or leave that empty: then it goes on
+from where the chat stops. The bot gets the chat's text (secrets are hidden, tool output is left out), its folder and its
+branch. It says back what it understood, then starts.
+
+Stop the chat first if it still changes files, or both work on the same ones. For a bot on another computer, push your
+changes first.
+
 ## Give work to a bot from Claude Code
 
 With [Sync MCP](sync-mcp.md) on, tell Claude Code, Codex or another agent in that project: "give this to Mira". It hands
@@ -79,6 +113,13 @@ Bots share the project's [memory](memory.md) with your other agents.
 
 Computers paired with **Full** access (sidebar → **Computers**) show each other's bots. A bot can give work to a bot on
 the other computer, and answers come back. If a computer is off, the work waits.
+
+A phone talks to one computer at a time. It lists the bots of the others by name; to talk to them, pair the phone with
+that computer too. Update DevCat on all of them: an older one has no topics and takes no chats.
+
+**The phone shows no bots?** DevCat in the background of the computer may still be the version from before an update.
+DevCat says so in **Bots** and in **Mobile pairing**, with a **Restart it** button. From 0.46 on it restarts by itself when
+nothing is running in it.
 
 DevCat finds your own computers through Tailscale: **Computers → Add a computer**. Both screens show the same six
 digits; compare them before you allow it.

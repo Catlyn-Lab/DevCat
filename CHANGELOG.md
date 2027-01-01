@@ -12,6 +12,20 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Bots: topics.** What bots do together gets a topic, like "Checkout", that stays in the list. Click it for the group
+  chat: who gave whom work, what came back, and what needs your answer. Work a bot does alone stays in its own chat.
+- **Hand over to a bot** on any chat, in DevCat and on the phone: a bot goes on from where a chat with Claude Code, Codex, the
+  DevCat Agent or another agent stops.
+- **Details** shows the agents a bot's agent starts, each with its own steps.
+- **DevCat Mobile** has a **Bots** tab, with the topics' group chats. When the computer is too old for bots, it says so and
+  what to do.
+- Fixed: the bots of another computer showed only after a restart of DevCat. The list now keeps itself up to date, and has a
+  **Refresh** button.
+- Fixed: an agent that a bot's Claude Code started in the background couldn't ask for anything once the bot's turn had
+  ended, so its work failed.
+- Fixed: after an update, DevCat in the background (the one phones talk to) went on with the old version. DevCat now says so,
+  with a button that restarts it; from this version on it restarts by itself when nothing runs in it.
+
 ## 0.45.0 - 2027-01-01
 
 - **Bots** (new, in the sidebar below AI Workspace): agents that work by themselves in a project, day and night, also while

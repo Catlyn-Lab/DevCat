@@ -2,7 +2,7 @@
 // filter per agent. Also another computer's (Computers).
 import { homeDir, join } from "@tauri-apps/api/path";
 import clsx from "clsx";
-import { AlertTriangle, ClipboardCopy, Copy, FileText, Gauge, GitBranch, MessageSquare, MessageSquareText, MoreHorizontal, Pencil, Plus, SquareArrowOutUpRight, X } from "lucide-react";
+import { AlertTriangle, Bot as BotIcon, ClipboardCopy, Copy, FileText, Gauge, GitBranch, MessageSquare, MessageSquareText, MoreHorizontal, Pencil, Plus, SquareArrowOutUpRight, X } from "lucide-react";
 import { memo, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { toast } from "sonner";
 import { Select, Spinner } from "../../../components/ui";
@@ -14,7 +14,7 @@ import { useContextMenu, type MenuItem } from "../../connections/ContextMenu";
 import { copyText, relTime, revealPath } from "../../files/format";
 import { renameChat } from "../../agent/store";
 import { ConversationDialog } from "../ConversationDialog";
-import { copyConversation, loadConversation } from "../conversation";
+import { copyConversation, handOver, loadConversation } from "../conversation";
 import { connectionFor, filterSessions, kindsOf, resumeCommand, shownNotes } from "../history";
 import { chatTabTitle, claudeTabKey, openClaudeWorkspace } from "../open";
 import { KINDS, openManageProviders, useProviders } from "../providers";
@@ -33,7 +33,8 @@ function fmtCost(c?: number | null): string | null {
 
 /** Another computer's sessions (Computers): how one opens, and which run there now. */
 export interface SessionsElsewhere {
-  /** The computer's name. */
+  /** The computer. */
+  id: string;
   name: string;
   /** Its AI connections. */
   providers: AiProvider[];
@@ -124,6 +125,7 @@ export function SessionsList({ cwd, sessions, notes, error, loading, query, setQ
       ...(why ? [] : [{ label: "Show conversation", icon: <MessageSquareText className="size-3.5" />, onClick: () => setReading({ s, note: null }) }]),
       ...((s.kind === "claude" && !remote) || (s.kind === "agent" && !elsewhere) ? [{ label: "Rename…", icon: <Pencil className="size-3.5" />, onClick: () => { cancelled.current = false; setEditing(s.id); } }] : []),
       "separator",
+      ...(isRemote(cwd) ? [] : [{ label: "Hand over to a bot…", icon: <BotIcon className="size-3.5" />, onClick: () => handOver({ cwd, computer: elsewhere?.id, computerName: elsewhere?.name }, s, () => load(s)) }]),
       { label: "Copy conversation", icon: <ClipboardCopy className="size-3.5" />, onClick: () => void copyConversation(() => load(s)) },
       ...(command ? [{ label: "Copy resume command", icon: <Copy className="size-3.5" />, onClick: () => void copyText(command) }] : []),
       { label: "Copy session id", icon: <Copy className="size-3.5" />, onClick: () => void copyText(s.id) },

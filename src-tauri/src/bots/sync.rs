@@ -4,6 +4,7 @@
 //! (`exchange` in `mod.rs`); the other side answers (`serve`).
 use super::engine::Engine;
 use super::model::*;
+use super::topics::Member;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -134,14 +135,23 @@ pub fn hear(e: &Engine, computer: &str, name: &str, said: &Value) -> Vec<String>
         let r = match s(&i, "kind") {
             "job" => serde_json::from_value::<Handover>(i["handover"].clone()).map_err(Into::into).and_then(|h| {
                 let to = e.store.lock().bot(bot)?.clone();
-                e.assign(&to, &h, From { kind: "computer".into(), id: s(&i, "from").into(), name: format!("{by} on {name}"), computer: computer.into(), ..Default::default() }, hops).map(drop)
+                let id = e.assign(&to, &h, From { kind: "computer".into(), id: s(&i, "from").into(), name: format!("{by} on {name}"), computer: computer.into(), ..Default::default() }, hops)?;
+                // (an agent in a terminal there, or work for this bot alone: no topic)
+                if !s(&i, "from").is_empty() {
+                    let topic = Some(s(&i, "topic")).filter(|t| !t.is_empty()).unwrap_or(&h.task);
+                    e.join(&to, topic, &[id], &[Engine::member(&to), Member { name: by.into(), computer: name.into(), ..Default::default() }]);
+                }
+                Ok(())
             }),
             // (an agent in a terminal gave it: it asks with bot_status, nobody to tell)
             "result" if bot.is_empty() => Ok(()),
             "result" => {
                 let from = From { kind: "bot".into(), name: format!("{by} on {name}"), ..Default::default() };
-                e.put(bot, Engine::item(from.clone(), "text", s(&i, "text"), json!({ "about": s(&i, "title") })));
-                e.add_job(bot, "reply", &format!("{by} answered"), &format!("{by} (on {name}) answered on \"{}\":\n\n{}", s(&i, "title"), s(&i, "text")), from, None, hops).map(drop)
+                // the topic of the work it answers, by what was given (older DevCats don't say it)
+                let given = e.store.lock().chat(bot).iter().rev().find(|g| g.kind == "task" && g.data["computer"].is_string() && Engine::title(&g.text) == s(&i, "title")).map(|g| (g.data["topic"].clone(), g.job.clone()));
+                let (topic, job) = given.unwrap_or_default();
+                e.put(bot, Engine::item(from.clone(), "text", s(&i, "text"), json!({ "about": s(&i, "title"), "topic": topic })));
+                e.add_job(bot, "reply", &format!("{by} answered"), &format!("{by} (on {name}) answered on \"{}\":\n\n{}", s(&i, "title"), s(&i, "text")), from, None, hops).map(|id| e.carry_to(topic.as_str(), &job, &id))
             }
             _ => Ok(()),
         };

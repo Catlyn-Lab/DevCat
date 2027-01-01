@@ -537,6 +537,8 @@ async fn serve(o: Opts, approve: String, interactive: bool, dir: PathBuf) -> i32
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut code_out = false;
     let mut term = terminate_signal();
+    let mut update = crate::serve_bg::Update::watch();
+    let mut ticks = 0u32;
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => return 0,
@@ -587,6 +589,12 @@ async fn serve(o: Opts, approve: String, interactive: bool, dir: PathBuf) -> i32
                 if crate::instance::stop_requested(&dir) {
                     println!("`devcat stop` asked this one to stop.");
                     return 0;
+                }
+                // An update put a new program there: on with that one, once nothing runs here.
+                ticks = ticks.wrapping_add(1);
+                if background && ticks % 30 == 0 && update.ready() && !crate::serve_bg::busy() && tokio::task::spawn_blocking(crate::serve_bg::is_service).await.unwrap_or(false) {
+                    println!("DevCat was updated: starting the new version.");
+                    return crate::serve_bg::RESTART;
                 }
                 // The code ran out (or was used): say so once; without a terminal make a new one.
                 let live = crate::remote::status_now().ok().and_then(|s| s.pairing_expires).is_some();

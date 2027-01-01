@@ -507,6 +507,8 @@ pub fn run() {
             remote::remote_device_revoke,
             remote::remote_audit,
             remote::remote_reset_identity,
+            serve_bg::background_old,
+            serve_bg::background_restart,
             computers::computers_list,
             computers::computers_pair,
             computers::computers_find,

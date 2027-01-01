@@ -15,7 +15,7 @@ import { SubAgentPage } from "./screens/subagents";
 import { Browse, Data, Query, RedisKey, Row, Rows } from "./screens/data";
 import { Activity, Help, MachineSettings, More, Notify, Tools } from "./screens/more";
 import { FileView, Files, FilesHome } from "./screens/files";
-import { BotAbout, BotChat, BotJob, BotStart, BotTeam } from "./screens/bots";
+import { BotAbout, BotChat, BotJob, BotRoom, BotStart, BotTeam, Bots } from "./screens/bots";
 import { Git, GitHome } from "./screens/git";
 import { Cluster, NetLog, Network, Pod } from "./screens/ops";
 import { IS_MOCK, IS_WEB, isPairLink } from "./lib/env";
@@ -63,6 +63,8 @@ function screen(r: Route) {
     case "files": return <Files key={r.dir} dir={r.dir} root={r.root} />;
     case "file": return <FileView key={r.path} path={r.path} root={r.root} />;
     case "git": return r.cwd ? <Git key={r.cwd} cwd={r.cwd} /> : <GitHome />;
+    case "bots": return <Bots />;
+    case "botroom": return <BotRoom key={r.topic} topic={r.topic} />;
     case "botteam": return <BotTeam key={r.projectId} projectId={r.projectId} />;
     case "botchat": return <BotChat key={r.botId} botId={r.botId} />;
     case "botjob": return <BotJob key={r.job} botId={r.botId} job={r.job} />;
@@ -152,7 +154,7 @@ function openFromNotification(o: NotifyOpen) {
     // a Claude Code chat that waits for an answer
     nav.reset([{ s: "computers" }, { s: "agents" }, { s: "claudechat", cwd: o.cwd, providerId: o.providerId ?? "", sessionId: o.sessionId ?? null, runId: o.runId }]);
   } else if (o.kind === "bot" && o.botId) {
-    nav.reset([{ s: "computers" }, { s: "agents" }, { s: "botchat", botId: o.botId }]);
+    nav.reset([{ s: "computers" }, { s: "bots" }, { s: "botchat", botId: o.botId }]);
   } else if (o.kind === "terminal" && o.ptyId) {
     nav.reset([{ s: "computers" }, { s: "agents" }, { s: "terminal", id: o.ptyId }]);
   }

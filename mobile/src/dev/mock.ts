@@ -432,11 +432,12 @@ function phone(cmd: string, args: Record<string, unknown>): unknown {
     case "list_projects": return [
       { id: "p-shop", name: "Acme Shop", color: "#22c55e", order: 0, folders: [P("storefront"), P("ui")] },
       { id: "p-pay", name: "Payments", color: "#3b82f6", order: 1, folders: [P("api-gateway"), P("payments-worker")] },
-      { id: "p-new", name: "interopera", color: "#8b5cf6", order: 2 },
+      { id: "p-new", name: "Blog", color: "#8b5cf6", order: 2 },
       { id: "p-ui", name: "UI", color: "#eab308", order: 3 },
     ];
-    // `?nobots`: a computer without bots yet
+    // `?nobots`: a computer without bots yet; `?oldbots`: its DevCat is from before bots
     case "bots_read": case "bots_write":
+      if (new URLSearchParams(location.search).has("oldbots")) throw `'${cmd}' isn't available from a paired device`;
       if (args.cmd === "state" && new URLSearchParams(location.search).has("nobots")) return { bots: [], jobs: [], limits: {}, settings: { notify: "all", notifyBots: {}, keepAlive: true }, others: [], keptAlive: false, running: false, version: "" };
       return demoBots(String(args.cmd), (args.args ?? {}) as Record<string, unknown>, fromComputer) ?? null;
     case "agent_close": return null;
