@@ -156,4 +156,4 @@ export const mobileApi = {
   notifyTest: () => invoke<void>("notify_test"),
 };
 
-export const MOBILE_RELEASES_URL = "https://github.com/devcathq/DevCat/releases/latest";
+export const MOBILE_RELEASES_URL = "https://github.com/Catlyn-Lab/DevCat/releases/latest";

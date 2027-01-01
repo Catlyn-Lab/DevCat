@@ -1,12 +1,12 @@
 // What the bots' views on the computer and on the phone both need, without anything of a window
 // (checked by scripts/bots.test.mjs).
-import type { Bot, BotsState, Item, Job, Rule, Said, Step, Tell, Told } from "./api";
+import type { Bot, BotsState, Item, Job, Rule, Said, Step, Tell, Told, TopicMember } from "./api";
 
 export const DAY = 86_400_000;
 export const hm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 /** What an agent does, without the names machines use ("mcp__devcat__bot_screenshot x" → "Screenshot x"). */
-const TOOLS: Record<string, string> = { bot_say: "Say", bot_show: "Show", bot_screenshot: "Screenshot", bot_pdf: "PDF", bot_ask: "Ask you", bot_run: "Ask to run", bot_team: "Look at the team", bot_give: "Give work to", bot_draft: "Draft a bot", bot_change: "Propose a change" };
+const TOOLS: Record<string, string> = { bot_say: "Say", bot_show: "Show", bot_screenshot: "Screenshot", bot_pdf: "PDF", bot_ask: "Ask you", bot_run: "Ask to run", bot_team: "Look at the team", bot_give: "Give work to", bot_draft: "Draft a bot", bot_change: "Propose a change", bot_message: "Write in the topic", bot_topic: "Set up a topic" };
 export const plainTool = (t: string) => t.replace(/^(?:mcp__devcat__|devcat_)?(bot_\w+)/, (_, n: string) => TOOLS[n] ?? n).replace(/^mcp__(\w+?)__/, "$1: ");
 /** An agent's name as people know it. */
 const AGENTS: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", cursor: "Cursor", gemini: "Gemini", opencode: "opencode", copilot: "Copilot", "devcat-agent": "DevCat Agent" };
@@ -118,7 +118,7 @@ export const canHandOver = (version: string | undefined) => { const m = /^(\d+)\
 /** One person of a topic's group chat. `id`: a bot that can be written to (on `computer`, "" = here). */
 export interface RoomMember { name: string; computer: string; id: string; /** The other computer's name. */ where: string; admin: boolean }
 /** A topic as it is shown: the same one on several computers is one. */
-export interface Room { key: string; name: string; project: string; parts: { computer: string; id: string }[]; members: RoomMember[]; at: number; needs: number; /** "computer/task" that go on. */ jobs: string[] }
+export interface Room { key: string; name: string; about: string; /** Set up on purpose; else one of the old automatic ones. */ made: boolean; project: string; parts: { computer: string; id: string }[]; members: RoomMember[]; at: number; needs: number; /** "computer/task" that go on. */ jobs: string[] }
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -130,21 +130,42 @@ export function rooms(states: Record<string, Pick<BotsState, "bots" | "topics">>
   for (const [computer, s] of Object.entries(states).sort(([a], [b]) => (a === "" ? -1 : b === "" ? 1 : a.localeCompare(b)))) {
     for (const t of s.topics ?? []) {
       const names = [t.name, ...t.was];
-      let r = out.find((x) => same(x.project, t.project) && !x.parts.some((p) => p.computer === computer) && names.some((n) => x.names.some((m) => same(m, n))));
-      if (!r) out.push((r = { key: `${computer}/${t.id}`, name: t.name, project: t.project, parts: [], members: [], at: 0, needs: 0, jobs: [], names: [] }));
+      let r = out.find((x) => x.made === !!t.made && same(x.project, t.project) && !x.parts.some((p) => p.computer === computer) && names.some((n) => x.names.some((m) => same(m, n))));
+      if (!r) out.push((r = { key: `${computer}/${t.id}`, name: t.name, about: t.about ?? "", made: !!t.made, project: t.project, parts: [], members: [], at: 0, needs: 0, jobs: [], names: [] }));
       r.parts.push({ computer, id: t.id });
       r.names.push(...names);
       r.at = Math.max(r.at, t.at);
       r.needs += t.needs;
       r.jobs.push(...t.jobs.map((j) => `${computer}/${j}`));
+      // (the Admin is in every topic: the first one there is, this computer's before another's)
+      const admin = t.made && !r.members.some((m) => m.admin) ? s.bots.find((b) => b.admin && same(b.project, t.project)) : undefined;
+      if (admin) r.members.push({ name: "Admin", computer, id: admin.id, where: computer ? where(computer) : "", admin: true });
       for (const m of t.bots) {
         const b = m.id ? s.bots.find((x) => x.id === m.id) : undefined;
+        if (b && r.members.some((x) => x.computer === computer && x.id === b.id)) continue;
         r.members.push({ name: m.name, computer, id: b?.id ?? "", where: m.id ? (computer ? where(computer) : "") : m.computer, admin: !!b?.admin });
       }
     }
   }
   // a bot that one computer knows only by name is there itself when its own computer is
   return out.map(({ names: _, ...r }) => ({ ...r, members: r.members.filter((m, n) => m.id ? true : !r.members.some((o, k) => same(o.name, m.name) && (o.id ? o.computer !== m.computer : k < n))).sort((a, b) => Number(b.admin) - Number(a.admin)) })).sort((a, b) => b.at - a.at);
+}
+
+/** The bots a topic of `project` can have: those of every computer, without the Admins. A bot that only another
+ *  computer knows of has no id. */
+export function pickable(states: Record<string, Pick<BotsState, "bots" | "others">>, project: string, where: (computer: string) => string): RoomMember[] {
+  const out: RoomMember[] = Object.entries(states).sort(([a], [b]) => a.localeCompare(b)).flatMap(([computer, s]) => s.bots.filter((b) => !b.admin && same(b.project, project)).map((b) => ({ name: b.name, computer, id: b.id, where: computer ? where(computer) : "", admin: false })));
+  for (const o of states[""]?.others ?? []) for (const b of o.bots) if (!b.admin && same(b.project, project) && !states[o.computer || "?"] && !out.some((m) => m.where === o.name && same(m.name, b.name))) out.push({ name: b.name, computer: o.computer, id: "", where: o.name, admin: false });
+  return out;
+}
+/** A topic's bots as the computer `on` is told them: its own by id, the others by their name and their computer's. */
+export function membersFor(on: string, members: RoomMember[], others: BotsState["others"]): TopicMember[] {
+  return members.filter((m) => !m.admin).map((m) => {
+    if (m.id && m.computer === on) return { id: m.id, name: m.name, computer: "" };
+    // (what that computer calls the other one: there it's looked up by that)
+    const known = others.find((o) => o.bots.some((b) => !b.admin && same(b.name, m.name)));
+    return { id: "", name: m.name, computer: known?.name || m.where || "another computer" };
+  });
 }
 
 interface Page<T> { items: T[]; more: boolean }
@@ -201,7 +222,10 @@ export function request(i: Pick<Item, "text" | "data">): { title: string; code: 
   return { title: words || (d.run || d.tool === "Bash" || d.tool === "shell" ? "May I run this command?" : "May I do this?"), code, plain: !!words };
 }
 
-export interface RoomEntry extends Said { computer: string }
+/** `got`: every bot that has it, of a message that went to several. */
+export interface RoomEntry extends Said { computer: string; got?: { computer: string; bot: string }[] }
+/** Whom a bot wrote to in a topic ("Otto, Mira"); "" for anything else. */
+export const toNames = (i: Item): string => (i.kind !== "task" && Array.isArray(i.data?.to) ? i.data.to.join(", ") : "");
 const words = (i: Item) => i.text.replace(/^(I|It) couldn't do it: /, "").slice(0, 300).trim();
 
 /** The group chat of a topic: what each computer has of it, in order. A task or an answer is in two chats
@@ -211,9 +235,19 @@ export function talk(parts: { computer: string; items: Said[]; more: boolean }[]
   const from = Math.max(0, ...parts.filter((p) => p.more && p.items.length).map((p) => p.items[0].item.at));
   const given = new Set(all.filter((x) => x.item.kind === "task" && !x.item.data?.to).map((x) => x.item.text));
   const answers = new Set(all.filter((x) => (x.item.kind === "text" || x.item.kind === "problem") && !x.item.data?.about).map((x) => words(x.item)));
-  return all
+  const list: RoomEntry[] = all
     .filter(({ item: i }) => i.at >= from && !(i.kind === "task" && i.data?.to && given.has(i.text)) && !(i.data?.about && answers.has(words(i))))
     .map((x, n) => ({ x, n })).sort((a, b) => a.x.item.at - b.x.item.at || a.n - b.n).map(({ x }) => x);
+  // (one message to several is in the chat of each)
+  const first = new Map<string, RoomEntry>();
+  return list.filter((x) => {
+    const msg: string | undefined = x.item.data?.msg;
+    if (!msg) return true;
+    const had = first.get(msg);
+    if (had) had.got!.push({ computer: x.computer, bot: x.bot });
+    else { x.got = [{ computer: x.computer, bot: x.bot }]; first.set(msg, x); }
+    return !had;
+  });
 }
 
 /** "14:05", "Mon 14:05", "3 Dec": short, for a list. */

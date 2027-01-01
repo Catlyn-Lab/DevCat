@@ -4,26 +4,27 @@ Download DevCat for your computer, install the CLI on a server, and keep both up
 
 ## Download the app
 
-Get the installer for your system from the [latest release](https://github.com/devcathq/DevCat/releases/latest):
+Get the installer for your system from the [latest release](https://github.com/Catlyn-Lab/DevCat/releases/latest):
 
 | System | File |
 | --- | --- |
 | Windows | `DevCat_<version>_x64-setup.exe` (or the `.msi`) |
 | macOS, Apple silicon | `DevCat_<version>_aarch64.dmg` |
-| macOS, Intel | `DevCat_<version>_x64.dmg` |
 | Linux | `.AppImage` (any distribution), `.deb` (Debian, Ubuntu) or `.rpm` (Fedora) |
 | Android | `DevCat-Mobile.apk`, see [DevCat Mobile](mobile.md) |
 
 Or install from a terminal:
 
 ```sh
-brew install --cask devcathq/devcat/devcat                                          # macOS (Homebrew)
-curl -fsSL https://devcathq.github.io/DevCat/install.sh | sh -s -- --app            # macOS, Linux (AppImage)
-& ([scriptblock]::Create((irm https://devcathq.github.io/DevCat/install.ps1))) -App   # Windows (PowerShell)
+brew install --cask catlyn-lab/devcat/devcat                                          # macOS (Homebrew)
+curl -fsSL https://catlyn-lab.github.io/DevCat/install.sh | sh -s -- --app            # macOS, Linux (AppImage)
+& ([scriptblock]::Create((irm https://catlyn-lab.github.io/DevCat/install.ps1))) -App   # Windows (PowerShell)
 ```
 
 The scripts check the download's SHA-256 and install for your user only, without `sudo`. Add `--version v0.7.0`
 to pick a version.
+
+DevCat for macOS needs Apple silicon (M1 or later). The last version for Intel Macs is 0.46.2.
 
 ### First start on macOS
 
@@ -39,9 +40,9 @@ Or run `xattr -dr com.apple.quarantine /Applications/DevCat.app` once.
 The CLI runs [`devcat serve`](devcat-serve.md) without a window, for servers and SSH sessions:
 
 ```sh
-brew install devcathq/devcat/devcat-cli                          # macOS, Linux (Homebrew)
-curl -fsSL https://devcathq.github.io/DevCat/install.sh | sh     # macOS, Linux → ~/.local/bin
-irm https://devcathq.github.io/DevCat/install.ps1 | iex          # Windows (PowerShell)
+brew install catlyn-lab/devcat/devcat-cli                          # macOS, Linux (Homebrew)
+curl -fsSL https://catlyn-lab.github.io/DevCat/install.sh | sh     # macOS, Linux → ~/.local/bin
+irm https://catlyn-lab.github.io/DevCat/install.ps1 | iex          # Windows (PowerShell)
 ```
 
 Add `--dir <folder>` to choose where the CLI goes.

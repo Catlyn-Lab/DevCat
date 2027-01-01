@@ -396,8 +396,11 @@ pub struct Note {
 
 /// Send a note to the paired phones (DevCat Mobile), the notification channels and the linked
 /// chats that want it.
-pub async fn deliver(note: Note) {
+pub async fn deliver(mut note: Note) {
     crate::notify::to_phones(&note.title, &note.body, note.needs_you, false, note.open.clone());
+    if note.url.is_none() {
+        note.url = note.open.as_ref().and_then(crate::remote::open_link);
+    }
     let s = load();
     // (a channel gets what bots need the user for, not every line of their chats)
     let chatter = crate::notify::from_bot(&note.open);

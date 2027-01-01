@@ -21,8 +21,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// Shows a notification (title, body, what tapping it opens: `{machine, kind, …}`, App.tsx).
-pub type Notifier = Arc<dyn Fn(&str, &str, Option<Value>) + Send + Sync>;
+/// Shows a notification (title, body, whether an agent waits for the user, what tapping it opens:
+/// `{host, kind, …}`, `Place` in lib/links.ts).
+pub type Notifier = Arc<dyn Fn(&str, &str, bool, Option<Value>) + Send + Sync>;
+
+/// The app's link to what a notification opens (`parsePlace` in lib/links.ts), numbered `n`.
+pub fn link(open: &Value, n: u64) -> Option<String> {
+    let esc = |v: &str| v.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+    open["kind"].as_str()?;
+    let rest = open.as_object()?.iter().filter_map(|(k, v)| Some(format!("{}={}&", esc(k), esc(v.as_str()?)))).collect::<String>();
+    Some(format!("devcat://open?{rest}n={n}"))
+}
 
 /// How often to reconnect a computer that dropped, while "Stay connected" is on.
 const RECONNECT_EVERY: Duration = Duration::from_secs(30);
@@ -38,6 +47,8 @@ struct Note {
     title: String,
     #[serde(default)]
     body: String,
+    #[serde(default)]
+    needs_you: bool,
     #[serde(default)]
     test: bool,
     /// What tapping it opens: `{kind: "chat", sessionId, cwd, providerId}` or `{kind: "terminal", ptyId}`.
@@ -71,24 +82,27 @@ fn text(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).map(str::to_string)
 }
 
-/// A terminal agent's status changed: worth a notification? (title, body)
-fn term_change(prev: Option<&String>, status: &str, cwd: &str, message: Option<&str>) -> Option<(String, String)> {
+/// A note as an older computer's change makes it: (title, body, needs the user).
+type Change = (String, String, bool);
+
+/// A terminal agent's status changed: worth a notification?
+fn term_change(prev: Option<&String>, status: &str, cwd: &str, message: Option<&str>) -> Option<Change> {
     if prev.map(String::as_str) == Some(status) {
         return None;
     }
     match status {
-        "waiting" => Some((format!("{} needs you", folder(cwd)), message.unwrap_or("").to_string())),
-        "idle" if prev.map(String::as_str) == Some("working") => Some((format!("{} finished", folder(cwd)), "The agent is done.".into())),
+        "waiting" => Some((format!("Needs you · {}", folder(cwd)), message.unwrap_or("").to_string(), true)),
+        "idle" if prev.map(String::as_str) == Some("working") => Some((format!("Finished · {}", folder(cwd)), "The agent is done.".into(), false)),
         _ => None,
     }
 }
 
 /// The same for a DevCat Agent chat.
-fn chat_change(prev: Option<&(bool, Option<String>)>, busy: bool, waiting: Option<&str>, cwd: &str, title: &str) -> Option<(String, String)> {
+fn chat_change(prev: Option<&(bool, Option<String>)>, busy: bool, waiting: Option<&str>, cwd: &str, title: &str) -> Option<Change> {
     if let Some(w) = waiting {
-        return (prev.and_then(|p| p.1.as_deref()) != Some(w)).then(|| (format!("{} needs you", folder(cwd)), w.to_string()));
+        return (prev.and_then(|p| p.1.as_deref()) != Some(w)).then(|| (format!("Needs you · {}", folder(cwd)), w.to_string(), true));
     }
-    (!busy && prev.is_some_and(|p| p.0)).then(|| (format!("{} finished", folder(cwd)), if title.is_empty() { "The agent is done.".into() } else { title.to_string() }))
+    (!busy && prev.is_some_and(|p| p.0)).then(|| (format!("Finished · {}", folder(cwd)), if title.is_empty() { "The agent is done.".into() } else { title.to_string() }, false))
 }
 
 pub struct Watch {
@@ -130,18 +144,12 @@ impl Watch {
         if self.visible.load(Ordering::Relaxed) && !n.test {
             return;
         }
-        // Which computer, when there's more than one.
-        let machines = self.store.machines();
-        let body = match machines.iter().find(|m| m.id == machine_id) {
-            Some(m) if machines.len() > 1 => if n.body.is_empty() { m.name.clone() } else { format!("{}: {}", m.name, n.body) },
-            _ => n.body.clone(),
-        };
-        // which computer it's on goes with what to open
-        let open = n.open.clone().map(|mut o| {
-            o["machine"] = json!(machine_id);
+        // which computer it's on goes with what to open. It isn't in the text: only the message is
+        let open = n.open.clone().filter(Value::is_object).map(|mut o| {
+            o["host"] = json!(machine_id);
             o
         });
-        (self.notifier)(&n.title, &body, open);
+        (self.notifier)(&n.title, &n.body, n.needs_you, open);
     }
 
     /// An event from a computer (`m-event`).
@@ -251,8 +259,8 @@ impl Watch {
                 _ => return,
             }
         }
-        if let Some((title, body)) = out {
-            self.show(machine_id, &Note { boot: String::new(), seq: 0, title, body, test: false, open });
+        if let Some((title, body, needs_you)) = out {
+            self.show(machine_id, &Note { boot: String::new(), seq: 0, title, body, needs_you, test: false, open });
         }
     }
 
@@ -267,8 +275,8 @@ impl Watch {
             let mut terms = HashMap::new();
             for a in r.get("agents").and_then(Value::as_array).into_iter().flatten() {
                 let (Some(id), Some(status)) = (text(a, "ptyId"), text(a, "status")) else { continue };
-                if had && let Some((t, b)) = term_change(seen.terms.get(&id), &status, &text(a, "cwd").unwrap_or_default(), text(a, "message").as_deref()) {
-                    found.push((t, b, open_terminal(&id)));
+                if had && let Some(c) = term_change(seen.terms.get(&id), &status, &text(a, "cwd").unwrap_or_default(), text(a, "message").as_deref()) {
+                    found.push((c, open_terminal(&id)));
                 }
                 terms.insert(id, status);
             }
@@ -277,15 +285,15 @@ impl Watch {
                 let Some(id) = text(c, "sessionId") else { continue };
                 let busy = c.get("busy").and_then(Value::as_bool).unwrap_or(false);
                 let waiting = text(c, "waiting");
-                if had && let Some((t, b)) = chat_change(seen.chats.get(&id), busy, waiting.as_deref(), &text(c, "cwd").unwrap_or_default(), &text(c, "title").unwrap_or_default()) {
-                    found.push((t, b, open_chat(c, &id)));
+                if had && let Some(change) = chat_change(seen.chats.get(&id), busy, waiting.as_deref(), &text(c, "cwd").unwrap_or_default(), &text(c, "title").unwrap_or_default()) {
+                    found.push((change, open_chat(c, &id)));
                 }
                 chats.insert(id, (busy, waiting));
             }
             *seen = Legacy { terms, chats };
         }
-        for (title, body, open) in found.into_iter().rev().take(MAX_CATCH_UP).rev() {
-            self.show(machine_id, &Note { boot: String::new(), seq: 0, title, body, test: false, open });
+        for ((title, body, needs_you), open) in found.into_iter().rev().take(MAX_CATCH_UP).rev() {
+            self.show(machine_id, &Note { boot: String::new(), seq: 0, title, body, needs_you, test: false, open });
         }
     }
 
@@ -315,9 +323,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let got: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
         let g = got.clone();
-        let w = Watch::new(Arc::new(Store::new(dir)), Arc::new(move |t: &str, b: &str, _: Option<Value>| g.lock().push((t.into(), b.into()))));
+        let w = Watch::new(Arc::new(Store::new(dir)), Arc::new(move |t: &str, b: &str, _: bool, _: Option<Value>| g.lock().push((t.into(), b.into()))));
         w.set_visible(false);
         (w, got)
+    }
+
+    fn machine(id: &str, name: &str) -> crate::store::Machine {
+        serde_json::from_value(json!({ "id": id, "name": name, "addrs": [], "addedAt": 0 })).unwrap()
     }
 
     fn note(boot: &str, seq: u64, title: &str) -> Value {
@@ -374,7 +386,7 @@ mod tests {
         w.on_event("M", "agent-status", &json!({ "ptyId": "T1", "status": "idle", "cwd": "/src/api" }));
         w.on_event("M", "agent-chat", &json!({ "sessionId": "S", "busy": true, "cwd": "/w/web", "title": "Fix login" }));
         w.on_event("M", "agent-chat", &json!({ "sessionId": "S", "busy": false, "cwd": "/w/web", "title": "Fix login" }));
-        assert_eq!(titles(&got), vec!["api needs you", "api finished", "web finished"]);
+        assert_eq!(titles(&got), vec!["Needs you · api", "Finished · api", "Finished · web"]);
         // a computer that sends notifications itself: status changes don't notify twice
         w.on_event("M", "agent-notify", &note("A", 1, "x: finished"));
         w.on_event("M", "agent-status", &json!({ "ptyId": "T1", "status": "waiting", "cwd": "/src/api" }));
@@ -397,13 +409,23 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let got: Arc<Mutex<Vec<Option<Value>>>> = Arc::default();
         let g = got.clone();
-        let w = Watch::new(Arc::new(Store::new(dir)), Arc::new(move |_: &str, _: &str, o: Option<Value>| g.lock().push(o)));
+        let w = Watch::new(Arc::new(Store::new(dir)), Arc::new(move |_: &str, _: &str, _: bool, o: Option<Value>| g.lock().push(o)));
         w.set_visible(false);
         w.on_event("M", "agent-notify", &json!({ "boot": "A", "seq": 1, "title": "web: needs you", "body": "", "open": { "kind": "chat", "sessionId": "S", "cwd": "/w", "providerId": "devcat-agent" } }));
         w.on_event("M", "agent-notify", &json!({ "boot": "A", "seq": 2, "title": "job done", "body": "" }));
         let got = got.lock();
         assert_eq!(got[0].as_ref().unwrap()["sessionId"], "S");
-        assert_eq!(got[0].as_ref().unwrap()["machine"], "M");
+        assert_eq!(got[0].as_ref().unwrap()["host"], "M");
         assert!(got[1].is_none(), "nothing to open: the app just opens");
+        assert_eq!(link(&json!({ "host": "M", "kind": "bot", "item": "a&b 1", "topic": null }), 7).unwrap(), "devcat://open?host=M&item=a%26b%201&kind=bot&n=7");
+        assert!(link(&json!({}), 7).is_none());
+    }
+
+    #[test]
+    fn a_note_is_only_its_message_also_with_several_computers() {
+        let (w, got) = watch("plain");
+        w.store.save_machines(&[machine("M", "Office"), machine("N", "Home")]).unwrap();
+        w.on_event("M", "agent-notify", &note("A", 1, "Approval · api"));
+        assert_eq!(*got.lock(), vec![("Approval · api".to_string(), "b".to_string())]);
     }
 }

@@ -114,8 +114,8 @@ export type Route =
   /** The user's bots (bots.tsx): a project's last day, a topic's group chat, one bot's chat, a
    *  task's steps, and what a bot is told. */
   | { s: "botteam"; projectId: string }
-  | { s: "botroom"; topic: string }
-  | { s: "botchat"; botId: string }
+  | /** `item`: shown at that entry. `botId`: its chat, if the topic is gone. */ { s: "botroom"; topic: string; item?: string; botId?: string }
+  | { s: "botchat"; botId: string; item?: string }
   | { s: "botjob"; botId: string; job: string }
   | { s: "botabout"; botId: string }
   /** The first bots of the computer: which project. */

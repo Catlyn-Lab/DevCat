@@ -270,7 +270,7 @@ async fn heard(e: &Arc<Engine>, bot: &str, token: &str, m: Inbound) {
                     a.insert(q, json!(text.trim()));
                     e.answer(bot, &id, json!({ "answers": a }), "telegram")
                 }
-                None => e.send(bot, &text, &[], "telegram", None),
+                None => e.send(bot, &text, &[], "telegram", None, None),
             };
             if let Err(why) = r {
                 reply(why.to_string()).await;
@@ -315,8 +315,18 @@ fn press(e: &Arc<Engine>, b: &Bot, data: &str) -> Result<String, String> {
     Ok(said)
 }
 
-/// What a new entry of the chat looks like on Telegram; None: it isn't sent.
-fn message(b: &Bot, i: &Item, needs: bool, quiet: bool) -> Option<Outgoing> {
+/// What a new entry of the chat looks like on Telegram; None: it isn't sent. `link`: where it is in
+/// DevCat Mobile.
+fn message(b: &Bot, i: &Item, needs: bool, quiet: bool, link: Option<&str>) -> Option<Outgoing> {
+    let mut m = words(b, i, needs, quiet)?;
+    if let Some(url) = link.filter(|_| b.telegram.send_link) {
+        m.buttons.push(vec![Button::Url { label: "Open in DevCat".into(), url: url.into() }]);
+    }
+    Some(m)
+}
+
+
+fn words(b: &Bot, i: &Item, needs: bool, quiet: bool) -> Option<Outgoing> {
     let t = &b.telegram;
     if !t.enabled || t.chat.is_empty() || (quiet && !needs) {
         return None;
@@ -355,11 +365,14 @@ fn message(b: &Bot, i: &Item, needs: bool, quiet: bool) -> Option<Outgoing> {
     }
 }
 
-pub fn tell(e: &Engine, b: &Bot, i: &Item, needs: bool) {
+/// `open`: what its notification opens.
+pub fn tell(e: &Engine, b: &Bot, i: &Item, needs: bool, open: &Value) {
     use chrono::Timelike;
     let now = chrono::Local::now();
     let quiet = between(&b.telegram.quiet_from, &b.telegram.quiet_to, now.hour() * 60 + now.minute(), false);
-    let Some(mut m) = message(b, i, needs, quiet) else { return };
+    let data = e.dir();
+    let link = data.parent().and_then(|d| crate::remote::place_link(d, open));
+    let Some(mut m) = message(b, i, needs, quiet, link.as_deref()) else { return };
     m.text = crate::integrations::text::clip(&m.text, 3900);
     let file = (i.kind == "file").then(|| e.file(&b.id, i.data["file"].as_str().unwrap_or("")).ok()).flatten();
     let (id, chat, name) = (b.id.clone(), b.telegram.chat.clone(), i.data["name"].as_str().unwrap_or("file").to_string());
@@ -370,7 +383,7 @@ pub fn tell(e: &Engine, b: &Bot, i: &Item, needs: bool) {
         match file {
             Some(p) => {
                 if let (Some(token), Ok(bytes)) = (token(&id).await, tokio::fs::read(p).await) {
-                    let _ = Telegram::new(&token).send_file(&chat, &name, bytes, &m.text).await;
+                    let _ = Telegram::new(&token).send_file(&chat, &name, bytes, &m).await;
                 }
             }
             None => send(&id, &chat, m).await,
@@ -386,22 +399,29 @@ mod tests {
     fn what_goes_to_telegram() {
         let mut b = Bot { telegram: TelegramSettings { enabled: true, chat: "1".into(), ..Default::default() }, ..Default::default() };
         let item = |kind: &str, data: Value| Item { state: "open".into(), ..Engine::item(From::default(), kind, "hello", data) };
-        assert!(message(&b, &item("text", Value::Null), false, false).is_some());
+        assert!(message(&b, &item("text", Value::Null), false, false, None).is_some());
         // quiet hours: only what needs the user
-        assert!(message(&b, &item("text", Value::Null), false, true).is_none());
+        assert!(message(&b, &item("text", Value::Null), false, true, None).is_none());
         let ask = item("approval", json!({ "detail": "git push" }));
-        let m = message(&b, &ask, true, true).unwrap();
+        let m = message(&b, &ask, true, true, None).unwrap();
         assert!(m.buttons.is_empty() && m.text.contains("Answer in DevCat"));
         b.telegram.allow_approvals = true;
-        assert_eq!(message(&b, &ask, true, true).unwrap().buttons.len(), 1);
+        assert_eq!(message(&b, &ask, true, true, None).unwrap().buttons.len(), 1);
         // one that can't be read whole is never allowed from there
-        assert!(message(&b, &item("approval", json!({ "detail": "x".repeat(1501) })), true, false).unwrap().buttons.is_empty());
+        assert!(message(&b, &item("approval", json!({ "detail": "x".repeat(1501) })), true, false, None).unwrap().buttons.is_empty());
         // what a bot is told changes in DevCat only
         for k in ["draft", "change"] {
-            assert!(message(&b, &item(k, Value::Null), true, false).unwrap().buttons.is_empty());
+            assert!(message(&b, &item(k, Value::Null), true, false, None).unwrap().buttons.is_empty());
         }
-        assert!(message(&b, &item("file", Value::Null), false, false).is_none(), "files are off at first");
+        assert!(message(&b, &item("file", Value::Null), false, false, None).is_none(), "files are off at first");
+        // the link: under the other buttons, and only while it's wanted
+        let linked = |b: &Bot| message(b, &ask, true, false, Some("https://x.y/open.html#host=1")).unwrap().buttons;
+        assert_eq!(linked(&b).len(), 2);
+        assert!(matches!(&linked(&b)[1][0], Button::Url { url, .. } if url.ends_with("host=1")));
+        b.telegram.send_link = false;
+        assert_eq!(linked(&b).len(), 1);
+        assert!(serde_json::from_value::<TelegramSettings>(json!({ "enabled": true })).unwrap().send_link, "on for bots from before it");
         b.telegram.chat.clear();
-        assert!(message(&b, &ask, true, false).is_none());
+        assert!(message(&b, &ask, true, false, None).is_none());
     }
 }

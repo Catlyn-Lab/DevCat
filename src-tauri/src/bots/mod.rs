@@ -44,14 +44,15 @@ pub fn shell_call(b: &Bot) -> String {
 /// What the window asks of its own bots.
 const WINDOW: &[&str] = &[
     "state", "chat", "log", "file", "file_path", "attach", "send", "hand_over", "answer", "stop", "cancel", "admin", "set", "change", "undo", "delete", "settings", "telegram_token", "telegram_code", "telegram_allow",
-    "telegram_remove", "topic", "topic_rename", "topic_hide", "find", "connect", "service", "service_power", "service_take", "copy_rules",
+    "telegram_remove", "topic", "topic_save", "topic_delete", "find", "connect", "service", "service_power", "service_take", "copy_rules",
 ];
 /// What a paired phone or computer may look at.
 const DEVICE_READ: &[&str] = &["state", "chat", "topic", "log", "file"];
-/// What one with full access may do: talk, answer, stop, switch a bot or its notifications off. How
+/// What one with full access may do: talk, answer, stop, switch a bot or its notifications off, set up
+/// topics, delete a bot (a computer without a window, like one with `devcat serve`, has no other way). How
 /// bots are set up (accounts, rules, Telegram, the login service) stays at the computer; a rule
 /// changes from a phone by saying yes to the Admin's card.
-const DEVICE_WRITE: &[&str] = &["send", "hand_over", "answer", "stop", "cancel", "admin", "pause", "notify"];
+const DEVICE_WRITE: &[&str] = &["send", "hand_over", "answer", "stop", "cancel", "admin", "pause", "notify", "topic_save", "topic_delete", "delete"];
 
 fn empty() -> Value {
     json!({ "bots": [], "jobs": [], "topics": [], "limits": {}, "settings": engine::Settings::default(), "others": [], "keptAlive": false, "running": false, "version": env!("DEVCAT_VERSION") })
@@ -174,8 +175,8 @@ fn heard(v: Value) {
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
     match v["type"].as_str() {
         Some("notify") => {
-            let (title, text, bot, needs) = (s("title"), s("text"), s("bot"), v["needsYou"] == json!(true));
-            crate::rt::spawn(async move { crate::notify::bot(title, text, needs, &bot).await });
+            let (title, text, open, needs) = (s("title"), s("text"), v["open"].clone(), v["needsYou"] == json!(true));
+            crate::rt::spawn(async move { crate::notify::bot(title, text, needs, open).await });
         }
         // (every step of an agent: for a window that shows the details, too much for a phone)
         Some("step") => crate::events::window_sink()("bots-step", v),
@@ -214,7 +215,7 @@ mod tests {
 
     #[test]
     fn devices_never_set_bots_up() {
-        for cmd in ["set", "change", "undo", "delete", "settings", "telegram_token", "telegram_code", "telegram_allow", "telegram_remove", "find", "connect", "service", "service_power", "service_take", "copy_rules", "topic_rename", "topic_hide", "file_path", "attach", "tool", "agent_tool", "sync_hear", "restart"] {
+        for cmd in ["set", "change", "undo", "settings", "telegram_token", "telegram_code", "telegram_allow", "telegram_remove", "find", "connect", "service", "service_power", "service_take", "copy_rules", "file_path", "attach", "tool", "agent_tool", "sync_hear", "restart"] {
             assert!(!DEVICE_READ.contains(&cmd) && !DEVICE_WRITE.contains(&cmd), "{cmd}");
         }
         // what only the bots' own tools and DevCat's own side ask

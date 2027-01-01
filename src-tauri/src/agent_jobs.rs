@@ -315,7 +315,12 @@ async fn finished(job: &Job, session_id: Option<&str>, end: &str, error: Option<
         _ => "Failed.".to_string(),
     };
     crate::events::emit("agent-jobs", json!({ "type": "finished", "jobId": job.id, "name": job.name, "sessionId": session_id, "end": end, "message": message }));
-    crate::notify::job(&format!("{}: {}", job.name, if end == "answered" { "done" } else { "didn't finish" }), &message, false).await;
+    crate::notify::job(&format!("{} · {}", if end == "answered" { "Finished" } else { "Didn't finish" }, job.name), &message, false, session_id.and_then(place)).await;
+}
+
+/// What tapping a job's notification opens: its chat.
+fn place(session_id: &str) -> Option<serde_json::Value> {
+    crate::agent::meta(session_id).map(|m| json!({ "kind": "chat", "sessionId": session_id, "cwd": m.cwd, "providerId": m.provider_id }))
 }
 
 /// A job's chat waits for the user (an approval, a question): say so, once per request.
@@ -324,8 +329,8 @@ pub fn waiting(session_id: &str, what: &str) {
     let Some(job_id) = job else { return };
     let name = read().unwrap_or_default().into_iter().find(|j| j.id == job_id).map(|j| j.name).unwrap_or_else(|| "Scheduled job".into());
     crate::events::emit("agent-jobs", json!({ "type": "waiting", "jobId": job_id, "name": name, "sessionId": session_id, "message": what }));
-    let (title, what) = (format!("{name}: needs you"), what.to_string());
-    crate::rt::spawn(async move { crate::notify::job(&title, &what, true).await });
+    let (title, what, open) = (format!("Needs you · {name}"), what.to_string(), place(session_id));
+    crate::rt::spawn(async move { crate::notify::job(&title, &what, true, open).await });
 }
 
 // ---------------------------------------------------------------- commands

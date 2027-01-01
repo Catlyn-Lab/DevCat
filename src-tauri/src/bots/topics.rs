@@ -1,16 +1,18 @@
-//! What bots do together, by topic ("Checkout", "Accounting"): when one gives another work, both
-//! tasks belong to a topic, and so does everything that follows from them. A topic stays after its
-//! work is done, and its group chat is the entries of those tasks from the bots' own chats
-//! (`chat`). Work a bot does alone is in no topic: it's in that bot's chat only.
+//! Topics ("Checkout", "Accounting"): group chats of bots, each with a name, what it's about and the
+//! bots in it. The user makes them, or the Admin when the user asks for one; no work makes one by
+//! itself. What is written or given in a topic belongs to it, and so does everything that follows
+//! from it: its group chat is the entries of those tasks from the bots' own chats (`chat`). The
+//! Admin is in every topic.
 use super::model::*;
 use super::store::Store;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-const KEEP: usize = 300;
+const MAX: usize = 300;
 const KEEP_TASKS: usize = 1000;
 const MAX_NAME: usize = 60;
+const MAX_ABOUT: usize = 600;
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -29,14 +31,17 @@ pub struct Topic {
     pub project_id: String,
     pub project: String,
     pub name: String,
+    /// What it's for, told to its bots.
+    pub about: String,
+    /// Set up on purpose. DevCat 0.46 made one of each task that bots gave each other: those are
+    /// kept apart, until the user deletes them or changes one.
+    pub made: bool,
     /// What it was called before: bots (and other computers) may still say that.
     pub was: Vec<String>,
     pub jobs: Vec<String>,
     pub bots: Vec<Member>,
     pub created_at: u64,
     pub at: u64,
-    /// Taken off the list by the user; new work brings it back.
-    pub hidden: bool,
 }
 
 fn plain(s: &str) -> String {
@@ -55,7 +60,12 @@ impl Topic {
         self.project_id == project && (plain(&self.name) == plain(name) || self.was.iter().any(|w| plain(w) == plain(name)))
     }
 
-    fn take(&mut self, jobs: &[String], bots: &[Member]) {
+    pub fn has(&self, b: &Member) -> bool {
+        self.bots.iter().any(|m| same(m, b))
+    }
+
+    /// These tasks belong to it.
+    pub fn take(&mut self, jobs: &[String], at: u64) {
         for j in jobs.iter().filter(|j| !j.is_empty()) {
             if !self.jobs.contains(j) {
                 self.jobs.push(j.clone());
@@ -63,38 +73,68 @@ impl Topic {
         }
         let extra = self.jobs.len().saturating_sub(KEEP_TASKS);
         self.jobs.drain(..extra);
-        for b in bots {
-            let known = |m: &&mut Member| if b.id.is_empty() { m.computer == b.computer && m.name.eq_ignore_ascii_case(&b.name) } else { m.id == b.id };
-            match self.bots.iter_mut().find(known) {
-                Some(m) => *m = b.clone(),
-                None => self.bots.push(b.clone()),
-            }
-        }
+        self.at = self.at.max(at);
     }
 }
 
-/// These tasks of these bots belong to the topic `name` of a project; made when it isn't there yet.
-/// Its id.
-pub fn join(all: &mut Vec<Topic>, project: (&str, &str), name: &str, jobs: &[String], bots: &[Member], at: u64) -> Option<String> {
-    let name = name_of(name);
-    if plain(&name).is_empty() {
-        return None;
+fn same(a: &Member, b: &Member) -> bool {
+    if a.id.is_empty() || b.id.is_empty() { a.id == b.id && a.computer == b.computer && a.name.eq_ignore_ascii_case(&b.name) } else { a.id == b.id }
+}
+
+/// The topic of that name in a project, also by a name it had before.
+pub fn named<'a>(all: &'a [Topic], project: &str, name: &str) -> Option<&'a Topic> {
+    let fits = |t: &&Topic| t.made && t.is(project, name);
+    // (one that is called so now, before one that was)
+    all.iter().filter(fits).find(|t| plain(&t.name) == plain(name)).or_else(|| all.iter().find(fits))
+}
+
+/// What a topic is to be. What is None stays as it is.
+#[derive(Debug, Clone, Default)]
+pub struct Plan {
+    pub name: Option<String>,
+    pub about: Option<String>,
+    pub bots: Option<Vec<Member>>,
+}
+
+/// Make a topic in a project, or (`id`) change one. Its id.
+pub fn save(all: &mut Vec<Topic>, project: (&str, &str), id: Option<&str>, plan: Plan, at: u64) -> Result<String, String> {
+    let name = plan.name.as_deref().map(name_of);
+    if name.as_deref().is_some_and(|n| plain(n).is_empty()) || (id.is_none() && name.is_none()) {
+        return Err("Give the topic a name".into());
     }
-    let n = all.iter().position(|t| t.is(project.0, &name)).unwrap_or_else(|| {
-        all.push(Topic { id: new_id(), project_id: project.0.into(), project: project.1.into(), name, created_at: at, ..Default::default() });
-        all.len() - 1
-    });
+    if let Some(n) = &name
+        && all.iter().any(|t| t.made && t.project_id == project.0 && Some(t.id.as_str()) != id && plain(&t.name) == plain(n))
+    {
+        return Err(format!("There is a topic \"{n}\" already"));
+    }
+    let n = match id {
+        Some(id) => all.iter().position(|t| t.id == id && t.project_id == project.0).ok_or("That topic isn't there any more")?,
+        None if all.iter().filter(|t| t.made).count() >= MAX => return Err(format!("There are {MAX} topics already: delete some first")),
+        None => {
+            all.push(Topic { id: new_id(), project_id: project.0.into(), created_at: at, at, ..Default::default() });
+            all.len() - 1
+        }
+    };
     let t = &mut all[n];
-    t.project = project.1.into();
-    t.hidden = false;
-    t.at = t.at.max(at);
-    t.take(jobs, bots);
-    let id = t.id.clone();
-    while all.len() > KEEP {
-        let old = all.iter().enumerate().min_by_key(|(_, t)| t.at).map_or(0, |(n, _)| n);
-        all.remove(old);
+    (t.project, t.made) = (project.1.into(), true);
+    if let Some(name) = name {
+        let was = std::mem::replace(&mut t.name, name);
+        if !was.is_empty() && plain(&was) != plain(&t.name) {
+            t.was.push(was);
+        }
     }
-    Some(id)
+    if let Some(about) = plan.about {
+        t.about = about.trim().chars().take(MAX_ABOUT).collect();
+    }
+    if let Some(bots) = plan.bots {
+        t.bots = vec![];
+        for b in bots {
+            if !t.has(&b) {
+                t.bots.push(b);
+            }
+        }
+    }
+    Ok(t.id.clone())
 }
 
 /// The newest topic a task belongs to.
@@ -106,40 +146,10 @@ pub fn of<'a>(all: &'a [Topic], job: &str) -> Option<&'a Topic> {
 pub fn carry(all: &mut [Topic], from: &str, to: &str, at: u64) -> bool {
     let mut any = false;
     for t in all.iter_mut().filter(|t| !from.is_empty() && t.jobs.iter().any(|j| j == from)) {
-        t.take(&[to.to_string()], &[]);
-        t.at = t.at.max(at);
+        t.take(&[to.to_string()], at);
         any = true;
     }
     any
-}
-
-/// A new name; the topic that has it already takes this one in. The id of what is left.
-pub fn rename(all: &mut Vec<Topic>, id: &str, name: &str) -> Option<String> {
-    let name = name_of(name);
-    let n = all.iter().position(|t| t.id == id).filter(|_| !plain(&name).is_empty())?;
-    let project = all[n].project_id.clone();
-    if let Some(other) = all.iter().position(|t| t.id != id && t.is(&project, &name)) {
-        let gone = all[n].clone();
-        let o = &mut all[other];
-        o.take(&gone.jobs, &gone.bots);
-        o.was.push(gone.name);
-        o.was.extend(gone.was);
-        o.at = o.at.max(gone.at);
-        o.created_at = o.created_at.min(gone.created_at);
-        // (the user picked this name: not the one it had before)
-        if plain(&o.name) != plain(&name) {
-            let was = std::mem::replace(&mut o.name, name);
-            o.was.push(was);
-        }
-        let left = o.id.clone();
-        all.remove(n);
-        return Some(left);
-    }
-    let was = std::mem::replace(&mut all[n].name, name);
-    if plain(&was) != plain(&all[n].name) {
-        all[n].was.push(was);
-    }
-    Some(id.to_string())
 }
 
 /// Whether an entry of a bot's chat is part of the topic. What one bot wrote into another's chat
@@ -172,7 +182,7 @@ pub fn chat(st: &mut Store, id: &str, before: Option<&str>, limit: usize) -> Opt
 
 /// The topics for whoever shows them, the newest first.
 pub fn list(st: &mut Store) -> Vec<Value> {
-    let mut topics: Vec<Topic> = st.topics.iter().filter(|t| !t.hidden && st.bots.iter().any(|b| b.project_id == t.project_id)).cloned().collect();
+    let mut topics: Vec<Topic> = st.topics.iter().filter(|t| st.bots.iter().any(|b| b.project_id == t.project_id)).cloned().collect();
     topics.sort_by_key(|t| std::cmp::Reverse(t.at));
     topics.truncate(100);
     let open: HashSet<String> = st.jobs.iter().filter(|j| matches!(j.state, JobState::Queued | JobState::Working)).map(|j| j.id.clone()).collect();
@@ -195,41 +205,30 @@ pub fn list(st: &mut Store) -> Vec<Value> {
             // the tasks that go on, for who shows what each bot does in it
             let jobs: Vec<&String> = t.jobs.iter().filter(|j| open.contains(*j)).collect();
             let needs: usize = t.jobs.iter().filter_map(|j| asks.get(j)).sum();
-            json!({ "id": t.id, "projectId": t.project_id, "project": t.project, "name": t.name, "was": t.was, "bots": t.bots, "createdAt": t.created_at, "at": t.at, "jobs": jobs, "needs": needs })
+            json!({ "id": t.id, "projectId": t.project_id, "project": t.project, "name": t.name, "about": t.about, "made": t.made, "was": t.was, "bots": t.bots, "createdAt": t.created_at, "at": t.at, "jobs": jobs, "needs": needs })
         })
         .collect()
 }
 
-/// Topics of the work bots gave each other before there were topics: one per task that started it.
-pub fn from_before(st: &mut Store) -> Vec<Topic> {
-    let mut all: Vec<Topic> = Vec::new();
-    let bots: HashMap<String, Bot> = st.bots.iter().map(|b| (b.id.clone(), b.clone())).collect();
-    let member = |b: &Bot| Member { id: b.id.clone(), name: b.name.clone(), computer: String::new() };
-    let jobs = st.jobs.clone();
-    for j in jobs.iter().filter(|j| j.kind == "task" && matches!(j.from.kind.as_str(), "bot" | "computer")) {
-        let Some(to) = bots.get(&j.bot) else { continue };
-        let task = j.handover.as_ref().map_or(j.title.as_str(), |h| h.task.as_str());
-        let (mut tasks, mut who) = (vec![j.id.clone()], vec![member(to)]);
-        let mut name = task.to_string();
-        if let Some(by) = bots.get(&j.from.id).filter(|_| j.from.kind == "bot") {
-            who.push(member(by));
-            // the giver's own task: what else it gave in it is the same topic
-            let parent = st.chat(&by.id).iter().rev().find(|i| i.kind == "task" && i.text == task && i.data["toId"] == json!(j.bot)).map(|i| i.job.clone()).unwrap_or_default();
-            if let Some(t) = of(&all, &parent) {
-                name = t.name.clone();
-            }
-            tasks.push(parent);
-            let answer = format!("{} answered: {}", to.name, j.title);
-            tasks.extend(jobs.iter().find(|r| r.kind == "reply" && r.bot == by.id && r.created_at >= j.created_at && r.title == answer.chars().take(120).collect::<String>()).map(|r| r.id.clone()));
-        } else if let Some((by, computer)) = j.from.name.rsplit_once(" on ") {
-            if j.from.id.is_empty() {
-                continue; // an agent in a terminal there: nobody it talks with
-            }
-            who.push(Member { id: String::new(), name: by.into(), computer: computer.into() });
-        }
-        join(&mut all, (&to.project_id, &to.project), &name, &tasks, &who, j.finished_at.unwrap_or(j.created_at));
-    }
-    all
+/// The last that was said in a topic, for a bot that is written to there. `job`: its own task, left out.
+pub fn lately(st: &mut Store, id: &str, job: &str, max: usize) -> Vec<String> {
+    let Some(page) = chat(st, id, None, max * 2) else { return vec![] };
+    let mut told = HashSet::new();
+    let lines: Vec<String> = page["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| &x["item"])
+        // (one thing in two chats: once)
+        .filter(|i| i["job"] != json!(job) && i["kind"] != "notice" && i["data"]["about"].is_null() && !(i["kind"] == "task" && i["data"]["computer"].is_null() && i["data"]["to"].is_string()))
+        .filter(|i| i["data"]["msg"].as_str().is_none_or(|m| told.insert(m.to_string())))
+        .filter_map(|i| {
+            let who = if i["from"]["kind"] == "user" { "The user" } else { i["from"]["name"].as_str()? };
+            let text: String = i["text"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect();
+            (!text.is_empty()).then(|| format!("{who}: {text}"))
+        })
+        .collect();
+    lines[lines.len().saturating_sub(max)..].to_vec()
 }
 
 #[cfg(test)]
@@ -239,36 +238,45 @@ mod tests {
     fn member(id: &str) -> Member {
         Member { id: id.into(), name: id.to_uppercase(), computer: String::new() }
     }
-    fn ids(l: &[&str]) -> Vec<String> {
-        l.iter().map(|s| s.to_string()).collect()
+    fn plan(name: &str, bots: &[&str]) -> Plan {
+        Plan { name: Some(name.into()), bots: Some(bots.iter().map(|b| member(b)).collect()), ..Default::default() }
+    }
+    const SHOP: (&str, &str) = ("p", "Shop");
+
+    #[test]
+    fn a_topic_is_made_once_and_found_by_any_of_its_names() {
+        let mut all = vec![];
+        let a = save(&mut all, SHOP, None, plan(" Accounting. ", &["a", "b", "a"]), 10).unwrap();
+        assert_eq!((all[0].bots.len(), all[0].made), (2, true));
+        assert_eq!(named(&all, "p", "#accounting").unwrap().id, a);
+        assert!(save(&mut all, SHOP, None, plan("accounting", &[]), 10).unwrap_err().contains("already"));
+        assert!(save(&mut all, SHOP, None, plan(" # ", &[]), 10).is_err() && save(&mut all, SHOP, None, Plan::default(), 10).is_err());
+        // another project has its own
+        assert!(named(&all, "q", "Accounting").is_none() && save(&mut all, ("q", "Blog"), None, plan("Accounting", &[]), 1).is_ok());
+        // renamed: who still says the old name means the same one; what isn't named stays
+        save(&mut all, SHOP, Some(&a), Plan { name: Some("Books".into()), about: Some("Invoices".into()), bots: None }, 20).unwrap();
+        let t = named(&all, "p", "Accounting").unwrap();
+        assert_eq!((t.id.as_str(), t.name.as_str(), t.about.as_str(), t.bots.len()), (a.as_str(), "Books", "Invoices", 2));
+        save(&mut all, SHOP, Some(&a), Plan { bots: Some(vec![member("c")]), ..Default::default() }, 20).unwrap();
+        assert!(all[0].has(&member("c")) && !all[0].has(&member("a")));
+        assert!(save(&mut all, SHOP, Some("gone"), plan("x", &[]), 1).is_err());
+        assert!(save(&mut all, ("q", "Blog"), Some(&a), plan("x", &[]), 1).is_err());
     }
 
     #[test]
-    fn the_same_topic_by_any_of_its_names() {
-        let mut all = vec![];
-        let a = join(&mut all, ("p", "Shop"), " Accounting. ", &ids(&["1", "2"]), &[member("a"), member("b")], 10).unwrap();
-        assert_eq!(join(&mut all, ("p", "Shop"), "#accounting", &ids(&["3"]), &[member("c")], 20).unwrap(), a);
-        assert_eq!((all.len(), all[0].jobs.len(), all[0].bots.len(), all[0].at), (1, 3, 3, 20));
-        // another project has its own, and no name is no topic
-        assert_ne!(join(&mut all, ("q", "Blog"), "Accounting", &[], &[], 1).unwrap(), a);
-        assert!(join(&mut all, ("p", "Shop"), " # ", &[], &[], 1).is_none());
-        // renamed: who still says the old name means the same one, and it comes back to the list
-        assert_eq!(rename(&mut all, &a, "Books").as_deref(), Some(a.as_str()));
-        all[0].hidden = true;
-        assert_eq!(join(&mut all, ("p", "Shop"), "Accounting", &ids(&["4"]), &[], 30).unwrap(), a);
-        assert!(!all[0].hidden && all[0].name == "Books");
+    fn one_that_devcat_made_by_itself_is_no_topic_until_it_is_kept() {
+        let mut all: Vec<Topic> = serde_json::from_str(r#"[{"id":"1","projectId":"p","project":"Shop","name":"Fix the export","jobs":["j"],"hidden":false}]"#).unwrap();
+        assert!(!all[0].made && named(&all, "p", "Fix the export").is_none());
+        save(&mut all, SHOP, Some("1"), plan("Exports", &["a"]), 5).unwrap();
+        assert!(named(&all, "p", "exports").is_some_and(|t| t.jobs == ["j"]));
     }
 
     #[test]
-    fn a_name_that_is_there_takes_the_topic_in() {
+    fn what_follows_from_a_task_goes_where_it_did() {
         let mut all = vec![];
-        let a = join(&mut all, ("p", "Shop"), "Fix the export", &ids(&["1"]), &[member("a")], 10).unwrap();
-        let b = join(&mut all, ("p", "Shop"), "Exports", &ids(&["2"]), &[member("b")], 5).unwrap();
-        assert_eq!(rename(&mut all, &a, "exports").unwrap(), b);
-        assert_eq!(all.len(), 1);
-        assert_eq!((all[0].jobs.clone(), all[0].at, all[0].name.as_str()), (ids(&["2", "1"]), 10, "Exports"));
-        assert_eq!(join(&mut all, ("p", "Shop"), "Fix the export", &[], &[], 1).unwrap(), b);
-        // what follows from a task goes where it did; work of its own goes nowhere
+        save(&mut all, SHOP, None, plan("Exports", &["a"]), 10).unwrap();
+        all[0].take(&["1".into(), "1".into()], 12);
+        assert_eq!((all[0].jobs.len(), all[0].at), (1, 12));
         assert!(carry(&mut all, "1", "9", 50) && !carry(&mut all, "7", "8", 60) && !carry(&mut all, "", "8", 60));
         assert!(of(&all, "9").is_some() && of(&all, "8").is_none() && of(&all, "").is_none());
     }

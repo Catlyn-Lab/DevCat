@@ -1,7 +1,7 @@
 // The bots' shared view logic (src/features/bots/logic.ts): node --experimental-strip-types --test scripts/bots.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DAY, bar, canHandOver, changes, chatTitle, helpers, links, newest, newestOf, onTheWay, pairedAs, plainTool, remembered, request, rooms, statusText, talk, unreachable, waitsAt, waitsText, withItem } from "../src/features/bots/logic.ts";
+import { DAY, bar, canHandOver, changes, chatTitle, helpers, links, newest, newestOf, onTheWay, pairedAs, plainTool, remembered, request, rooms, statusText, talk, unreachable, waitsAt, waitsText, withItem, membersFor, pickable, toNames } from "../src/features/bots/logic.ts";
 
 const now = 1_800_000_000_000;
 const job = (bot, from, x = {}) => ({ id: bot + from, bot, kind: "task", from: { kind: "bot", id: from }, state: "done", createdAt: now - 1000, startedAt: now - 1000, finishedAt: now, ...x });
@@ -53,10 +53,10 @@ test("plain words", () => {
 // ---------------------------------------------------------------- topics
 
 const member = (id, name, computer = "") => ({ id, name, computer });
-const topic = (id, name, bots, x = {}) => ({ id, projectId: "p", project: "Shop", name, was: [], bots, createdAt: 1, at: 10, jobs: [], needs: 0, ...x });
+const topic = (id, name, bots, x = {}) => ({ id, projectId: "p", project: "Shop", name, made: true, was: [], bots, createdAt: 1, at: 10, jobs: [], needs: 0, ...x });
 
 test("the same topic on two computers is one, and a bot is in it once", () => {
-  const here = { bots: [{ id: "a", admin: true }, { id: "b" }], topics: [topic("t1", "Checkout", [member("b", "Bob"), member("a", "Admin"), member("", "Rex", "office")], { jobs: ["1"], needs: 1 }), topic("t2", "Exports", [member("b", "Bob")], { at: 99 })] };
+  const here = { bots: [{ id: "a", admin: true, project: "Shop" }, { id: "b" }], topics: [topic("t1", "Checkout", [member("b", "Bob"), member("a", "Admin"), member("", "Rex", "office")], { jobs: ["1"], needs: 1 }), topic("t2", "Exports", [member("b", "Bob")], { at: 99 })] };
   const there = { bots: [{ id: "r" }], topics: [topic("t9", "Payments", [member("r", "Rex"), member("", "Bob", "home")], { was: ["checkout "], jobs: ["1"], at: 50 })] };
   const all = rooms({ c1: there, "": here }, () => "office");
   assert.deepEqual(all.map((r) => [r.name, r.parts.length, r.at, r.needs]), [["Exports", 1, 99, 0], ["Checkout", 2, 50, 1]]);
@@ -75,6 +75,34 @@ test("a group chat shows a task and its answer once, in order", () => {
   assert.deepEqual(talk([{ computer: "", items: [items[0], items[3]], more: false }]).map((x) => x.item.id), ["1", "4"]);
   // what one computer hasn't loaded yet isn't shown as if nothing was said
   assert.deepEqual(talk([{ computer: "", items, more: false }, { computer: "c", items: [said("r", "9", 4, "text", "Hi")], more: true }]).map((x) => x.item.id), ["9", "5"]);
+});
+
+test("a topic has the Admin, and the automatic ones of before stay apart", () => {
+  const s = { bots: [{ id: "a", admin: true, project: "shop" }, { id: "b" }], topics: [topic("t1", "Checkout", [member("b", "Bob")], { about: "Paying" }), { ...topic("t2", "checkout", [member("b", "Bob")]), made: undefined }] };
+  const all = rooms({ "": s, c1: { bots: [{ id: "x", admin: true, project: "Shop" }, { id: "r" }], topics: [topic("t3", "Checkout", [member("r", "Rex")])] } }, () => "Mini");
+  assert.deepEqual(all.map((r) => [r.made, r.about, r.members.map((m) => m.name + m.computer).join()]), [[true, "Paying", "Admin,Bob,Rexc1"], [false, "", "Bob"]]);
+});
+
+test("which bots a topic can have, and what each computer is told", () => {
+  const bot = (id, name, x = {}) => ({ id, name, project: "Shop", admin: false, ...x });
+  const states = {
+    "": { bots: [bot("a", "Admin", { admin: true }), bot("b", "Bob"), bot("z", "Zoe", { project: "Blog" })], others: [{ computer: "c1", name: "mini", bots: [bot("r", "Rex")] }, { computer: "c9", name: "old", bots: [bot("", "Ada")] }] },
+    c1: { bots: [bot("x", "Admin", { admin: true }), bot("r", "Rex", { project: "shop" })], others: [{ computer: "h", name: "laptop", bots: [bot("b", "Bob")] }] },
+  };
+  const all = pickable(states, "Shop", () => "Mini");
+  assert.deepEqual(all.map((m) => [m.name, m.computer, m.id, m.where]), [["Bob", "", "b", ""], ["Rex", "c1", "r", "Mini"], ["Ada", "c9", "", "old"]]);
+  // (the other one's name as this computer calls it: work finds it by that)
+  assert.deepEqual(membersFor("", all, states[""].others), [member("b", "Bob"), member("", "Rex", "mini"), member("", "Ada", "old")]);
+  assert.deepEqual(membersFor("c1", all, states.c1.others), [member("", "Bob", "laptop"), member("r", "Rex"), member("", "Ada", "old")]);
+});
+
+test("one message to several bots shows once, with who got it", () => {
+  const to = { msg: "m", to: ["b", "c"] };
+  const items = [said("a", "1", 1, "text", "Who knows?", to), said("b", "2", 1, "text", "Who knows?", to), said("c", "3", 1, "text", "Who knows?", to), said("b", "4", 2, "text", "I do")];
+  const all = talk([{ computer: "", items, more: false }]);
+  assert.deepEqual(all.map((x) => x.item.id), ["1", "4"]);
+  assert.deepEqual(all[0].got.map((g) => g.bot), ["a", "b", "c"]);
+  assert.deepEqual([toNames(all[0].item), toNames(all[1].item), toNames({ kind: "task", data: { to: "Bob" } })], ["b, c", "", ""]);
 });
 
 test("a page read again keeps what was loaded before it", () => {

@@ -236,7 +236,7 @@ async fn command(t: &Arc<dyn Transport>, l: &Link, name: &str, args: &str) {
             }
         }
         "open" => {
-            let msg = match current(l).and_then(|s| agent::meta(&s).map(|m| (s, m))).and_then(|(s, m)| crate::remote::chat_link(&s, &m.cwd, &m.provider_id)) {
+            let msg = match current(l).and_then(|s| agent::meta(&s).map(|m| (s, m))).and_then(|(s, m)| crate::remote::open_link(&place(&s, &m))) {
                 Some(url) => Outgoing { text: "Open the agent's chat in DevCat Mobile (on a phone or browser already paired with this computer).".into(), buttons: vec![vec![Button::Url { label: "Open in DevCat".into(), url }]] },
                 None if current(l).is_none() => Outgoing::text("No agent chat yet: send a request first."),
                 None => Outgoing::text("To get a link, turn on Allow phone browsers in DevCat → Mobile pairing, and pair your phone there."),
@@ -340,7 +340,7 @@ async fn send_file(t: &Arc<dyn Transport>, l: &Link, path: &str) {
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     match tokio::fs::read(&p).await {
         Ok(bytes) => {
-            if let Err(e) = t.send_file(&l.chat_id, &name, bytes, &rel(l, &p.to_string_lossy())).await {
+            if let Err(e) = t.send_file(&l.chat_id, &name, bytes, &Outgoing::text(rel(l, &p.to_string_lossy()))).await {
                 say(t, &l.chat_id, format!("⚠️ Couldn't send {name}: {e}")).await;
             }
         }
@@ -361,6 +361,11 @@ pub fn agent_event(session_id: &str, event: &Value) {
     crate::rt::spawn(async move { on_agent(&session, &event).await });
 }
 
+/// A DevCat Agent chat, as what a notification or a link opens.
+fn place(session: &str, m: &agent::ChatMeta) -> serde_json::Value {
+    serde_json::json!({ "kind": "chat", "sessionId": session, "cwd": m.cwd, "providerId": m.provider_id })
+}
+
 async fn on_agent(session: &str, event: &Value) {
     let Some(m) = agent::meta(session) else { return };
     if m.ghost {
@@ -371,9 +376,10 @@ async fn on_agent(session: &str, event: &Value) {
     let own: Option<Link> = m.owner.strip_prefix("integration:").and_then(|id| all.iter().find(|l| l.id == id).cloned());
     let in_folder: Vec<Link> = all.iter().filter(|l| inside(&m.cwd, &l.folder) && own.as_ref().is_none_or(|o| o.id != l.id)).cloned().collect();
     let name = project(&m.cwd);
-    let url = crate::remote::chat_link(session, &m.cwd, &m.provider_id);
-    // tapping the notification on a phone opens this chat
-    let open = Some(serde_json::json!({ "kind": "chat", "sessionId": session, "cwd": m.cwd, "providerId": m.provider_id }));
+    // tapping the notification on a phone opens this chat, and so does the link in a chat app
+    let open = place(session, &m);
+    let url = crate::remote::open_link(&open);
+    let open = Some(open);
     let notify = crate::notify::load();
     // a scheduled job's chat notifies through agent_jobs.rs (`notify::job`): not twice
     let away = (!notify.only_when_away || !crate::notify::app_focused()) && m.owner != agent::SCHEDULE;
@@ -390,7 +396,7 @@ async fn on_agent(session: &str, event: &Value) {
             if own.is_none() && away {
                 let what = req["summary"].as_str().unwrap_or("");
                 super::deliver(Note {
-                    title: format!("{name}: needs you"),
+                    title: format!("Approval · {name}"),
                     body: format!("Allow {}? {}", req["tool"].as_str().unwrap_or("this"), text::clip(what, 300)),
                     needs_you: true,
                     cwd: Some(m.cwd.clone()),
@@ -409,7 +415,7 @@ async fn on_agent(session: &str, event: &Value) {
             }
             if own.is_none() && away {
                 super::deliver(Note {
-                    title: format!("{name}: asks you"),
+                    title: format!("Question · {name}"),
                     body: text::clip(q["question"].as_str().unwrap_or(""), 500),
                     needs_you: true,
                     cwd: Some(m.cwd.clone()),
@@ -424,7 +430,7 @@ async fn on_agent(session: &str, event: &Value) {
         Some("plan") => {
             if own.is_none() && away {
                 super::deliver(Note {
-                    title: format!("{name}: has a plan"),
+                    title: format!("Plan · {name}"),
                     body: text::clip(event["plan"]["plan"].as_str().unwrap_or(""), 500),
                     needs_you: true,
                     cwd: Some(m.cwd.clone()),
@@ -443,7 +449,7 @@ async fn on_agent(session: &str, event: &Value) {
             }
             if notify.on_done && away && elapsed >= i64::from(notify.min_seconds) * 1000 {
                 let answer = agent::last_answer(session).unwrap_or_default();
-                let title = if m.title.is_empty() { format!("{name}: finished") } else { format!("{name}: finished · {}", text::clip(&m.title, 60)) };
+                let title = if m.title.is_empty() { format!("Finished · {name}") } else { format!("Finished · {name}: {}", text::clip(&m.title, 60)) };
                 let body = match event["end"].as_str() {
                     Some("error") => format!("⚠️ {}", event["error"].as_str().unwrap_or("It stopped with an error.")),
                     Some("stopped") => "Stopped.".into(),

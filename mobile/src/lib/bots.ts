@@ -2,7 +2,7 @@
 // the open chats, what each writes now. Looking is `bots_read`; talking, answering, stopping and
 // switching off are `bots_write` (full access). How bots are set up stays at the computer.
 import { create } from "zustand";
-import type { Answer, BotsState, Handed, Item, JobLog, Said, Tell } from "../../../src/features/bots/api";
+import type { Answer, BotsState, Handed, Item, JobLog, Said, Tell, TopicMember } from "../../../src/features/bots/api";
 import { newest, newestOf, withItem } from "../../../src/features/bots/logic";
 import { errMsg, onConn, onEvent } from "./rpc";
 import { host, selectMachine, toastErr, useApp } from "./store";
@@ -13,8 +13,12 @@ const write = <T,>(cmd: string, args: Record<string, unknown> = {}) => host<T>("
 export const bots = {
   log: (job: string) => read<JobLog>("log", { job, from: 0 }),
   file: (bot: string, file: string) => read<{ data: string }>("file", { bot, file }),
-  /** `topic`: written in that topic's group chat. */
-  send: (bot: string, text: string, files: string[], topic?: string) => write<void>("send", { bot, text, files, topic: topic ?? null }),
+  /** `topic`: written in that topic's group chat. `all`: one id for the same message to several bots there. */
+  send: (bot: string, text: string, files: string[], topic?: string, all?: string) => write<void>("send", { bot, text, files, topic: topic ?? null, all: all ?? null }),
+  /** Make a topic, or (`topic`) change one. Its id. */
+  topicSave: (p: { topic: string | null; projectId: string; name: string; about: string; bots: TopicMember[] }) => write<string>("topic_save", p),
+  topicDelete: (topic: string) => write<void>("topic_delete", { topic }),
+  remove: (bot: string) => write<void>("delete", { bot }),
   handOver: (bot: string, chat: Handed) => write<void>("hand_over", { bot, chat }),
   answer: (bot: string, item: string, answer: Answer) => write<void>("answer", { bot, item, answer }),
   stop: (bot: string) => write<void>("stop", { bot }),

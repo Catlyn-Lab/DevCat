@@ -31,7 +31,7 @@ const HANDOVER: &[(&str, &str, &str, bool)] = &[
 
 const GIVE: &[(&str, &str, &str, bool)] = &[
     HANDOVER[0], HANDOVER[1], HANDOVER[2], HANDOVER[3], HANDOVER[4], HANDOVER[5],
-    ("topic", "string", "The subject in one to three words, as you'd name a group chat about it (\"Checkout\", \"Accounting\"), not the task itself. The user follows the work of you and the others there. Use a topic that is there already when it's about the same", true),
+    ("topic", "string", "The topic this belongs to, by the name it has in your instructions. Left out: the topic of your own task, if that has one", false),
 ];
 
 pub const BOT: &[Spec] = &[
@@ -51,9 +51,24 @@ pub const BOT: &[Spec] = &[
     Spec { name: "bot_run", about: "Ask the user to allow a command that your rules make you ask for or that was refused. If they say yes, DevCat runs it in your folder and its output comes as your next message. This doesn't wait: end your turn after it.", inputs: &[("command", "string", "The exact command", true), ("why", "string", "What it does and what for, in the user's language and without code: the user decides by this sentence", true)] },
     Spec { name: "bot_team", about: "The bots of your project: what each is responsible for, whether it works, waits or is off, and what it did last.", inputs: &[] },
     Spec { name: "bot_give", about: "Give another bot of your team a task, or ask it something. It works on it by itself; what it answers comes to you as a message.", inputs: GIVE },
+    Spec {
+        name: "bot_message",
+        about: "Write to the other bots in a topic's group chat: ask them, answer them, tell them something. They read it with what was said there last. For real work with a result use bot_give.",
+        inputs: &[("topic", "string", "The topic, by its name", true), ("text", "string", "What to write", true), ("to", "array", "Names, when it's only for some of them; left out: everyone in the topic", false), ("answer", "boolean", "false when you only tell them something and need no answer", false)],
+    },
 ];
 
 pub const ADMIN: &[Spec] = &[
+    Spec {
+        name: "bot_topic",
+        about: "Make a topic, when the user wants one: a group chat about a subject with the bots that belong to it. Or change one that is there. It counts at once.",
+        inputs: &[
+            ("topic", "string", "Its name, one to three words (\"Checkout\", \"Accounting\")", true),
+            ("about", "string", "What it's for, in a sentence or two: its bots are told", false),
+            ("bots", "array", "The names of all bots that are in it from now on; left out: they stay", false),
+            ("new_name", "string", "Another name for a topic that is there", false),
+        ],
+    },
     Spec {
         name: "bot_draft",
         about: "Show the user a new bot to look over: it's made when they press Create. Ask first when you don't know what it should be responsible for; pick the rest yourself.",
@@ -95,7 +110,7 @@ pub fn schema(s: &Spec) -> Value {
             let mut p = json!({ "type": t, "description": d });
             if *t == "array" {
                 // (some providers refuse an array that doesn't say what's in it)
-                p["items"] = if s.name == "bot_ask" || *n == "does" { json!({ "type": "string" }) } else { json!({ "type": "object" }) };
+                p["items"] = if s.name == "bot_ask" || matches!(*n, "does" | "to" | "bots") { json!({ "type": "string" }) } else { json!({ "type": "object" }) };
             }
             (n.to_string(), p)
         })
@@ -135,7 +150,7 @@ impl Tool for Remote {
         }
     }
     fn summary(&self, input: &Value) -> String {
-        ["bot", "page", "path", "command", "name", "text", "question"].iter().find_map(|k| input[*k].as_str()).map(|s| s.lines().next().unwrap_or("").chars().take(100).collect()).unwrap_or_default()
+        ["bot", "topic", "page", "path", "command", "name", "text", "question"].iter().find_map(|k| input[*k].as_str()).map(|s| s.lines().next().unwrap_or("").chars().take(100).collect()).unwrap_or_default()
     }
     async fn run(&self, input: Value, ctx: &ToolCtx) -> ToolOutput {
         let folder = self.folder.clone().unwrap_or_else(|| ctx.cwd.clone());
@@ -243,7 +258,7 @@ mod tests {
             }
         }
         let c = as_commands(false, "devcat bot --bot b1");
-        assert!(c.contains("bot_screenshot") && !c.contains("bot_draft"));
+        assert!(c.contains("bot_screenshot") && !c.contains("bot_draft") && c.contains("bot_message") && !c.contains("bot_topic"));
         assert!(as_commands(true, "x").contains("bot_draft"));
         // every part of a handover has to be filled in
         assert_eq!(schema(&AGENTS[1])["required"].as_array().unwrap().len(), 6);

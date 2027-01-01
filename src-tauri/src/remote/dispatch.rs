@@ -816,13 +816,18 @@ mod tests {
     async fn who_may_reach_bots_and_pair_computers() {
         for (platform, kind) in [("macos", "app"), ("android", "app"), ("ios", "browser")] {
             let c = Client::for_test("readonly", platform, kind);
+            // (a topic, or a bot that goes, too)
+            for what in ["topic_save", "topic_delete", "delete"] {
+                let e = call(&c, "bots_read", &json!({ "cmd": what, "args": {} })).await.unwrap_err();
+                assert!(!e.to_string().contains("aren't set up"), "{platform} {what}: {e}");
+            }
             for cmd in ["bots_write", "bots_sync", "pair_asks", "pair_ask_answer"] {
                 let e = call(&c, cmd, &json!({ "cmd": "send", "args": {}, "id": "x", "access": "full" })).await.unwrap_err();
                 assert!(e.as_str().unwrap().contains("read-only access"), "{platform} {cmd}: {e}");
             }
             // what sets bots up is at the computer only, whatever the access
             let full = Client::for_test("full", platform, kind);
-            for what in ["set", "change", "undo", "delete", "settings", "telegram_token", "telegram_allow", "find", "connect", "service_power", "service_take", "copy_rules", "agent_tool", "restart", "attach", "file_path"] {
+            for what in ["set", "change", "undo", "settings", "telegram_token", "telegram_allow", "find", "connect", "service_power", "service_take", "copy_rules", "agent_tool", "restart", "attach", "file_path"] {
                 for cmd in ["bots_read", "bots_write"] {
                     let e = call(&full, cmd, &json!({ "cmd": what, "args": { "bot": "b" } })).await.unwrap_err();
                     assert!(e.to_string().contains("set up on the computer"), "{cmd} {what}: {e}");

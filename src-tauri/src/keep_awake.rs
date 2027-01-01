@@ -380,7 +380,7 @@ pub async fn keep_awake_set(on: bool, minutes: Option<u32>, lid: Option<bool>) -
             if off.1 && let Err(e) = restore_lid().await {
                 HOLDER.lock().state.lid = true;
                 broadcast(&HOLDER.lock().state.clone());
-                crate::notify::job("Keep awake", &format!("Your Mac still won't sleep with the lid closed ({e}). Open DevCat and turn keep awake off to retry."), true).await;
+                crate::notify::job("Keep awake", &format!("Your Mac still won't sleep with the lid closed ({e}). Open DevCat and turn keep awake off to retry."), true, None).await;
             }
         });
     }

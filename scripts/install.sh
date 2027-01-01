@@ -1,15 +1,15 @@
 #!/bin/sh
 # Install DevCat from the terminal (macOS, Linux):
 #
-#   curl -fsSL https://devcathq.github.io/DevCat/install.sh | sh              # the CLI (devcat serve)
-#   curl -fsSL https://devcathq.github.io/DevCat/install.sh | sh -s -- --app  # the desktop app
+#   curl -fsSL https://catlyn-lab.github.io/DevCat/install.sh | sh              # the CLI (devcat serve)
+#   curl -fsSL https://catlyn-lab.github.io/DevCat/install.sh | sh -s -- --app  # the desktop app
 #
 # Options: --app (the app instead of the CLI), --both, --version vX.Y.Z (default: latest),
 # --dir <dir> (where the CLI goes; default ~/.local/bin, or /usr/local/bin as root).
 # Nothing is installed system-wide unless you run it as root. Windows: see install.ps1.
 set -eu
 
-REPO="devcathq/DevCat"
+REPO="Catlyn-Lab/DevCat"
 want_cli=1
 want_app=0
 version=""
@@ -63,7 +63,11 @@ case "$arch" in
   *) fail "no DevCat build for $arch" ;;
 esac
 case "$os" in
-  Darwin) target="$arch-apple-darwin" ;;
+  Darwin)
+    # (a shell under Rosetta says x86_64 on Apple silicon too)
+    [ "$arch" = aarch64 ] || [ "$(sysctl -n hw.optional.arm64 2> /dev/null)" = 1 ] || [ -n "$version" ] || fail "DevCat needs a Mac with Apple silicon. The last version for Intel Macs is 0.46.2: add --version v0.46.2"
+    [ "$(sysctl -n hw.optional.arm64 2> /dev/null)" = 1 ] && arch=aarch64
+    target="$arch-apple-darwin" ;;
   Linux) target="$arch-unknown-linux-gnu" ;;
   *) fail "this script is for macOS and Linux; on Windows use install.ps1" ;;
 esac

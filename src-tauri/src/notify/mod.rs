@@ -186,7 +186,7 @@ pub fn exit_message(s: &NotifySettings, program: &str, cwd: &str, ran_ms: i64) -
         return None;
     }
     let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    Some((format!("{}: {base} ended", project_name(Some(cwd))), format!("{base} ended after {}.", fmt_duration(ran_ms))))
+    Some((format!("Ended · {base} in {}", project_name(Some(cwd))), format!("{base} ended after {}.", fmt_duration(ran_ms))))
 }
 
 /// A terminal running an agent CLI (`is_agent_cli`) ended by itself (`claude::pty`).
@@ -219,9 +219,9 @@ pub fn message_for(s: &NotifySettings, status: &hooks::AgentStatus, change: &hoo
     let project = project_name(status.cwd.as_deref());
     match change {
         hooks::Change::Finished { ran_ms } if s.on_done && *ran_ms >= i64::from(s.min_seconds) * 1000 => {
-            Some((format!("{project}: finished"), format!("The agent finished after {}.", fmt_duration(*ran_ms))))
+            Some((format!("Finished · {project}"), format!("The agent finished after {}.", fmt_duration(*ran_ms))))
         }
-        hooks::Change::NeedsInput { message } if s.on_input => Some((format!("{project}: needs you"), message.clone())),
+        hooks::Change::NeedsInput { message } if s.on_input => Some((format!("{} · {project}", if message.to_lowercase().contains("permission") { "Approval" } else { "Needs you" }), message.clone())),
         _ => None,
     }
 }
@@ -261,7 +261,9 @@ pub struct PhoneNote {
     pub boot: String,
     pub seq: u64,
     pub at: i64,
+    /// What it is, then from where ("Approval · storefront"); never the computer's name.
     pub title: String,
+    /// Only the message.
     pub body: String,
     pub needs_you: bool,
     /// From "Send a test": phones show it even while the app is on screen.
@@ -311,8 +313,7 @@ pub(crate) fn from_bot(open: &Option<Value>) -> bool {
 
 /// Something a bot said, or needs the user for: every phone, and this computer's own
 /// notifications while DevCat isn't the active app.
-pub(crate) async fn bot(title: String, body: String, needs_you: bool, bot: &str) {
-    let open = json!({ "kind": "bot", "botId": bot });
+pub(crate) async fn bot(title: String, body: String, needs_you: bool, open: Value) {
     if load().desktop && !crate::events::headless() && !app_focused() {
         desktop::show(title.clone(), body.clone(), json!({ "open": open }));
     }
@@ -344,25 +345,25 @@ pub fn recent() -> Value {
 
 /// A scheduled DevCat Agent job finished (`needs_you` false) or waits for the user, as the
 /// settings want it (agent_jobs.rs).
-pub(crate) async fn job(title: &str, message: &str, needs_you: bool) {
+pub(crate) async fn job(title: &str, message: &str, needs_you: bool, open: Option<Value>) {
     let s = load();
     let who = audience_now(&s);
     if !(if needs_you { s.on_input } else { s.on_done }) || who == Audience::Nobody {
         return;
     }
     // the phones, the notification channels (Discord, Slack, webhooks) and linked chats
-    send(who, crate::integrations::Note { title: title.into(), body: message.into(), needs_you, cwd: None, skip_links: vec![], url: None, open: None }).await;
+    send(who, crate::integrations::Note { title: title.into(), body: message.into(), needs_you, cwd: None, skip_links: vec![], url: None, open }).await;
 }
 
-/// An agent in `cwd` waits for the user (`body`: what it asks), as the settings want it: a phone's
+/// An agent in `cwd` waits for the user (`what`: "Approval", "Question"…; `body`: what it asks), as the settings want it: a phone's
 /// Claude Code chat (remote/claude_chat.rs); `open`: what tapping the notification opens.
-pub(crate) async fn needs_you(cwd: &str, body: String, open: Value) {
+pub(crate) async fn needs_you(what: &str, cwd: &str, body: String, open: Value) {
     let s = load();
     let who = audience_now(&s);
     if !s.on_input || who == Audience::Nobody {
         return;
     }
-    let title = format!("{}: needs you", project_name(Some(cwd)));
+    let title = format!("{what} · {}", project_name(Some(cwd)));
     send(who, crate::integrations::Note { title, body, needs_you: true, cwd: Some(cwd.to_string()), skip_links: vec![], url: None, open: Some(open) }).await;
 }
 
@@ -446,10 +447,10 @@ mod tests {
         let s = NotifySettings::default();
         let st = status("/Users/me/Projects/storefront");
         let (title, body) = message_for(&s, &st, &hooks::Change::Finished { ran_ms: 192_000 }).unwrap();
-        assert_eq!((title.as_str(), body.as_str()), ("storefront: finished", "The agent finished after 3m 12s."));
+        assert_eq!((title.as_str(), body.as_str()), ("Finished · storefront", "The agent finished after 3m 12s."));
         assert!(message_for(&s, &st, &hooks::Change::Finished { ran_ms: 5_000 }).is_none(), "short turn");
         let (title, _) = message_for(&s, &st, &hooks::Change::NeedsInput { message: "Claude needs your permission to use Bash".into() }).unwrap();
-        assert_eq!(title, "storefront: needs you");
+        assert_eq!(title, "Approval · storefront");
         let off = NotifySettings { on_input: false, ..s };
         assert!(message_for(&off, &st, &hooks::Change::NeedsInput { message: "x".into() }).is_none());
         assert!(message_for(&off, &st, &hooks::Change::Other).is_none());
@@ -479,7 +480,7 @@ mod tests {
         }
         let s = NotifySettings::default();
         let (title, body) = exit_message(&s, "codex", "/Users/me/app", 125_000).unwrap();
-        assert_eq!((title.as_str(), body.as_str()), ("app: codex ended", "codex ended after 2m 05s."));
+        assert_eq!((title.as_str(), body.as_str()), ("Ended · codex in app", "codex ended after 2m 05s."));
         assert!(exit_message(&s, "codex", "/Users/me/app", 5_000).is_none(), "a short run");
         assert!(exit_message(&NotifySettings { on_done: false, ..s }, "codex", "/a", 125_000).is_none());
     }

@@ -297,8 +297,14 @@ async fn handle_it(cmd: &str, a: Value) -> AppResult<Value> {
         "state" => Ok(e.state()),
         "chat" => e.chat(&bot, a["before"].as_str(), a["limit"].as_u64().unwrap_or(60) as usize),
         "topic" => e.topic(&s("topic"), a["before"].as_str(), a["limit"].as_u64().unwrap_or(60) as usize),
-        "topic_rename" => e.topic_rename(&s("topic"), &s("name")),
-        "topic_hide" => e.topic_hide(&s("topic")).map(|_| Value::Null),
+        "topic_save" => {
+            let plan = super::topics::Plan { name: a["name"].as_str().map(String::from), about: a["about"].as_str().map(String::from), bots: get_arg(&a, "bots")? };
+            Ok(json!(e.topic_save(a["topic"].as_str(), &s("projectId"), plan)?))
+        }
+        "topic_delete" => {
+            e.topic_delete(&s("topic"));
+            done
+        }
         "log" => e.log(&s("job"), a["from"].as_u64().unwrap_or(0)),
         "file" => {
             let path = e.file(&bot, &s("file"))?;
@@ -321,7 +327,7 @@ async fn handle_it(cmd: &str, a: Value) -> AppResult<Value> {
             Ok(json!(path))
         }
         "send" => {
-            e.send(&bot, &s("text"), &get_arg::<Option<Vec<String>>>(&a, "files")?.unwrap_or_default(), &via, a["topic"].as_str())?;
+            e.send(&bot, &s("text"), &get_arg::<Option<Vec<String>>>(&a, "files")?.unwrap_or_default(), &via, a["topic"].as_str(), a["all"].as_str().filter(|m| !m.is_empty()))?;
             done
         }
         "hand_over" => {

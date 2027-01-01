@@ -291,7 +291,7 @@ export function startStateEvents() {
     const c = get().conn[id] ?? { state: "connecting" as ConnState };
     if (c.state !== "offline") set({ conn: { ...get().conn, [id]: { ...c, path } } });
   });
-  onConn((id, state, error, unpaired) => {
+  const heard = (id: string, state: ConnState, error?: string | null, unpaired?: boolean) => {
     set({ conn: { ...get().conn, [id]: { state, error, path: state === "offline" ? null : get().conn[id]?.path } } });
     if (state === "online" && id === get().current) void refreshAgents();
     if (state === "online") void loadMachines().then(() => Promise.all([loadAsks(id), loadPairAsks(id)]));
@@ -306,7 +306,16 @@ export function startStateEvents() {
         nav.reset(rest.length ? [{ s: "computers" }] : [{ s: "welcome" }]);
       });
     }
-  });
+  };
+  onConn(heard);
+  // The app's Rust side may have connected before this page listened (a notification or a link that
+  // starts the app, a page loaded anew): nothing says "online" again, so ask once.
+  void phone.info().then(({ online }) => {
+    for (const id of online ?? []) {
+      const s = get().conn[id]?.state;
+      if (!s || s === "connecting") heard(id, "online");
+    }
+  }).catch(() => {});
   onEvent<AgentStatus>("agent-status", (a, mid) => {
     if (mid !== get().current) return;
     const prev = get().agents[a.ptyId];
