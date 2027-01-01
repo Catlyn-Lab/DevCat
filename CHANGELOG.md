@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.46.2 - 2027-01-01
+
 - Fixed: after an update, the bots of a Mac could stop answering for hours, and their chats with them: macOS asked on that
   Mac's screen whether DevCat may read its keychain, and the bots waited for the answer. Now only bots that use Telegram
   need the keychain, and nothing else waits for it.
