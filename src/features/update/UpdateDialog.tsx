@@ -5,8 +5,8 @@ import { Button, Dialog } from "../../components/ui";
 import { Markdown } from "../claude/Markdown";
 import { useUpdate } from "./store";
 
-const RELEASES_URL = "https://github.com/devcathq/DevCat/releases/latest";
-const CHANGELOG_URL = "https://github.com/devcathq/DevCat/blob/master/CHANGELOG.md";
+const RELEASES_URL = "https://github.com/Catlyn-Lab/DevCat/releases/latest";
+const CHANGELOG_URL = "https://github.com/Catlyn-Lab/DevCat/blob/master/CHANGELOG.md";
 
 /** What's new in the release: its notes above the download instructions (scripts/release-notes.sh). */
 function whatsNew(notes: string | null | undefined) {

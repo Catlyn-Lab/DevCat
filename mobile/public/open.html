@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Open in DevCat</title>
+<link rel="icon" href="favicon.ico">
+<!-- A link from a bot's Telegram message or a linked chat app (`place_link` in
+     src-tauri/src/remote/mod.rs) comes here, since chat apps only open https links. It hands what is
+     after the # over to the app (devcat://open?…). Nothing is sent anywhere: a # part never leaves the
+     browser, and it holds ids only, no code or key. -->
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0b0f0d; color: #e7ece9; font: 16px/1.5 system-ui, sans-serif; }
+  main { width: 100%; max-width: 340px; padding: 24px; text-align: center; }
+  img { width: 72px; height: 72px; border-radius: 18px; }
+  h1 { font-size: 20px; margin: 16px 0 4px; }
+  p { margin: 0 0 20px; color: #9aa7a0; font-size: 14px; }
+  a { display: block; text-decoration: none; }
+  .go { padding: 14px; border-radius: 14px; background: #22c55e; color: #04140a; font-weight: 700; }
+  .web { margin-top: 18px; color: #9aa7a0; font-size: 14px; text-decoration: underline; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <img src="icon-192.png" alt="">
+  <h1 id="title">Opening DevCat</h1>
+  <p id="text">If nothing happens, tap the button.</p>
+  <a class="go" id="go" href="#">Open DevCat</a>
+  <a class="web" id="web" href="#">Use this browser instead</a>
+</main>
+<script>
+  const q = new URLSearchParams(location.hash.slice(1));
+  const $ = (id) => document.getElementById(id);
+  if (!q.get("host") || !q.get("kind")) {
+    $("title").textContent = "This link doesn't name anything to open";
+    $("text").textContent = "Open DevCat yourself and look there.";
+    $("go").hidden = $("web").hidden = true;
+  } else {
+    const query = location.hash.slice(1);
+    const android = /Android/i.test(navigator.userAgent);
+    const phone = android || /iPhone|iPad/i.test(navigator.userAgent);
+    // (an in-app browser on Android opens an intent: link where it refuses an app's own scheme)
+    const app = android ? "intent://open?" + query + "#Intent;scheme=devcat;package=dev.devcat.mobile;end" : "devcat://open?" + query;
+    $("go").href = app;
+    $("web").href = "./#" + query;
+    if (phone) location.href = app;
+    else {
+      // the app is for phones: a computer's browser may be paired itself
+      $("title").textContent = "Open in DevCat";
+      $("text").textContent = "Open this link on your phone with DevCat Mobile, or here if this browser is paired with your computer.";
+      $("go").hidden = true;
+      $("web").className = "go";
+      $("web").textContent = "Use this browser";
+    }
+  }
+</script>
+</body>
+</html>

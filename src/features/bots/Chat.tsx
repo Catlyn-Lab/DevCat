@@ -12,7 +12,7 @@ import { basename } from "../files/format";
 import type { Placed } from "./MapView";
 import { botsApi, type Answer, type Bot, type Item, type Told, type Where } from "./api";
 import { actOn, chatKey, loadChat, look, sendTo, showChat, useBots, useUnreachable } from "./store";
-import { OUTCOME, agentName, agentsText, changes, hm, onTheWay, plainTool, request, waitsAt, waitsText, type Room, type Sending } from "./logic";
+import { OUTCOME, agentName, agentsText, changes, hm, onTheWay, plainTool, request, toNames, waitsAt, waitsText, type Room, type Sending } from "./logic";
 import { useFollow } from "./follow";
 import { FileCard } from "./parts";
 import { RuleLists } from "./Rules";
@@ -129,7 +129,7 @@ function Welcome({ bot }: { bot: Bot }) {
 
 const Who = ({ children }: { children: ReactNode }) => <div className="flex items-center gap-1.5 text-xs text-muted"><BotIcon className="size-3.5 text-accent" />{children}</div>;
 
-export const Entry = memo(function Entry({ item: i, bot, computer, onDetails, first, last, group }: { item: Item; bot: Bot; computer: Where; onDetails: (job: string) => void; first: boolean; /** The last entry of its task. */ last: boolean; /** In a group chat: who a message is for. */ group?: boolean }) {
+export const Entry = memo(function Entry({ item: i, bot, computer, onDetails, first, last, group, to }: { item: Item; bot: Bot; computer: Where; onDetails: (job: string) => void; first: boolean; /** The last entry of its task. */ last: boolean; /** In a group chat: who a message is for. */ group?: boolean; /** In a group chat: the names of all who got it. */ to?: string }) {
   const mine = i.from.kind === "user";
   const details = last && i.job && !mine && i.kind !== "notice" && (
     <button title="Every step of this task" className="flex items-center gap-1 self-start text-[11px] text-faint hover:text-fg" onClick={() => onDetails(i.job)}><ListTree className="size-3" />Details · {hm(i.at)}</button>
@@ -141,14 +141,15 @@ export const Entry = memo(function Entry({ item: i, bot, computer, onDetails, fi
         {i.data?.handed && <span className="mt-1 flex items-center gap-1 text-xs text-muted" title="The bot has the whole chat"><MessageSquareShare className="size-3 shrink-0" />{i.data.handed.agent}{i.data.handed.title && `: ${i.data.handed.title}`}</span>}
         {i.data?.attached?.map((f: string) => <span key={f} className="mt-1 flex items-center gap-1 text-xs text-muted"><Paperclip className="size-3" />{basename(f)}</span>)}
       </div>
-      {group && <span className="text-[11px] text-faint">to {bot.name}</span>}
+      {group && <span className="text-[11px] text-faint">to {to || bot.name}</span>}
       {i.from.via !== "app" && <span className="text-[11px] text-faint">from {i.from.via === "phone" ? "the phone" : i.from.via === "telegram" ? "Telegram" : "another computer"} · {hm(i.at)}</span>}
     </div>
   );
+  const wrote = toNames(i);
   const name = i.from.name || (i.from.kind === "schedule" ? "Its plan" : bot.name);
   return (
     <div className="flex flex-col gap-1.5">
-      {(first || i.from.id !== bot.id) && i.kind !== "task" && <Who>{name}{i.data?.about && <span className="truncate text-faint">answered on “{i.data.about}”</span>}</Who>}
+      {(first || wrote || i.from.id !== bot.id) && i.kind !== "task" && <Who>{name}{wrote && <span className="truncate text-faint">to {wrote}</span>}{i.data?.about && <span className="truncate text-faint">answered on “{i.data.about}”</span>}</Who>}
       {i.kind === "text" ? <div className="selectable"><Markdown text={i.text} cwd={computer ? null : bot.folder} /></div>
         : i.kind === "say" ? <div className="selectable whitespace-pre-wrap text-muted">{i.text}</div>
         : i.kind === "file" ? <FileCard computer={computer} bot={bot.id} data={i.data} text={i.text} />
@@ -321,6 +322,7 @@ function ChangeCard({ item: i, bot, computer }: { item: Item; bot: Bot; computer
   );
 }
 
+const ALL = "*";
 const drafts = new Map<string, string>();
 /** `team`: the others that can be written to from here. `room`: the topic whose group chat this is. */
 export function Composer({ bot, computer, team, starters, room, last }: { bot: Bot; computer: Where; team: Placed[]; starters: string[]; room?: Room; /** The chat's last entry. */ last: string | null }) {
@@ -333,9 +335,12 @@ export function Composer({ bot, computer, team, starters, room, last }: { bot: B
   useEffect(() => { drafts.set(key, text); }, [key, text]);
   useLayoutEffect(() => { const el = box.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; } }, [text]);
   const other = team.find((p) => chatKey(p.computer, p.bot.id) === to);
+  // (in a topic: all its bots at once. The Admin answers for all when it's asked itself)
+  const everyone = room && to === ALL ? [{ bot, computer }, ...team].filter((p) => !p.bot.admin) : null;
   const target = other?.bot ?? bot;
   const there = other ? other.computer : computer;
-  const away = target.status === "elsewhere";
+  const away = !everyone && target.status === "elsewhere";
+  const remote = everyone ? everyone.some((p) => p.computer) : !!there;
 
   const send = async () => {
     if (!text.trim() && !files.length) return;
@@ -343,7 +348,8 @@ export function Composer({ bot, computer, team, starters, room, last }: { bot: B
     setText(""); setFiles([]);
     // (written to another bot, it goes to that one's chat)
     const where = room || target === bot ? key : chatKey(there, target.id);
-    if (!(await sendTo(where, where === key ? last : null, there, target.id, t, f, room?.parts.find((p) => p.computer === (there ?? ""))?.id))) { setText((now) => now || t); setFiles((now) => (now.length ? now : f)); return; }
+    const targets = everyone?.map((p) => ({ computer: p.computer, bot: p.bot.id })) ?? [{ computer: there, bot: target.id }];
+    if (!(await sendTo(where, where === key ? last : null, targets, t, f, room))) { setText((now) => now || t); setFiles((now) => (now.length ? now : f)); return; }
     if (!room && target !== bot) toast.success(`${target.name} has it`);
   };
   const add = async (list: File[]) => {
@@ -360,25 +366,26 @@ export function Composer({ bot, computer, team, starters, room, last }: { bot: B
       <div className="mx-auto flex max-w-[740px] flex-col gap-2">
         {starters.length > 0 && !text && <div className="flex flex-wrap gap-1.5">{starters.map((s) => <button key={s} className="rounded-full border border-line px-3 py-1 text-xs text-muted hover:bg-hover hover:text-fg" onClick={() => { setText(s); box.current?.focus(); }}>{s}</button>)}</div>}
         <div className="flex flex-col gap-1.5 rounded-xl border border-line bg-panel p-2.5 focus-within:border-accent/60"
-          onDragOver={(e) => { if (!there) e.preventDefault(); }}
-          onDrop={(e) => { if (there) return; e.preventDefault(); void add([...e.dataTransfer.files]); }}>
+          onDragOver={(e) => { if (!remote) e.preventDefault(); }}
+          onDrop={(e) => { if (remote) return; e.preventDefault(); void add([...e.dataTransfer.files]); }}>
           {files.length > 0 && <div className="flex flex-wrap gap-1.5">{files.map((f) => <span key={f} className="flex items-center gap-1 rounded bg-raised px-2 py-0.5 text-xs"><Paperclip className="size-3" />{basename(f)}<button title="Remove" onClick={() => setFiles(files.filter((x) => x !== f))}><X className="size-3" /></button></span>)}</div>}
           <textarea ref={box} rows={1} value={text} disabled={away} onChange={(e) => setText(e.target.value)}
-            placeholder={away ? `${target.name} still runs in its old program: move it to DevCat first (Settings → Where it runs)` : room ? `Write in ${room.name}, to ${target.name}` : bot.admin && target === bot ? "Ask or instruct the team" : `Tell ${target.name} what to do`}
+            placeholder={away ? `${target.name} still runs in its old program: move it to DevCat first (Settings → Where it runs)` : room ? `Write in ${room.name}, to ${everyone ? "all bots" : target.name}` : bot.admin && target === bot ? "Ask or instruct the team" : `Tell ${target.name} what to do`}
             className="max-h-56 w-full resize-none bg-transparent px-1 leading-5 outline-none placeholder:text-faint"
-            onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.length && !there) { e.preventDefault(); void add(f); } }}
+            onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.length && !remote) { e.preventDefault(); void add(f); } }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
           <div className="flex items-center gap-1.5">
             {team.length > 0 && (
               <select value={to} onChange={(e) => setTo(e.target.value)} title="Who gets this message" className="h-6 rounded-full border border-line bg-transparent px-2 text-xs text-muted outline-none hover:text-fg">
                 <option value="">To: {bot.name}</option>
+                {room && team.length > 1 && <option value={ALL}>To: all bots</option>}
                 {team.map((p) => <option key={chatKey(p.computer, p.bot.id)} value={chatKey(p.computer, p.bot.id)}>To: {p.bot.name}{p.computer && p.computer !== computer ? ` (on ${p.where})` : ""}</option>)}
               </select>
             )}
-            {!there && <button title="Attach files" className="flex size-6 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg" onClick={() => void pickFiles({ multiple: true }).then((r) => { if (r) setFiles((x) => [...x, ...(Array.isArray(r) ? r : [r])]); })}><Paperclip className="size-3.5" /></button>}
+            {!remote && <button title="Attach files" className="flex size-6 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg" onClick={() => void pickFiles({ multiple: true }).then((r) => { if (r) setFiles((x) => [...x, ...(Array.isArray(r) ? r : [r])]); })}><Paperclip className="size-3.5" /></button>}
             <span className="flex-1" />
-            {target.queued > 0 && <span className="text-[11px] text-faint">{target.queued} waiting</span>}
-            <button title="Send (Enter)" disabled={away || (!text.trim() && !files.length) || (!!there && files.length > 0)} onClick={() => void send()} className="flex size-7 items-center justify-center rounded-full bg-accent text-accent-fg disabled:opacity-40"><ArrowUp className="size-4" /></button>
+            {!everyone && target.queued > 0 && <span className="text-[11px] text-faint">{target.queued} waiting</span>}
+            <button title="Send (Enter)" disabled={away || (!text.trim() && !files.length) || (remote && files.length > 0)} onClick={() => void send()} className="flex size-7 items-center justify-center rounded-full bg-accent text-accent-fg disabled:opacity-40"><ArrowUp className="size-4" /></button>
           </div>
         </div>
       </div>

@@ -94,6 +94,8 @@ pub struct TelegramSettings {
     pub send_questions: bool,
     pub send_problems: bool,
     pub send_files: bool,
+    /// Each message has a button that opens its place in DevCat Mobile.
+    pub send_link: bool,
     /// Give it work from Telegram.
     pub allow_messages: bool,
     /// Answer "may I" questions from Telegram.
@@ -117,6 +119,7 @@ impl Default for TelegramSettings {
             send_questions: true,
             send_problems: true,
             send_files: false,
+            send_link: true,
             allow_messages: true,
             allow_approvals: false,
             instructions: String::new(),
@@ -237,7 +240,7 @@ pub struct Handover {
 pub struct Job {
     pub id: String,
     pub bot: String,
-    /// "message", "task", "reply", "schedule".
+    /// "message", "task", "reply", "schedule", "note" (a bot tells it something: nobody waits for an answer).
     pub kind: String,
     pub title: String,
     pub text: String,

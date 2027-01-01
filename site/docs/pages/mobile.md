@@ -26,7 +26,7 @@ clusters on the go.
 5. On the computer, click **Allow**, with **full access** or **read-only**.
 
 > **Tip:** The Android app is the `DevCat-Mobile.apk` file on the
-> [releases page](https://github.com/devcathq/DevCat/releases/latest). For iPhone, build it with Xcode for now.
+> [releases page](https://github.com/Catlyn-Lab/DevCat/releases/latest). For iPhone, build it with Xcode for now.
 
 ## How it connects
 
@@ -59,8 +59,10 @@ In the **Remote access** window on the computer:
 
 ## Notifications
 
-"Finished" and "needs you" notifications come through the free [ntfy](https://ntfy.sh) app, so they arrive even
-when DevCat Mobile is closed. Turn them on under **More → Notifications** on the phone.
+DevCat Mobile tells you when an agent or a bot finished, asks something or waits for your OK. The title says which
+("Approval · storefront"), the text is only the message, and a tap opens that chat, terminal or message. On Android the app
+has two sounds of its own, for **Needs you** and for **Updates**, and keeps listening in the background while
+**More → Notifications → Stay connected** is on.
 
 DevCat learns an agent's state from Claude Code hooks it adds to the terminals it starts (macOS and Linux).
 [Scheduled DevCat Agent jobs](ai-connections.md#scheduled-jobs) notify you the same way when a run finishes or

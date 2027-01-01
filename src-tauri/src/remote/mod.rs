@@ -178,7 +178,7 @@ fn qr_link(preferred: bool, hosted: Option<&String>, web: Option<&String>, app: 
 }
 
 /// The browser version on GitHub Pages: reaches the computer through its relay, from any network.
-pub const HOSTED_PAGE: &str = "https://devcathq.github.io/DevCat/";
+pub const HOSTED_PAGE: &str = "https://catlyn-lab.github.io/DevCat/";
 
 fn settings() -> RemoteSettings {
     REMOTE.get().map(|r| r.host.store.settings()).unwrap_or_default()
@@ -347,7 +347,7 @@ impl Backend for AppBackend {
         // the number (the note names neither: it may go to chat apps, which can't answer)
         if req.number.is_some() {
             to_answering_phones("pair-ask", json!(req));
-            crate::rt::spawn(async { crate::notify::job("DevCat: needs you", "Another computer asks to pair with this one. Compare the number in DevCat or DevCat Mobile.", true).await });
+            crate::rt::spawn(async { crate::notify::job("Pairing · DevCat", "Another computer asks to pair with this one. Compare the number in DevCat or DevCat Mobile.", true, None).await });
         }
         let answer = tokio::time::timeout(APPROVE_TIMEOUT, rx).await.ok().and_then(Result::ok).flatten();
         rm.approvals.lock().remove(&req.request_id);
@@ -604,27 +604,34 @@ pub async fn remote_pair_start(addr: Option<String>) -> AppResult<PairInfo> {
     Ok(PairInfo { link, app_link, web_link, hosted_link, code, svg, expires_at })
 }
 
-/// A link that opens a DevCat Agent chat in DevCat Mobile (the app, or the browser version) on a
-/// phone already paired with this computer: `<page>#chat=<session>&host=<id>&cwd=…&provider=…`. It
-/// carries no pairing code or secret, so it opens nothing elsewhere (integrations.rs sends it to
-/// chat apps). The hosted page when relays and browsers are on, else this computer's browser
-/// address; None when phones can't reach DevCat that way.
-pub fn chat_link(session_id: &str, cwd: &str, provider_id: &str) -> Option<String> {
-    let r = remote().ok()?;
-    let id = r.host.endpoint_id()?;
-    let s = r.host.store.settings();
-    if !s.web {
+/// A link that opens one place (a bot's message, a chat, a terminal: `open`, as in
+/// `integrations::Note::open`) in DevCat Mobile on a phone already paired with this computer:
+/// `<page>open.html#host=<id>&kind=…&<the rest of open>`. That page hands over to the app
+/// (`devcat://open?…`), or opens the browser version. It carries no pairing code or secret, so it
+/// opens nothing elsewhere (it goes to chat apps). None while no phone is paired. `data`: DevCat's
+/// folder; the bots' process asks too. The page's server never sees what is after the `#`.
+pub fn place_link(data: &std::path::Path, open: &Value) -> Option<String> {
+    let st = store::RemoteStore::new(data);
+    let (s, id) = (st.settings(), store::RemoteStore::host_id(data)?);
+    if !st.devices().iter().any(|d| !server::is_computer_platform(&d.platform) || d.kind != "app") {
         return None;
     }
-    let base = if s.relay_value().is_some() {
-        HOSTED_PAGE.to_string()
-    } else if r.host.web_running() {
-        format!("http://{}/", phone_addrs(&s).first()?)
-    } else {
-        return None;
-    };
+    // (without a relay a browser elsewhere can't reach DevCat: this computer's own page then)
+    let own = (s.web && s.relay_value().is_none()).then(|| phone_addrs(&s).first().map(|a| format!("http://{a}/"))).flatten();
+    Some(format!("{}open.html#{}", own.as_deref().unwrap_or(HOSTED_PAGE), place_params(&id, open)?))
+}
+
+fn place_params(host: &str, open: &Value) -> Option<String> {
     let e = |v: &str| v.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
-    Some(format!("{base}#chat={}&host={}&cwd={}&provider={}", e(session_id), e(&id), e(cwd), e(provider_id)))
+    let kind = open["kind"].as_str()?;
+    let rest = open.as_object()?.iter().filter(|(k, _)| *k != "kind").filter_map(|(k, v)| Some(format!("&{}={}", e(k), e(v.as_str().filter(|v| !v.is_empty())?))));
+    Some(format!("host={}&kind={}{}", e(host), e(kind), rest.collect::<String>()))
+}
+
+/// `place_link` for a place of this DevCat; None when phones are off.
+pub fn open_link(open: &Value) -> Option<String> {
+    remote().ok()?.host.endpoint_id()?;
+    place_link(crate::bots::client::data().ok()?, open)
 }
 
 fn qr_svg(text: &str) -> AppResult<String> {
@@ -717,6 +724,27 @@ pub async fn remote_reset_identity() -> AppResult<RemoteStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_link_says_what_to_open_and_holds_no_secret() {
+        let p = place_params("abc", &json!({ "kind": "bot", "botId": "b-1", "item": "i 1&x=2", "topic": null })).unwrap();
+        assert_eq!(p, "host=abc&kind=bot&botId=b-1&item=i%201%26x%3D2");
+        assert!(place_params("abc", &json!({})).is_none());
+        // nothing is made for who only asks, and no phone means no link
+        let dir = std::env::temp_dir().join(format!("devcat-place-{}", uuid::Uuid::new_v4()));
+        assert!(place_link(&dir, &json!({ "kind": "bot" })).is_none() && !dir.join("remote/host.key").exists());
+        let st = store::RemoteStore::new(&dir);
+        let key = st.secret_key().unwrap();
+        assert!(place_link(&dir, &json!({ "kind": "bot" })).is_none());
+        let phone = |platform: &str| serde_json::from_value::<store::Device>(json!({ "id": "p", "name": "P", "platform": platform, "access": "full", "pairedAt": 1 })).unwrap();
+        st.save_devices(&[phone("macos")]).unwrap();
+        assert!(place_link(&dir, &json!({ "kind": "bot" })).is_none(), "a computer opens no links");
+        st.save_devices(&[phone("android")]).unwrap();
+        let link = place_link(&dir, &json!({ "kind": "bot", "botId": "b" })).unwrap();
+        assert!(link.starts_with(&format!("{HOSTED_PAGE}open.html#host=")) && !link.contains(&hex::encode(key)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
 
     #[test]
     fn what_devices_get_leaves_this_computer() {

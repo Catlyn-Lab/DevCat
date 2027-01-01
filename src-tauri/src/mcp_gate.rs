@@ -222,7 +222,7 @@ async fn wait(ask: Ask, limit: Duration) -> Result<(), ToolOutput> {
         // only for a question that was taken. It names neither the connection nor the change: it
         // also goes to chat apps, which can't answer
         let body = format!("{} asks to change data. Answer in DevCat or DevCat Mobile within {} seconds.", crate::rooms_tools::client_label(&ask.agent), WAIT.as_secs());
-        crate::rt::spawn(async move { crate::notify::job("DevCat: needs you", &body, true).await });
+        crate::rt::spawn(async move { crate::notify::job("Approval · DevCat", &body, true, None).await });
     }
     crate::events::emit("mcp-approval", &ask);
     match tokio::time::timeout(limit, rx).await {

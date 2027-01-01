@@ -197,13 +197,17 @@ impl Engine {
         let Some(b) = b.filter(|_| new) else { return };
         let needs = item.state == "open";
         let from_bot = item.from.kind == "bot" && item.from.id == b.id;
-        if needs || (from_bot && matches!(item.kind.as_str(), "text" | "say" | "file")) || item.kind == "problem" {
+        // (what it writes to other bots is for them: the user reads it in the group chat)
+        let to_bots = item.data["msg"].is_string();
+        if needs || (from_bot && !to_bots && matches!(item.kind.as_str(), "text" | "say" | "file")) || item.kind == "problem" {
+            let topic = self.topic_of(&item);
+            let open = json!({ "kind": "bot", "botId": b.id, "item": item.id, "topic": topic.as_ref().map(|t| &t.0) });
             let tell = { let s = self.settings.lock(); s.notify_bots.get(&b.id).copied().unwrap_or(s.notify) };
             if tell == Tell::All || (tell == Tell::Needs && needs) {
-                let title = if needs { format!("{} needs you", b.name) } else { b.name.clone() };
-                self.emit(json!({ "type": "notify", "bot": b.id, "title": title, "text": clip(&item.text, 400), "needsYou": needs }));
+                let (title, text) = note(&b, &item, topic.as_ref().map(|t| t.1.as_str()));
+                self.emit(json!({ "type": "notify", "title": title, "text": text, "needsYou": needs, "open": open }));
             }
-            super::telegram::tell(self, &b, &item, needs);
+            super::telegram::tell(self, &b, &item, needs, &open);
         }
     }
 
@@ -243,9 +247,63 @@ impl Engine {
         r
     }
 
-    /// These tasks are about `name` in the bot's project. The topic's id.
-    pub fn join(&self, b: &Bot, name: &str, jobs: &[String], bots: &[Member]) -> Option<String> {
-        self.topics(|all| topics::join(all, (&b.project_id, &b.project), name, jobs, bots, now_ms()))
+    /// These tasks belong to a topic.
+    fn take(&self, topic: &str, jobs: &[String]) {
+        self.topics(|all| all.iter_mut().filter(|t| t.id == topic).for_each(|t| t.take(jobs, now_ms())));
+    }
+
+    /// The topic (id, name) an entry of a chat is shown in.
+    fn topic_of(&self, i: &Item) -> Option<(String, String)> {
+        let st = self.store.lock();
+        let t = match i.data["topic"].as_str() {
+            Some(id) => st.topics.iter().find(|t| t.id == id),
+            None => topics::of(&st.topics, &i.job),
+        };
+        t.filter(|t| t.made).map(|t| (t.id.clone(), t.name.clone()))
+    }
+
+    /// Make a topic in the project of `bot` (or of `project`, its id), or change `topic`. Its id.
+    pub fn topic_save(&self, topic: Option<&str>, project: &str, plan: topics::Plan) -> AppResult<String> {
+        let (id, name) = {
+            let st = self.store.lock();
+            let project = topic.and_then(|id| st.topics.iter().find(|t| t.id == id)).map_or(project, |t| &t.project_id);
+            st.bots.iter().find(|b| b.project_id == project).map(|b| (b.project_id.clone(), b.project.clone())).ok_or_else(|| AppError::msg("This project has no bots on this computer yet"))?
+        };
+        let bots = match plan.bots {
+            None => None,
+            Some(list) => {
+                let st = self.store.lock();
+                Some(list.into_iter().map(|m| match m.id.as_str() {
+                    "" if m.name.trim().is_empty() || m.computer.trim().is_empty() => Err(AppError::msg("That bot isn't there any more")),
+                    "" => Ok(Member { id: String::new(), name: clip(m.name.trim(), 80), computer: clip(m.computer.trim(), 80) }),
+                    bot => st.bots.iter().find(|b| b.id == bot && b.project_id == id).map(Engine::member).ok_or_else(|| AppError::msg("That bot isn't there any more")),
+                }).collect::<AppResult<Vec<_>>>()?)
+            }
+        };
+        self.topics(|all| topics::save(all, (&id, &name), topic, topics::Plan { bots, ..plan }, now_ms())).map_err(AppError::msg)
+    }
+
+    /// The group chat goes; what was said in it stays in each bot's own chat.
+    pub fn topic_delete(&self, id: &str) {
+        self.topics(|all| all.retain(|t| t.id != id));
+    }
+
+    /// The topic in which `b` gives work or writes: the one it names, else the one its own task is in.
+    /// `to`: who gets it.
+    fn topic_for(&self, b: &Bot, job: &str, name: Option<&str>, to: &[(Member, bool)]) -> Result<Option<topics::Topic>, String> {
+        let st = self.store.lock();
+        let Some(name) = name else {
+            return Ok(topics::of(&st.topics, job).filter(|t| t.made && to.iter().all(|(m, admin)| *admin || t.has(m))).cloned());
+        };
+        let Some(t) = topics::named(&st.topics, &b.project_id, name) else { return Ok(None) };
+        let who = || t.bots.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
+        if !b.admin && !t.has(&Engine::member(b)) {
+            return Err(format!("You aren't in the topic \"{}\" ({}). Leave the topic out, or ask the Admin to add you.", t.name, who()));
+        }
+        match to.iter().find(|(m, admin)| !admin && !t.has(m)) {
+            Some((m, _)) => Err(format!("{} isn't in the topic \"{}\" ({}). Leave the topic out, or ask the Admin to add it.", m.name, t.name, who())),
+            None => Ok(Some(t.clone())),
+        }
     }
 
     /// What follows from a task belongs to its topics.
@@ -260,8 +318,7 @@ impl Engine {
         match topic {
             Some(id) => self.topics(|all| {
                 if let Some(t) = all.iter_mut().find(|t| t.id == id) {
-                    t.jobs.push(to.into());
-                    t.at = now_ms();
+                    t.take(&[to.to_string()], now_ms());
                 }
             }),
             None => self.carry(from, to),
@@ -271,28 +328,6 @@ impl Engine {
     /// A topic's group chat.
     pub fn topic(&self, id: &str, before: Option<&str>, limit: usize) -> AppResult<Value> {
         topics::chat(&mut self.store.lock(), id, before, limit).ok_or_else(|| AppError::msg("That topic isn't there any more"))
-    }
-
-    pub fn topic_rename(&self, id: &str, name: &str) -> AppResult<Value> {
-        let left = self.topics(|all| topics::rename(all, id, name)).ok_or_else(|| AppError::msg("Type a name for the topic"))?;
-        // (taken into another one: what bots wrote about it goes along)
-        if left != id {
-            let mut st = self.store.lock();
-            for b in st.bots.iter().map(|b| b.id.clone()).collect::<Vec<_>>() {
-                let moved: Vec<Item> = st.chat(&b).iter().filter(|i| i.data["topic"] == json!(id)).cloned().collect();
-                for mut i in moved {
-                    i.data["topic"] = json!(left);
-                    st.put(&b, i)?;
-                }
-            }
-        }
-        Ok(json!(left))
-    }
-
-    /// Off the list, until somebody works on it again.
-    pub fn topic_hide(&self, id: &str) -> AppResult<()> {
-        self.topics(|all| all.iter_mut().filter(|t| t.id == id).for_each(|t| t.hidden = true));
-        Ok(())
     }
 
     // ---------------------------------------------------------------- work
@@ -331,8 +366,9 @@ impl Engine {
         Ok(id)
     }
 
-    /// A message of the user. A typed "yes" answers the one card that waits.
-    pub fn send(&self, bot: &str, text: &str, files: &[String], via: &str, topic: Option<&str>) -> AppResult<()> {
+    /// A message of the user. A typed "yes" answers the one card that waits. `all`: the same message
+    /// goes to everyone in the topic (the id its copies share).
+    pub fn send(&self, bot: &str, text: &str, files: &[String], via: &str, topic: Option<&str>, all: Option<&str>) -> AppResult<()> {
         let text = text.trim();
         if text.is_empty() && files.is_empty() {
             return Err(AppError::msg("Type a message first"));
@@ -342,7 +378,7 @@ impl Engine {
             return Err(AppError::msg(format!("{} still runs in its old program. Move it to DevCat first (its page → Where it runs).", b.name)));
         }
         let mut item = Engine::item(user(via), "text", text, if files.is_empty() { Value::Null } else { json!({ "attached": files }) });
-        if via != "telegram" && typed_yes(text) {
+        if via != "telegram" && all.is_none() && typed_yes(text) {
             let open: Vec<String> = self.store.lock().chat(bot).iter().filter(|i| i.state == "open" && matches!(i.kind.as_str(), "draft" | "change")).map(|i| i.id.clone()).collect();
             if let [only] = open.as_slice() {
                 self.put(bot, item);
@@ -353,11 +389,17 @@ impl Engine {
         if !files.is_empty() {
             told.push_str(&format!("\n\nFiles the user attached:\n{}", files.join("\n")));
         }
+        if all.is_some() {
+            told.push_str("\n\n(The user wrote this to everyone in the topic. Answer for your own part, briefly. Take on work only when it's clearly yours: the others read this too.)");
+        }
         let job = self.add_job(bot, "message", text, &told, user(via), None, 0)?;
         // written in a topic's group chat: it stays in that topic
         if let Some(t) = topic.and_then(|t| self.store.lock().topics.iter().find(|x| x.id == t && x.project_id == b.project_id).cloned()) {
-            self.join(&b, &t.name, std::slice::from_ref(&job), &[Engine::member(&b)]);
+            self.take(&t.id, std::slice::from_ref(&job));
             item.data["topic"] = json!(t.id);
+            if let Some(all) = all {
+                item.data["msg"] = json!(clip(all, 64));
+            }
         }
         item.job = job;
         self.put(bot, item);
@@ -1108,7 +1150,7 @@ impl Engine {
 
     /// Tell whoever gave the work how it ended. (An answer isn't answered.)
     fn report(&self, b: &Bot, j: &Job, text: &str) {
-        if j.kind == "reply" {
+        if matches!(j.kind.as_str(), "reply" | "note") {
             return;
         }
         let said = format!("{} answered on \"{}\":\n\n{text}", b.name, j.title);
@@ -1134,6 +1176,7 @@ impl Engine {
         if session.is_none() {
             text.push_str(&self.before(&b.id, &j.id));
         }
+        text.push_str(&self.around(j));
         text.push_str(&asked(j));
         if j.from.via == "telegram" && !b.telegram.instructions.trim().is_empty() {
             text.push_str(&format!("\n\n(How to answer on Telegram: {})", b.telegram.instructions.trim()));
@@ -1160,6 +1203,16 @@ impl Engine {
             return String::new();
         }
         format!("<earlier-in-this-chat>\n{}\n</earlier-in-this-chat>\n\n", lines.into_iter().rev().collect::<Vec<_>>().join("\n"))
+    }
+
+    /// The group chat a task comes from: what it's about and what was said last.
+    fn around(&self, j: &Job) -> String {
+        let mut st = self.store.lock();
+        let Some(t) = topics::of(&st.topics, &j.id).filter(|t| t.made).cloned() else { return String::new() };
+        let lately = topics::lately(&mut st, &t.id, &j.id, 12);
+        let about = if t.about.is_empty() { String::new() } else { format!(" ({})", t.about) };
+        let said = if lately.is_empty() { String::new() } else { format!(" What was said there last:\n{}", lately.iter().map(|l| format!("> {l}\n")).collect::<String>()) };
+        format!("[In the topic \"{}\"{about}, with {}.]{said}\n\n", t.name, t.bots.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "))
     }
 
     pub fn team(&self, b: &Bot) -> Vec<String> {
@@ -1191,7 +1244,8 @@ impl Engine {
                 "You are the Admin of the project \"{}\" in DevCat. The user talks to you to make bots, give them work and hear how things go. You don't do the project's work yourself: you find the right bot and give it the work with `bot_give`; when no bot fits, propose one with `bot_draft`.\n\
                  - Making a bot is a short talk, never a form: ask at most one or two questions when you don't know what it's responsible for, choose the rest yourself, and show the draft.\n\
                  - When the user asks something about everyone (\"merge all open pull requests\", \"what is everybody doing\"), look at `bot_team`, ask the bots it concerns, and give one answer when theirs came.\n\
-                 - Change what a bot is told only with `bot_change`: it counts once the user said yes.",
+                 - Change what a bot is told only with `bot_change`: it counts once the user said yes.\n\
+                 - When the user wants a topic (a group chat of some bots about a subject), make it with `bot_topic`: pick the bots they name, else the ones whose job fits, and say who is in it. Don't make topics nobody asked for.",
                 b.project
             )
         } else {
@@ -1216,10 +1270,11 @@ impl Engine {
         let team = self.team(b);
         if !team.is_empty() {
             s.push_str(&format!("\n# Your team\n{}\nGive work to them, or ask them, with `bot_give`. The answer comes later as a message: end your turn, don't wait.\n", team.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n")));
-            let mut known: Vec<(u64, String)> = self.store.lock().topics.iter().filter(|t| t.project_id == b.project_id && !t.hidden).map(|t| (t.at, t.name.clone())).collect();
-            known.sort_by_key(|k| std::cmp::Reverse(k.0));
+            let mut known: Vec<topics::Topic> = self.store.lock().topics.iter().filter(|t| t.made && t.project_id == b.project_id && (b.admin || t.has(&Engine::member(b)))).cloned().collect();
+            known.sort_by_key(|t| std::cmp::Reverse(t.at));
             if !known.is_empty() {
-                s.push_str(&format!("Topics you and the team have: {}.\n", known.iter().take(20).map(|k| format!("\"{}\"", k.1)).collect::<Vec<_>>().join(", ")));
+                let lines: Vec<String> = known.iter().take(20).map(|t| format!("- \"{}\"{}{}. In it: {}", t.name, if t.about.is_empty() { "" } else { ": " }, t.about.trim_end_matches('.'), t.bots.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "))).collect();
+                s.push_str(&format!("\n# Topics\nGroup chats the user has with you and the others, each about one subject:\n{}\nWork or a question that belongs to one goes there: name it in `bot_give`, and write to the others in it with `bot_message`. What belongs to none needs no topic.\n", lines.join("\n")));
             }
         }
         s.push_str(
@@ -1336,25 +1391,94 @@ impl Engine {
                 let to = need("bot")?;
                 let h = handover(input)?;
                 let other = self.store.lock().bots.iter().find(|o| o.project_id == b.project_id && o.name.eq_ignore_ascii_case(&to)).cloned();
-                let about = text("topic").or_else(|| topics::of(&self.store.lock().topics, &job_id).map(|t| t.name.clone())).unwrap_or_else(|| h.task.clone());
+                let named = text("topic");
+                // (agents like to name things: a name nobody made a topic of is just left out)
+                let extra = |t: &Option<topics::Topic>| if named.is_some() && t.is_none() { " (There's no topic of that name, so it went without one.)" } else { "" };
                 match other {
                     Some(o) if o.id == b.id => Err("That's you".into()),
                     Some(o) if o.service.as_ref().is_some_and(|s| s.stage == "connected") => Err(format!("{} still runs outside DevCat and can't take work from here", o.name)),
                     Some(o) => {
+                        let topic = self.topic_for(&b, &job_id, named.as_deref(), &[(Engine::member(&o), o.admin)])?;
                         let id = self.assign(&o, &h, me.clone(), job.hops + 1).map_err(|e| e.to_string())?;
-                        let topic = self.join(&b, &about, &[job_id.clone(), id], &[Engine::member(&b), Engine::member(&o)]);
-                        put("task", h.task.clone(), json!({ "to": o.name, "toId": o.id, "topic": topic }), false);
-                        Ok((format!("{} has it. Its answer comes to you as a message.", o.name), vec![]))
+                        if let Some(t) = &topic {
+                            self.take(&t.id, &[id]);
+                        }
+                        put("task", h.task.clone(), json!({ "to": o.name, "toId": o.id, "topic": topic.as_ref().map(|t| &t.id) }), false);
+                        Ok((format!("{} has it. Its answer comes to you as a message.{}", o.name, extra(&topic)), vec![]))
                     }
                     None => {
-                        let sent = self.links.lock().give(&b.project, &to, json!({ "kind": "job", "from": b.id, "by": b.name, "handover": h, "hops": job.hops + 1, "topic": topics::name_of(&about) }));
-                        let Some(computer) = sent else { return Err(format!("There's no bot named {to} in this project (see bot_team)")) };
-                        self.links.lock().save();
-                        let topic = self.join(&b, &about, std::slice::from_ref(&job_id), &[Engine::member(&b), Member { name: to.clone(), computer: computer.clone(), ..Default::default() }]);
-                        put("task", h.task.clone(), json!({ "to": to, "computer": computer, "topic": topic }), false);
-                        Ok((format!("{to} (on {computer}) gets it. Its answer comes to you as a message."), vec![]))
+                        let Some(m) = self.elsewhere(&b.project, &to) else { return Err(format!("There's no bot named {to} in this project (see bot_team)")) };
+                        let topic = self.topic_for(&b, &job_id, named.as_deref(), &[(m.clone(), false)])?;
+                        let mut body = json!({ "kind": "job", "from": b.id, "by": b.name, "handover": h, "hops": job.hops + 1 });
+                        about(&mut body, topic.as_ref());
+                        self.links.lock().give(&b.project, &to, body);
+                        put("task", h.task.clone(), json!({ "to": m.name, "computer": m.computer, "topic": topic.as_ref().map(|t| &t.id) }), false);
+                        Ok((format!("{} (on {}) gets it. Its answer comes to you as a message.{}", m.name, m.computer, extra(&topic)), vec![]))
                     }
                 }
+            }
+            "bot_message" => {
+                if job.hops >= MAX_HOPS {
+                    return Err("This went from bot to bot too often already. Finish it yourself, or tell the user what is missing.".into());
+                }
+                let (name, said) = (need("topic")?, clip(&need("text")?, 8000));
+                let t = self.topic_for(&b, &job_id, Some(&name), &[])?.ok_or_else(|| format!("There's no topic \"{name}\". The user or the Admin makes them."))?;
+                let names: Vec<String> = input["to"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|n| n.trim().to_lowercase()).collect();
+                let mut to = t.bots.clone();
+                if let Some(a) = self.store.lock().bots.iter().find(|o| o.admin && o.project_id == b.project_id && !names.is_empty()) {
+                    to.push(Engine::member(a));
+                }
+                to.retain(|m| m.id != b.id && (names.is_empty() || names.contains(&m.name.to_lowercase())));
+                if let Some(n) = names.iter().find(|n| !to.iter().any(|m| m.name.to_lowercase() == **n)) {
+                    return Err(format!("{n} isn't in \"{}\" ({})", t.name, t.bots.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ")));
+                }
+                if to.is_empty() {
+                    return Err("Nobody else is in this topic".into());
+                }
+                let (msg, all) = (new_id(), to.iter().map(|m| m.name.clone()).collect::<Vec<_>>());
+                // (one that only tells them something wakes nobody up again with its answers)
+                let kind = if input["answer"] == json!(false) { "note" } else { "task" };
+                let data = json!({ "topic": t.id, "msg": msg, "to": all });
+                for m in &to {
+                    if m.id.is_empty() {
+                        let mut body = json!({ "kind": "message", "job": kind, "from": b.id, "by": b.name, "text": said, "msg": msg, "to": all, "hops": job.hops + 1 });
+                        about(&mut body, Some(&t));
+                        if self.links.lock().give(&b.project, &m.name, body).is_none() {
+                            return Err(format!("{} can't be reached: its computer isn't known here any more", m.name));
+                        }
+                    } else {
+                        self.write(&m.id, kind, &said, me.clone(), job.hops + 1, data.clone()).map_err(|e| format!("{}: {e}", m.name))?;
+                    }
+                }
+                self.put(&b.id, Engine::item(me.clone(), "text", said, data));
+                Ok((format!("{} got it.{}", all.join(", "), if kind == "task" { " What they answer comes to you as a message: end your turn, don't wait." } else { "" }), vec![]))
+            }
+            "bot_topic" if b.admin => {
+                let name = need("topic")?;
+                let there = topics::named(&self.store.lock().topics, &b.project_id, &name).cloned();
+                let mut bots = None;
+                if let Some(list) = input["bots"].as_array() {
+                    let mut who = vec![];
+                    for n in list.iter().filter_map(Value::as_str).map(str::trim).filter(|n| !n.is_empty()) {
+                        let here = self.store.lock().bots.iter().find(|o| o.project_id == b.project_id && o.name.eq_ignore_ascii_case(n)).cloned();
+                        match here {
+                            // (the Admin is in every topic)
+                            Some(o) if o.admin => {}
+                            Some(o) => who.push(Engine::member(&o)),
+                            None => who.push(self.elsewhere(&b.project, n).ok_or(format!("There's no bot named {n} (see bot_team)"))?),
+                        }
+                    }
+                    bots = Some(who);
+                }
+                if there.is_none() && bots.as_ref().is_none_or(Vec::is_empty) {
+                    return Err("Say which bots are in it (see bot_team)".into());
+                }
+                let plan = topics::Plan { name: text("new_name").or(there.is_none().then_some(name)), about: text("about"), bots };
+                let id = self.topic_save(there.as_ref().map(|t| t.id.as_str()), &b.project_id, plan).map_err(|e| e.to_string())?;
+                let t = self.store.lock().topics.iter().find(|t| t.id == id).cloned().ok_or("That topic isn't there any more")?;
+                let who = t.bots.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
+                self.notice(&b.id, &job_id, format!("Topic \"{}\" {}: {who}", t.name, if there.is_some() { "changed" } else { "made" }));
+                Ok((format!("The topic \"{}\" has: {who}. The user finds it in the list under Topics. Deleting one is up to the user (right-click it there).", t.name), vec![]))
             }
             "bot_draft" if b.admin => {
                 let named = |k: &str, kind: RuleKind| -> Vec<Rule> {
@@ -1396,6 +1520,31 @@ impl Engine {
             }
             _ => Err(format!("There's no tool {name} here")),
         }
+    }
+
+    /// A bot of this project on another computer.
+    fn elsewhere(&self, project: &str, name: &str) -> Option<Member> {
+        self.links.lock().member(project, name)
+    }
+
+    /// What another bot writes to this one in a topic (`data.topic`).
+    pub fn write(&self, to: &str, kind: &str, text: &str, from: From, hops: u32, data: Value) -> AppResult<()> {
+        let id = self.add_job(to, kind, text, text, from.clone(), None, hops)?;
+        if let Some(t) = data["topic"].as_str() {
+            self.take(t, std::slice::from_ref(&id));
+        }
+        self.put(to, Item { job: id, ..Engine::item(from, "text", text, data) });
+        Ok(())
+    }
+
+    /// Work from a topic on another computer belongs to the one of that name here; it's made when it
+    /// isn't there yet, with the two it is between.
+    pub fn join(&self, to: &Bot, name: &str, about: &str, other: Member) -> Option<String> {
+        if let Some(t) = topics::named(&self.store.lock().topics, &to.project_id, name) {
+            return Some(t.id.clone());
+        }
+        let plan = topics::Plan { name: Some(name.into()), about: Some(about.into()), bots: Some(vec![Engine::member(to), other]) };
+        self.topics(|all| topics::save(all, (&to.project_id, &to.project), None, plan, now_ms())).ok()
     }
 
     /// Give a bot work with everything it has to know.
@@ -1503,6 +1652,37 @@ fn unpushed(folder: &Path, branch: &str) -> Option<String> {
     let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(folder).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     let ahead = git(&["rev-list", "--count", branch, "--not", "--remotes"])?;
     (ahead != "0").then(|| format!("{branch} has {ahead} commit(s) that aren't pushed, and this bot works on another computer. Push the branch first (ask the user if you may), then assign it again."))
+}
+
+/// Says which topic a piece for another computer is of.
+fn about(body: &mut Value, t: Option<&topics::Topic>) {
+    if let Some(t) = t {
+        // (`made`: DevCat 0.46 sent the task's text as a topic's name)
+        (body["topic"], body["about"], body["made"]) = (json!(t.name), json!(t.about), json!(true));
+    }
+}
+
+/// A notification about an entry of a bot's chat: what it is and who it's from, then only its words.
+fn note(b: &Bot, i: &Item, topic: Option<&str>) -> (String, String) {
+    let what = match i.kind.as_str() {
+        "approval" => "Approval",
+        "question" => "Question",
+        "draft" => "New bot",
+        "change" => "Rule change",
+        "problem" => "Problem",
+        "file" => "File",
+        "say" => "Update",
+        _ => "Message",
+    };
+    let who = if b.admin { format!("Admin of {}", b.project) } else { b.name.clone() };
+    let place = topic.map(|t| format!(" in {t}")).unwrap_or_default();
+    // (the title says already that it asks)
+    let text = i.text.trim().trim_start_matches("May I do this? ").trim_start_matches("May I run this? ");
+    let text = match (text, i.data["name"].as_str()) {
+        ("", Some(file)) => file,
+        _ => text,
+    };
+    (format!("{what} · {who}{place}"), clip(text, 400))
 }
 
 /// What a job says to the bot.
@@ -1807,7 +1987,7 @@ mod tests {
         let e2 = e.clone();
         let r = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || {
             super::super::telegram::follow(&e2);
-            e2.send("b-Ada", "Review #7", &[], "computer", None).unwrap();
+            e2.send("b-Ada", "Review #7", &[], "computer", None, None).unwrap();
             e2.alive();
             e2.state()
         })).await;
@@ -1819,66 +1999,120 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test]
-    async fn work_together_is_a_topic_and_work_alone_is_not() {
-        let (e, dir) = shop(&["Admin", "Ada", "Bob"]);
-        e.send("b-Bob", "Review #7", &[], "app", None).unwrap();
-        let alone = start(&e, "b-Bob");
-        end(&e, "b-Bob", &alone, "#7 is fine");
-        assert_eq!(e.state()["topics"], json!([]));
+    fn make(e: &Engine, name: &str, bots: &[&str]) -> String {
+        let bots = bots.iter().map(|b| Member { id: format!("b-{b}"), ..Default::default() }).collect();
+        e.topic_save(None, "p", topics::Plan { name: Some(name.into()), about: Some("What we ship".into()), bots: Some(bots) }).unwrap()
+    }
+    /// Answers of others that wait for a bot.
+    fn replies(e: &Engine, bot: &str) -> usize {
+        e.store.lock().jobs.iter().filter(|j| j.bot == bot && j.kind == "reply" && j.state == JobState::Queued).count()
+    }
 
-        e.send("b-Admin", "The export is broken", &[], "app", None).unwrap();
-        let asked = start(&e, "b-Admin");
-        assert!(e.tool("b-Admin", "bot_give", &give("Ada", "Fix the export", "Exports")).await["error"].is_null());
-        end(&e, "b-Admin", &asked, "Ada is on it");
-        let fix = start(&e, "b-Ada");
-        // passed on without a name: the same topic
-        assert!(e.tool("b-Ada", "bot_give", &give("Bob", "Review the fix", "")).await["error"].is_null());
-        end(&e, "b-Ada", &fix, "Fixed");
-        let review = start(&e, "b-Bob");
-        end(&e, "b-Bob", &review, "Approved");
-        let topics = e.state()["topics"].clone();
-        assert_eq!(topics.as_array().unwrap().len(), 1);
-        let t = topics[0]["id"].as_str().unwrap().to_string();
-        assert_eq!((topics[0]["name"].as_str(), topics[0]["bots"].as_array().unwrap().len()), (Some("Exports"), 3));
+    #[tokio::test]
+    async fn bots_talk_in_the_topics_that_were_made() {
+        let (e, dir) = shop(&["Admin", "Ada", "Bob"]);
+        // work between bots makes no topic, whatever it's called
+        e.send("b-Admin", "The export is broken", &[], "app", None, None).unwrap();
+        let j = start(&e, "b-Admin");
+        let r = e.tool("b-Admin", "bot_give", &give("Ada", "Fix the export", "Exports")).await;
+        assert!(r["error"].is_null() && r["text"].as_str().unwrap().contains("no topic of that name"), "{r}");
+        assert_eq!(e.state()["topics"], json!([]));
+        // the Admin makes one when the user asks
+        let r = e.tool("b-Admin", "bot_topic", &json!({ "topic": "Exports", "about": "CSV files", "bots": ["ada", "Admin"] })).await;
+        assert!(r["error"].is_null(), "{r}");
+        assert!(e.tool("b-Admin", "bot_topic", &json!({ "topic": "X", "bots": ["Nobody"] })).await["error"] == json!(true));
+        let t = e.state()["topics"][0].clone();
+        assert_eq!((t["name"].as_str(), t["about"].as_str(), t["bots"].as_array().unwrap().len(), t["made"].as_bool()), (Some("Exports"), Some("CSV files"), 1, Some(true)));
+        let t = t["id"].as_str().unwrap().to_string();
+        // only who is in it gets work there
+        let r = e.tool("b-Admin", "bot_give", &give("Bob", "Review the fix", "Exports")).await;
+        assert!(r["text"].as_str().unwrap().contains("isn't in the topic"), "{r}");
+        e.tool("b-Admin", "bot_topic", &json!({ "topic": "exports", "bots": ["Ada", "Bob"] })).await;
+        e.tool("b-Admin", "bot_give", &give("Ada", "Test the export", "Exports")).await;
+        end(&e, "b-Admin", &j, "Ada is on it");
+        let test = start(&e, "b-Ada");
+        // passed on without a name: the topic of its own task
+        assert!(e.tool("b-Ada", "bot_give", &give("Bob", "Review the test", "")).await["error"].is_null());
+        // and a word to the others, who read what was said
+        let r = e.tool("b-Ada", "bot_message", &json!({ "topic": "Exports", "text": "Which of you knows the old format?" })).await;
+        assert_eq!(r["text"].as_str().unwrap().split(" got it").next(), Some("Bob"));
+        end(&e, "b-Ada", &test, "Tested");
+        let asked = start(&e, "b-Bob");
+        assert!(e.around(&asked).contains("In the topic \"Exports\" (CSV files), with Ada, Bob") && e.around(&asked).contains("> Ada: Tested"), "{}", e.around(&asked));
+        end(&e, "b-Bob", &asked, "I do");
         let all = said(&e, &t);
-        for want in ["b-Admin|text|The export is broken", "b-Admin|text|Ada is on it", "b-Ada|task|Fix the export", "b-Ada|text|Fixed", "b-Bob|task|Review the fix", "b-Bob|text|Approved"] {
+        for want in ["b-Ada|task|Test the export", "b-Ada|text|Tested", "b-Bob|task|Review the test", "b-Bob|text|Which of you knows the old format?", "b-Bob|text|I do"] {
             assert!(all.iter().any(|x| x == want), "{want} in {all:?}");
         }
-        assert!(!all.iter().any(|x| x.contains("#7")));
-        // what comes of an answer, and what the user writes in the group chat, is in it too
-        let answer = start(&e, "b-Admin");
-        end(&e, "b-Admin", &answer, "All done");
-        e.send("b-Ada", "Thanks!", &[], "phone", Some(&t)).unwrap();
-        let all = said(&e, &t);
-        assert!(all.contains(&"b-Admin|text|All done".to_string()) && all.last().unwrap() == "b-Ada|text|Thanks!");
-        // a second subject given from the same task keeps its own words
-        e.send("b-Admin", "And the invoices", &[], "app", None).unwrap();
-        start(&e, "b-Admin");
-        e.tool("b-Admin", "bot_give", &give("Ada", "Fix the totals", "Exports")).await;
-        e.tool("b-Admin", "bot_give", &give("Bob", "Match the invoices", "Accounting")).await;
-        let books = e.state()["topics"].as_array().unwrap().iter().find(|t| t["name"] == "Accounting").unwrap()["id"].as_str().unwrap().to_string();
-        assert!(!said(&e, &books).iter().any(|x| x.contains("totals")) && !said(&e, &t).iter().any(|x| x.contains("Match")));
+        // what the user said to the Admin alone isn't in the group
+        assert!(!all.iter().any(|x| x.contains("The export is broken") || x.contains("Ada is on it") || x.contains("Fix the export")), "{all:?}");
+        // the answer wakes who asked; one who was only told something answers nobody
+        assert!(e.store.lock().jobs.iter().any(|j| j.bot == "b-Ada" && j.kind == "reply" && j.text.contains("I do")));
+        e.store.lock().jobs.iter_mut().for_each(|j| j.state = JobState::Done);
+        e.send("b-Ada", "Go on", &[], "app", Some(&t), None).unwrap();
+        start(&e, "b-Ada");
+        e.tool("b-Ada", "bot_message", &json!({ "topic": "Exports", "text": "Done for today", "to": ["Bob"], "answer": false })).await;
+        let note = start(&e, "b-Bob");
+        end(&e, "b-Bob", &note, "Good");
+        assert_eq!(replies(&e, "b-Ada"), 0);
+        assert!(e.tool("b-Ada", "bot_message", &json!({ "topic": "Nope", "text": "x" })).await["error"] == json!(true));
+        assert!(e.tool("b-Ada", "bot_topic", &json!({ "topic": "Mine", "bots": ["Bob"] })).await["error"] == json!(true), "the Admin's");
+        // the user to everyone: one message, each has it
+        for b in ["b-Ada", "b-Bob"] {
+            e.send(b, "yes", &[], "phone", Some(&t), Some("m1")).unwrap();
+        }
+        assert_eq!(said(&e, &t).iter().filter(|x| x.ends_with("|text|yes")).count(), 2);
 
         // pages: the newest first, then what was before
         let page = e.topic(&t, None, 3).unwrap();
         assert!(page["more"] == json!(true) && page["items"].as_array().unwrap().len() == 3);
         let before = e.topic(&t, page["items"][0]["item"]["id"].as_str(), 200).unwrap();
         assert_eq!(before["items"].as_array().unwrap().len() + 3, said(&e, &t).len());
-        // off the list, kept over a restart; one renamed like another is that one
-        e.topic_hide(&books).unwrap();
-        assert_eq!(e.state()["topics"].as_array().unwrap().len(), 1);
-        assert_eq!(e.topic_rename(&books, "exports").unwrap(), json!(t));
-        assert!(said(&e, &t).iter().any(|x| x.contains("Match")));
-        e.store.lock().save_bots().unwrap();
-        let again = Store::open(dir.clone()).unwrap();
-        assert_eq!(again.topics.len(), 1);
-        // what was there before topics gets them from its tasks
-        std::fs::remove_file(dir.join("topics.json")).unwrap();
-        let old = Store::open(dir.clone()).unwrap();
-        assert!(!old.topics.is_empty() && old.topics.iter().all(|t| t.bots.len() > 1));
+        // a bot that is deleted leaves its topics; a topic that is deleted leaves the chats
+        let n = e.store.lock().chat("b-Ada").len();
+        e.store.lock().forget_bot("b-Bob").unwrap();
+        assert_eq!(e.state()["topics"][0]["bots"].as_array().unwrap().len(), 1);
+        e.topic_delete(&t);
+        assert_eq!((e.state()["topics"].clone(), e.store.lock().chat("b-Ada").len()), (json!([]), n));
+        assert!(Store::open(dir.clone()).unwrap().topics.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// A notification says what it is, then only the message; it opens that very entry.
+    #[tokio::test]
+    async fn what_a_notification_says_and_opens() {
+        let (e, dir) = shop(&["Admin", "Ada"]);
+        let mut heard = e.events.subscribe();
+        let mut next = || loop {
+            let v = heard.try_recv().expect("a note");
+            if v["type"] == "notify" {
+                return v;
+            }
+        };
+        let t = make(&e, "Checkout", &["Ada"]);
+        e.send("b-Ada", "Merge it", &[], "app", Some(&t), None).unwrap();
+        let j = start(&e, "b-Ada");
+        let from = |b: &str| From { kind: "bot".into(), id: format!("b-{b}"), name: b.into(), ..Default::default() };
+        let put = |b: &str, kind: &str, text: &str, state: &str, job: &str| {
+            let i = Item { state: state.into(), job: job.into(), ..Engine::item(from(b), kind, text, Value::Null) };
+            e.put(&format!("b-{b}"), i.clone());
+            i.id
+        };
+        let id = put("Ada", "approval", "May I do this? Merge pull request 7", "open", &j.id);
+        let n = next();
+        assert_eq!((n["title"].as_str(), n["text"].as_str(), n["needsYou"].as_bool()), (Some("Approval · Ada in Checkout"), Some("Merge pull request 7"), Some(true)));
+        assert_eq!(n["open"], json!({ "kind": "bot", "botId": "b-Ada", "item": id, "topic": t }));
+        put("Admin", "draft", "A new bot: Bob", "open", "");
+        let n = next();
+        assert_eq!((n["title"].as_str(), n["open"]["topic"].clone()), (Some("New bot · Admin of Shop"), Value::Null));
+        put("Ada", "text", "All done", "", "");
+        assert_eq!(next()["title"], "Message · Ada");
+        // what it writes to other bots isn't for the user
+        e.put("b-Ada", Engine::item(from("Ada"), "text", "Hi Bob", json!({ "msg": "1" })));
+        assert!(std::iter::from_fn(|| heard.try_recv().ok()).all(|v| v["type"] != "notify"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_chat_is_handed_over() {
         let (e, dir) = shop(&["Ada"]);
@@ -1903,7 +2137,7 @@ mod tests {
     #[test]
     fn the_agents_a_bot_starts_are_in_its_steps() {
         let (e, dir) = shop(&["Ada"]);
-        e.send("b-Ada", "Look at the shop", &[], "app", None).unwrap();
+        e.send("b-Ada", "Look at the shop", &[], "app", None, None).unwrap();
         let j = start(&e, "b-Ada");
         let bot = e.store.lock().bot("b-Ada").unwrap().clone();
         let f = Follow { engine: e.clone(), bot, job: j.id.clone(), key: String::new(), stop: Default::default(), allowed: Default::default(), said: Default::default() };
@@ -1933,19 +2167,37 @@ mod tests {
             crate::bots::sync::serve(&there, "laptop", "Laptop", &crate::bots::sync::say(&here, "mini", &have));
         };
         exchange();
-        here.send("b-Ada", "Ship it", &[], "app", None).unwrap();
+        here.send("b-Admin", "Make a topic", &[], "app", None, None).unwrap();
+        let j = start(&here, "b-Admin");
+        assert!(here.tool("b-Admin", "bot_topic", &json!({ "topic": "Checkout", "about": "Paying", "bots": ["Ada", "rex"] })).await["error"].is_null());
+        end(&here, "b-Admin", &j, "Made it");
+        here.send("b-Ada", "Ship it", &[], "app", None, None).unwrap();
         let j = start(&here, "b-Ada");
         assert!(here.tool("b-Ada", "bot_give", &give("Rex", "Review #9", "Checkout")).await["error"].is_null());
+        assert!(here.tool("b-Ada", "bot_message", &json!({ "topic": "Checkout", "text": "How long will it take?" })).await["error"].is_null());
         end(&here, "b-Ada", &j, "Asked Rex");
         exchange();
+        // it's there too now, with the same name and purpose
         let t = there.state()["topics"][0].clone();
-        assert_eq!((t["name"].as_str(), t["bots"][1]["name"].as_str(), t["bots"][1]["computer"].as_str()), (Some("Checkout"), Some("Ada"), Some("Laptop")));
-        let j = start(&there, "b-Rex");
-        end(&there, "b-Rex", &j, "Looks good");
+        assert_eq!((t["name"].as_str(), t["about"].as_str(), t["bots"][1]["name"].as_str(), t["bots"][1]["computer"].as_str()), (Some("Checkout"), Some("Paying"), Some("Ada"), Some("Laptop")));
+        for answer in ["An hour", "Looks good"] {
+            let j = start(&there, "b-Rex");
+            end(&there, "b-Rex", &j, answer);
+        }
         exchange();
-        let t = here.state()["topics"][0].clone();
-        assert_eq!((t["name"].as_str(), t["jobs"].as_array().unwrap().len()), (Some("Checkout"), 1));
-        assert!(said(&here, t["id"].as_str().unwrap()).contains(&"b-Ada|text|Looks good".to_string()));
+        let t = here.state()["topics"][0]["id"].as_str().unwrap().to_string();
+        let all = said(&here, &t);
+        for want in ["b-Ada|text|An hour", "b-Ada|text|Looks good", "b-Ada|text|How long will it take?"] {
+            assert!(all.contains(&want.to_string()), "{want} in {all:?}");
+        }
+        {
+            let st = here.store.lock();
+            assert!(st.jobs.iter().filter(|j| j.kind == "reply").all(|j| topics::of(&st.topics, &j.id).is_some_and(|x| x.id == t)));
+        }
+        // DevCat 0.46 names one after each task: those don't come back
+        let old = json!({ "bots": [], "items": [{ "id": "old", "kind": "job", "bot": "b-Ada", "from": "x", "by": "Rex", "hops": 1, "topic": "Look at #9 please", "handover": { "task": "Look", "done": "-", "left": "-", "finishedWhen": "-", "branch": "-" } }] });
+        crate::bots::sync::hear(&here, "mini", "Mini", &old);
+        assert_eq!(here.state()["topics"].as_array().unwrap().len(), 1);
         for d in [d1, d2] {
             let _ = std::fs::remove_dir_all(d);
         }

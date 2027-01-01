@@ -12,6 +12,20 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Bots: topics are yours to set up.** A topic is a group chat about one subject with the bots you choose, also ones on your
+  other computers: make one with the **+** next to Topics, or ask the Admin for it. The bots write to each other there, and you
+  write to one of them or to all. DevCat no longer makes topics by itself; the ones it made are folded away, to keep or delete.
+- **Delete a bot or a topic** from the list with a right-click, and on the phone.
+- **Notifications** say what it is first ("Approval · Mira in Checkout"), then only the message. The computer's name is gone.
+- **A tap on a notification opens its place** in DevCat Mobile: that message, chat or terminal. It didn't open anything on Android
+  before.
+- Messages of a bot in Telegram have an **Open in DevCat** button that opens that message on your phone. You can turn it off per
+  bot. Notification channels (Discord, Slack, webhooks) get the same link.
+- Fixed: DevCat Mobile could say "Reconnecting to the computer…" though it was connected, when it was started by a link or a
+  notification.
+- DevCat Mobile on Android has its own robot sounds: one for what needs you, one for the rest.
+- DevCat for Macs with an Intel processor isn't made any more. The last version for them is 0.46.2.
+
 ## 0.46.2 - 2027-01-01
 
 - Fixed: after an update, the bots of a Mac could stop answering for hours, and their chats with them: macOS asked on that

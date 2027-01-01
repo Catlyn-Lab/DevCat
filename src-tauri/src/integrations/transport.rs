@@ -68,7 +68,7 @@ pub trait Transport: Send + Sync {
     fn max_text(&self) -> usize;
     fn max_file(&self) -> u64;
     async fn send(&self, chat: &str, msg: &Outgoing) -> AppResult<()>;
-    async fn send_file(&self, chat: &str, name: &str, bytes: Vec<u8>, caption: &str) -> AppResult<()>;
+    async fn send_file(&self, chat: &str, name: &str, bytes: Vec<u8>, caption: &Outgoing) -> AppResult<()>;
     /// Answer a press: the message under it gets `done` added and loses its buttons.
     async fn ack(&self, ack: &Ack, done: &str) -> AppResult<()>;
     /// Receive until the channel closes or the bot fails for good (the error then).
@@ -152,11 +152,14 @@ impl Transport for Telegram {
         }
         self.call("sendMessage", body).await.map(|_| ())
     }
-    async fn send_file(&self, chat: &str, name: &str, bytes: Vec<u8>, caption: &str) -> AppResult<()> {
-        let form = reqwest::multipart::Form::new()
+    async fn send_file(&self, chat: &str, name: &str, bytes: Vec<u8>, caption: &Outgoing) -> AppResult<()> {
+        let mut form = reqwest::multipart::Form::new()
             .text("chat_id", chat.to_string())
-            .text("caption", caption.to_string())
+            .text("caption", super::text::clip(&caption.text, 1000))
             .part("document", reqwest::multipart::Part::bytes(bytes).file_name(name.to_string()));
+        if !caption.buttons.is_empty() {
+            form = form.text("reply_markup", Telegram::keyboard(&caption.buttons).to_string());
+        }
         let resp = http(Duration::from_secs(120))?.post(self.url("sendDocument")).multipart(form).send().await.map_err(|e| AppError::msg(scrub(&e.to_string(), &self.token)))?;
         if !resp.status().is_success() {
             return Err(refused("Telegram sendDocument", resp).await);
@@ -420,8 +423,8 @@ impl Transport for Discord {
         }
         Ok(())
     }
-    async fn send_file(&self, chat: &str, name: &str, bytes: Vec<u8>, caption: &str) -> AppResult<()> {
-        let payload = json!({ "content": caption, "allowed_mentions": { "parse": [] } });
+    async fn send_file(&self, chat: &str, name: &str, bytes: Vec<u8>, caption: &Outgoing) -> AppResult<()> {
+        let payload = json!({ "content": caption.text, "allowed_mentions": { "parse": [] } });
         let form = reqwest::multipart::Form::new()
             .text("payload_json", payload.to_string())
             .part("files[0]", reqwest::multipart::Part::bytes(bytes).file_name(name.to_string()));

@@ -3,7 +3,7 @@
 //! wait for new tokens), `chats/<bot>.jsonl` and `files/<bot>/`. Only the bots' process writes here
 //! (`host.rs`, one at a time by a lock on `owner.lock`).
 use super::model::*;
-use super::topics::{self, Topic};
+use super::topics::Topic;
 use crate::error::{AppError, AppResult};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
@@ -49,12 +49,7 @@ impl Store {
     pub fn open(dir: PathBuf) -> AppResult<Store> {
         std::fs::create_dir_all(dir.join("chats"))?;
         std::fs::create_dir_all(dir.join("files"))?;
-        let first = !dir.join("topics.json").exists();
-        let mut s = Store { bots: read(&dir.join("bots.json"))?, jobs: read(&dir.join("jobs.json"))?, topics: read(&dir.join("topics.json"))?, limits: read(&dir.join("limits.json"))?, chats: HashMap::new(), lines: HashMap::new(), dir };
-        if first && !s.bots.is_empty() {
-            s.topics = topics::from_before(&mut s);
-            s.save_topics()?;
-        }
+        let s = Store { bots: read(&dir.join("bots.json"))?, jobs: read(&dir.join("jobs.json"))?, topics: read(&dir.join("topics.json"))?, limits: read(&dir.join("limits.json"))?, chats: HashMap::new(), lines: HashMap::new(), dir };
         Ok(s)
     }
 
@@ -160,12 +155,14 @@ impl Store {
     pub fn forget_bot(&mut self, id: &str) -> AppResult<()> {
         self.bots.retain(|b| b.id != id);
         self.jobs.retain(|j| j.bot != id);
+        self.topics.iter_mut().for_each(|t| t.bots.retain(|m| m.id != id));
         self.chats.remove(id);
         if plain_id(id) {
             let _ = std::fs::remove_file(self.chat_file(id));
             let _ = std::fs::remove_dir_all(self.files_dir(id));
         }
         self.save_bots()?;
+        self.save_topics()?;
         self.save_jobs()
     }
 }

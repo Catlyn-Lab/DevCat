@@ -191,7 +191,12 @@ pub(super) fn on_event(event: &str, payload: &Value) {
     let Some((_, _, info)) = runner::runs_where(|o| o.starts_with("phone:")).into_iter().find(|(id, ..)| id == run_id) else { return };
     let body = ask_line(payload.pointer("/msg/request").unwrap_or(&Value::Null));
     let open = json!({ "kind": "claude", "runId": run_id, "sessionId": info.session_id, "cwd": info.cwd, "providerId": meta.provider_id });
-    crate::rt::spawn(async move { crate::notify::needs_you(&info.cwd, body, open).await });
+    let what = match payload.pointer("/msg/request/tool_name").and_then(Value::as_str) {
+        Some("AskUserQuestion") => "Question",
+        Some("ExitPlanMode") => "Plan",
+        _ => "Approval",
+    };
+    crate::rt::spawn(async move { crate::notify::needs_you(what, &info.cwd, body, open).await });
 }
 
 /// May the phone `device` do this with a run owned by `owner` (`runner::owner_of`: None = not running)?

@@ -398,7 +398,8 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
-        // devcat://pair?… links (from the web page's "Open in DevCat app") open the pairing screen.
+        // devcat://pair?… links (from the web page's "Open in DevCat app") open the pairing screen,
+        // devcat://open?… ones (a notification, a bot's message) a place.
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_devcat_keepalive::init());
     #[cfg(mobile)]
@@ -411,10 +412,17 @@ pub fn run() {
             let store = Arc::new(Store::new(dir));
             let handle = app.handle().clone();
             let shown = handle.clone();
-            let notifier: watch::Notifier = Arc::new(move |title, body, open| {
+            let notifier: watch::Notifier = Arc::new(move |title, body, needs_you, open| {
+                // Android: shown by the keepalive plugin, with DevCat's sounds and a link a tap opens
+                // (numbered: App.tsx opens each once)
+                use tauri_plugin_devcat_keepalive::KeepAliveExt;
+                if shown.keep_alive().supported() {
+                    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+                    let _ = shown.keep_alive().notify(title, body, needs_you, open.as_ref().and_then(|o| watch::link(o, n)).as_deref());
+                    return;
+                }
                 use tauri_plugin_notification::NotificationExt;
-                // devcat_notify: the status bar icon from the keepalive plugin (Android).
-                let mut b = shown.notification().builder().title(title).body(body).icon("devcat_notify");
+                let mut b = shown.notification().builder().title(title).body(body);
                 // tapped: App.tsx opens it (the plugin's `onAction`)
                 if let Some(o) = open {
                     b = b.extra("open", o);

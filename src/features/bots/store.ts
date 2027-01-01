@@ -10,7 +10,7 @@ import { openTab, useTabs } from "../../store/tabs";
 import { loadProviders, useProviders } from "../claude/providers";
 import { shownState, useComputers } from "../computers/store";
 import { botsApi, type Account, type Bot, type BotsState, type Item, type Said, type Step, type Where } from "./api";
-import { newest, newestOf, remembered, unreachable, withItem, type Room, type Sending } from "./logic";
+import { membersFor, newest, newestOf, remembered, rooms, unreachable, withItem, type Room, type RoomMember, type Sending } from "./logic";
 
 export interface Chat { items: Item[]; more: boolean; loaded: boolean }
 interface Store {
@@ -167,13 +167,56 @@ export async function actOn(c: Where, f: () => Promise<unknown>): Promise<boolea
   return ok;
 }
 
-/** Send a message: it's in the chat at once, as on its way. `key`: the chat or topic it was written in. */
-export async function sendTo(key: string, after: string | null, c: Where, bot: string, text: string, files: string[], topic?: string): Promise<boolean> {
+/** Send a message, in a topic also to several bots: it's in the chat at once, as on its way. `key`: the chat or topic it
+ *  was written in. False: nobody has it. */
+export async function sendTo(key: string, after: string | null, to: { computer: Where; bot: string }[], text: string, files: string[], room?: Room): Promise<boolean> {
   const s: Sending = { id: crypto.randomUUID(), text: text.trim(), after };
   const set = (f: (l: Sending[]) => Sending[]) => useBots.setState((x) => ({ sending: { ...x.sending, [key]: f(x.sending[key] ?? []) } }));
   set((l) => [...l, s]);
-  const ok = await actOn(c, () => botsApi.send(c, bot, text, files, topic));
+  const all = to.length > 1 ? s.id : undefined;
+  const sent = await Promise.all(to.map(({ computer, bot }) => actOn(computer, async () => botsApi.send(computer, bot, text, files, room && (await partOn(room, computer)), all))));
   set((l) => l.filter((x) => x.id !== s.id));
+  return sent.includes(true);
+}
+
+// ------------------------------------------------------------------ setting topics up
+
+const named = (c: string) => useComputers.getState().computers.find((x) => x.id === c)?.name ?? "another computer";
+/** The topics of all computers. */
+export const allRooms = () => rooms(useBots.getState().states, named);
+
+/** Save a topic on one computer. Its id there. */
+async function saveOn(c: string, room: Room | null, p: { project: string; name: string; about: string; members: RoomMember[] }): Promise<string> {
+  const s = useBots.getState().states[c];
+  const projectId = s?.bots.find((b) => b.project.toLowerCase() === p.project.toLowerCase())?.projectId;
+  if (!projectId) throw new Error(`${p.project} has no bots there`);
+  return botsApi.topicSave(c || null, { topic: room?.parts.find((x) => x.computer === c)?.id ?? null, projectId, name: p.name, about: p.about, bots: membersFor(c, p.members, s.others) });
+}
+
+/** The topic's id on a computer; it's made there when only the others have it yet. */
+async function partOn(room: Room, c: Where): Promise<string | undefined> {
+  const part = room.parts.find((p) => p.computer === at(c));
+  return part || !room.made ? part?.id : saveOn(at(c), room, room);
+}
+
+/** Make a topic or change one (`room`), on this computer and on each that has one of its bots. Null: nowhere. */
+export async function saveTopic(room: Room | null, p: { project: string; name: string; about: string; members: RoomMember[] }): Promise<Room | null> {
+  const { states } = useBots.getState();
+  const has = (c: string) => states[c]?.bots.some((b) => b.project.toLowerCase() === p.project.toLowerCase());
+  const on = [...new Set(["", ...(room?.parts.map((x) => x.computer) ?? []), ...p.members.filter((m) => m.id).map((m) => m.computer)])].filter(has);
+  const saved = await Promise.all(on.map(async (c) => {
+    try { return { c, id: await saveOn(c, room, p) }; } catch (e) { toast.error(c ? `On ${named(c)}: ${errMsg(e)}` : errMsg(e)); return null; }
+  }));
+  await Promise.all(on.map((c) => loadState(c || null)));
+  const first = saved.find((x) => x);
+  return first ? allRooms().find((r) => r.parts.some((x) => x.computer === first.c && x.id === first.id)) ?? null : null;
+}
+
+/** Delete topics everywhere. What was said in them stays in each bot's own chat. */
+export async function deleteTopics(list: Room[]): Promise<boolean> {
+  const parts = list.flatMap((r) => r.parts);
+  const ok = await act(async () => { for (const p of parts) await botsApi.topicDelete(p.computer || null, p.id); });
+  await Promise.all([...new Set(parts.map((p) => p.computer))].map((c) => loadState(c || null)));
   return ok;
 }
 
@@ -245,9 +288,11 @@ export function startBots() {
   }, 3000);
   window.addEventListener("focus", () => { again(); void loadState(); });
   // a click on a notification (Windows)
-  void listen<{ open?: { kind?: string; botId?: string } }>("computer-note-open", (e) => {
+  void listen<{ open?: { kind?: string; botId?: string; topic?: string | null } }>("computer-note-open", (e) => {
     const o = e.payload.open;
-    if (o?.kind === "bot" && o.botId) void openBotById(o.botId);
+    if (o?.kind !== "bot" || !o.botId) return;
+    const room = o.topic && allRooms().find((r) => r.parts.some((p) => !p.computer && p.id === o.topic));
+    if (room) openRoom(room); else void openBotById(o.botId);
   });
 }
 

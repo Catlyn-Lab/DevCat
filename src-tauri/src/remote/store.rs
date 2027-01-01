@@ -178,6 +178,13 @@ impl RemoteStore {
         Ok(key)
     }
 
+    /// The id phones know this computer by, if it has one yet. Only reads: the bots' process asks too.
+    pub fn host_id(data_dir: &Path) -> Option<String> {
+        let text = std::fs::read_to_string(data_dir.join("remote").join("host.key")).ok()?;
+        let key: [u8; 32] = hex::decode(text.trim()).ok()?.try_into().ok()?;
+        Some(iroh::SecretKey::from_bytes(&key).public().to_string())
+    }
+
     /// Forget the identity: every paired phone must pair again.
     pub fn reset_identity(&self) -> AppResult<()> {
         let _ = std::fs::remove_file(self.dir.join("host.key"));

@@ -1,14 +1,13 @@
 // Optional extras; the page works without them. Download links point at the files of the latest
 // release (their names carry the version), the main button at this computer's installer, and the
 // install commands get a Copy button.
-const RELEASES = "https://api.github.com/repos/devcathq/DevCat/releases/latest";
+const RELEASES = "https://api.github.com/repos/Catlyn-Lab/DevCat/releases/latest";
 
 function platform() {
   const ua = navigator.userAgent;
   if (/Android/i.test(ua)) return { name: "Android", asset: "DevCat-Mobile.apk" };
   if (/iPhone|iPad/i.test(ua)) return null;
   if (/Windows/i.test(ua)) return { name: "Windows", asset: "_x64-setup.exe" };
-  // Browsers report Intel on every Mac; Apple silicon is far more common now.
   if (/Mac/i.test(ua)) return { name: "macOS", asset: "_aarch64.dmg" };
   if (/Linux/i.test(ua)) return { name: "Linux", asset: "_amd64.AppImage" };
   return null;

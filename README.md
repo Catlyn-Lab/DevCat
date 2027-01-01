@@ -7,9 +7,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/devcathq/DevCat/releases/latest"><img src="https://img.shields.io/github/v/release/devcathq/DevCat?label=release&color=f5a524" alt="Latest release"></a>
-  <a href="https://github.com/devcathq/DevCat/releases"><img src="https://img.shields.io/github/downloads/devcathq/DevCat/total?color=3b82f6" alt="Downloads"></a>
-  <a href="https://github.com/devcathq/DevCat/actions/workflows/check.yml?query=branch%3Amaster"><img src="https://github.com/devcathq/DevCat/actions/workflows/check.yml/badge.svg?branch=master" alt="Checks on master"></a>
+  <a href="https://github.com/Catlyn-Lab/DevCat/releases/latest"><img src="https://img.shields.io/github/v/release/Catlyn-Lab/DevCat?label=release&color=f5a524" alt="Latest release"></a>
+  <a href="https://github.com/Catlyn-Lab/DevCat/releases"><img src="https://img.shields.io/github/downloads/Catlyn-Lab/DevCat/total?color=3b82f6" alt="Downloads"></a>
+  <a href="https://github.com/Catlyn-Lab/DevCat/actions/workflows/check.yml?query=branch%3Amaster"><img src="https://github.com/Catlyn-Lab/DevCat/actions/workflows/check.yml/badge.svg?branch=master" alt="Checks on master"></a>
   <img src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Android-555" alt="Platforms: macOS, Windows, Linux, Android">
   <a href="https://tauri.app"><img src="https://img.shields.io/badge/built%20with-Tauri%202-24c8db" alt="Built with Tauri 2"></a>
 </p>
@@ -17,9 +17,9 @@
 <p align="center">
   <a href="https://devcat.ai.id"><b>Website</b></a> ·
   <a href="https://devcat.ai.id/docs/"><b>Docs</b></a> ·
-  <a href="https://github.com/devcathq/DevCat/releases/latest"><b>Download</b></a> ·
+  <a href="https://github.com/Catlyn-Lab/DevCat/releases/latest"><b>Download</b></a> ·
   <a href="https://devcat.ai.id/docs/shortcuts.html"><b>Shortcuts</b></a> ·
-  <a href="https://github.com/devcathq/DevCat/issues"><b>Report a bug</b></a>
+  <a href="https://github.com/Catlyn-Lab/DevCat/issues"><b>Report a bug</b></a>
 </p>
 
 DevCat is a free, cross-platform workbench for coding with AI agents. Run the agent you already use (Claude Code,
@@ -55,18 +55,18 @@ memory**, and keep your agents going from **your phone** or a **Telegram / Disco
 ## Download
 
 Grab the latest installer for macOS, Windows or Linux from the
-[Releases page](https://github.com/devcathq/DevCat/releases/latest), or from a terminal:
+[Releases page](https://github.com/Catlyn-Lab/DevCat/releases/latest), or from a terminal:
 
 ```sh
 # The app
-brew install --cask devcathq/devcat/devcat                                     # macOS (Homebrew)
-curl -fsSL https://devcathq.github.io/DevCat/install.sh | sh -s -- --app       # macOS, Linux (AppImage)
-& ([scriptblock]::Create((irm https://devcathq.github.io/DevCat/install.ps1))) -App   # Windows (PowerShell)
+brew install --cask catlyn-lab/devcat/devcat                                     # macOS (Homebrew)
+curl -fsSL https://catlyn-lab.github.io/DevCat/install.sh | sh -s -- --app       # macOS, Linux (AppImage)
+& ([scriptblock]::Create((irm https://catlyn-lab.github.io/DevCat/install.ps1))) -App   # Windows (PowerShell)
 
 # Only the CLI (`devcat serve`, no window: servers, SSH; see below)
-brew install devcathq/devcat/devcat-cli                                        # macOS, Linux (Homebrew)
-curl -fsSL https://devcathq.github.io/DevCat/install.sh | sh                   # macOS, Linux → ~/.local/bin
-irm https://devcathq.github.io/DevCat/install.ps1 | iex                        # Windows (PowerShell)
+brew install catlyn-lab/devcat/devcat-cli                                        # macOS, Linux (Homebrew)
+curl -fsSL https://catlyn-lab.github.io/DevCat/install.sh | sh                   # macOS, Linux → ~/.local/bin
+irm https://catlyn-lab.github.io/DevCat/install.ps1 | iex                        # Windows (PowerShell)
 ```
 
 The script checks the download's SHA-256 and installs for your user only (no `sudo`); `--version v0.7.0`
@@ -339,9 +339,9 @@ of these step by step, with every keyboard shortcut on
   each VPN's is off, read & connect or full, enforced by DevCat; a read-only connection is never full. A connection
   can ask you before an agent changes its data, a project can be limited to some agents, and **Pause AI access**
   (`devcat mcp off`) stops them all. Every call goes into **MCP activity**. From a terminal:
-  `devcat mcp sync | status | remove`. See [the docs](https://devcathq.github.io/DevCat/home/docs/sync-mcp.html),
-  [what agents can do](https://devcathq.github.io/DevCat/home/docs/agent-tools.html) and
-  [the walkthrough](https://devcathq.github.io/DevCat/home/docs/agent-walkthrough.html).
+  `devcat mcp sync | status | remove`. See [the docs](https://catlyn-lab.github.io/DevCat/home/docs/sync-mcp.html),
+  [what agents can do](https://catlyn-lab.github.io/DevCat/home/docs/agent-tools.html) and
+  [the walkthrough](https://catlyn-lab.github.io/DevCat/home/docs/agent-walkthrough.html).
 - **Rooms** (two people in the left bar): work with other people, peer to peer and end-to-end encrypted, no
   account or server. Share files and folders (drag them in), edit text together with a Markdown preview, draw on
   whiteboards, talk in the thread (replies, reactions, decisions pinned, `@name` notifications), and hand out tasks.
@@ -466,13 +466,13 @@ Release builds also produce signed update bundles, so they need the updater sign
 build with `pnpm tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'`.
 
 Each OS's installers must be built on that OS. CI does all of them: push a tag (`git tag v0.1.0 && git push --tags`)
-or run the **build** workflow manually. `.github/workflows/build.yml` builds macOS (Apple Silicon and Intel),
+or run the **build** workflow manually. `.github/workflows/build.yml` builds macOS (Apple silicon),
 Windows (`.exe`/`.msi`) and Linux (`.AppImage`/`.deb`/`.rpm`) installers, the CLI for macOS, Linux (x64, arm64)
 and Windows, and `SHA256SUMS.txt`, and publishes them on the GitHub release. All of it builds on GitHub's runners (free for a public
 repository). The mobile apps (`.github/workflows/mobile.yml`) aren't part of releases for now:
 run that workflow by hand to get the APK. The install scripts
 (`scripts/install.sh`, `install.ps1`) are served from GitHub Pages; the Homebrew tap
-([devcathq/homebrew-devcat](https://github.com/devcathq/homebrew-devcat), source in `packaging/homebrew-tap/`)
+([Catlyn-Lab/homebrew-devcat](https://github.com/Catlyn-Lab/homebrew-devcat), source in `packaging/homebrew-tap/`)
 picks up each release by itself within the hour.
 
 **Releasing:** in `CHANGELOG.md`, rename *Unreleased* to the new version and date. Then set the version in
@@ -491,7 +491,7 @@ notarization ([macOS](https://tauri.app/distribute/sign/macos/), [Windows](https
 
 Bug reports, ideas and pull requests are welcome.
 
-- **Found a bug?** [Open an issue](https://github.com/devcathq/DevCat/issues/new) with your OS, the DevCat version
+- **Found a bug?** [Open an issue](https://github.com/Catlyn-Lab/DevCat/issues/new) with your OS, the DevCat version
   (shown in the status bar) and the steps to reproduce it.
 - **Changing code?** See [Development](#development) to run the app locally. Keep pull requests focused on one
   change and describe how you tested it.

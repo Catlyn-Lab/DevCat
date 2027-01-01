@@ -6,6 +6,10 @@
 //! It also opens a file with another app (`view_file`, a FileProvider link): `tauri-plugin-opener`'s
 //! `openPath` on Android passes a bare path to `ACTION_VIEW`, which no app accepts.
 //!
+//! And it shows the notifications (`notify`): with DevCat's own sounds, and with a link
+//! (`devcat://open?…`) that a tap opens. `tauri-plugin-notification` can't do the second: on Android
+//! it never tells what was tapped, and nothing at all when the app wasn't running.
+//!
 //! Driven from the app's Rust side only; the web page gets no command of this plugin.
 #[cfg(target_os = "android")]
 use serde::Deserialize;
@@ -64,6 +68,18 @@ impl<R: Runtime> KeepAlive<R> {
         return self.run::<Battery>("battery").map(|b| b.unrestricted).unwrap_or(false);
         #[cfg(not(target_os = "android"))]
         true
+    }
+
+    /// Show a notification. `urgent`: an agent waits for the user (its own sound and channel).
+    /// `link`: what a tap opens. Android only.
+    pub fn notify(&self, title: &str, body: &str, urgent: bool, link: Option<&str>) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        return self.run_with::<serde_json::Value>("showNote", serde_json::json!({ "title": title, "body": body, "urgent": urgent, "link": link })).map(|_| ());
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (title, body, urgent, link);
+            Err("These notifications are for Android".into())
+        }
     }
 
     /// Open `path` (a file in the app's cache folder `open/`) with the app the user picks, as a

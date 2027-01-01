@@ -1,11 +1,17 @@
 package dev.devcat.keepalive
 
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.media.AudioAttributes
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
@@ -15,12 +21,22 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 /** What the app's Rust side sends to `view`. */
 @InvokeArg
 class ViewArgs {
     lateinit var path: String
     var mime: String? = null
+}
+
+/** What the app's Rust side sends to `showNote`. */
+@InvokeArg
+class NotifyArgs {
+    lateinit var title: String
+    var body: String = ""
+    var urgent: Boolean = false
+    var link: String? = null
 }
 
 /** Starts and stops [KeepAliveService]; called from the app's Rust side (src/lib.rs). */
@@ -56,6 +72,58 @@ class KeepAlivePlugin(private val activity: Activity) : Plugin(activity) {
         val ret = JSObject()
         ret.put("unrestricted", pm?.isIgnoringBatteryOptimizations(activity.packageName) == true)
         invoke.resolve(ret)
+    }
+
+    private val ids = AtomicInteger((System.currentTimeMillis() / 1000 % 1_000_000_000).toInt())
+
+    /** A channel with its own sound. Android keeps a channel as it was made: another sound needs another id. */
+    private fun channel(urgent: Boolean): String {
+        val id = if (urgent) "devcat-needs-you-1" else "devcat-updates-1"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return id
+        val nm = activity.getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(id) != null) return id
+        val ch = NotificationChannel(id, if (urgent) "Needs you" else "Updates", if (urgent) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT)
+        ch.description = if (urgent) "Questions, approvals and drafts that wait for your answer" else "What your agents and bots finished or wrote"
+        ch.setSound(sound(urgent), AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+        ch.enableVibration(true)
+        nm.createNotificationChannel(ch)
+        return id
+    }
+
+    /** By its name, not its number: a channel keeps this address, and the numbers change between builds. */
+    private fun sound(urgent: Boolean): Uri {
+        val name = activity.resources.getResourceEntryName(if (urgent) R.raw.devcat_needs else R.raw.devcat_update)
+        return Uri.parse("android.resource://${activity.packageName}/raw/$name")
+    }
+
+    /**
+     * Show a notification. A tap opens its link (`devcat://open?...`) in the app, which reads it like
+     * any other DevCat link, also when it wasn't running (tauri-plugin-deep-link).
+     */
+    @Command
+    fun showNote(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(NotifyArgs::class.java)
+            val id = ids.incrementAndGet()
+            val open = args.link?.let { Intent(Intent.ACTION_VIEW, Uri.parse(it)).setClass(activity, activity.javaClass) }
+                ?: activity.packageManager.getLaunchIntentForPackage(activity.packageName)
+            open?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            val n = NotificationCompat.Builder(activity, channel(args.urgent))
+                .setSmallIcon(R.drawable.devcat_notify)
+                .setContentTitle(args.title)
+                .setContentText(args.body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(args.body))
+                .setAutoCancel(true)
+                .setPriority(if (args.urgent) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+                // (before Android 8 there are no channels)
+                .setSound(sound(args.urgent))
+                .setContentIntent(open?.let { PendingIntent.getActivity(activity, id, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) })
+                .build()
+            activity.getSystemService(NotificationManager::class.java).notify(id, n)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("Couldn't show the notification: ${e.message}")
+        }
     }
 
     /**

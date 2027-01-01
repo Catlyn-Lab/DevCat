@@ -7,7 +7,7 @@ import { AlertTriangle, Bug, Copy, RotateCw } from "lucide-react";
 import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { Button } from "./ui";
 
-const NEW_ISSUE_URL = "https://github.com/devcathq/DevCat/issues/new";
+const NEW_ISSUE_URL = "https://github.com/Catlyn-Lab/DevCat/issues/new";
 // GitHub rejects URLs past ~8 KB, and URL-encoding a stack trace about doubles it.
 const MAX_BODY = 3500;
 

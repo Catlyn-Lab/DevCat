@@ -12,7 +12,7 @@ export interface Hours { from: string; to: string; days: number[] }
 export interface Planned { id: string; text: string; schedule: AgentJobSchedule; enabled: boolean; nextMs: number | null }
 export interface TelegramSettings {
   enabled: boolean; username: string; chat: string; chatName: string; user: string;
-  sendAnswers: boolean; sendQuestions: boolean; sendProblems: boolean; sendFiles: boolean;
+  sendAnswers: boolean; sendQuestions: boolean; sendProblems: boolean; sendFiles: boolean; /** Each message has a button that opens its place in DevCat Mobile. */ sendLink: boolean;
   allowMessages: boolean; allowApprovals: boolean; instructions: string; quietFrom: string; quietTo: string;
 }
 export interface TelegramNow { code: string | null; asking: string | null; problem: string | null; running: boolean; hasToken: boolean }
@@ -50,11 +50,13 @@ export interface Item {
   /** "open" waits for the user; then answered, allowed, denied or expired. */
   state: "" | "open" | "answered" | "allowed" | "denied" | "expired"; job: string;
 }
-/** What bots do together ("Checkout"): a group chat of their tasks' entries. Work a bot does alone is in none. */
+export interface TopicMember { id: string; name: string; computer: string }
+/** A group chat of bots about one subject ("Checkout"), made by the user or the Admin. The Admin is in every one. */
 export interface Topic {
-  id: string; projectId: string; project: string; name: string; /** Its earlier names. */ was: string[];
+  id: string; projectId: string; project: string; name: string; about?: string;
+  /** False (or none, from DevCat 0.46): one that DevCat made by itself of a task, before topics were set up. */ made?: boolean; /** Its earlier names. */ was: string[];
   /** `id` is empty for a bot on another computer (`computer`: that one's name). */
-  bots: { id: string; name: string; computer: string }[];
+  bots: TopicMember[];
   createdAt: number; at: number; /** Its tasks that go on or wait. */ jobs: string[]; needs: number;
 }
 export interface Said { bot: string; item: Item }
@@ -82,16 +84,16 @@ export const botsApi = {
   state: (c: Where) => call<BotsState>(c, "state"),
   chat: (c: Where, bot: string, before?: string, limit = 60) => call<{ items: Item[]; more: boolean }>(c, "chat", { bot, before: before ?? null, limit }),
   topic: (c: Where, topic: string, before?: string, limit = 60) => call<{ items: Said[]; more: boolean }>(c, "topic", { topic, before: before ?? null, limit }),
-  /** Its id from then on (a name that is there already takes it in). */
-  topicRename: (topic: string, name: string) => call<string>(null, "topic_rename", { topic, name }),
-  topicHide: (topic: string) => call<void>(null, "topic_hide", { topic }),
+  /** Make a topic, or (`topic`) change one. Its id. */
+  topicSave: (c: Where, p: { topic: string | null; projectId: string; name: string; about: string; bots: TopicMember[] }) => call<string>(c, "topic_save", p),
+  topicDelete: (c: Where, topic: string) => call<void>(c, "topic_delete", { topic }),
   log: (c: Where, job: string, from = 0) => call<JobLog>(c, "log", { job, from }),
   file: (c: Where, bot: string, file: string) => call<{ data: string }>(c, "file", { bot, file }),
   /** Where a chat's file is kept on this computer. */
   filePath: (bot: string, file: string) => call<string>(null, "file_path", { bot, file }),
   attach: (bot: string, name: string, data: string) => call<string>(null, "attach", { bot, name, data }),
-  /** `topic`: written in that topic's group chat. */
-  send: (c: Where, bot: string, text: string, files: string[] = [], topic?: string) => call<void>(c, "send", { bot, text, files, topic: topic ?? null }),
+  /** `topic`: written in that topic's group chat. `all`: one id for the same message to several bots there. */
+  send: (c: Where, bot: string, text: string, files: string[] = [], topic?: string, all?: string) => call<void>(c, "send", { bot, text, files, topic: topic ?? null, all: all ?? null }),
   handOver: (c: Where, bot: string, chat: Handed) => call<void>(c, "hand_over", { bot, chat }),
   answer: (c: Where, bot: string, item: string, answer: Answer) => call<void>(c, "answer", { bot, item, answer }),
   stop: (c: Where, bot: string) => call<void>(c, "stop", { bot }),
@@ -101,7 +103,7 @@ export const botsApi = {
   set: (bot: string, patch: Partial<Pick<Bot, "accounts" | "effort" | "mode" | "fullAccess" | "hours" | "plans" | "paused" | "telegram">>) => call<void>(null, "set", { bot, patch }),
   change: (bot: string, told: Told, what: string) => call<Change[]>(null, "change", { bot, told, what }),
   undo: (bot: string, change: string) => call<void>(null, "undo", { bot, change }),
-  remove: (bot: string) => call<void>(null, "delete", { bot }),
+  remove: (c: Where, bot: string) => call<void>(c, "delete", { bot }),
   settings: (patch: Partial<BotSettings>) => call<void>(null, "settings", { patch }),
   telegramToken: (bot: string, token: string) => call<TelegramNow>(null, "telegram_token", { bot, token }),
   telegramCode: (bot: string) => call<TelegramNow>(null, "telegram_code", { bot }),

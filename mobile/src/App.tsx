@@ -4,6 +4,7 @@
 import { useEffect } from "react";
 import { phone, startEvents } from "./lib/rpc";
 import { startBots } from "./lib/bots";
+import { parsePlace, routesOf, type Place } from "./lib/links";
 import { loadMachines, nav, selectMachine, startStateEvents, toast, useApp } from "./lib/store";
 import type { Route } from "./lib/types";
 import { Conversation, NewChat, Sessions, Terminal, Transcript } from "./screens/agents";
@@ -64,9 +65,9 @@ function screen(r: Route) {
     case "file": return <FileView key={r.path} path={r.path} root={r.root} />;
     case "git": return r.cwd ? <Git key={r.cwd} cwd={r.cwd} /> : <GitHome />;
     case "bots": return <Bots />;
-    case "botroom": return <BotRoom key={r.topic} topic={r.topic} />;
+    case "botroom": return <BotRoom key={r.topic} topic={r.topic} item={r.item} botId={r.botId} />;
     case "botteam": return <BotTeam key={r.projectId} projectId={r.projectId} />;
-    case "botchat": return <BotChat key={r.botId} botId={r.botId} />;
+    case "botchat": return <BotChat key={r.botId} botId={r.botId} item={r.item} />;
     case "botjob": return <BotJob key={r.job} botId={r.botId} job={r.job} />;
     case "botabout": return <BotAbout key={r.botId} botId={r.botId} />;
     case "botstart": return <BotStart />;
@@ -82,54 +83,56 @@ function takeWebLink(): string | null {
   return link;
 }
 
-/** A link that opens a DevCat Agent chat (sent by the computer to a linked chat app, see
- *  integrations in src-tauri): `…#chat=<session>&host=<computer>&cwd=…&provider=…` in a browser,
- *  `devcat://chat?…` in the app. It pairs nothing: it opens the chat only on a computer this phone
- *  is already paired with. */
-interface ChatLink { session: string; host: string; cwd: string; provider: string }
-
-function parseChatLink(link: string): ChatLink | null {
-  const i = link.search(/[#?]chat=/);
-  if (i < 0) return null;
-  const q = new URLSearchParams(link.slice(i + 1));
-  const [session, host, cwd, provider] = ["chat", "host", "cwd", "provider"].map((k) => q.get(k) ?? "");
-  return session && host && cwd && provider ? { session, host, cwd, provider } : null;
-}
-
-function chatLinkUrl(c: ChatLink): string {
-  const q = new URLSearchParams({ chat: c.session, host: c.host, cwd: c.cwd, provider: c.provider });
-  return `devcat://chat?${q.toString()}`;
-}
-
-/** Browser: a chat link this page was opened with (taken out of the address bar). */
-function takeWebChatLink(): ChatLink | null {
+/** Browser: a link to a place this page was opened with (taken out of the address bar). */
+function takeWebPlace(): Place | null {
   if (!IS_WEB) return null;
-  const c = parseChatLink(location.href);
-  if (c) history.replaceState(null, "", location.pathname);
-  return c;
+  const p = parsePlace(location.href);
+  if (p) history.replaceState(null, "", location.pathname);
+  return p;
 }
 
-/** Open a linked chat, if this phone is paired with its computer. */
-async function openChatLink(c: ChatLink): Promise<boolean> {
-  const machines = useApp.getState().machines.length ? useApp.getState().machines : await loadMachines();
-  if (!machines.some((m) => m.id === c.host)) {
-    toast("That chat is on a computer this phone isn't paired with. Pair it in DevCat → Mobile pairing first.", "err");
+/** A tap that came while the app was still starting: opened once it's ready. */
+let pending: Place | null = null;
+let booted = false;
+
+/** Open what a link or a notification names, if this phone is paired with its computer. */
+function openPlace(p: Place): boolean {
+  if (!booted) { pending = p; return true; }
+  const { machines, current } = useApp.getState();
+  if (p.host && !machines.some((m) => m.id === p.host)) {
+    toast(`That is on a computer this ${IS_WEB ? "browser" : "phone"} isn't paired with. Pair it in DevCat → Mobile pairing first.`, "err");
     return false;
   }
-  selectMachine(c.host);
-  nav.reset([{ s: "computers" }, { s: "agents" }, { s: "agentchat", cwd: c.cwd, providerId: c.provider, sessionId: c.session }]);
-  return true;
+  if (p.host && p.host !== current) selectMachine(p.host);
+  const to = routesOf(p);
+  if (to) nav.reset(to);
+  return !!to;
 }
 
-/** App: a devcat://pair link it was opened with (from the web page's "Open in DevCat app"), or a
- *  devcat://chat link. */
+/** Startup is over (whichever way it went): a tap that came meanwhile opens now. */
+function ready() {
+  booted = true;
+  if (pending) { const p = pending; pending = null; openPlace(p); }
+}
+
+/** App: a devcat://pair link it was opened with (from the web page's "Open in DevCat app"), or one that
+ *  opens a place (a notification, a bot's message). */
 async function watchDeepLinks() {
   if (IS_WEB) return;
+  const NEWEST = "devcat.lastOpened";
   try {
     const dl = await import("@tauri-apps/plugin-deep-link");
     const go = (urls: string[] | null | undefined) => {
-      const chat = urls?.map((u) => (u.startsWith("devcat://chat") ? parseChatLink(u) : null)).find(Boolean);
-      if (chat) return void openChatLink(chat);
+      const place = urls?.map(parsePlace).find((x) => !!x);
+      if (place) {
+        // (the plugin gives the last link again when the page is loaded anew, and Android when the app
+        // is opened from the recent ones: a notification's opens once)
+        if (place.n) {
+          if (Number(place.n) <= Number(localStorage.getItem(NEWEST) ?? 0)) return;
+          localStorage.setItem(NEWEST, place.n);
+        }
+        return void openPlace(place);
+      }
       const u = urls?.find(isPairLink);
       if (u) nav.push({ s: "pairing", link: u });
     };
@@ -138,40 +141,12 @@ async function watchDeepLinks() {
   } catch { /* not available (browser bridge, desktop dev) */ }
 }
 
-/** What a tapped notification opens (watch.rs in src-tauri): a chat or a terminal, on a computer. */
-interface NotifyOpen { machine?: string; kind?: string; sessionId?: string; cwd?: string; providerId?: string; ptyId?: string; runId?: string; botId?: string }
-/** A tap that came while the app was still starting: opened once it's ready. */
-let pendingOpen: NotifyOpen | null = null;
-let booted = false;
-
-function openFromNotification(o: NotifyOpen) {
-  if (!booted) { pendingOpen = o; return; }
-  const { machines, current } = useApp.getState();
-  if (o.machine && o.machine !== current && machines.some((m) => m.id === o.machine)) selectMachine(o.machine);
-  if (o.kind === "chat" && o.sessionId && o.cwd && o.providerId) {
-    nav.reset([{ s: "computers" }, { s: "agents" }, { s: "agentchat", cwd: o.cwd, providerId: o.providerId, sessionId: o.sessionId }]);
-  } else if (o.kind === "claude" && o.cwd && (o.runId || o.sessionId)) {
-    // a Claude Code chat that waits for an answer
-    nav.reset([{ s: "computers" }, { s: "agents" }, { s: "claudechat", cwd: o.cwd, providerId: o.providerId ?? "", sessionId: o.sessionId ?? null, runId: o.runId }]);
-  } else if (o.kind === "bot" && o.botId) {
-    nav.reset([{ s: "computers" }, { s: "bots" }, { s: "botchat", botId: o.botId }]);
-  } else if (o.kind === "terminal" && o.ptyId) {
-    nav.reset([{ s: "computers" }, { s: "agents" }, { s: "terminal", id: o.ptyId }]);
-  }
-}
-
-/** Startup is over (whichever way it went): a tap that came meanwhile opens now. */
-function ready() {
-  booted = true;
-  if (pendingOpen) { const o = pendingOpen; pendingOpen = null; openFromNotification(o); }
-}
-
 async function boot() {
   await startEvents();
   startStateEvents();
   startBots();
   if (IS_WEB) adoptCarried();
-  const chatLink = takeWebChatLink();
+  const place = takeWebPlace();
   const webLink = takeWebLink();
   if (IS_WEB) carryPairing();
   // Android: start staying connected in the background if it's on (only while on screen).
@@ -194,18 +169,8 @@ async function boot() {
     }
   }
   void watchDeepLinks();
-  if (chatLink) {
-    // paired in this browser: open it here; else the app may be (it has its own pairings)
-    if (machines.some((m) => m.id === chatLink.host)) {
-      await openChatLink(chatLink);
-      return;
-    }
-    if (prefersApp()) {
-      location.href = chatLinkUrl(chatLink);
-    } else {
-      toast("That chat is on a computer this browser isn't paired with. Open the link on a phone paired with it, or pair this one in DevCat → Mobile pairing.", "err");
-    }
-  }
+  // (open.html asked first: whoever comes here wants the browser. `ready` opens it)
+  if (place) pending = place;
   if (machines.length === 0) {
     nav.reset([{ s: "welcome" }]);
     return;
@@ -232,8 +197,9 @@ export function App() {
     void import("@tauri-apps/plugin-notification").then(async (n) => {
       // a tapped notification opens its chat or terminal
       void n.onAction((e) => {
-        const open = e.notification?.extra?.open as NotifyOpen | undefined;
-        if (open) openFromNotification(open);
+        // (iOS; on Android it's a devcat://open link, KeepAlivePlugin.kt)
+        const open = e.notification?.extra?.open as Place | undefined;
+        if (open) openPlace(open);
       }).catch(() => {});
       if (!(await n.isPermissionGranted())) await n.requestPermission();
     }).catch(() => {});

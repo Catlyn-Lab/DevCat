@@ -29,17 +29,24 @@ A bot's agent may start agents of its own for parts of a task. The chat says whi
 a line with its name and whether it still works; click it to see what it did. Claude Code and Codex say when such an
 agent starts and ends, and Claude Code shows each of its steps. opencode names one only when it's done.
 
-## Topics: what bots do together
+## Topics: group chats with your bots
 
-When bots give each other work, it gets a **topic**, like "Checkout" or "Accounting". Topics stay in the list under the
-project's bots, also after the work is done. Click one for its group chat: who gave whom what, what came back, and the
-questions you can answer. You can write there too, to any bot of the topic.
+A **topic** is a group chat about one subject, like "Checkout" or "Accounting", with the bots you choose. Make one with
+the **+** next to **Topics** in the list: its name, what it's about, and its bots, also ones on your other computers. Or ask
+the Admin: "make a topic about accounting with Mira and Otto". The Admin is in every topic.
 
-Work a bot does alone stays in its own chat and makes no topic.
+In the group chat you write to the Admin, to one bot, or to **all bots**. The bots write to each other there, give each other
+work, and read what was said before. What they ask you shows there too, to answer.
 
-The bots name a topic themselves, and use one that's there when the work is about the same. Rename it with the pencil;
-a topic renamed to the name of another becomes one with it. You can take a topic off the list: it comes back when a
-bot works on it again. The same topic on two of your computers shows as one.
+Change the name, purpose or bots with the pencil, and delete a topic with the bin (or a right-click in the list). What was
+said stays in each bot's own chat. The same topic on two of your computers shows as one. Work outside a topic stays in the
+bots' own chats: DevCat makes no topic by itself. The ones that 0.46 made are folded under **earlier, made by DevCat**, where
+you can keep or delete them.
+
+## Delete a bot
+
+Right-click the bot in the list → **Delete**, or its page → **Settings**. On the phone: the bot's chat → **About**. Its chat,
+rules and plans go, and it leaves its topics. The Admin always stays.
 
 When a bot needs you it shows a card: a question with its answers, a command to allow, or a change of its rules.
 
@@ -78,13 +85,18 @@ itself, and work it does by the clock.
 ## Notifications on your phone
 
 Every message of a bot shows on your paired phones. Change that to **Only when it needs me** or **Off** for all bots or
-for one, in DevCat or on the phone (More → Notifications → Your bots).
+for one, in DevCat or on the phone (More → Notifications → Your bots). The title says what it is, like "Approval · Mira in
+Checkout", and a tap opens that message. On Android they have a sound of their own, one for what needs you and one for the
+rest (change them in Android's settings for DevCat).
 
 ## Telegram, per bot
 
 A bot's page → **Telegram**: turn it on with a token from @BotFather and link your chat with a one-time code. Choose what
 it sends, what you may do from there, quiet hours, and special instructions for its messages. Nobody can change a
 bot's rules from Telegram.
+
+Each message has an **Open in DevCat** button that opens its place in DevCat Mobile, on a phone paired with this computer.
+Anyone else who has the link can open nothing with it. Turn it off under **What it sends there**.
 
 ## Hand a chat over to a bot
 

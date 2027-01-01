@@ -193,6 +193,7 @@ function Telegram({ bot }: { bot: Bot }) {
         <Checkbox label="Questions, and when it needs you" checked={t.sendQuestions} onChange={(sendQuestions) => set({ sendQuestions })} />
         <Checkbox label="Problems" checked={t.sendProblems} onChange={(sendProblems) => set({ sendProblems })} />
         <Checkbox label="Pictures and files" checked={t.sendFiles} onChange={(sendFiles) => set({ sendFiles })} />
+        <Checkbox label="A button that opens it in DevCat on your phone" checked={t.sendLink ?? true} onChange={(sendLink) => set({ sendLink })} />
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted">Quiet between<Time title="Quiet from" value={t.quietFrom} onChange={(quietFrom) => set({ quietFrom })} />and<Time title="Quiet to" value={t.quietTo} onChange={(quietTo) => set({ quietTo })} />(only questions come then)</div>
       </Section>
       <Section title="What you can do from there">
@@ -224,7 +225,7 @@ function Runs({ bot, state }: { bot: Bot; state: BotsState }) {
       </Section>
       <div className="flex gap-2">
         <Button onClick={() => void act(() => botsApi.pause(null, bot.id, !bot.paused))}>{bot.paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}{bot.paused ? "Switch it on" : "Switch it off"}</Button>
-        {!bot.admin && <Button variant="danger" onClick={() => void confirmDialog({ title: `Delete ${bot.name}`, message: `Its chat, rules and plans are deleted.${bot.service ? " Its old program isn't touched." : ""} This can't be undone.`, confirmLabel: "Delete", danger: true }).then((ok) => { if (ok) void act(() => botsApi.remove(bot.id), `${bot.name} is deleted`); })}><Trash2 className="size-3.5" />Delete</Button>}
+        {!bot.admin && <Button variant="danger" onClick={() => void confirmDialog({ title: `Delete ${bot.name}`, message: `Its chat, rules and plans are deleted.${bot.service ? " Its old program isn't touched." : ""} This can't be undone.`, confirmLabel: "Delete", danger: true }).then((ok) => { if (ok) void act(() => botsApi.remove(null, bot.id), `${bot.name} is deleted`); })}><Trash2 className="size-3.5" />Delete</Button>}
       </div>
     </div>
   );

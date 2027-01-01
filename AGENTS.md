@@ -626,7 +626,8 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
   and keeps showing the bots it last heard of (`logic.ts` `remembered`).
 - **Three lists say who may ask what** (`bots/mod.rs`): `WINDOW`, `DEVICE_READ` and `DEVICE_WRITE` (phones, paired
   computers; writing needs Full). How a bot is set up (accounts, mode, hours, Telegram, its rules by hand, its old program)
-  is for the computer's window only. A full-access phone may say yes to a card the Admin made. Of the bots on other computers
+  is for the computer's window only. A full-access device may also set topics up
+  (`topic_save`, `topic_delete`) and delete a bot (a computer with only `devcat serve` has no window). A full-access phone may say yes to a card the Admin made. Of the bots on other computers
   a device gets names, roles and states only (`others`), no ids. A device names a project,
   never a folder, and may attach only files it may read.
 - **A bot's rules** are Claude Code's permission rules (`rules.rs`). Order: never, then the danger floor, then ask, then
@@ -642,10 +643,15 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
   id and is done once.
 - **`Scope::bot`** gives a bot the project's connections as the folder has them, the project's memory and its bot tools; no
   rooms, SSH sessions, page review or anything only the window can answer.
-- **Topics** (`topics.rs`, `topics.json`): what bots do together is a group chat. A topic is made only when a bot gives another
-  one work (here or from another computer) and holds task ids, never copies of messages: the chat is made of the bots' own
-  chats (`topics::chat`, `logic.ts` `talk`, which shows a task and its answer once). Work from the user, a plan or an agent in
-  a terminal makes none. Renaming and hiding are the window's.
+- **Topics** (`topics.rs`, `topics.json`): group chats about one subject, made by the user or by the Admin when the user asks
+  (`bot_topic`), never by DevCat itself (0.46 did: those have no `made` and are shown apart). One holds its name, what it's
+  about, its bots and task ids, never copies of messages: the chat is made of the bots' own chats (`topics::chat`, `logic.ts`
+  `talk`, which shows a task, its answer and a message to several (`data.msg`) once). Bots write there with `bot_message`, only
+  in topics they are in, within the hop limit; one sent with `answer: false` wakes nobody with its answer. What follows from a
+  task stays in its topic (`carry`). The same topic on two computers is one by its name; work from another computer makes it
+  there (`join`). Deleting one leaves the bots' chats.
+- **A notification** (`Engine::note`) has the action and the bot as its title ("Approval · Otto in Checkout") and only the message as its
+  text, never the computer's name. `open` names the entry (`botId`, `item`, `topic`): the tap and Telegram's button use it.
 - **An agent that a bot's agent starts** is a part of the same task: `Ev::Agent` / `AgentEnd` / `Of`, steps with `agent` (its id),
   put together by `logic.ts` `helpers`. What it says is never the bot's answer. Claude Code's may work on in the background
   after a `result`, and ask: `RunState` keeps stdin open until none is left (`agents`), not for background commands, which
@@ -691,8 +697,10 @@ DevCat (`LinkPrompt`). What comes from a chat app is someone on another device, 
   message, never buttons; the harness refuses a plain allow for it anyway.
 - **Ghost chats are never sent** (`bridge::on_agent`), and **DevCat connections are off for a link** unless the user
   turns them on (their rows would go to the chat app): `agent::open(…, connections)`.
-- **The "Open in DevCat" link never pairs anything** (`remote::chat_link`): it opens a chat only on a phone or browser
-  already paired with this computer. Never send a pairing link or code to a chat app.
+- **The "Open in DevCat" link never pairs anything** (`remote::place_link`, also under a bot's Telegram messages): it opens a place
+  (what the notification's `open` names) only on a phone or browser already paired with this computer, and holds ids and a
+  folder after a `#`, never a code, key or text. It goes to `open.html` (`mobile/public/`), which hands over to
+  `devcat://open?…` (`lib/links.ts`). Never send a pairing link or code to a chat app.
 - Tokens and webhook URLs live in the keychain (`secrets`), not in `integrations.json`. Integration commands are
   desktop-only: keep them out of the phone dispatcher. A link's folder is on this computer (no `ssh://`), like the
   phone: no SSH workbench, rooms or memory sync through a chat app.
@@ -702,7 +710,9 @@ DevCat (`LinkPrompt`). What comes from a chat app is someone on another device, 
 The computer decides what to notify ("finished", "needs you": the rules in `notify/mod.rs`) and `integrations::deliver`
 sends it to the channels and linked chats, and to paired phones through `notify::to_phones` (event `agent-notify`, and
 `notify_recent` for a phone that was offline). DevCat Mobile shows them itself (`mobile/src-tauri/src/watch.rs`);
-there's no push service and no server. On Android the app stays running in the background only while the user's
+there's no push service and no server. A title starts with what it is ("Finished · storefront", "Approval · …"). On Android they
+are the keepalive plugin's (`showNote`): two channels with DevCat's own sounds (`mobile/scripts/notification-sounds.py`), and a tap opens
+a `devcat://open?…` link; `tauri-plugin-notification` never says there what was tapped. On Android the app stays running in the background only while the user's
 "Stay connected" is on (a foreground service in `mobile/src-tauri/plugins/keepalive`). Anything new that should
 notify goes through `deliver`, so phones and channels follow the same rules, and ghost chats never reach it.
 

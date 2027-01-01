@@ -1,4 +1,4 @@
-# Builds DevCat installers for macOS (Apple Silicon + Intel), Windows and Linux.
+# Builds DevCat installers for macOS (Apple silicon), Windows and Linux.
 # Merging a release PR (branch `release/vX.Y.Z`) runs it on the new tag `vX.Y.Z` (release.yml),
 # which publishes a GitHub release with the installers attached. Pushing a tag like `v0.1.0`
 # does the same; run it manually from the Actions tab to get them as workflow artifacts. A manual run
@@ -33,13 +33,11 @@ jobs:
           # so the app and CLI jobs share one cache (release-cache.yml).
           app='[
             {"platform": "macos-latest", "target": "aarch64-apple-darwin", "label": "macos-arm64"},
-            {"platform": "macos-latest", "target": "x86_64-apple-darwin", "label": "macos-x64"},
             {"platform": "windows-latest", "target": "x86_64-pc-windows-msvc", "label": "windows-x64"},
             {"platform": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "label": "linux-x64"}
           ]'
           cli='[
             {"platform": "macos-latest", "target": "aarch64-apple-darwin"},
-            {"platform": "macos-latest", "target": "x86_64-apple-darwin"},
             {"platform": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu"},
             {"platform": "ubuntu-22.04-arm", "target": "aarch64-unknown-linux-gnu"},
             {"platform": "windows-latest", "target": "x86_64-pc-windows-msvc"}
@@ -159,31 +157,28 @@ jobs:
         if: always() && runner.os == 'macOS' && env.HAS_SIGNING_CERT == 'true'
         run: scripts/ci-macos-signing.sh cleanup
 
-      # The bundled OpenVPN: inside the app, right architecture, only system libraries linked
-      # (the passwordless helper runs it as root), and on Apple Silicon a loopback connection
+      # The bundled OpenVPN: inside the app, for Apple silicon, only system libraries linked
+      # (the passwordless helper runs it as root), and a loopback connection
       # between two instances with LZO compression.
       - name: Check the bundled OpenVPN (macOS)
         if: runner.os == 'macOS'
         run: |
-          arch=${{ matrix.label == 'macos-arm64' && 'arm64' || 'x86_64' }}
           app=$(find src-tauri/target -maxdepth 6 -path '*/release/bundle/macos/DevCat.app' | head -1)
           bin="$PWD/$app/Contents/Resources/vpn/openvpn"   # absolute: the loopback test runs in $RUNNER_TEMP
           test -x "$bin" || { echo "::error::$bin is missing"; exit 1; }
           test -x "$(dirname "$bin")/dns-updown" || { echo "::error::the DNS script is missing"; exit 1; }
           grep -aq /Library/PrivilegedHelperTools/dev.devcat.vpn-scripts/dns-updown "$bin" || { echo "::error::wrong default DNS script path"; exit 1; }
-          lipo -archs "$bin" | grep -qx "$arch"
+          lipo -archs "$bin" | grep -qx arm64
           if otool -L "$bin" | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/Library/)'; then echo "::error::non-system library linked"; exit 1; fi
-          if [ "$arch" = arm64 ]; then
-            "$bin" --version | head -1
-            cd "$RUNNER_TEMP" && "$bin" --genkey secret s.key
-            common="--dev null --secret s.key --allow-deprecated-insecure-static-crypto --cipher AES-256-CBC --auth SHA256 --comp-lzo --proto udp --verb 3 --ping 1"
-            "$bin" $common --lport 51194 --rport 51195 --remote 127.0.0.1 > a.log 2>&1 & a=$!
-            "$bin" $common --lport 51195 --rport 51194 --remote 127.0.0.1 > b.log 2>&1 & b=$!
-            sleep 8; kill $a $b || true
-            cat a.log
-            grep -q "Initialization Sequence Completed" a.log && grep -q "Initialization Sequence Completed" b.log
-            grep -q "compression: 'lzo'" a.log
-          fi
+          "$bin" --version | head -1
+          cd "$RUNNER_TEMP" && "$bin" --genkey secret s.key
+          common="--dev null --secret s.key --allow-deprecated-insecure-static-crypto --cipher AES-256-CBC --auth SHA256 --comp-lzo --proto udp --verb 3 --ping 1"
+          "$bin" $common --lport 51194 --rport 51195 --remote 127.0.0.1 > a.log 2>&1 & a=$!
+          "$bin" $common --lport 51195 --rport 51194 --remote 127.0.0.1 > b.log 2>&1 & b=$!
+          sleep 8; kill $a $b || true
+          cat a.log
+          grep -q "Initialization Sequence Completed" a.log && grep -q "Initialization Sequence Completed" b.log
+          grep -q "compression: 'lzo'" a.log
 
       # The OpenVPN / WireGuard installers DevCat ships for Windows: present in the app's
       # resources, and they install with the same options DevCat uses (no OpenVPN tray app).
@@ -287,7 +282,7 @@ jobs:
             (cd "$dir" && 7z a "$out/devcat-cli-$t.zip" devcat.exe > /dev/null)
             f="devcat-cli-$t.zip"
           else
-            [ "$t" = x86_64-apple-darwin ] || "$dir/devcat" version   # (Intel build on an Apple Silicon runner: Rosetta may be missing)
+            "$dir/devcat" version
             tar -czf "$out/devcat-cli-$t.tar.gz" -C "$dir" devcat
             f="devcat-cli-$t.tar.gz"
           fi
