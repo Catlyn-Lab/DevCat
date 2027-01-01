@@ -127,6 +127,8 @@ export interface PtyInfo {
   startedAt: number;
 }
 
+export interface OldBackground { version: string; /** The login service: DevCat can start it again. */ service: boolean }
+
 export const mobileApi = {
   status: () => invoke<RemoteStatus>("remote_status"),
   save: (settings: RemoteSettings) => invoke<RemoteStatus>("remote_save", { settings }),
@@ -140,6 +142,10 @@ export const mobileApi = {
     invoke<Device[]>("remote_device_update", { id, access: patch.access ?? null, name: patch.name ?? null }),
   deviceRevoke: (id: string) => invoke<Device[]>("remote_device_revoke", { id }),
   audit: (limit = 300) => invoke<AuditEntry[]>("remote_audit", { limit }),
+  /** The DevCat in the background of this computer, if it runs an older version than this one. */
+  backgroundOld: () => invoke<OldBackground | null>("background_old"),
+  /** Start it again; what is still old after that is its program. */
+  backgroundRestart: () => invoke<OldBackground | null>("background_restart"),
   resetIdentity: () => invoke<RemoteStatus>("remote_reset_identity"),
   /** QR code (SVG markup) for a short text. */
   qr: (text: string) => invoke<string>("remote_qr", { text }),

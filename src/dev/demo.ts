@@ -383,6 +383,9 @@ const integrations = {
   requests: [],
 };
 
+// (read once: the app takes the query out of the address)
+const OLD_SERVICE = typeof location !== "undefined" && new URLSearchParams(location.search).has("oldservice");
+
 const githubPicture = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" font-family="sans-serif"><rect width="640" height="360" fill="#f4f5f7"/><rect x="190" y="60" width="260" height="240" rx="10" fill="#fff" stroke="#d5d8de"/><text x="215" y="105" font-size="20" font-weight="700">Sign in</text><rect x="215" y="125" width="210" height="30" rx="5" fill="#eef0f3"/><rect x="215" y="165" width="210" height="30" rx="5" fill="#eef0f3"/><rect x="215" y="210" width="210" height="32" rx="5" fill="#22c55e"/><text x="215" y="272" font-size="13" fill="#dc2626">500: something went wrong</text></svg>')}`;
 let githubAlways: GithubImageAlways[] = [{ host: "github.com", repo: "acme/app", id: 1 }, { host: "ghe.acme.internal", repo: "platform/console", id: 2 }];
 
@@ -471,6 +474,9 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
     case "pty_ack": case "pty_hidden": case "pty_write": case "pty_resize": case "pty_close": return null;
     case "update_check": return null;
     case "remote_status": return remoteStatus;
+    // `?oldservice`: the background DevCat is from before an update
+    case "background_old": return OLD_SERVICE ? { version: "0.36.0", service: true } : null;
+    case "background_restart": return null;
     case "remote_save": return { ...remoteStatus, settings: args.settings };
     case "remote_devices": return remoteDevices;
     case "remote_audit": return audit;

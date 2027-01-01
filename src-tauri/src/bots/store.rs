@@ -1,7 +1,9 @@
-//! `<data>/bots/`: `bots.json` (the bots), `jobs.json` (their work), `limits.json` (accounts that
+//! `<data>/bots/`: `bots.json` (the bots), `jobs.json` (their work), `topics.json`
+//! (what they do together), `limits.json` (accounts that
 //! wait for new tokens), `chats/<bot>.jsonl` and `files/<bot>/`. Only the bots' process writes here
 //! (`host.rs`, one at a time by a lock on `owner.lock`).
 use super::model::*;
+use super::topics::{self, Topic};
 use crate::error::{AppError, AppResult};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
@@ -17,6 +19,7 @@ pub struct Store {
     dir: PathBuf,
     pub bots: Vec<Bot>,
     pub jobs: Vec<Job>,
+    pub topics: Vec<Topic>,
     /// AI connection → when it has tokens again (ms).
     pub limits: HashMap<String, u64>,
     chats: HashMap<String, Vec<Item>>,
@@ -46,7 +49,13 @@ impl Store {
     pub fn open(dir: PathBuf) -> AppResult<Store> {
         std::fs::create_dir_all(dir.join("chats"))?;
         std::fs::create_dir_all(dir.join("files"))?;
-        Ok(Store { bots: read(&dir.join("bots.json"))?, jobs: read(&dir.join("jobs.json"))?, limits: read(&dir.join("limits.json"))?, chats: HashMap::new(), lines: HashMap::new(), dir })
+        let first = !dir.join("topics.json").exists();
+        let mut s = Store { bots: read(&dir.join("bots.json"))?, jobs: read(&dir.join("jobs.json"))?, topics: read(&dir.join("topics.json"))?, limits: read(&dir.join("limits.json"))?, chats: HashMap::new(), lines: HashMap::new(), dir };
+        if first && !s.bots.is_empty() {
+            s.topics = topics::from_before(&mut s);
+            s.save_topics()?;
+        }
+        Ok(s)
     }
 
     pub fn dir(&self) -> &Path {
@@ -67,6 +76,10 @@ impl Store {
             !gone
         });
         write(&self.dir.join("jobs.json"), &self.jobs)
+    }
+
+    pub fn save_topics(&self) -> AppResult<()> {
+        write(&self.dir.join("topics.json"), &self.topics)
     }
 
     pub fn save_limits(&self) -> AppResult<()> {

@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { ArrowRightLeft, ClipboardCopy, Columns2, Copy, CopyPlus, Pencil, Pin, PinOff, RotateCcw, Rows2, Sparkle, SquareArrowOutUpRight, SquareSplitHorizontal, SquareSplitVertical, Unplug, X, Zap } from "lucide-react";
+import { ArrowRightLeft, Bot as BotIcon, ClipboardCopy, Columns2, Copy, CopyPlus, Pencil, Pin, PinOff, RotateCcw, Rows2, Sparkle, SquareArrowOutUpRight, SquareSplitHorizontal, SquareSplitVertical, Unplug, X, Zap } from "lucide-react";
 import { createContext, Fragment, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
@@ -10,7 +10,7 @@ import { useTabLayout } from "../../features/appearance/tabs";
 import { isPinned, pin, unpin, usePins } from "../../features/files/pins";
 import { noteInFocus, useNotes } from "../../features/notes/store";
 import { inFocus, useConnections } from "../../store/connections";
-import { agentKindOf, copyTabConversation, copyTabResume } from "../../features/claude/conversation";
+import { agentKindOf, copyTabConversation, copyTabResume, handOverTab } from "../../features/claude/conversation";
 import { useContextMenu, type MenuItem } from "../../features/connections/ContextMenu";
 import { confirmDialog } from "../../features/connections/dialogs";
 import { detectSession } from "../../features/claude/store";
@@ -447,6 +447,7 @@ function tabMenuItems(t: Tab): MenuItem[] {
     // the agent's conversation, on this computer's clipboard wherever it runs
     ...(agentKindOf(t)
       ? [
+          ...(t.type === "claude" && t.ghost ? [] : [{ label: "Hand over to a bot…", icon: <BotIcon className="size-3.5" />, onClick: () => handOverTab(t) } as MenuItem]),
           { label: "Copy conversation", icon: <ClipboardCopy className="size-3.5" />, onClick: () => void copyTabConversation(t) } as MenuItem,
           { label: "Copy resume command", icon: <Copy className="size-3.5" />, onClick: () => void copyTabResume(t) } as MenuItem,
         ]

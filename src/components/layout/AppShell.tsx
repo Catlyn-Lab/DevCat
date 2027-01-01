@@ -66,6 +66,7 @@ import { openQuickOpen, QuickOpen, useQuickOpen } from "../../features/files/Qui
 import { openTab, useTabs } from "../../store/tabs";
 import BotsPanel, { BotsActions } from "../../features/bots/BotsPanel";
 import { FindBotsDialog } from "../../features/bots/FindBots";
+import { HandOver } from "../../features/bots/HandOver";
 import { startBots, useBots, waiting } from "../../features/bots/store";
 import { useUi, type SidebarView } from "../../store/ui";
 import { IconButton } from "../ui";
@@ -232,6 +233,7 @@ export default function AppShell() {
       <PairPrompt />
       <AddComputerDialog />
       <FindBotsDialog />
+      <HandOver />
       <ShortcutsDialog />
       <TerminalHostDialog />
       <FolderDialog />

@@ -5,6 +5,7 @@ import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import clsx from "clsx";
 import { Bot, Check, ChevronDown, ChevronUp, ChevronsDown, Copy, FolderOpen, GitBranch, History, ImagePlus, Keyboard, MoreVertical, Send, Square, TriangleAlert } from "lucide-react";
+import { HandOverSheet, conversationOf } from "./bots";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { onEvent, tooOld } from "../lib/rpc";
 import { host, nav, toast, toastErr, top, useApp, useKept } from "../lib/store";
@@ -109,6 +110,7 @@ export function Terminal({ id }: { id: string }) {
   /** Attach again (after a reconnect). */
   const reattach = useRef<() => void>(() => {});
   const [menu, setMenu] = useState(false);
+  const [handing, setHanding] = useState(false);
   const [stop, setStop] = useState(false);
   const [fontSize, setFontSize] = useState(() => Number(localStorage.getItem("devcat.mobile.termFont")) || 11);
   /** A terminal this phone started wraps its lines at the phone's width. Any other one keeps the
@@ -658,8 +660,10 @@ export function Terminal({ id }: { id: string }) {
         {claude && agent?.sessionId && agent.cwd && (
           <Item onClick={() => { setMenu(false); nav.push({ s: "transcript", cwd: agent.cwd!, sessionId: agent.sessionId!, title: folderName(agent.cwd) }); }} icon={<History className="size-4" />} title="History" meta="The whole session, as a chat you can scroll" chevron />
         )}
+        {!readonly && sessionId && (claude || kind) && <Item onClick={() => { setMenu(false); setHanding(true); }} icon={<Bot className="size-4" />} title="Hand over to a bot" meta="It goes on from where this chat stops" chevron />}
         {!readonly && <Item onClick={() => { setMenu(false); setStop(true); }} icon={<Square className="size-4 text-danger" />} title={<span className="text-danger">{kind ? "Stop agent" : "Close terminal"}</span>} />}
       </Sheet>
+      {sessionId && (claude || kind) && <HandOverSheet open={handing} onClose={() => setHanding(false)} agent={claude ? "Claude Code" : agentName(kind!)} title={title ?? ""} cwd={term?.cwd || cwd} load={conversationOf(term?.cwd || cwd, claude ? "claude" : kind!, sessionId)} />}
       <Confirm open={stop} danger title={kind ? "Stop this agent?" : "Close this terminal?"} confirm="Stop"
         onCancel={() => setStop(false)}
         onConfirm={() => { setStop(false); void host("pty_close", { id }).then(() => nav.back()).catch(toastErr); }}>
@@ -868,6 +872,7 @@ export function Conversation({ cwd, session: s }: { cwd: string; session: AiSess
   const providers = useLoad(() => host<AiProvider[]>("ai_providers_list"), []);
   const provider = s.resume.length ? connectionFor(s, providers.data ?? []) : null;
   const [busy, setBusy] = useState(false);
+  const [handing, setHanding] = useState(false);
   const resume = async (p: AiProvider) => {
     setBusy(true);
     try {
@@ -888,6 +893,8 @@ export function Conversation({ cwd, session: s }: { cwd: string; session: AiSess
       {c.loading ? <Loading /> : c.error ? <ErrorBox error={c.error} /> : c.data && (
         <>
           <Btn block onClick={() => void copyText(c.data!.markdown).then(() => toast("Conversation copied", "ok"), toastErr)}><Copy className="size-4" />Copy conversation</Btn>
+          <Btn block onClick={() => setHanding(true)}><Bot className="size-4" />Hand over to a bot</Btn>
+          <HandOverSheet open={handing} onClose={() => setHanding(false)} agent={label} title={s.title} cwd={cwd} branch={s.gitBranch} load={async () => c.data!} />
           {c.data.hidden && <p className="text-[11px] text-muted">Values that look like secrets are replaced by [hidden].</p>}
           <Markdown text={c.data.markdown} className="selectable text-[13px]" />
         </>
@@ -918,6 +925,7 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
     ];
   }, [prov.data]);
   const [pickAccount, setPickAccount] = useState(false);
+  const [handing, setHanding] = useState(false);
   const readonly = useApp((s) => s.machines.find((m) => m.id === s.current)?.access === "readonly");
   /** The whole conversation as Markdown (secrets hidden there); a read-only device may not. */
   const copy = () => host<AiConversation>("ai_conversation", { cwd, kind: "claude", sessionId, providerId: null })
@@ -940,7 +948,8 @@ export function Transcript({ cwd, sessionId, title }: { cwd: string; sessionId: 
     }
   };
   return (
-    <Screen title={title} sub={folderName(cwd)} scroll={false} className="flex flex-col" right={<>{!readonly && <IconBtn label="Copy conversation" onClick={() => void copy()}><Copy className="size-5" /></IconBtn>}<Btn size="sm" variant="primary" loading={busy || prov.loading} onClick={() => (prov.error ? toastErr(prov.error) : accounts.length > 1 ? setPickAccount(true) : claudeAsTerminal() ? void resume() : go(accounts[0]))}>Resume</Btn></>}>
+    <Screen title={title} sub={folderName(cwd)} scroll={false} className="flex flex-col" right={<>{!readonly && <IconBtn label="Copy conversation" onClick={() => void copy()}><Copy className="size-5" /></IconBtn>}{!readonly && <IconBtn label="Hand over to a bot" onClick={() => setHanding(true)}><Bot className="size-5" /></IconBtn>}<Btn size="sm" variant="primary" loading={busy || prov.loading} onClick={() => (prov.error ? toastErr(prov.error) : accounts.length > 1 ? setPickAccount(true) : claudeAsTerminal() ? void resume() : go(accounts[0]))}>Resume</Btn></>}>
+      <HandOverSheet open={handing} onClose={() => setHanding(false)} agent="Claude Code" title={title} cwd={cwd} load={conversationOf(cwd, "claude", sessionId)} />
       <ResumeSheet open={pickAccount} onClose={() => setPickAccount(false)} accounts={accounts} cwd={cwd} sessionId={sessionId} onTerminal={(id) => void resume(id)} />
       {t.error && <div className="p-3"><ErrorBox error={t.error} onRetry={t.poke} /></div>}
       {!t.chat ? !t.error && <Loading text="Opening the session…" /> : t.chat.items.length === 0 ? <Empty title="Nothing to show" /> : (

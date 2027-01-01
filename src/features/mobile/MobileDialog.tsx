@@ -14,6 +14,7 @@ import {
   MOBILE_RELEASES_URL, mobileApi, pathLabel,
   type Access, type AuditEntry, type Device, type NotifySettings, type PairInfo, type RelayChoice, type RemoteSettings,
 } from "./api";
+import { OldBackground } from "./OldBackground";
 import { useMobile, type MobileTab } from "./store";
 import { integrationsApi, type ChannelKind } from "../integrations/api";
 import { openIntegrations, setIntegrations, startIntegrations, useIntegrations } from "../integrations/store";
@@ -520,6 +521,7 @@ export function MobileDialog() {
           Get the app<ExternalLink className="size-3" />
         </button>
       </div>
+      <OldBackground className="mb-3 rounded-md" />
       {tab === "remote" ? <RemoteTab /> : tab === "notify" ? <NotifyTab /> : tab === "activity" ? <ActivityTab /> : <HelpTab />}
     </Dialog>
   );

@@ -256,7 +256,7 @@ export function ComputerWorkspace({ c }: { c: Computer }) {
               <div className="min-h-0 flex-1">
               {!cwd ? <div className="px-3 py-1.5 text-[12px] text-faint">Open a folder to see its past sessions.</div>
                 : <SessionsList cwd={cwd} sessions={sessions} notes={notes} error={sessErr} loading={loading} query={query} setQuery={setQuery} kind={sessionKind} setKind={setSessionKind} now={now}
-                    elsewhere={{ name: c.name, providers: providers ?? [], blocked, onOpen: openSession, load: (s) => loadConversation({ cwd, computer: c.id, computerName: c.name }, s), running: (id) => { const t = running.get(id); return t ? statusText(status.get(t.id)) : null; } }} />}
+                    elsewhere={{ id: c.id, name: c.name, providers: providers ?? [], blocked, onOpen: openSession, load: (s) => loadConversation({ cwd, computer: c.id, computerName: c.name }, s), running: (id) => { const t = running.get(id); return t ? statusText(status.get(t.id)) : null; } }} />}
               </div>
             </div>
           )}

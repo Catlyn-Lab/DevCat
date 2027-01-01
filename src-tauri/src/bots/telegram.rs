@@ -195,7 +195,7 @@ async fn heard(e: &Arc<Engine>, bot: &str, token: &str, m: Inbound) {
                     a.insert(q, json!(text.trim()));
                     e.answer(bot, &id, json!({ "answers": a }), "telegram")
                 }
-                None => e.send(bot, &text, &[], "telegram"),
+                None => e.send(bot, &text, &[], "telegram", None),
             };
             if let Err(why) = r {
                 reply(why.to_string()).await;

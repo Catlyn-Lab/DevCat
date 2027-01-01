@@ -4,6 +4,7 @@ use super::harness::{self, Ev, Fail, Listener};
 use super::model::*;
 use super::rules::{self, Verdict3};
 use super::store::{Store, plain_id};
+use super::topics::{self, Member};
 use crate::ai::AiProvider;
 use crate::error::{AppError, AppResult};
 use async_trait::async_trait;
@@ -65,8 +66,16 @@ struct Running {
     /// The text being written, and the last tool used.
     writing: String,
     doing: String,
+    /// Agents it started that work now: their id and what each is for.
+    agents: Vec<(String, String)>,
     /// Waits for the user, with its turn open.
     asks: usize,
+}
+
+impl Running {
+    fn agent_names(&self) -> Vec<&str> {
+        self.agents.iter().map(|(_, n)| n.as_str()).collect()
+    }
 }
 
 pub struct Engine {
@@ -210,6 +219,82 @@ impl Engine {
         From { kind: "bot".into(), id: b.id.clone(), name: b.name.clone(), ..Default::default() }
     }
 
+    // ---------------------------------------------------------------- topics
+
+    /// A task's title, from its text.
+    pub fn title(text: &str) -> String {
+        clip(text.lines().next().unwrap_or("").trim(), 120)
+    }
+
+    pub fn member(b: &Bot) -> Member {
+        Member { id: b.id.clone(), name: b.name.clone(), computer: String::new() }
+    }
+
+    fn topics<T>(&self, f: impl FnOnce(&mut Vec<topics::Topic>) -> T) -> T {
+        let r = {
+            let mut st = self.store.lock();
+            let r = f(&mut st.topics);
+            if let Err(e) = st.save_topics() {
+                eprintln!("bots: topics: {e}");
+            }
+            r
+        };
+        self.changed();
+        r
+    }
+
+    /// These tasks are about `name` in the bot's project. The topic's id.
+    pub fn join(&self, b: &Bot, name: &str, jobs: &[String], bots: &[Member]) -> Option<String> {
+        self.topics(|all| topics::join(all, (&b.project_id, &b.project), name, jobs, bots, now_ms()))
+    }
+
+    /// What follows from a task belongs to its topics.
+    fn carry(&self, from: &str, to: &str) {
+        if topics::of(&self.store.lock().topics, from).is_some() {
+            self.topics(|all| topics::carry(all, from, to, now_ms()));
+        }
+    }
+
+    /// An answer to work given in `topic` (else: in the topics of the task it was given in).
+    pub fn carry_to(&self, topic: Option<&str>, from: &str, to: &str) {
+        match topic {
+            Some(id) => self.topics(|all| {
+                if let Some(t) = all.iter_mut().find(|t| t.id == id) {
+                    t.jobs.push(to.into());
+                    t.at = now_ms();
+                }
+            }),
+            None => self.carry(from, to),
+        }
+    }
+
+    /// A topic's group chat.
+    pub fn topic(&self, id: &str, before: Option<&str>, limit: usize) -> AppResult<Value> {
+        topics::chat(&mut self.store.lock(), id, before, limit).ok_or_else(|| AppError::msg("That topic isn't there any more"))
+    }
+
+    pub fn topic_rename(&self, id: &str, name: &str) -> AppResult<Value> {
+        let left = self.topics(|all| topics::rename(all, id, name)).ok_or_else(|| AppError::msg("Type a name for the topic"))?;
+        // (taken into another one: what bots wrote about it goes along)
+        if left != id {
+            let mut st = self.store.lock();
+            for b in st.bots.iter().map(|b| b.id.clone()).collect::<Vec<_>>() {
+                let moved: Vec<Item> = st.chat(&b).iter().filter(|i| i.data["topic"] == json!(id)).cloned().collect();
+                for mut i in moved {
+                    i.data["topic"] = json!(left);
+                    st.put(&b, i)?;
+                }
+            }
+        }
+        Ok(json!(left))
+    }
+
+    /// Off the list, until somebody works on it again.
+    pub fn topic_hide(&self, id: &str) -> AppResult<()> {
+        self.topics(|all| all.iter_mut().filter(|t| t.id == id).for_each(|t| t.hidden = true));
+        Ok(())
+    }
+
     // ---------------------------------------------------------------- work
 
     /// Give a bot work. Its id.
@@ -219,7 +304,7 @@ impl Engine {
             id: new_id(),
             bot: bot.into(),
             kind: kind.into(),
-            title: clip(title.lines().next().unwrap_or("").trim(), 120),
+            title: Engine::title(title),
             text: text.into(),
             from,
             handover,
@@ -247,7 +332,7 @@ impl Engine {
     }
 
     /// A message of the user. A typed "yes" answers the one card that waits.
-    pub fn send(&self, bot: &str, text: &str, files: &[String], via: &str) -> AppResult<()> {
+    pub fn send(&self, bot: &str, text: &str, files: &[String], via: &str, topic: Option<&str>) -> AppResult<()> {
         let text = text.trim();
         if text.is_empty() && files.is_empty() {
             return Err(AppError::msg("Type a message first"));
@@ -269,7 +354,47 @@ impl Engine {
             told.push_str(&format!("\n\nFiles the user attached:\n{}", files.join("\n")));
         }
         let job = self.add_job(bot, "message", text, &told, user(via), None, 0)?;
+        // written in a topic's group chat: it stays in that topic
+        if let Some(t) = topic.and_then(|t| self.store.lock().topics.iter().find(|x| x.id == t && x.project_id == b.project_id).cloned()) {
+            self.join(&b, &t.name, std::slice::from_ref(&job), &[Engine::member(&b)]);
+            item.data["topic"] = json!(t.id);
+        }
         item.job = job;
+        self.put(bot, item);
+        Ok(())
+    }
+
+    /// The user gives a bot one of their chats with an agent, to go on from there. The whole chat is
+    /// kept as a file of the bot's, and its end goes into the message: some agents may not read a
+    /// file outside their folder.
+    pub fn hand_over(&self, bot: &str, c: &Handed, via: &str) -> AppResult<()> {
+        let b = self.store.lock().bot(bot)?.clone();
+        if b.service.as_ref().is_some_and(|s| s.stage == "connected") {
+            return Err(AppError::msg(format!("{} still runs in its old program. Move it to DevCat first (its page → Where it runs).", b.name)));
+        }
+        let chat = c.conversation.trim();
+        if chat.is_empty() {
+            return Err(AppError::msg("There's no text in this chat to hand over yet"));
+        }
+        let task = Some(c.task.trim()).filter(|t| !t.is_empty()).unwrap_or("Go on with this from where the chat stops.");
+        let line = |t: &str| clip(t.lines().next().unwrap_or("").trim(), 300);
+        let (agent, title) = (line(&c.agent), line(&c.title));
+        let dir = self.store.lock().files_dir(bot);
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{}.md", new_id()));
+        crate::network::store::write_private(&file, last(chat, MAX_HANDED).as_bytes())?;
+        let end = last(chat, 12_000);
+        let part = if chat.len() <= 12_000 { "text" } else { "end" };
+        let mut told = format!("{task}\n\nThe user hands you a chat they had with {agent}: \"{title}\".\nIts folder: {}\n", line(&c.folder));
+        if !c.branch.trim().is_empty() {
+            told.push_str(&format!("Its git branch: {}\n", line(&c.branch)));
+        }
+        if !c.elsewhere.trim().is_empty() {
+            told.push_str(&format!("That folder is on another computer ({}): only what was pushed is here. If you need changes that aren't, ask the user to push them.\n", line(&c.elsewhere)));
+        }
+        told.push_str(&format!("The whole chat is in {}\n\n<{part} of=\"the chat\">\n{end}\n</{part}>\n\nLook at the state of the files first: the chat may be older than they are. Say back with `bot_say`, in one or two sentences, what you understood and what you'll do. Then start.", file.display()));
+        let mut item = Engine::item(user(via), "text", task, json!({ "handed": { "agent": agent, "title": title, "file": file.file_name().map(|n| n.to_string_lossy()) } }));
+        item.job = self.add_job(bot, "message", &format!("{task} ({title})"), &told, user(via), None, 0)?;
         self.put(bot, item);
         Ok(())
     }
@@ -384,7 +509,8 @@ impl Engine {
         match i.kind.as_str() {
             "question" => {
                 let said = answer["answers"].as_object().map(|a| a.values().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default();
-                self.add_job(bot, "reply", &said, &format!("You asked the user: {}\nThe user answered: {said}", i.text), user(via), None, 0)?;
+                let job = self.add_job(bot, "reply", &said, &format!("You asked the user: {}\nThe user answered: {said}", i.text), user(via), None, 0)?;
+                self.carry(&i.job, &job);
             }
             "approval" => {
                 let command = i.data["run"].as_str().unwrap_or("").to_string();
@@ -393,10 +519,11 @@ impl Engine {
                     return Err(AppError::msg(why));
                 }
                 if yes {
-                    self.run_allowed(&b, command);
+                    self.run_allowed(&b, command, i.job.clone());
                 } else {
                     let note = answer["note"].as_str().filter(|n| !n.is_empty()).map(|n| format!(" They said: {n}")).unwrap_or_default();
-                    self.add_job(bot, "reply", "The command wasn't allowed", &format!("The user didn't allow this command, so it did not run: {command}{note}"), user(via), None, 0)?;
+                    let job = self.add_job(bot, "reply", "The command wasn't allowed", &format!("The user didn't allow this command, so it did not run: {command}{note}"), user(via), None, 0)?;
+                    self.carry(&i.job, &job);
                 }
             }
             "draft" if yes => {
@@ -411,7 +538,8 @@ impl Engine {
             }
             "draft" | "change" => {
                 let note = answer["note"].as_str().unwrap_or("");
-                self.add_job(bot, "reply", "Not like this", &format!("The user didn't accept that. {}", if note.is_empty() { "Ask what they'd like different, in one short question." } else { note }), user(via), None, 0)?;
+                let job = self.add_job(bot, "reply", "Not like this", &format!("The user didn't accept that. {}", if note.is_empty() { "Ask what they'd like different, in one short question." } else { note }), user(via), None, 0)?;
+                self.carry(&i.job, &job);
             }
             _ => {}
         }
@@ -420,12 +548,14 @@ impl Engine {
     }
 
     /// A command the user allowed (`bot_run`): DevCat runs it, the bot gets the output.
-    fn run_allowed(&self, b: &Bot, command: String) {
+    fn run_allowed(&self, b: &Bot, command: String, from: String) {
         let b = b.clone();
         tokio::spawn(async move {
             let Ok(e) = get() else { return };
             let said = run_shell(&command, Path::new(&b.folder)).await;
-            let _ = e.add_job(&b.id, "reply", &format!("Ran: {command}"), &format!("The user allowed this command and DevCat ran it: {command}\n\n{said}"), user("app"), None, 0);
+            if let Ok(job) = e.add_job(&b.id, "reply", &format!("Ran: {command}"), &format!("The user allowed this command and DevCat ran it: {command}\n\n{said}"), user("app"), None, 0) {
+                e.carry(&from, &job);
+            }
         });
     }
 
@@ -610,6 +740,7 @@ impl Engine {
                 v["job"] = json!(r.map(|r| r.job.clone()));
                 v["doing"] = json!(r.map(|r| r.doing.clone()));
                 v["writing"] = json!(r.map(|r| r.writing.clone()));
+                v["agents"] = json!(r.map(|r| r.agent_names()).unwrap_or_default());
                 v["tokensAt"] = json!(wait);
                 v["telegramNow"] = super::telegram::status(&b.id);
                 v["last"] = json!(item.map(|i| json!({ "at": i.at, "text": clip(&i.text, 200), "from": i.from.kind })));
@@ -629,8 +760,10 @@ impl Engine {
                 v
             })
             .collect();
+        drop(running);
+        let topics = topics::list(&mut st);
         json!({
-            "bots": bots, "jobs": jobs, "limits": limits, "settings": *self.settings.lock(), "version": env!("DEVCAT_VERSION"),
+            "bots": bots, "jobs": jobs, "topics": topics, "limits": limits, "settings": *self.settings.lock(), "version": env!("DEVCAT_VERSION"),
             "keptAlive": super::service::installed(), "others": self.links.lock().directory(), "running": true,
         })
     }
@@ -660,7 +793,15 @@ impl Engine {
     }
 
     fn note(&self, bot: &str, job: &str, kind: &str, text: &str) {
-        let line = json!({ "at": now_ms(), "kind": kind, "text": clip(text, if kind == "output" { 6000 } else { 20_000 }) });
+        self.note_of(bot, job, kind, text, None);
+    }
+
+    /// A step of a task; `agent`: one the bot started did it.
+    fn note_of(&self, bot: &str, job: &str, kind: &str, text: &str, agent: Option<&str>) {
+        let mut line = json!({ "at": now_ms(), "kind": kind, "text": clip(text, if kind == "output" { 6000 } else { 20_000 }) });
+        if let Some(a) = agent {
+            line["agent"] = json!(a);
+        }
         let path = self.log_file(job);
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG) {
             return;
@@ -781,7 +922,7 @@ impl Engine {
             self.limits_over();
             while let Some((b, j)) = self.next() {
                 let stop = Arc::new(AtomicBool::new(false));
-                self.running.lock().insert(b.id.clone(), Running { job: j.id.clone(), stop: stop.clone(), writing: String::new(), doing: String::new(), asks: 0 });
+                self.running.lock().insert(b.id.clone(), Running { job: j.id.clone(), stop: stop.clone(), writing: String::new(), doing: String::new(), agents: vec![], asks: 0 });
                 let e = self.clone();
                 tokio::spawn(async move {
                     let bot = b.id.clone();
@@ -966,8 +1107,10 @@ impl Engine {
         let said = format!("{} answered on \"{}\":\n\n{text}", b.name, j.title);
         match j.from.kind.as_str() {
             "bot" if j.from.id != b.id => {
-                if self.add_job(&j.from.id, "reply", &format!("{} answered: {}", b.name, j.title), &said, Engine::as_bot(b), None, j.hops + 1).is_ok() {
-                    self.put(&j.from.id, Engine::item(Engine::as_bot(b), "text", text, json!({ "about": j.title })));
+                if let Ok(reply) = self.add_job(&j.from.id, "reply", &format!("{} answered: {}", b.name, j.title), &said, Engine::as_bot(b), None, j.hops + 1) {
+                    self.carry(&j.id, &reply);
+                    let topic = topics::of(&self.store.lock().topics, &j.id).map(|t| t.id.clone());
+                    self.put(&j.from.id, Engine::item(Engine::as_bot(b), "text", text, json!({ "about": j.title, "topic": topic })));
                 }
             }
             "computer" => self.links.lock().send(&j.from.computer, json!({ "kind": "result", "bot": j.from.id, "by": b.name, "title": j.title, "text": text, "hops": j.hops + 1 })),
@@ -1065,6 +1208,11 @@ impl Engine {
         let team = self.team(b);
         if !team.is_empty() {
             s.push_str(&format!("\n# Your team\n{}\nGive work to them, or ask them, with `bot_give`. The answer comes later as a message: end your turn, don't wait.\n", team.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n")));
+            let mut known: Vec<(u64, String)> = self.store.lock().topics.iter().filter(|t| t.project_id == b.project_id && !t.hidden).map(|t| (t.at, t.name.clone())).collect();
+            known.sort_by_key(|k| std::cmp::Reverse(k.0));
+            if !known.is_empty() {
+                s.push_str(&format!("Topics you and the team have: {}.\n", known.iter().take(20).map(|k| format!("\"{}\"", k.1)).collect::<Vec<_>>().join(", ")));
+            }
         }
         s.push_str(
             "\n# The chat\nThe user reads you in a chat, often on a phone, and can open the details of your work separately. So your answer is a summary: what you did, what came out, and what you need from them, in a few plain sentences. No logs, no long lists of files, no step by step.\n\
@@ -1180,19 +1328,22 @@ impl Engine {
                 let to = need("bot")?;
                 let h = handover(input)?;
                 let other = self.store.lock().bots.iter().find(|o| o.project_id == b.project_id && o.name.eq_ignore_ascii_case(&to)).cloned();
+                let about = text("topic").or_else(|| topics::of(&self.store.lock().topics, &job_id).map(|t| t.name.clone())).unwrap_or_else(|| h.task.clone());
                 match other {
                     Some(o) if o.id == b.id => Err("That's you".into()),
                     Some(o) if o.service.as_ref().is_some_and(|s| s.stage == "connected") => Err(format!("{} still runs outside DevCat and can't take work from here", o.name)),
                     Some(o) => {
-                        self.assign(&o, &h, me.clone(), job.hops + 1).map_err(|e| e.to_string())?;
-                        put("task", h.task.clone(), json!({ "to": o.name, "toId": o.id }), false);
+                        let id = self.assign(&o, &h, me.clone(), job.hops + 1).map_err(|e| e.to_string())?;
+                        let topic = self.join(&b, &about, &[job_id.clone(), id], &[Engine::member(&b), Engine::member(&o)]);
+                        put("task", h.task.clone(), json!({ "to": o.name, "toId": o.id, "topic": topic }), false);
                         Ok((format!("{} has it. Its answer comes to you as a message.", o.name), vec![]))
                     }
                     None => {
-                        let sent = self.links.lock().give(&b.project, &to, json!({ "kind": "job", "from": b.id, "by": b.name, "handover": h, "hops": job.hops + 1 }));
+                        let sent = self.links.lock().give(&b.project, &to, json!({ "kind": "job", "from": b.id, "by": b.name, "handover": h, "hops": job.hops + 1, "topic": topics::name_of(&about) }));
                         let Some(computer) = sent else { return Err(format!("There's no bot named {to} in this project (see bot_team)")) };
                         self.links.lock().save();
-                        put("task", h.task.clone(), json!({ "to": to, "computer": computer }), false);
+                        let topic = self.join(&b, &about, std::slice::from_ref(&job_id), &[Engine::member(&b), Member { name: to.clone(), computer: computer.clone(), ..Default::default() }]);
+                        put("task", h.task.clone(), json!({ "to": to, "computer": computer, "topic": topic }), false);
                         Ok((format!("{to} (on {computer}) gets it. Its answer comes to you as a message."), vec![]))
                     }
                 }
@@ -1365,6 +1516,39 @@ fn asked(j: &Job) -> String {
     }
 }
 
+/// A chat with an agent that the user hands to a bot.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Handed {
+    /// What the bot should do; empty: go on with it.
+    pub task: String,
+    /// "Claude Code", "Codex"…
+    pub agent: String,
+    pub title: String,
+    pub folder: String,
+    pub branch: String,
+    /// The computer the chat was on, when it isn't the bot's.
+    pub elsewhere: String,
+    /// The chat as text, without secrets (`ai::history`).
+    pub conversation: String,
+}
+
+/// The most kept of a chat that is handed over.
+const MAX_HANDED: usize = 2 * 1024 * 1024;
+
+/// The last `max` bytes of a text, from the start of a line where there is one.
+fn last(t: &str, max: usize) -> &str {
+    if t.len() <= max {
+        return t;
+    }
+    let mut at = t.len() - max;
+    while !t.is_char_boundary(at) {
+        at += 1;
+    }
+    let t = &t[at..];
+    t.find('\n').filter(|i| *i < max / 2).map_or(t, |i| &t[i + 1..])
+}
+
 fn picture_type(name: &str) -> Option<&'static str> {
     match Path::new(name).extension()?.to_str()?.to_lowercase().as_str() {
         "png" => Some("image/png"),
@@ -1418,12 +1602,18 @@ struct Follow {
 }
 
 impl Follow {
+    /// What its agents are changed: told at once, a start or an end is no stream.
+    fn agents(&self, f: impl FnOnce(&mut Vec<(String, String)>)) {
+        *self.said.lock() = None;
+        self.live(|r| f(&mut r.agents));
+    }
+
     fn live(&self, f: impl FnOnce(&mut Running)) {
         let now = {
             let mut r = self.engine.running.lock();
             let Some(r) = r.get_mut(&self.bot.id) else { return };
             f(r);
-            json!({ "type": "live", "bot": self.bot.id, "job": self.job, "writing": r.writing, "doing": r.doing })
+            json!({ "type": "live", "bot": self.bot.id, "job": self.job, "writing": r.writing, "doing": r.doing, "agents": r.agent_names() })
         };
         // (a word at a time would be hundreds of events a second)
         let mut said = self.said.lock();
@@ -1468,6 +1658,28 @@ impl Listener for Follow {
                     let ext = media_type.rsplit('/').next().unwrap_or("png").to_string();
                     let _ = self.engine.show_bytes(&self.bot, &self.job, &format!("screenshot.{ext}"), &bytes, "");
                 }
+            }
+            Ev::Agent { id, name } => {
+                self.engine.note_of(&self.bot.id, &self.job, "agent", &name, Some(&id));
+                self.agents(|a| {
+                    a.retain(|(i, _)| *i != id);
+                    a.push((id, name));
+                });
+            }
+            Ev::AgentEnd { id, state } => {
+                self.engine.note_of(&self.bot.id, &self.job, "agentEnd", state, Some(&id));
+                self.agents(|a| a.retain(|(i, _)| *i != id));
+            }
+            Ev::Of(id, e) => {
+                let (kind, text) = match *e {
+                    Ev::Text(t) => ("text", t),
+                    Ev::Activity(t) => ("tool", t),
+                    Ev::Output(t) => ("output", t),
+                    // (one that an agent started is shown like the bot's own)
+                    e @ (Ev::Agent { .. } | Ev::AgentEnd { .. } | Ev::Image { .. }) => return self.event(e),
+                    Ev::Delta(_) | Ev::Session(_) | Ev::Of(..) => return,
+                };
+                self.engine.note_of(&self.bot.id, &self.job, kind, &text, Some(&id));
             }
             Ev::Session(id) => {
                 let mut st = self.engine.store.lock();
@@ -1538,6 +1750,163 @@ mod tests {
         assert!(handover(&v).unwrap_err().contains("\"left\""));
         assert_eq!(unpushed(Path::new("/"), "none"), None);
         assert_eq!(unpushed(Path::new("/"), "--upload-pack=x"), None);
+    }
+
+    /// An engine of its own with these bots in the project "Shop", nothing running.
+    fn shop(names: &[&str]) -> (Arc<Engine>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("devcat-bots-{}", uuid::Uuid::new_v4()));
+        let e = Engine::open(dir.clone()).unwrap();
+        e.store.lock().bots = names.iter().map(|n| Bot { id: format!("b-{n}"), name: n.to_string(), admin: *n == "Admin", project_id: "p".into(), project: "Shop".into(), folder: dir.to_string_lossy().into(), ..Default::default() }).collect();
+        (e, dir)
+    }
+    /// The bot takes its next task.
+    fn start(e: &Engine, bot: &str) -> Job {
+        let j = e.store.lock().jobs.iter().rev().find(|j| j.bot == bot && j.state == JobState::Queued).cloned().unwrap();
+        e.running.lock().insert(bot.into(), Running { job: j.id.clone(), stop: Default::default(), writing: String::new(), doing: String::new(), agents: vec![], asks: 0 });
+        j
+    }
+    fn end(e: &Engine, bot: &str, j: &Job, text: &str) {
+        let b = e.store.lock().bot(bot).unwrap().clone();
+        e.finish(&b, j, text);
+        e.running.lock().remove(bot);
+    }
+    fn said(e: &Engine, topic: &str) -> Vec<String> {
+        e.topic(topic, None, 100).unwrap()["items"].as_array().unwrap().iter().map(|x| format!("{}|{}|{}", x["bot"].as_str().unwrap(), x["item"]["kind"].as_str().unwrap(), x["item"]["text"].as_str().unwrap())).collect()
+    }
+    fn give(to: &str, task: &str, topic: &str) -> Value {
+        json!({ "bot": to, "task": task, "done": "nothing yet", "left": "all", "finished_when": "it works", "branch": "none", "topic": topic })
+    }
+
+    #[tokio::test]
+    async fn work_together_is_a_topic_and_work_alone_is_not() {
+        let (e, dir) = shop(&["Admin", "Ada", "Bob"]);
+        e.send("b-Bob", "Review #7", &[], "app", None).unwrap();
+        let alone = start(&e, "b-Bob");
+        end(&e, "b-Bob", &alone, "#7 is fine");
+        assert_eq!(e.state()["topics"], json!([]));
+
+        e.send("b-Admin", "The export is broken", &[], "app", None).unwrap();
+        let asked = start(&e, "b-Admin");
+        assert!(e.tool("b-Admin", "bot_give", &give("Ada", "Fix the export", "Exports")).await["error"].is_null());
+        end(&e, "b-Admin", &asked, "Ada is on it");
+        let fix = start(&e, "b-Ada");
+        // passed on without a name: the same topic
+        assert!(e.tool("b-Ada", "bot_give", &give("Bob", "Review the fix", "")).await["error"].is_null());
+        end(&e, "b-Ada", &fix, "Fixed");
+        let review = start(&e, "b-Bob");
+        end(&e, "b-Bob", &review, "Approved");
+        let topics = e.state()["topics"].clone();
+        assert_eq!(topics.as_array().unwrap().len(), 1);
+        let t = topics[0]["id"].as_str().unwrap().to_string();
+        assert_eq!((topics[0]["name"].as_str(), topics[0]["bots"].as_array().unwrap().len()), (Some("Exports"), 3));
+        let all = said(&e, &t);
+        for want in ["b-Admin|text|The export is broken", "b-Admin|text|Ada is on it", "b-Ada|task|Fix the export", "b-Ada|text|Fixed", "b-Bob|task|Review the fix", "b-Bob|text|Approved"] {
+            assert!(all.iter().any(|x| x == want), "{want} in {all:?}");
+        }
+        assert!(!all.iter().any(|x| x.contains("#7")));
+        // what comes of an answer, and what the user writes in the group chat, is in it too
+        let answer = start(&e, "b-Admin");
+        end(&e, "b-Admin", &answer, "All done");
+        e.send("b-Ada", "Thanks!", &[], "phone", Some(&t)).unwrap();
+        let all = said(&e, &t);
+        assert!(all.contains(&"b-Admin|text|All done".to_string()) && all.last().unwrap() == "b-Ada|text|Thanks!");
+        // a second subject given from the same task keeps its own words
+        e.send("b-Admin", "And the invoices", &[], "app", None).unwrap();
+        start(&e, "b-Admin");
+        e.tool("b-Admin", "bot_give", &give("Ada", "Fix the totals", "Exports")).await;
+        e.tool("b-Admin", "bot_give", &give("Bob", "Match the invoices", "Accounting")).await;
+        let books = e.state()["topics"].as_array().unwrap().iter().find(|t| t["name"] == "Accounting").unwrap()["id"].as_str().unwrap().to_string();
+        assert!(!said(&e, &books).iter().any(|x| x.contains("totals")) && !said(&e, &t).iter().any(|x| x.contains("Match")));
+
+        // pages: the newest first, then what was before
+        let page = e.topic(&t, None, 3).unwrap();
+        assert!(page["more"] == json!(true) && page["items"].as_array().unwrap().len() == 3);
+        let before = e.topic(&t, page["items"][0]["item"]["id"].as_str(), 200).unwrap();
+        assert_eq!(before["items"].as_array().unwrap().len() + 3, said(&e, &t).len());
+        // off the list, kept over a restart; one renamed like another is that one
+        e.topic_hide(&books).unwrap();
+        assert_eq!(e.state()["topics"].as_array().unwrap().len(), 1);
+        assert_eq!(e.topic_rename(&books, "exports").unwrap(), json!(t));
+        assert!(said(&e, &t).iter().any(|x| x.contains("Match")));
+        e.store.lock().save_bots().unwrap();
+        let again = Store::open(dir.clone()).unwrap();
+        assert_eq!(again.topics.len(), 1);
+        // what was there before topics gets them from its tasks
+        std::fs::remove_file(dir.join("topics.json")).unwrap();
+        let old = Store::open(dir.clone()).unwrap();
+        assert!(!old.topics.is_empty() && old.topics.iter().all(|t| t.bots.len() > 1));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn a_chat_is_handed_over() {
+        let (e, dir) = shop(&["Ada"]);
+        let long = format!("# Old\n{}\n## User\nThe é last words", "é line\n".repeat(4000));
+        let c = Handed { agent: "Claude Code".into(), title: "Fix the totals\nx".into(), folder: "/w/shop".into(), branch: "fix/totals".into(), elsewhere: "office".into(), conversation: long.clone(), ..Default::default() };
+        e.hand_over("b-Ada", &c, "app").unwrap();
+        let j = start(&e, "b-Ada");
+        assert!(j.text.starts_with("Go on with this") && j.text.contains("fix/totals") && j.text.contains("another computer (office)") && j.text.contains("The é last words\n</end>") && !j.text.contains("# Old"));
+        assert!(j.title.contains("Fix the totals"));
+        let item = e.store.lock().chat("b-Ada").last().unwrap().clone();
+        assert_eq!((item.job.as_str(), item.data["handed"]["title"].as_str()), (j.id.as_str(), Some("Fix the totals")));
+        let file = e.file("b-Ada", item.data["handed"]["file"].as_str().unwrap()).unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), long);
+        // one bot alone: no group chat
+        assert!(e.store.lock().topics.is_empty());
+        assert!(e.hand_over("b-Ada", &Handed::default(), "app").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What an agent does that the bot started is in the task's steps as that agent's, and the bot's
+    /// own line doesn't change with it.
+    #[test]
+    fn the_agents_a_bot_starts_are_in_its_steps() {
+        let (e, dir) = shop(&["Ada"]);
+        e.send("b-Ada", "Look at the shop", &[], "app", None).unwrap();
+        let j = start(&e, "b-Ada");
+        let bot = e.store.lock().bot("b-Ada").unwrap().clone();
+        let f = Follow { engine: e.clone(), bot, job: j.id.clone(), key: String::new(), stop: Default::default(), allowed: Default::default(), said: Default::default() };
+        f.event(Ev::Activity("Read a".into()));
+        f.event(Ev::Agent { id: "t1".into(), name: "Look at the cart".into() });
+        f.event(Ev::Activity("Read cart.rs".into()).of(Some("t1")));
+        f.event(Ev::Agent { id: "t2".into(), name: "Count the tests".into() }.of(Some("t1")));
+        let doing = e.running.lock()["b-Ada"].doing.clone();
+        assert_eq!((doing.as_str(), e.state()["bots"][0]["agents"].clone()), ("Read a", json!(["Look at the cart", "Count the tests"])));
+        f.event(Ev::Text("The cart is fine".into()).of(Some("t1")));
+        f.event(Ev::AgentEnd { id: "t1".into(), state: "done" });
+        assert_eq!(e.state()["bots"][0]["agents"], json!(["Count the tests"]));
+        let log = std::fs::read_to_string(e.log_file(&j.id)).unwrap();
+        let steps: Vec<String> = log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).map(|s| format!("{} {} {}", s["agent"].as_str().unwrap_or("-"), s["kind"].as_str().unwrap(), s["text"].as_str().unwrap())).collect();
+        assert_eq!(steps, ["- tool Read a", "t1 agent Look at the cart", "t1 tool Read cart.rs", "t2 agent Count the tests", "t1 text The cart is fine", "t1 agentEnd done"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+
+    #[tokio::test]
+    async fn a_topic_over_two_computers() {
+        let (here, d1) = shop(&["Admin", "Ada"]);
+        let (there, d2) = shop(&["Admin", "Rex"]);
+        let exchange = || {
+            let a = crate::bots::sync::serve(&there, "laptop", "Laptop", &crate::bots::sync::say(&here, "mini", &[]));
+            let have = crate::bots::sync::hear(&here, "mini", "Mini", &a);
+            crate::bots::sync::serve(&there, "laptop", "Laptop", &crate::bots::sync::say(&here, "mini", &have));
+        };
+        exchange();
+        here.send("b-Ada", "Ship it", &[], "app", None).unwrap();
+        let j = start(&here, "b-Ada");
+        assert!(here.tool("b-Ada", "bot_give", &give("Rex", "Review #9", "Checkout")).await["error"].is_null());
+        end(&here, "b-Ada", &j, "Asked Rex");
+        exchange();
+        let t = there.state()["topics"][0].clone();
+        assert_eq!((t["name"].as_str(), t["bots"][1]["name"].as_str(), t["bots"][1]["computer"].as_str()), (Some("Checkout"), Some("Ada"), Some("Laptop")));
+        let j = start(&there, "b-Rex");
+        end(&there, "b-Rex", &j, "Looks good");
+        exchange();
+        let t = here.state()["topics"][0].clone();
+        assert_eq!((t["name"].as_str(), t["jobs"].as_array().unwrap().len()), (Some("Checkout"), 1));
+        assert!(said(&here, t["id"].as_str().unwrap()).contains(&"b-Ada|text|Looks good".to_string()));
+        for d in [d1, d2] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[test]

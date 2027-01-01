@@ -404,6 +404,12 @@ mod sys {
     pub(super) fn installed() -> bool {
         plist_path().is_ok_and(|p| p.exists())
     }
+
+    /// The service's process, while it runs.
+    pub(super) fn pid() -> Option<u32> {
+        let out = run("launchctl", &["print", &format!("{}/{}", domain(), label())]).ok()?;
+        out.lines().find_map(|l| l.trim().strip_prefix("pid = ")?.trim().parse().ok())
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -462,6 +468,11 @@ mod sys {
     pub(super) fn installed() -> bool {
         unit_path().is_ok_and(|p| p.exists())
     }
+
+    /// The service's process, while it runs.
+    pub(super) fn pid() -> Option<u32> {
+        run("systemctl", &["--user", "show", "-p", "MainPID", "--value", UNIT]).ok()?.trim().parse().ok().filter(|p| *p != 0)
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -479,6 +490,9 @@ mod sys {
     }
     pub(super) fn installed() -> bool {
         false
+    }
+    pub(super) fn pid() -> Option<u32> {
+        None
     }
 }
 
@@ -508,6 +522,110 @@ fn start() -> Result<(), String> {
     sys::start()?;
     println!("Started. `devcat serve` shows it.");
     Ok(())
+}
+
+/// An update replaces the program on disk; the service goes on with the one it was started with,
+/// and phones talk to that one. It notices, and ends with `RESTART` once nothing would be cut off:
+/// launchd / systemd then start the new one.
+pub struct Update {
+    exe: Option<PathBuf>,
+    was: Option<Stamp>,
+    /// Seen changed once: an update may still be writing it.
+    seen: Option<Stamp>,
+}
+type Stamp = (std::time::SystemTime, u64);
+
+/// The exit code of a service that wants to be started again (any but 0).
+pub const RESTART: i32 = 75;
+
+fn stamp(p: &Path) -> Option<Stamp> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+impl Update {
+    /// Call at the start: on Linux a program that was replaced doesn't know its path any more.
+    pub fn watch() -> Update {
+        Update::of(std::env::current_exe().ok())
+    }
+
+    fn of(exe: Option<PathBuf>) -> Update {
+        let was = exe.as_deref().and_then(stamp);
+        Update { exe, was, seen: None }
+    }
+
+    /// Another program is there, and it's complete (the same at two looks).
+    pub fn ready(&mut self) -> bool {
+        let now = self.exe.as_deref().and_then(stamp);
+        let changed = now.is_some() && self.was.is_some() && now != self.was;
+        let ready = changed && now == self.seen;
+        self.seen = now.filter(|_| changed);
+        ready
+    }
+}
+
+/// Is this process the service (so it's started again when it ends with `RESTART`)?
+pub fn is_service() -> bool {
+    background() && sys::pid() == Some(std::process::id())
+}
+
+/// Would a restart cut something off: a terminal, an agent's turn, a ticket, a VPN or tunnel?
+pub fn busy() -> bool {
+    !crate::claude::pty::list().is_empty()
+        || !crate::claude::runner::runs_where(|_| true).is_empty()
+        || crate::agent::list().iter().any(|c| c.busy)
+        || crate::tickets::worker::jobs().values().any(|j| !j.runs.is_empty())
+        || crate::network::any_up()
+}
+
+/// A DevCat in the background that runs an older version than this one.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Old {
+    version: String,
+    /// It's the login service: DevCat can start it again. Else it's in somebody's terminal.
+    service: bool,
+}
+
+fn old(dir: &Path) -> Option<Old> {
+    let (h, version) = crate::instance::serving(dir)?;
+    crate::instance::older(&version, env!("DEVCAT_VERSION")).then(|| Old { version, service: sys::pid() == Some(h.pid) })
+}
+
+async fn off_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> crate::error::AppResult<T> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| crate::error::AppError::msg(e.to_string()))
+}
+
+/// The background DevCat that phones talk to, if it's older than this one (an update doesn't
+/// restart it).
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn background_old() -> crate::error::AppResult<Option<Old>> {
+    let dir = crate::bots::client::data()?.clone();
+    off_thread(move || old(&dir)).await
+}
+
+/// Start it again (the user's click). What is still old after that: its program wasn't updated.
+#[cfg_attr(feature = "gui", tauri::command)]
+pub async fn background_restart() -> crate::error::AppResult<Option<Old>> {
+    let dir = crate::bots::client::data()?.clone();
+    off_thread(move || {
+        let Some((h, _)) = crate::instance::serving(&dir).filter(|(h, _)| sys::pid() == Some(h.pid)) else {
+            return Err("The DevCat in the background isn't running as a service: stop it where you started it, and start it again.".to_string());
+        };
+        // (politely: it stops its terminals and VPNs first, and a clean end isn't started again by itself)
+        crate::instance::stop(&dir, &h, false)?;
+        sys::start()?;
+        // it says its version once it listens
+        for _ in 0..60 {
+            if crate::instance::serving(&dir).is_some() {
+                return Ok(old(&dir));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        Err(format!("It was started again but doesn't answer yet. Its log: {}", log_path(&dir).display()))
+    })
+    .await?
+    .map_err(crate::error::AppError::msg)
 }
 
 fn status(dir: &Path) -> Result<(), String> {
@@ -542,6 +660,22 @@ mod tests {
         assert!(out.status.success(), "{}\n{text}", String::from_utf8_lossy(&out.stdout));
         assert!(text.contains("Tom &amp; &lt;Jerry&gt;"));
         assert!(text.contains("<key>SuccessfulExit</key>\n    <false/>"));
+    }
+
+    #[test]
+    fn an_update_counts_once_it_is_complete() {
+        let p = std::env::temp_dir().join(format!("devcat-exe-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&p, "one").unwrap();
+        let mut u = Update::of(Some(p.clone()));
+        assert!(!u.ready() && !u.ready());
+        std::fs::write(&p, "half").unwrap();
+        assert!(!u.ready());
+        std::fs::write(&p, "the whole new one").unwrap();
+        assert!(!u.ready() && u.ready());
+        // gone for a moment while it's replaced
+        std::fs::remove_file(&p).unwrap();
+        assert!(!u.ready());
+        assert!(!Update::of(None).ready());
     }
 
     #[test]

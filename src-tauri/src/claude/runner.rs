@@ -104,6 +104,10 @@ pub(super) struct RunState {
     pub pending_permissions: HashMap<String, Value>,
     waiters: HashMap<String, Waiter>,
     close_after_result: bool,
+    /// Permission questions come to DevCat (`Spawn::prompt_tool`).
+    asks: bool,
+    /// Agents that work in the background now: the turn that started them may have ended.
+    agents: usize,
 }
 
 /// What the reader loop should do with one stdout line.
@@ -138,15 +142,21 @@ impl RunState {
                 } else if let Some(m) = s(&msg, "permissionMode") {
                     self.permission_mode = Some(m);
                 }
+                if msg["subtype"] == "background_tasks_changed" {
+                    // (a command left running, like a dev server, may never end: nobody waits for it)
+                    self.agents = msg["tasks"].as_array().into_iter().flatten().filter(|t| t["task_type"] == "local_agent").count();
+                }
             }
             "result" => {
                 self.busy = false;
                 if let Some(id) = s(&msg, "session_id") {
                     self.session_id = Some(id);
                 }
-                // Anything still waiting for an answer is moot once the turn ended.
-                self.pending_permissions.clear();
-                out.close_stdin = self.close_after_result;
+                // Anything still waiting for an answer is moot once the turn ended, but for the agents that go on.
+                let agents = self.agents > 0;
+                self.pending_permissions.retain(|_, r| agents && r["agent_id"].is_string());
+                // they ask through stdin too, and Claude Code goes on with a turn of its own once they're done
+                out.close_stdin = self.close_after_result && !(agents && self.asks);
             }
             "control_response" => {
                 let resp = msg.get("response").cloned().unwrap_or(Value::Null);
@@ -227,6 +237,13 @@ struct Run {
 }
 
 static RUNS: Lazy<Mutex<HashMap<String, Arc<Run>>>> = Lazy::new(Default::default);
+
+/// No more messages for a run: it ends once it has nothing left to do.
+pub(super) async fn end_input(run_id: &str) {
+    if let Ok(r) = get_run(run_id) {
+        r.close_stdin().await;
+    }
+}
 
 /// The process id of a run's program, while it runs.
 pub(super) fn run_pid(run_id: &str) -> Option<u32> {
@@ -335,6 +352,7 @@ pub(super) async fn spawn_run(sink: Sink, cwd: &str, spec: Spawn) -> AppResult<S
             model: spec.opts.model.clone(),
             permission_mode: spec.opts.permission_mode.clone(),
             close_after_result: spec.close_after_result,
+            asks: spec.prompt_tool,
             // a resumed session keeps its id (no `init` comes before the first message), so "one process per
             // session" can find it; a fork gets a new one
             session_id: spec.opts.resume.clone().filter(|_| !spec.opts.fork),
@@ -1113,6 +1131,24 @@ pub(super) mod tests {
         let mut st = RunState { close_after_result: true, ..Default::default() };
         assert!(!st.handle_line(r#"{"type":"assistant","session_id":"S"}"#).close_stdin);
         assert_eq!(st.session_id.as_deref(), Some("S"));
+        assert!(st.handle_line(r#"{"type":"result","subtype":"success"}"#).close_stdin);
+    }
+
+    /// An agent in the background asks after the turn that started it ended: its question must still reach DevCat.
+    #[test]
+    fn stdin_stays_open_for_agents_in_the_background() {
+        let mut st = RunState { close_after_result: true, asks: true, ..Default::default() };
+        let tasks = |t: &str| format!(r#"{{"type":"system","subtype":"background_tasks_changed","session_id":"S","tasks":[{t}]}}"#);
+        st.handle_line(&tasks(r#"{"task_id":"a","task_type":"local_agent"},{"task_id":"b","task_type":"local_bash"}"#));
+        st.handle_line(r#"{"type":"control_request","request_id":"own","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{}}}"#);
+        st.handle_line(r#"{"type":"control_request","request_id":"its","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{},"agent_id":"a"}}"#);
+        assert!(!st.handle_line(r#"{"type":"result","subtype":"success"}"#).close_stdin);
+        assert_eq!(st.pending_permissions.keys().collect::<Vec<_>>(), ["its"]);
+        st.handle_line(&tasks(r#"{"task_id":"b","task_type":"local_bash"}"#));
+        assert!(st.handle_line(r#"{"type":"result","subtype":"success"}"#).close_stdin);
+        assert!(st.pending_permissions.is_empty());
+        // a run nobody can ask closes as before
+        let mut st = RunState { close_after_result: true, agents: 1, ..Default::default() };
         assert!(st.handle_line(r#"{"type":"result","subtype":"success"}"#).close_stdin);
     }
 }

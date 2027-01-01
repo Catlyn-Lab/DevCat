@@ -1,7 +1,7 @@
 // Phone UI primitives in DevCat's dark theme: screen with header + bottom tabs, list items,
 // cards, buttons, toggles, segmented controls, sheets and confirm dialogs.
 import clsx from "clsx";
-import { ChevronLeft, ChevronRight, FileText, FolderOpen, Loader2, MessageCircle, MoreHorizontal, TerminalSquare, Wrench, X } from "lucide-react";
+import { Bot, ChevronLeft, ChevronRight, FileText, FolderOpen, Loader2, MessageCircle, MoreHorizontal, TerminalSquare, Wrench, X } from "lucide-react";
 import { useEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type Ref, type RefObject, type TextareaHTMLAttributes } from "react";
 import { useBotsWaiting } from "./lib/bots";
 import { holdBack, nav, openOffer, useApp, waitingCount } from "./lib/store";
@@ -9,6 +9,7 @@ import type { TabRoot } from "./lib/types";
 
 const TABS: { id: TabRoot; label: string; icon: ReactNode }[] = [
   { id: "agents", label: "Chats", icon: <MessageCircle className="size-[22px]" /> },
+  { id: "bots", label: "Bots", icon: <Bot className="size-[22px]" /> },
   { id: "terminals", label: "Terminal", icon: <TerminalSquare className="size-[22px]" /> },
   { id: "fileshome", label: "Files", icon: <FolderOpen className="size-[22px]" /> },
   { id: "tools", label: "Tools", icon: <Wrench className="size-[22px]" /> },
@@ -16,14 +17,14 @@ const TABS: { id: TabRoot; label: string; icon: ReactNode }[] = [
 ];
 
 export function TabBar({ active }: { active: TabRoot }) {
-  const waiting = useApp(waitingCount) + useBotsWaiting();
+  const waiting: Partial<Record<TabRoot, number>> = { agents: useApp(waitingCount), bots: useBotsWaiting() };
   return (
     <nav className="flex shrink-0 justify-around border-t border-line bg-panel pt-1.5" style={{ paddingBottom: "max(10px, env(safe-area-inset-bottom))" }}>
       {TABS.map((t) => (
         <button key={t.id} onClick={() => nav.tab(t.id)} className={clsx("relative flex min-w-0 flex-1 flex-col items-center gap-0.5 py-0.5 text-[11px] font-medium", active === t.id ? "text-accent" : "text-faint")}>
           {t.icon}
           {t.label}
-          {t.id === "agents" && waiting > 0 && <span className="absolute -top-0.5 right-[calc(50%-20px)] min-w-4 rounded-full bg-warn px-1 text-[10px] leading-4 font-bold text-accent-fg">{waiting}</span>}
+          {!!waiting[t.id] && <span className="absolute -top-0.5 right-[calc(50%-20px)] min-w-4 rounded-full bg-warn px-1 text-[10px] leading-4 font-bold text-accent-fg">{waiting[t.id]}</span>}
         </button>
       ))}
     </nav>

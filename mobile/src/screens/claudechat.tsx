@@ -6,6 +6,7 @@
 // replayed) and asks the run what's still waiting.
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Bot, ChevronDown, ClipboardList, FolderOpen, GitBranch, ImagePlus, MessageCircleQuestion, MoreVertical, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, TriangleAlert, X } from "lucide-react";
+import { HandOverSheet, conversationOf } from "./bots";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { basename, editChanges, str, toBlocks } from "../../../src/features/agent/model";
 import type { AiProvider, ClaudeRunInfo } from "../../../src/lib/types";
@@ -195,6 +196,7 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
   const account = (providers.data ?? []).find((p) => p.id === providerId);
   const accountName = account ? (account.login ? `${account.name} · ${account.login}` : account.name) : "Claude Code";
   const [menu, setMenu] = useState(false);
+  const [handing, setHanding] = useState(false);
   const [end, setEnd] = useState(false);
   const [bypass, setBypass] = useState(false);
   // what's typed stays when this screen is left (one name while it's open: a send still on its way
@@ -393,10 +395,12 @@ export function ClaudeChat({ cwd, providerId, sessionId, runId, first, firstFile
         </div>
         <Row onClick={() => { setMenu(false); nav.push({ s: "files", dir: cwd, root: cwd }); }} icon={<FolderOpen className="size-4" />} title="Browse files" chevron />
         <Row onClick={() => { setMenu(false); nav.push({ s: "git", cwd }); }} icon={<GitBranch className="size-4" />} title="Changes & commit" meta="Git: diffs, commit and push" chevron />
+        {!readonly && onSession && <Row onClick={() => { setMenu(false); setHanding(true); }} icon={<Bot className="size-4" />} title="Hand over to a bot" meta="It goes on from where this chat stops" chevron />}
         {!watchOnly && <Row onClick={() => { setMenu(false); void asTerminal(); }} icon={<TerminalSquare className="size-4" />} title="Open as terminal" meta="The same session in Claude Code's own screen" chevron />}
         {!watchOnly && chat?.busy && <Row onClick={() => { setMenu(false); interrupt(); }} icon={<Square className="size-4" />} title="Stop the answer" />}
         {!watchOnly && !chat?.ended && <Row onClick={() => { setMenu(false); setEnd(true); }} icon={<X className="size-4 text-danger" />} title={<span className="text-danger">End chat</span>} />}
       </Sheet>
+      {onSession && <HandOverSheet open={handing} onClose={() => setHanding(false)} agent="Claude Code" title={title || ""} cwd={cwd} load={conversationOf(cwd, "claude", onSession)} />}
       <Confirm open={end} danger title="End this chat?" confirm="End chat" onCancel={() => setEnd(false)}
         onConfirm={() => { setEnd(false); void stopRun().then(() => nav.back()); }}>
         Claude Code stops on the computer. The conversation is kept: resume it from Session history.

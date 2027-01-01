@@ -1,4 +1,4 @@
-// A tab of the bots area: the project's team chat (its Admin) with the map and the memory, or one
+// A tab of the bots area: the project's Admin with the map and the memory, or one
 // bot's chat and settings. A project without a folder starts with choosing one.
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import clsx from "clsx";
@@ -10,16 +10,21 @@ import { useConnections } from "../../store/connections";
 import { useTabs } from "../../store/tabs";
 import { useComputers } from "../computers/store";
 import { basename } from "../files/format";
-import { act, loadState, openAdmin, openBot, useBots, type BotView } from "./store";
+import { act, loadState, openAdmin, openBot, useBots, type BotView as View } from "./store";
 import { Chat } from "./Chat";
 import { Details } from "./Details";
 import { MapView, type Placed } from "./MapView";
 import { MemoryView } from "./MemoryView";
 import { Setup } from "./Setup";
+import { TopicView } from "./TopicView";
 import { Dot, statusText } from "./parts";
 
 export default function BotsTab({ tab }: { tab: Tab }) {
   const t = tab as Extract<Tab, { type: "bots" }>;
+  return t.topic ? <TopicView tab={tab} topic={t.topic} /> : <BotView tab={tab} t={t} />;
+}
+
+function BotView({ tab, t }: { tab: Tab; t: Extract<Tab, { type: "bots" }> }) {
   const computer = t.computer ?? null;
   const states = useBots((s) => s.states);
   const error = useBots((s) => s.error);
@@ -38,10 +43,10 @@ export default function BotsTab({ tab }: { tab: Tab }) {
   if (!state) return <div className="flex h-full items-center justify-center text-muted">{error ?? <Spinner />}</div>;
   if (!bot) return <div className="flex h-full items-center justify-center text-muted">This bot isn't there any more.</div>;
 
-  const view: BotView = t.view ?? "chat";
-  const views: [BotView, string][] = computer ? [["chat", "Chat"]] : bot.admin ? [["chat", "Chat"], ["map", "Map and hours"], ["memory", "Memory"], ["setup", "Settings"]] : [["chat", "Chat"], ["setup", "Settings"]];
+  const view: View = t.view ?? "chat";
+  const views: [View, string][] = computer ? [["chat", "Chat"]] : bot.admin ? [["chat", "Chat"], ["map", "Map and hours"], ["memory", "Memory"], ["setup", "Settings"]] : [["chat", "Chat"], ["setup", "Settings"]];
   const others = placed.filter((p) => !p.bot.admin);
-  const team = bot.admin ? others.filter((p) => p.computer === computer).map((p) => p.bot) : [];
+  const team = bot.admin && !computer ? others : [];
   const away = others.filter((p) => p.computer !== computer).length;
   return (
     <div className="flex h-full min-h-0 flex-col">

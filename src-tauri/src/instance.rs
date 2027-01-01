@@ -81,6 +81,19 @@ fn read_run_file(dir: &Path) -> Option<RunFile> {
     serde_json::from_slice(&std::fs::read(run_file(dir)).ok()?).ok()
 }
 
+/// A `devcat serve` of this data folder that runs now, other than this process: who, and its version.
+pub fn serving(dir: &Path) -> Option<(Holder, String)> {
+    let r = read_run_file(dir).filter(|r| r.pid != std::process::id())?;
+    let h = process(r.pid).filter(|h| h.devcat)?;
+    Some((Holder { serve: true, version: Some(r.version.clone()), ..h }, r.version))
+}
+
+/// Is version `a` before `b`? (What can't be read isn't.)
+pub fn older(a: &str, b: &str) -> bool {
+    let n = |v: &str| v.trim_start_matches('v').split(['-', '+']).next().and_then(|v| v.split('.').map(|p| p.parse::<u32>().ok()).collect::<Option<Vec<_>>>());
+    matches!((n(a), n(b)), (Some(a), Some(b)) if a < b)
+}
+
 /// Who holds `port`, or failing that the `devcat serve` noted in `dir` (another port).
 pub fn find(dir: &Path, port: u16) -> Option<Holder> {
     let me = std::process::id();
@@ -298,6 +311,12 @@ mod tests {
         assert!(is_devcat("devcat"));
         assert!(!is_devcat("devcat-helper"));
         assert!(!is_devcat("nginx"));
+    }
+
+    #[test]
+    fn versions() {
+        assert!(older("0.36.0", "0.45.0") && older("0.9.0", "0.10.0") && older("0.45.0", "v0.45.1"));
+        assert!(!older("0.45.0", "0.45.0") && !older("1.0.0", "0.45.0") && !older("dev", "0.45.0"));
     }
 
     #[test]

@@ -20,7 +20,7 @@ const bot = (id: string, name: string, x: object) => ({
 
 const bots = [
   bot("admin-pshop", "Admin", { admin: true, role: "Makes the bots of this project with you, gives them work, and tells you how it goes." }),
-  bot("b-mira", "Mira", { role: "Builds features and fixes bugs in the storefront.", instructions: "Keep pull requests small. Put the reason in the description.", status: "working", job: "j-mira", doing: "Bash npm test -- cart", writing: "The cart total is right now. Running the whole test suite once more before I take the screenshot.", plans: [{ id: "p1", text: "Look at the failing checks of our pull requests and fix them", schedule: { kind: "every", minutes: 60 }, enabled: true, nextMs: NOW + 25 * 60_000 }] }),
+  bot("b-mira", "Mira", { role: "Builds features and fixes bugs in the storefront.", instructions: "Keep pull requests small. Put the reason in the description.", status: "working", job: "j-mira", doing: "Bash npm test -- cart", agents: ["Check the checkout page for the same problem"], writing: "The cart total is right now. Running the whole test suite once more before I take the screenshot.", plans: [{ id: "p1", text: "Look at the failing checks of our pull requests and fix them", schedule: { kind: "every", minutes: 60 }, enabled: true, nextMs: NOW + 25 * 60_000 }] }),
   bot("b-otto", "Otto", { last: { at: min(75), text: "May I merge #219? It's approved and every check passes.", from: "bot" }, role: "Reviews every open pull request against our checklist.", status: "asks", needs: 1, telegram: { ...tg, enabled: true, username: "@acme_otto_bot", chat: "1", chatName: "Sam" }, telegramNow: { ...none, hasToken: true, running: true } }),
   bot("b-juno", "Juno", { role: "Watches the staging site and writes a report every Monday.", hours: { from: "06:00", to: "22:00", days: [1, 2, 3, 4, 5] }, plans: [{ id: "p2", text: "Write the weekly report and send it as a PDF", schedule: { kind: "daily", time: "09:00", days: [1] }, enabled: true, nextMs: NOW + 40 * 3600_000 }] }),
 ];
@@ -67,6 +67,28 @@ const steps = [
   { at: min(9), kind: "tool", text: "Bash npm test -- cart" }, { at: min(9), kind: "output", text: " PASS  src/cart/store.test.ts\n  cart\n    ✓ keeps the discount after a reload (12 ms)\n    ✓ adds an item (3 ms)\n    ✓ removes an item (2 ms)\n    ✓ counts the total (2 ms)\n\nTests: 4 passed, 4 total\nTime:  1.3 s\nRan all test suites matching /cart/." },
   { at: min(4), kind: "tool", text: "mcp__devcat__bot_screenshot http://localhost:5173/cart" },
 ];
+/** The agents the demo's task has started: one is done, one works. */
+const agentSteps = [
+  { at: min(12), kind: "agent", text: "Find where the discount is read", agent: "g1" }, { at: min(12), kind: "tool", text: "Grep discount", agent: "g1" }, { at: min(11.6), kind: "output", text: "src/cart/Total.tsx:14\nsrc/cart/store.ts:3\nsrc/checkout/Summary.tsx:41", agent: "g1" },
+  { at: min(11.2), kind: "text", text: "Three places read it. Only `store.ts` writes it.", agent: "g1" }, { at: min(11.1), kind: "agentEnd", text: "done", agent: "g1" },
+  { at: min(5), kind: "agent", text: "Check the checkout page for the same problem", agent: "g2" }, { at: min(4), kind: "tool", text: "Read src/checkout/Summary.tsx", agent: "g2" },
+];
+/** What the bots work on together. */
+const t = (id: string, name: string, of: string[], at: number, x: object = {}) => ({ id, projectId: "p-shop", project: "Acme Shop", name, was: [], bots: of.map((b) => ({ id: b, name: me(b).name, computer: "" })), createdAt: min(9000), at: min(at), jobs: [] as string[], needs: 0, ...x });
+const topics = [t("t-cart", "Checkout", ["admin-pshop", "b-mira", "b-otto"], 4, { jobs: ["j-mira"] }), t("t-rel", "Release 2.4", ["admin-pshop", "b-otto"], 75, { needs: 1 }), t("t-stage", "Staging", ["b-juno", "b-mira"], 1700)];
+const inTopic: Record<string, [string, ReturnType<typeof it>][]> = {
+  "t-cart": [
+    ["admin-pshop", it("g1", 15, me("admin-pshop"), "task", handover.task, { to: "Mira", toId: "b-mira" }, "", "j11")],
+    ["b-mira", it("m1", 15, me("admin-pshop"), "task", handover.task, { handover }, "", "j-mira")],
+    ["b-mira", it("m2", 14, me("b-mira"), "say", "Understood: the discount has to survive a reload. I'll save it with the cart, add a test, and show you the page.", null, "", "j-mira")],
+    ["b-otto", it("g4", 9, me("b-mira"), "task", "Look at my branch cart-discount: is saving it in local storage fine for guests too?", null, "", "j4")],
+    ["b-otto", it("g5", 7, me("b-otto"), "text", "Yes, for guests too: nothing personal is in it. Clear it when the order is placed, or the next order starts with the old discount.", null, "", "j4")],
+    ["b-mira", it("g6", 7, me("b-otto"), "text", "Yes, for guests too: nothing personal is in it. Clear it when the order is placed, or the next order starts with the old discount.", { about: "Look at my branch" }, "", "j-mira")],
+    ["b-mira", it("m3", 4, me("b-mira"), "file", "The cart after a reload: the discount is still there.", { file: "shot.png", name: "screenshot.png", size: 48213, image: true }, "", "j-mira")],
+  ],
+  "t-rel": [["b-otto", it("g7", 80, me("admin-pshop"), "task", "Review #219 and merge it when it's fine", null, "", "j5")], ["b-otto", chats["b-otto"][0]], ["b-otto", chats["b-otto"][1]]],
+  "t-stage": [["b-juno", it("g8", 1701, me("b-mira"), "task", "Is the new menu live on staging?", null, "", "j8")], ["b-juno", it("g9", 1700, me("b-juno"), "text", "Yes, since 9:40. Two links in it lead to a 404: /sale and /gifts.", null, "", "j8")]],
+};
 const settings = { notify: "all", notifyBots: {} as Record<string, string>, keepAlive: true };
 
 /** A picture to show: a small cart page. */
@@ -91,13 +113,17 @@ export function demoBots(cmd: string, a: Record<string, unknown>, emit: Emit): u
   const id = String(a.bot ?? "");
   const b = bots.find((x) => x.id === id) as (typeof bots)[0] & Record<string, unknown> | undefined;
   switch (cmd) {
-    case "state": return { bots: bots.map((x) => ({ ...x })), jobs, limits: {}, settings: { ...settings }, others: [], keptAlive: true, running: true, version: "demo" };
+    case "state": return { bots: bots.map((x) => ({ ...x })), jobs, topics: topics.map((x) => ({ ...x })), limits: {}, settings: { ...settings }, others: typeof location !== "undefined" && new URLSearchParams(location.search).has("others") ? [{ computer: "", name: "Office Mac", bots: [{ name: "Rex", role: "Nightly checks", project: "Acme Shop", status: "working", admin: false }], heardAt: NOW, waiting: 0 }] : [], keptAlive: true, running: true, version: "demo" };
     case "chat": return { items: a.before ? [] : [...(chats[id] ?? [])], more: false };
-    case "log": return { job: jobs.find((j) => j.id === a.job) ?? jobs[0], steps, total: steps.length, session: { id: "demo", folder: "/tmp/devcat-demo/storefront" } };
+    case "log": return { job: jobs.find((j) => j.id === a.job) ?? jobs[0], steps: a.job === "j-mira" ? [...steps, ...agentSteps].sort((x, y) => x.at - y.at) : steps, total: steps.length, session: { id: "demo", folder: "/tmp/devcat-demo/storefront" } };
+    case "topic": return { items: a.before ? [] : (inTopic[String(a.topic)] ?? []).map(([bot, item]) => ({ bot, item })), more: false };
+    case "topic_rename": { const x = topics.find((y) => y.id === a.topic); if (x) { x.was = [...x.was, x.name] as never[]; x.name = String(a.name); } emit("bots-event", { type: "state" }); return a.topic; }
+    case "topic_hide": topics.splice(topics.findIndex((y) => y.id === a.topic), 1); emit("bots-event", { type: "state" }); return null;
+    case "hand_over": { const c = a.chat as { task: string; agent: string; title: string }; const mine = { ...it(`s${Date.now()}`, 0, you(), "text", c.task || "Go on with this from where the chat stops.", { handed: { agent: c.agent, title: c.title, file: "x.md" } }), at: Date.now() }; (chats[id] ??= []).push(mine); say(id, mine); return null; }
     case "file": return { data: a.file === "shot.png" ? shot() : "" };
     case "send": {
       const mine = { ...it(`s${Date.now()}`, 0, you(), "text", String(a.text)), at: Date.now() };
-      (chats[id] ??= []).push(mine); say(id, mine);
+      (chats[id] ??= []).push(mine); if (a.topic) inTopic[String(a.topic)]?.push([id, mine]); say(id, mine);
       setTimeout(() => { const r = { ...it(`r${Date.now()}`, 0, me(id), "text", "On it. I'll write here when it's done."), at: Date.now() }; chats[id].push(r); say(id, r); }, 900);
       return null;
     }

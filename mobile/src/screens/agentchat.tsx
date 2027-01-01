@@ -7,6 +7,7 @@ import {
   ArrowDown, ArrowUp, Ban, BookOpen, Bot, Brain, Check, ChevronDown, ChevronRight, Cpu, File as FileIcon, FilePen, FileText, FolderOpen, GitBranch, Layers, MessageCircleQuestion, MoreVertical, Paperclip, Plug,
   ClipboardList, Clock, Ghost, Shield, ShieldAlert, ShieldCheck, ShieldOff, Square, TerminalSquare, SquareTerminal, TriangleAlert, Webhook, X,
 } from "lucide-react";
+import { HandOverSheet, conversationOf } from "./bots";
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   PLAN_READY, POLICIES, SUBAGENT, SUGGESTIONS, ZERO, alwaysAllow, byRule, applyAll, approvalTitle, basename, contextWindow, describe, diffRows, editChanges, editedFiles, fmtDuration, fmtTokens, helperProgress, hookLabel, itemsFromLog, lastContext, planOutcome, planStart, retryLabel, shellsLabel, str, summarize, toBlocks, whyAsks, writing,
@@ -149,6 +150,7 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
   const policy = chat?.policy ?? chosenPolicy;
   const [models, setModels] = useState<AgentModel[]>([]);
   const [menu, setMenu] = useState(false);
+  const [handing, setHanding] = useState(false);
   const [end, setEnd] = useState(false);
   // what's typed stays when this screen is left (a ghost chat's goes with it)
   const self = useRef(top());
@@ -312,10 +314,12 @@ export function AgentChat({ cwd, providerId, sessionId, first, firstFiles, ghost
         {chat && <ContextDetails chat={chat} models={models} />}
         {!ghost && <Row onClick={() => { setMenu(false); nav.push({ s: "files", dir: cwd, root: cwd }); }} icon={<FolderOpen className="size-4" />} title="Browse files" chevron />}
         {!ghost && <Row onClick={() => { setMenu(false); nav.push({ s: "git", cwd }); }} icon={<GitBranch className="size-4" />} title="Changes & commit" meta="Git: diffs, commit and push" chevron />}
+        {!readonly && !ghost && chat && <Row onClick={() => { setMenu(false); setHanding(true); }} icon={<Bot className="size-4" />} title="Hand over to a bot" meta="It goes on from where this chat stops" chevron />}
         {!readonly && !ghost && <Row onClick={() => { setMenu(false); void openTerminal(); }} icon={<TerminalSquare className="size-4" />} title="Open a terminal here" meta={cwd} chevron />}
         {!readonly && chat?.busy && <Row onClick={() => { setMenu(false); stop(); }} icon={<Square className="size-4" />} title="Stop the agent" />}
         {!readonly && fromPhone && <Row onClick={() => { setMenu(false); setEnd(true); }} icon={<X className="size-4 text-danger" />} title={<span className="text-danger">End chat</span>} />}
       </Sheet>
+      {chat && !ghost && <HandOverSheet open={handing} onClose={() => setHanding(false)} agent="DevCat Agent" title={chat.title || ""} cwd={cwd} load={conversationOf(cwd, "agent", chat.sessionId)} />}
       <Confirm open={end} danger title="End this chat?" confirm="End chat" onCancel={() => setEnd(false)}
         onConfirm={() => { setEnd(false); if (chat) void host("agent_close", { sessionId: chat.sessionId }).then(() => nav.back()).catch(toastErr); }}>
         {ghost ? "It stops on the computer, and everything of it is deleted." : "It stops on the computer. The conversation is kept: resume it from Session history."}

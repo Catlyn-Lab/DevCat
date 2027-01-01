@@ -29,7 +29,7 @@ pub fn init(data: PathBuf) {
     let _ = DATA.set(data);
 }
 
-pub(super) fn data() -> AppResult<&'static PathBuf> {
+pub(crate) fn data() -> AppResult<&'static PathBuf> {
     DATA.get().ok_or_else(|| AppError::msg("The bots aren't set up"))
 }
 
