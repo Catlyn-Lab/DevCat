@@ -277,6 +277,8 @@ struct Builder {
     /// Here-documents whose text starts after the next newline: where their redirect is, and the
     /// delimiter.
     heredocs: Vec<(usize, usize, usize, String)>,
+    /// The pipelines of the `( … )` group that just closed: what follows `|` reads their output.
+    group: Vec<Vec<Cmd>>,
 }
 
 impl Builder {
@@ -320,8 +322,21 @@ impl Builder {
     }
     fn end_pipeline(&mut self, b: &mut Budget) -> Result<(), TooComplex> {
         self.end_cmd(b)?;
-        if !self.pipe.is_empty() {
-            self.script.pipelines.push(std::mem::take(&mut self.pipe));
+        let group = std::mem::take(&mut self.group);
+        if self.pipe.is_empty() {
+            return Ok(());
+        }
+        let pipe = std::mem::take(&mut self.pipe);
+        // (first as it's written: `heredocs` counts on its place)
+        self.script.pipelines.push(pipe.clone());
+        // `(curl x; ls) | sh` is also `curl x | sh` and `ls | sh`
+        for mut from in group {
+            from.extend(pipe.iter().cloned());
+            b.commands += from.len();
+            if b.commands > MAX_COMMANDS {
+                return Err(TooComplex);
+            }
+            self.script.pipelines.push(from);
         }
         Ok(())
     }
@@ -329,6 +344,11 @@ impl Builder {
     fn in_case(&self) -> bool {
         let last = self.word.as_ref().or(self.cmd.words.last());
         last.is_some_and(|w| w.text == "in" && !w.quoted) && self.cmd.words.iter().any(|w| w.text == "case" && !w.quoted)
+    }
+    /// Whether a `(` here opens a group after a keyword (`do (…)`), which sh reads like one that
+    /// stands alone. Only words that never come before PowerShell's `(…)`, as `if` and `while` do.
+    fn after_keyword(&self) -> bool {
+        matches!(self.cmd.words.as_slice(), [w] if !w.quoted && w.subs.is_empty() && matches!(w.text.as_str(), "do" | "then" | "else"))
     }
     /// After a newline: the lines of each waiting here-document, up to its delimiter.
     fn read_heredocs(&mut self, s: &[char], i: &mut usize) {
@@ -366,8 +386,8 @@ fn lex(s: &[char], i: &mut usize, b: &mut Budget, depth: usize, closer: Option<c
         return Err(TooComplex);
     }
     let mut w = Builder::default();
-    // `( … )` groups opened inside this level
-    let mut parens = 0usize;
+    // `( … )` groups opened inside this level: how many pipelines there were before each
+    let mut parens: Vec<usize> = vec![];
     while *i < s.len() {
         let c = s[*i];
         let next = s.get(*i + 1).copied();
@@ -421,10 +441,10 @@ fn lex(s: &[char], i: &mut usize, b: &mut Budget, depth: usize, closer: Option<c
                 w.redir = Some(op);
                 *i += op.len();
             }
-            '(' if (w.word.is_none() && w.cmd.words.is_empty() && w.redir.is_none()) || w.in_case() => {
+            '(' if (w.word.is_none() && w.redir.is_none() && (w.cmd.words.is_empty() || w.after_keyword())) || w.in_case() => {
                 // a subshell: its commands are this level's. (So is what follows a pattern's `)`.)
                 w.end_pipeline(b)?;
-                parens += 1;
+                parens.push(w.script.pipelines.len());
                 *i += 1;
             }
             '(' => {
@@ -440,10 +460,12 @@ fn lex(s: &[char], i: &mut usize, b: &mut Budget, depth: usize, closer: Option<c
             ')' => {
                 w.end_pipeline(b)?;
                 *i += 1;
-                if parens == 0 && closer == Some(')') {
+                if parens.is_empty() && closer == Some(')') {
                     return Ok(w.script);
                 }
-                parens = parens.saturating_sub(1);
+                if let Some(from) = parens.pop() {
+                    w.group = w.script.pipelines[from..].to_vec();
+                }
             }
             '`' => {
                 *i += 1;
