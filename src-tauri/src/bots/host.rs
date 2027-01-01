@@ -7,7 +7,8 @@ use super::model::*;
 use crate::error::{AppError, AppResult};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -106,6 +107,21 @@ async fn run(data: &Path) -> i32 {
     eprintln!("bots {} started", info.version);
     tokio::spawn(engine.clone().run());
     super::telegram::follow(&engine);
+    let beats = Arc::new(AtomicU64::new(0));
+    let (e, b) = (engine.clone(), beats.clone());
+    tokio::spawn(async move {
+        loop {
+            e.alive();
+            b.fetch_add(1, Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    });
+    std::thread::spawn(move || {
+        watch(&beats, Duration::from_secs(5), 24);
+        eprintln!("the bots hang: starting anew");
+        // an error to the login service, which starts it again (without one, the next call does)
+        std::process::exit(3);
+    });
     let token = info.token.clone();
     tokio::spawn(async move {
         loop {
@@ -131,6 +147,18 @@ async fn run(data: &Path) -> i32 {
     engine.close().await;
     crate::agent::shutdown_all();
     code
+}
+
+/// Returns once `beats` stood still for `n` looks in a row. Looks are counted, not time: a computer
+/// that slept isn't a process that hangs.
+fn watch(beats: &AtomicU64, every: Duration, n: u32) {
+    let (mut last, mut still) = (u64::MAX, 0);
+    while still < n {
+        std::thread::sleep(every);
+        let now = beats.load(Ordering::Relaxed);
+        still = if now == last { still + 1 } else { 0 };
+        last = now;
+    }
 }
 
 async fn asked_to_end() {
@@ -390,6 +418,22 @@ async fn handle_it(cmd: &str, a: Value) -> AppResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_that_hangs_is_noticed_and_one_that_works_is_not() {
+        let beats = Arc::new(AtomicU64::new(0));
+        let (b, (tx, rx)) = (beats.clone(), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            watch(&b, Duration::from_millis(50), 10);
+            let _ = tx.send(());
+        });
+        for _ in 0..80 {
+            beats.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(rx.recv_timeout(Duration::from_secs(10)).is_ok());
+    }
 
     #[test]
     fn a_patch_changes_only_what_it_may() {

@@ -11,7 +11,7 @@ import { Markdown } from "../claude/Markdown";
 import { basename } from "../files/format";
 import type { Placed } from "./MapView";
 import { botsApi, type Answer, type Bot, type Item, type Told, type Where } from "./api";
-import { actOn, chatKey, loadChat, sendTo, showChat, useBots } from "./store";
+import { actOn, chatKey, loadChat, look, sendTo, showChat, useBots, useUnreachable } from "./store";
 import { OUTCOME, agentName, agentsText, changes, hm, onTheWay, plainTool, request, waitsAt, waitsText, type Room, type Sending } from "./logic";
 import { useFollow } from "./follow";
 import { FileCard } from "./parts";
@@ -29,6 +29,7 @@ export function Chat({ bot, computer, team, onDetails, starters }: { bot: Bot; c
   const sending = onTheWay(items, useBots((s) => s.sending[key]) ?? NONE);
   const { scroller, inner, up, toEnd, hold, onScroll } = useFollow([items.length, items[items.length - 1]?.state, live, bot.status, sending.length]);
   const card = waitsAt(bot, items);
+  const away = useUnreachable(computer);
 
   const working = bot.job && (bot.status === "working" || bot.status === "asks");
   return (
@@ -36,7 +37,7 @@ export function Chat({ bot, computer, team, onDetails, starters }: { bot: Bot; c
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-4" onScroll={onScroll}>
         <div ref={inner} className="mx-auto flex max-w-[740px] flex-col gap-3 py-5">
           {chat?.more && <Button size="sm" variant="ghost" className="self-center" onClick={() => void loadChat(computer, bot.id, true)}>Earlier messages</Button>}
-          {!chat?.loaded ? <Spinner className="self-center" /> : items.length === 0 ? <Welcome bot={bot} /> : items.map((i, n) => (
+          {!chat?.loaded ? !away && <Spinner className="self-center" /> : items.length === 0 ? <Welcome bot={bot} /> : items.map((i, n) => (
             <div key={i.id} data-entry={i.id} className="flex flex-col gap-3">
               {(n === 0 || day(items[n - 1].at) !== day(i.at)) && <div className="self-center text-[11px] text-faint">{dayLabel(i.at)}</div>}
               <Entry item={i} bot={bot} computer={computer} onDetails={onDetails} last={items[n + 1]?.job !== i.job && i.job !== bot.job} first={n === 0 || items[n - 1].from.id !== i.from.id || items[n - 1].from.kind !== i.from.kind} />
@@ -47,6 +48,7 @@ export function Chat({ bot, computer, team, onDetails, starters }: { bot: Bot; c
         </div>
       </div>
       {up && <button title="To the newest message" className="absolute bottom-36 left-1/2 flex size-7 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-raised text-muted shadow-lg hover:text-fg" onClick={toEnd}><ArrowDown className="size-4" /></button>}
+      {away && computer && <Away text={away} onRetry={() => look(computer)} />}
       {card && (bot.queued > 0 || up) && <Waits text={waitsText(bot)} onShow={() => { hold(); inner.current?.querySelector(`[data-entry="${card.id}"]`)?.scrollIntoView({ block: "center" }); }} />}
       <Composer bot={bot} computer={computer} team={team} starters={items.length < 3 ? starters : []} last={items[items.length - 1]?.id ?? null} />
     </div>
@@ -61,6 +63,18 @@ export const OnTheWay = ({ list }: { list: Sending[] }) => <>{list.map((s) => (
     <span className="text-[11px] text-faint">Sending…</span>
   </div>
 ))}</>;
+
+/** The bot's computer can't be reached: said where they write, with what to do. */
+function Away({ text, onRetry }: { text: string; onRetry: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="shrink-0 px-4 pb-2">
+      <div className="mx-auto flex max-w-[740px] items-center gap-2 rounded-lg border border-warn/50 bg-warn/5 px-3 py-1.5 text-xs">
+        <TriangleAlert className="size-4 shrink-0 text-warn" /><span className="selectable min-w-0 flex-1">{text}</span><Button size="sm" loading={busy} onClick={() => { setBusy(true); void onRetry().finally(() => setBusy(false)); }}>Try again</Button>
+      </div>
+    </div>
+  );
+}
 
 /** The bot stands still until the user answers: said where they write, since the card may be far up. */
 export const Waits = ({ text, onShow }: { text: string; onShow: () => void }) => (
