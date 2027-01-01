@@ -147,13 +147,47 @@ export function rooms(states: Record<string, Pick<BotsState, "bots" | "topics">>
   return out.map(({ names: _, ...r }) => ({ ...r, members: r.members.filter((m, n) => m.id ? true : !r.members.some((o, k) => same(o.name, m.name) && (o.id ? o.computer !== m.computer : k < n))).sort((a, b) => Number(b.admin) - Number(a.admin)) })).sort((a, b) => b.at - a.at);
 }
 
-/** A topic's newest page, read again: what was loaded before it stays above. */
-export function newest(old: { items: Said[]; more: boolean } | undefined, page: { items: Said[]; more: boolean }): { items: Said[]; more: boolean } {
-  const ids = new Set(page.items.map((x) => x.item.id));
+interface Page<T> { items: T[]; more: boolean }
+function again<T>(old: Page<T> | undefined, page: Page<T>, id: (x: T) => string): Page<T> {
+  const ids = new Set(page.items.map(id));
   // (nothing in common: more came than fits a page, and a gap must not look like the whole talk)
-  if (!old?.items.some((x) => ids.has(x.item.id))) return page;
-  const above = old.items.slice(0, old.items.findIndex((x) => ids.has(x.item.id)));
-  return { items: [...above, ...page.items], more: above.length ? old.more : page.more };
+  const from = old?.items.findIndex((x) => ids.has(id(x))) ?? -1;
+  if (!old || from < 0) return page;
+  // (an entry that is as it was stays the same object: it isn't drawn again)
+  const was = new Map(old.items.slice(from).map((x) => [id(x), x]));
+  const items = page.items.map((x) => { const o = was.get(id(x)); return o && JSON.stringify(o) === JSON.stringify(x) ? o : x; });
+  return { items: [...old.items.slice(0, from), ...items], more: from ? old.more : page.more };
+}
+/** A topic's newest page, read again: what was loaded before it stays above. */
+export const newest = (old: Page<Said> | undefined, page: Page<Said>): Page<Said> => again(old, page, (x) => x.item.id);
+/** The same for a bot's own chat. */
+export const newestOf = (old: Page<Item> | undefined, page: Page<Item>): Page<Item> => again(old, page, (x) => x.id);
+
+// ------------------------------------------------------------------ what the user sent, and what waits for them
+
+/** A message on its way to a bot. `after`: the chat's last entry when it was sent. */
+export interface Sending { id: string; text: string; after: string | null }
+/** Those that aren't in the chat yet. */
+export function onTheWay(items: Item[], sending: Sending[]): Sending[] {
+  return sending.filter((s) => !items.slice(s.after ? items.findIndex((i) => i.id === s.after) + 1 : 0).some((i) => i.from.kind === "user" && i.text === s.text));
+}
+
+/** The paired computer another one calls `name`; none when it isn't paired, or two have that name. */
+export function pairedAs(machines: { id: string; name: string }[], name: string, not?: string): string | undefined {
+  const fit = machines.filter((m) => m.id !== not && same(m.name, name));
+  return fit.length === 1 ? fit[0].id : undefined;
+}
+
+/** The card a bot waits at in the middle of a task: nothing else it was given starts before the answer. */
+export const waitsAt = (bot: Pick<Bot, "job" | "status">, items: Item[]): Item | undefined => (bot.status === "asks" && bot.job ? items.find((i) => i.state === "open" && i.job === bot.job && i.data?.live) : undefined);
+export const waitsText = (bot: Pick<Bot, "name" | "queued">) => `${bot.name} waits for your answer${bot.queued ? `. ${bot.queued === 1 ? "Your next message starts" : `${bot.queued} things start`} after it` : ""}`;
+
+/** What a bot asks to do, in words; the command behind it is for who wants to look. `plain`: there are words for it. */
+export function request(i: Pick<Item, "text" | "data">): { title: string; code: string; plain: boolean } {
+  const d = i.data ?? {};
+  const code: string = d.run ?? d.detail ?? "";
+  const words: string = d.run ? (i.text === "May I run this?" ? "" : i.text) : d.purpose ?? "";
+  return { title: words || (d.run || d.tool === "Bash" || d.tool === "shell" ? "May I run this command?" : "May I do this?"), code, plain: !!words };
 }
 
 export interface RoomEntry extends Said { computer: string }

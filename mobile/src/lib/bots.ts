@@ -3,9 +3,9 @@
 // switching off are `bots_write` (full access). How bots are set up stays at the computer.
 import { create } from "zustand";
 import type { Answer, BotsState, Handed, Item, JobLog, Said, Tell } from "../../../src/features/bots/api";
-import { newest, withItem } from "../../../src/features/bots/logic";
+import { newest, newestOf, withItem } from "../../../src/features/bots/logic";
 import { errMsg, onConn, onEvent } from "./rpc";
-import { host, toastErr, useApp } from "./store";
+import { host, selectMachine, toastErr, useApp } from "./store";
 
 const read = <T,>(cmd: string, args: Record<string, unknown> = {}) => host<T>("bots_read", { cmd, args });
 const write = <T,>(cmd: string, args: Record<string, unknown> = {}) => host<T>("bots_write", { cmd, args });
@@ -54,15 +54,20 @@ export async function loadBots() {
   }
 }
 
-export async function loadChat(bot: string, older = false) {
+/** Entries told by events, by chat: an answer that was on its way meanwhile lacks them. */
+const told: Record<string, number> = {};
+export async function loadChat(bot: string, older = false, quiet = false) {
   const machine = useApp.getState().current;
   const first = older ? useBots.getState().chats[bot]?.items[0]?.id : undefined;
   try {
-    const r = await read<{ items: Item[]; more: boolean }>("chat", { bot, before: first ?? null, limit: 40 });
+    const page = (before: string | null) => read<{ items: Item[]; more: boolean }>("chat", { bot, before, limit: 40 });
+    const n = told[bot];
+    let r = await page(first ?? null);
+    if (!older && told[bot] !== n) r = await page(null);
     if (useApp.getState().current !== machine) return;
-    useBots.setState((x) => ({ chats: { ...x.chats, [bot]: { items: older ? [...r.items, ...(x.chats[bot]?.items ?? [])] : r.items, more: r.more } } }));
+    useBots.setState((x) => ({ chats: { ...x.chats, [bot]: older ? { items: [...r.items, ...(x.chats[bot]?.items ?? [])], more: r.more } : newestOf(x.chats[bot], r) } }));
   } catch (e) {
-    toastErr(e);
+    if (!quiet) toastErr(e);
   }
 }
 
@@ -94,24 +99,58 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 function soon() {
   timer ??= setTimeout(() => { timer = undefined; void loadBots(); }, 250);
 }
-const again = () => Object.keys(useBots.getState().chats).forEach((b) => void loadChat(b));
+/** The chat on the screen. */
+const open = new Set<string>();
+export function showChat(bot: string) {
+  open.add(bot);
+  void loadChat(bot);
+  return () => void open.delete(bot);
+}
+/** Read the bots again, with what is open. */
+export const look = () => Promise.all([loadBots(), ...[...open].map((b) => loadChat(b, false, true)), ...Object.keys(useBots.getState().rooms).map((t) => loadRoom(t))]).then(() => {});
+/** The computers whose bots tell what changes. One with DevCat 0.46.0 or older doesn't: it's asked more often. */
+const tells = new Set<string>();
 
 let started = false;
 export function startBots() {
   if (started) return;
   started = true;
   onEvent<Ev>("bots-event", (e, machine) => {
+    tells.add(machine);
     if (machine !== useApp.getState().current) return;
-    if (e.type === "state") { soon(); roomsSoon(); if (e.lagged) again(); return; }
+    if (e.type === "state") { soon(); roomsSoon(); if (e.lagged) void look(); return; }
     if (e.type === "live") return useBots.setState((x) => ({ live: { ...x.live, [e.bot]: { writing: e.writing, doing: e.doing, agents: e.agents } } }));
+    told[e.bot] = (told[e.bot] ?? 0) + 1;
     soon();
     roomsSoon();
     useBots.setState((x) => (x.chats[e.bot] ? { chats: { ...x.chats, [e.bot]: { ...x.chats[e.bot], items: withItem(x.chats[e.bot].items, e.item) } }, live: { ...x.live, [e.bot]: { ...x.live[e.bot], writing: "", doing: x.live[e.bot]?.doing ?? "" } } } : x));
   });
   // connected (again): what happened meanwhile
-  onConn((id, state) => { if (state === "online" && id === useApp.getState().current) { void loadBots(); again(); roomsSoon(); } });
+  onConn((id, state) => { if (state === "online" && id === useApp.getState().current) void look(); });
   useApp.subscribe((s, was) => { if (s.current !== was.current) void loadBots(); });
   void loadBots();
+  let asking = false;
+  setInterval(() => {
+    const { current: c, conn } = useApp.getState();
+    const shown = open.size > 0 || Object.keys(useBots.getState().rooms).length > 0;
+    if (asking || !c || tells.has(c) || !shown || conn[c]?.state !== "online" || document.visibilityState !== "visible") return;
+    asking = true;
+    void look().finally(() => { asking = false; });
+  }, 3000);
+}
+
+/** Look at another paired computer, and find a bot there by its name (the computer before knows no more of it).
+ *  Null: the user went on to another computer meanwhile. */
+export async function openOn(machine: string, b: { name: string; project: string; admin: boolean }): Promise<string | null> {
+  selectMachine(machine);
+  const here = () => useApp.getState().current === machine;
+  await loadBots();
+  if (!here()) return null;
+  const { state, error, unknown } = useBots.getState();
+  const same = (x: string, y: string) => x.toLowerCase() === y.toLowerCase();
+  const found = state?.bots.find((x) => same(x.project, b.project) && (b.admin ? x.admin : !x.admin && same(x.name, b.name)));
+  if (!found) throw new Error(unknown ? "DevCat on that computer is too old for bots: update it there" : error ?? `${b.name} isn't there any more`);
+  return found.id;
 }
 
 /** Read everything that is shown again. */

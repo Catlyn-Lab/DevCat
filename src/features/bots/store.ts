@@ -10,7 +10,7 @@ import { openTab, useTabs } from "../../store/tabs";
 import { loadProviders, useProviders } from "../claude/providers";
 import { shownState, useComputers } from "../computers/store";
 import { botsApi, type Account, type Bot, type BotsState, type Item, type Said, type Step, type Where } from "./api";
-import { newest, withItem, type Room } from "./logic";
+import { newest, newestOf, withItem, type Room, type Sending } from "./logic";
 
 export interface Chat { items: Item[]; more: boolean; loaded: boolean }
 interface Store {
@@ -23,6 +23,8 @@ interface Store {
   rooms: Record<string, { items: Said[]; more: boolean; error?: string }>;
   chats: Record<string, Chat>;
   live: Record<string, { writing: string; doing: string; agents?: string[] }>;
+  /** Messages on their way, by chat or topic. */
+  sending: Record<string, Sending[]>;
   /** Dialogs: bots found on this computer. */
   finding: boolean;
   /** A chat that is handed to a bot. */
@@ -30,7 +32,7 @@ interface Store {
 }
 /** A chat of the user with an agent. `computer`: where it is ("" = here). `load`: its text, without secrets. */
 export interface Handing { agent: string; title: string; folder: string; branch: string; computer: string; computerName: string; load: () => Promise<{ markdown: string; messages: number; folder?: string; agent?: string }> }
-export const useBots = create<Store>(() => ({ states: {}, error: null, refreshing: false, rooms: {}, chats: {}, live: {}, finding: false, handing: null }));
+export const useBots = create<Store>(() => ({ states: {}, error: null, refreshing: false, rooms: {}, chats: {}, live: {}, sending: {}, finding: false, handing: null }));
 
 const at = (c: Where) => c ?? "";
 export const chatKey = (c: Where, bot: string) => `${at(c)}/${bot}`;
@@ -94,23 +96,66 @@ function soon(c: Where) {
   timers[k] ??= setTimeout(() => { delete timers[k]; void loadState(c); }, 150);
 }
 
+/** How many entries of a chat were told by events: an answer that was on its way meanwhile lacks them. */
+const told: Record<string, number> = {};
 export async function loadChat(c: Where, bot: string, older = false, quiet = false) {
   const key = chatKey(c, bot);
   const had = useBots.getState().chats[key];
   try {
-    const r = await botsApi.chat(c, bot, older ? had?.items[0]?.id : undefined);
+    const n = told[key];
+    let r = await botsApi.chat(c, bot, older ? had?.items[0]?.id : undefined);
+    if (!older && told[key] !== n) r = await botsApi.chat(c, bot);
     useBots.setState((x) => {
-      const items = older ? [...r.items, ...(x.chats[key]?.items ?? [])] : r.items;
-      return { chats: { ...x.chats, [key]: { items, more: r.more, loaded: true } } };
+      const old = x.chats[key];
+      const now = older ? { items: [...r.items, ...(old?.items ?? [])], more: r.more } : newestOf(old, r);
+      return { chats: { ...x.chats, [key]: { ...now, loaded: true } } };
     });
   } catch (e) {
     if (!quiet) toast.error(errMsg(e));
   }
 }
 
+/** The chats on the screen, by key, and how many tabs show each. */
+const open = new Map<string, number>();
+export function showChat(c: Where, bot: string) {
+  const key = chatKey(c, bot);
+  open.set(key, (open.get(key) ?? 0) + 1);
+  void loadChat(c, bot);
+  return () => { const n = (open.get(key) ?? 1) - 1; if (n) open.set(key, n); else open.delete(key); };
+}
+/** Read a computer's bots again, with the chats that are open. */
+async function look(c: string) {
+  const mine = (k: string) => k.startsWith(`${c}/`);
+  const id = (k: string) => k.slice(c.length + 1);
+  await Promise.all([
+    loadState(c || null), ...[...open.keys()].filter(mine).map((k) => loadChat(c || null, id(k), false, true)),
+    ...Object.keys(useBots.getState().rooms).filter(mine).map((k) => loadRoom(c || null, id(k))),
+  ]);
+}
+/** The computers whose bots tell what changes. Those with DevCat 0.46.0 or older don't: they're asked more often. */
+const tells = new Set<string>();
+
+/** Like `act`, for a bot: what came of it shows at once, also when its computer doesn't tell. */
+export async function actOn(c: Where, f: () => Promise<unknown>): Promise<boolean> {
+  const ok = await act(f);
+  if (c) await look(c);
+  return ok;
+}
+
+/** Send a message: it's in the chat at once, as on its way. `key`: the chat or topic it was written in. */
+export async function sendTo(key: string, after: string | null, c: Where, bot: string, text: string, files: string[], topic?: string): Promise<boolean> {
+  const s: Sending = { id: crypto.randomUUID(), text: text.trim(), after };
+  const set = (f: (l: Sending[]) => Sending[]) => useBots.setState((x) => ({ sending: { ...x.sending, [key]: f(x.sending[key] ?? []) } }));
+  set((l) => [...l, s]);
+  const ok = await actOn(c, () => botsApi.send(c, bot, text, files, topic));
+  set((l) => l.filter((x) => x.id !== s.id));
+  return ok;
+}
+
 type Ev = { type: "state"; lagged?: boolean } | { type: "item"; bot: string; item: Item } | { type: "live"; bot: string; writing: string; doing: string; agents?: string[] };
 
 function heard(c: Where, e: Ev) {
+  if (c) tells.add(c);
   if (e.type === "state") {
     soon(c);
     roomsSoon(c);
@@ -121,6 +166,7 @@ function heard(c: Where, e: Ev) {
   const key = chatKey(c, e.bot);
   if (e.type === "live") useBots.setState((x) => ({ live: { ...x.live, [key]: { writing: e.writing, doing: e.doing, agents: e.agents } } }));
   else {
+    told[key] = (told[key] ?? 0) + 1;
     soon(c);
     roomsSoon(c);
     useBots.setState((x) => (x.chats[key] ? { chats: { ...x.chats, [key]: { ...x.chats[key], items: withItem(x.chats[key].items, e.item) } }, live: { ...x.live, [key]: { ...x.live[key], writing: "", doing: x.live[key]?.doing ?? "" } } } : x));
@@ -147,20 +193,30 @@ export function startBots() {
   });
   // the bots of the computers that are connected
   const known = new Set<string>();
-  const look = (s: ReturnType<typeof useComputers.getState>) => {
+  const seen = (s: ReturnType<typeof useComputers.getState>) => {
     const on = online();
-    for (const c of on) if (!known.has(c)) { known.add(c); void loadState(c); }
+    // (connected again: what happened meanwhile)
+    for (const c of on) if (!known.has(c)) { known.add(c); void look(c); }
     for (const c of known) if (!on.includes(c)) known.delete(c);
     // (a computer that was forgotten takes its bots along)
     const gone = Object.keys(useBots.getState().states).filter((c) => c && s.loaded && !s.computers.some((x) => x.id === c));
     if (gone.length) useBots.setState((x) => ({ states: Object.fromEntries(Object.entries(x.states).filter(([c]) => !gone.includes(c))) }));
   };
-  look(useComputers.getState());
-  useComputers.subscribe(look);
+  seen(useComputers.getState());
+  useComputers.subscribe(seen);
   // Their events tell what changes, but one that was missed (a bot made before this window listened, an
   // answer that got lost) must not need a restart: they're asked again while the window is looked at.
-  const again = () => { if (document.visibilityState === "visible") { online().forEach((c) => void loadState(c)); if (useBots.getState().error) void loadState(); } };
+  const again = () => { if (document.visibilityState === "visible") { online().forEach((c) => void look(c)); if (useBots.getState().error) void loadState(); } };
   setInterval(again, 20_000);
+  // (a computer that doesn't tell: what is on the screen is asked for, one at a time)
+  let asking = false;
+  setInterval(() => {
+    const shown = [...open.keys(), ...Object.keys(useBots.getState().rooms)];
+    const quiet = online().filter((c) => !tells.has(c) && shown.some((k) => k.startsWith(`${c}/`)));
+    if (asking || !quiet.length || document.visibilityState !== "visible") return;
+    asking = true;
+    void Promise.all(quiet.map(look)).finally(() => { asking = false; });
+  }, 3000);
   window.addEventListener("focus", () => { again(); void loadState(); });
   // a click on a notification (Windows)
   void listen<{ open?: { kind?: string; botId?: string } }>("computer-note-open", (e) => {

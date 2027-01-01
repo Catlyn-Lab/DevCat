@@ -1,7 +1,7 @@
 // The bots' shared view logic (src/features/bots/logic.ts): node --experimental-strip-types --test scripts/bots.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DAY, bar, canHandOver, changes, chatTitle, helpers, links, newest, plainTool, rooms, statusText, talk, withItem } from "../src/features/bots/logic.ts";
+import { DAY, bar, canHandOver, changes, chatTitle, helpers, links, newest, newestOf, onTheWay, pairedAs, plainTool, request, rooms, statusText, talk, waitsAt, waitsText, withItem } from "../src/features/bots/logic.ts";
 
 const now = 1_800_000_000_000;
 const job = (bot, from, x = {}) => ({ id: bot + from, bot, kind: "task", from: { kind: "bot", id: from }, state: "done", createdAt: now - 1000, startedAt: now - 1000, finishedAt: now, ...x });
@@ -98,4 +98,46 @@ test("handing a chat over", () => {
   assert.equal(chatTitle("# Conversation\n"), "");
   assert.equal(chatTitle("text\n# Not this"), "");
   assert.deepEqual(["0.45.0", "0.46.0", "1.0.0", "demo", undefined].map(canHandOver), [false, true, true, true, true]);
+});
+
+test("a chat that is read again keeps what was loaded and what didn't change", () => {
+  const i = (id, state = "") => ({ id: String(id), state });
+  const old = { items: [i(1), i(2), i(3, "open")], more: true };
+  const now = newestOf(old, { items: [i(2), i(3, "allowed"), i(4)], more: true });
+  assert.deepEqual(now, { items: [i(1), i(2), i(3, "allowed"), i(4)], more: true });
+  assert.equal(now.items[1], old.items[1]);
+  assert.deepEqual(newestOf({ items: [i(1)], more: false }, { items: [], more: false }).items, []);
+});
+
+test("a message on its way shows until the chat has it", () => {
+  const said = (id, text, kind = "user") => ({ id, text, from: { kind } });
+  const s = { id: "x", text: "go", after: "2" };
+  assert.deepEqual(onTheWay([said("1", "go"), said("2", "ok", "bot")], [s]), [s]);
+  assert.deepEqual(onTheWay([said("1", "go"), said("2", "ok", "bot"), said("3", "go")], [s]), []);
+  assert.deepEqual(onTheWay([], [{ ...s, after: null }]).length, 1);
+});
+
+test("a bot that waits for an answer says so", () => {
+  const card = { id: "c", state: "open", job: "j", data: { live: true } };
+  assert.equal(waitsAt({ job: "j", status: "asks" }, [{ ...card, id: "b", state: "allowed" }, card]), card);
+  assert.equal(waitsAt({ job: null, status: "asks" }, [card]), undefined);
+  assert.equal(waitsAt({ job: "j", status: "asks" }, [{ ...card, data: {} }]), undefined);
+  assert.equal(waitsText({ name: "Ada", queued: 0 }), "Ada waits for your answer");
+  assert.equal(waitsText({ name: "Ada", queued: 1 }), "Ada waits for your answer. Your next message starts after it");
+  assert.equal(waitsText({ name: "Ada", queued: 3 }), "Ada waits for your answer. 3 things start after it");
+});
+
+test("a request is in words, with the command behind it", () => {
+  assert.deepEqual(request({ text: "May I do this? Look", data: { tool: "Bash", detail: "gh pr list", purpose: "Look at the pull requests" } }), { title: "Look at the pull requests", code: "gh pr list", plain: true });
+  assert.deepEqual(request({ text: "x", data: { tool: "Bash", detail: "gh pr list" } }), { title: "May I run this command?", code: "gh pr list", plain: false });
+  assert.deepEqual(request({ text: "Send the report", data: { run: "send.sh" } }), { title: "Send the report", code: "send.sh", plain: true });
+  assert.equal(request({ text: "x", data: { tool: "mcp__a__b", detail: "{}" } }).title, "May I do this?");
+});
+
+test("a bot's computer is found among the paired ones", () => {
+  const m = [{ id: "a", name: "Laptop" }, { id: "b", name: "Server" }, { id: "c", name: "Twin" }, { id: "d", name: "twin" }];
+  assert.equal(pairedAs(m, "server", "a"), "b");
+  assert.equal(pairedAs(m, "Laptop", "a"), undefined);
+  assert.equal(pairedAs(m, "Twin", "a"), undefined);
+  assert.equal(pairedAs(m, "Other"), undefined);
 });

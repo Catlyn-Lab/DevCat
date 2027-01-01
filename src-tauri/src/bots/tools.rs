@@ -48,7 +48,7 @@ pub const BOT: &[Spec] = &[
         inputs: &[("page", "string", "An http(s) address, or an HTML file in your folder", true), ("save_as", "string", "Where to save it in your folder, like reports/june.pdf", true), ("text", "string", "A line about it", false)],
     },
     Spec { name: "bot_ask", about: "Ask the user something you can't decide yourself. This doesn't wait: end your turn after it, and the answer comes as your next message.", inputs: &[("question", "string", "The question", true), ("options", "array", "Answers to pick from (the user can also type one)", false)] },
-    Spec { name: "bot_run", about: "Ask the user to allow a command that your rules make you ask for or that was refused. If they say yes, DevCat runs it in your folder and its output comes as your next message. This doesn't wait: end your turn after it.", inputs: &[("command", "string", "The exact command", true), ("why", "string", "Why it's needed, in a sentence", true)] },
+    Spec { name: "bot_run", about: "Ask the user to allow a command that your rules make you ask for or that was refused. If they say yes, DevCat runs it in your folder and its output comes as your next message. This doesn't wait: end your turn after it.", inputs: &[("command", "string", "The exact command", true), ("why", "string", "What it does and what for, in the user's language and without code: the user decides by this sentence", true)] },
     Spec { name: "bot_team", about: "The bots of your project: what each is responsible for, whether it works, waits or is off, and what it did last.", inputs: &[] },
     Spec { name: "bot_give", about: "Give another bot of your team a task, or ask it something. It works on it by itself; what it answers comes to you as a message.", inputs: GIVE },
 ];

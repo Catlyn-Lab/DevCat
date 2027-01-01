@@ -11,8 +11,8 @@ import { Markdown } from "../claude/Markdown";
 import { basename } from "../files/format";
 import type { Placed } from "./MapView";
 import { botsApi, type Answer, type Bot, type Item, type Told, type Where } from "./api";
-import { act, chatKey, loadChat, useBots } from "./store";
-import { OUTCOME, agentName, agentsText, changes, hm, plainTool, type Room } from "./logic";
+import { actOn, chatKey, loadChat, sendTo, showChat, useBots } from "./store";
+import { OUTCOME, agentName, agentsText, changes, hm, onTheWay, plainTool, request, waitsAt, waitsText, type Room, type Sending } from "./logic";
 import { useFollow } from "./follow";
 import { FileCard } from "./parts";
 import { RuleLists } from "./Rules";
@@ -24,9 +24,11 @@ export function Chat({ bot, computer, team, onDetails, starters }: { bot: Bot; c
   const key = chatKey(computer, bot.id);
   const chat = useBots((s) => s.chats[key]);
   const live = useBots((s) => s.live[key]);
-  useEffect(() => { void loadChat(computer, bot.id); }, [computer, bot.id]);
+  useEffect(() => showChat(computer, bot.id), [computer, bot.id]);
   const items = chat?.items ?? [];
-  const { scroller, inner, up, toEnd, onScroll } = useFollow([items.length, items[items.length - 1]?.state, live, bot.status]);
+  const sending = onTheWay(items, useBots((s) => s.sending[key]) ?? NONE);
+  const { scroller, inner, up, toEnd, hold, onScroll } = useFollow([items.length, items[items.length - 1]?.state, live, bot.status, sending.length]);
+  const card = waitsAt(bot, items);
 
   const working = bot.job && (bot.status === "working" || bot.status === "asks");
   return (
@@ -35,19 +37,39 @@ export function Chat({ bot, computer, team, onDetails, starters }: { bot: Bot; c
         <div ref={inner} className="mx-auto flex max-w-[740px] flex-col gap-3 py-5">
           {chat?.more && <Button size="sm" variant="ghost" className="self-center" onClick={() => void loadChat(computer, bot.id, true)}>Earlier messages</Button>}
           {!chat?.loaded ? <Spinner className="self-center" /> : items.length === 0 ? <Welcome bot={bot} /> : items.map((i, n) => (
-            <div key={i.id} className="flex flex-col gap-3">
+            <div key={i.id} data-entry={i.id} className="flex flex-col gap-3">
               {(n === 0 || day(items[n - 1].at) !== day(i.at)) && <div className="self-center text-[11px] text-faint">{dayLabel(i.at)}</div>}
               <Entry item={i} bot={bot} computer={computer} onDetails={onDetails} last={items[n + 1]?.job !== i.job && i.job !== bot.job} first={n === 0 || items[n - 1].from.id !== i.from.id || items[n - 1].from.kind !== i.from.kind} />
             </div>
           ))}
           {working && <Live bot={bot} computer={computer} onDetails={onDetails} />}
+          <OnTheWay list={sending} />
         </div>
       </div>
       {up && <button title="To the newest message" className="absolute bottom-36 left-1/2 flex size-7 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-raised text-muted shadow-lg hover:text-fg" onClick={toEnd}><ArrowDown className="size-4" /></button>}
-      <Composer bot={bot} computer={computer} team={team} starters={items.length < 3 ? starters : []} />
+      {card && (bot.queued > 0 || up) && <Waits text={waitsText(bot)} onShow={() => { hold(); inner.current?.querySelector(`[data-entry="${card.id}"]`)?.scrollIntoView({ block: "center" }); }} />}
+      <Composer bot={bot} computer={computer} team={team} starters={items.length < 3 ? starters : []} last={items[items.length - 1]?.id ?? null} />
     </div>
   );
 }
+
+const NONE: Sending[] = [];
+/** What the user sent and the bot doesn't have yet. */
+export const OnTheWay = ({ list }: { list: Sending[] }) => <>{list.map((s) => (
+  <div key={s.id} className="flex max-w-[80%] flex-col items-end gap-1 self-end opacity-70">
+    <div className="selectable rounded-2xl rounded-br-sm bg-raised px-3.5 py-2 whitespace-pre-wrap">{s.text || "Files"}</div>
+    <span className="text-[11px] text-faint">Sending…</span>
+  </div>
+))}</>;
+
+/** The bot stands still until the user answers: said where they write, since the card may be far up. */
+export const Waits = ({ text, onShow }: { text: string; onShow: () => void }) => (
+  <div className="shrink-0 px-4 pb-2">
+    <div className="mx-auto flex max-w-[740px] items-center gap-2 rounded-lg border border-warn/50 bg-warn/5 px-3 py-1.5 text-xs">
+      <ShieldQuestion className="size-4 shrink-0 text-warn" /><span className="min-w-0 flex-1">{text}</span><Button size="sm" onClick={onShow}>Show the question</Button>
+    </div>
+  </div>
+);
 
 /** What the bot does now. `named`: among others, with its name. */
 export function Live({ bot, computer, onDetails, named }: { bot: Bot; computer: Where; onDetails: (job: string) => void; named?: boolean }) {
@@ -63,7 +85,7 @@ export function Live({ bot, computer, onDetails, named }: { bot: Bot; computer: 
         {writing && <span className="line-clamp-2 text-xs text-faint">{writing.slice(-220)}</span>}
       </div>
       <button className="flex items-center gap-1 text-xs hover:text-fg" onClick={() => onDetails(bot.job!)}><ListTree className="size-3.5" />Details</button>
-      <button className="flex items-center gap-1 text-xs hover:text-danger" onClick={() => void act(() => botsApi.stop(computer, bot.id))}><Square className="size-3" />Stop</button>
+      <button className="flex items-center gap-1 text-xs hover:text-danger" onClick={() => void actOn(computer, () => botsApi.stop(computer, bot.id))}><Square className="size-3" />Stop</button>
     </div>
   );
 }
@@ -155,7 +177,7 @@ function Outcome({ item }: { item: Item }) {
 
 function useAnswer(item: Item, bot: Bot, computer: Where) {
   const [busy, setBusy] = useState(false);
-  return { busy, answer: async (a: Answer) => { setBusy(true); await act(() => botsApi.answer(computer, bot.id, item.id, a)); setBusy(false); } };
+  return { busy, answer: async (a: Answer) => { setBusy(true); await actOn(computer, () => botsApi.answer(computer, bot.id, item.id, a)); setBusy(false); } };
 }
 
 const Card = ({ icon, title, children, open }: { icon: ReactNode; title: ReactNode; children: ReactNode; open: boolean }) => (
@@ -181,10 +203,15 @@ function Approval({ item: i, bot, computer }: { item: Item; bot: Bot; computer: 
   const { busy, answer } = useAnswer(i, bot, computer);
   const [no, setNo] = useState(false);
   const open = i.state === "open";
-  const command = i.data.run ?? i.data.detail ?? "";
+  const { title, code, plain } = request(i);
   return (
-    <Card open={open} icon={<ShieldQuestion className="size-4 text-warn" />} title={i.data.run ? i.text : "May I do this?"}>
-      {command && <pre className="selectable max-h-48 overflow-auto rounded-md border border-line bg-app px-2.5 py-1.5 font-mono text-xs whitespace-pre-wrap">{command}</pre>}
+    <Card open={open} icon={<ShieldQuestion className="size-4 text-warn" />} title={plain ? <><span className="block text-xs font-normal text-muted">{open ? "May I do this?" : "It asked"}</span>{title}</> : title}>
+      {code && (
+        <details open={!plain} className="text-xs text-muted">
+          <summary className="cursor-pointer hover:text-fg">{i.data.run || i.data.tool === "Bash" || i.data.tool === "shell" ? "The exact command" : "Exactly what it does"}</summary>
+          <pre className="selectable mt-1.5 max-h-48 overflow-auto rounded-md border border-line bg-app px-2.5 py-1.5 font-mono text-xs whitespace-pre-wrap text-fg">{code}</pre>
+        </details>
+      )}
       {i.data.why && <span className="text-xs text-muted">It asks because {i.data.why}</span>}
       {!open ? <Outcome item={i} /> : no ? <Note label="What should it do instead? (you can leave this empty)" send={(note) => void answer({ decision: "deny", note })} onCancel={() => setNo(false)} /> : (
         <div className="flex flex-wrap gap-2">
@@ -282,7 +309,7 @@ function ChangeCard({ item: i, bot, computer }: { item: Item; bot: Bot; computer
 
 const drafts = new Map<string, string>();
 /** `team`: the others that can be written to from here. `room`: the topic whose group chat this is. */
-export function Composer({ bot, computer, team, starters, room }: { bot: Bot; computer: Where; team: Placed[]; starters: string[]; room?: Room }) {
+export function Composer({ bot, computer, team, starters, room, last }: { bot: Bot; computer: Where; team: Placed[]; starters: string[]; room?: Room; /** The chat's last entry. */ last: string | null }) {
   const key = room?.key ?? chatKey(computer, bot.id);
   const [text, setText] = useState(drafts.get(key) ?? "");
   const [files, setFiles] = useState<string[]>([]);
@@ -300,7 +327,9 @@ export function Composer({ bot, computer, team, starters, room }: { bot: Bot; co
     if (!text.trim() && !files.length) return;
     const [t, f] = [text, files];
     setText(""); setFiles([]);
-    if (!(await act(() => botsApi.send(there, target.id, t, f, room?.parts.find((p) => p.computer === (there ?? ""))?.id)))) { setText(t); setFiles(f); return; }
+    // (written to another bot, it goes to that one's chat)
+    const where = room || target === bot ? key : chatKey(there, target.id);
+    if (!(await sendTo(where, where === key ? last : null, there, target.id, t, f, room?.parts.find((p) => p.computer === (there ?? ""))?.id))) { setText((now) => now || t); setFiles((now) => (now.length ? now : f)); return; }
     if (!room && target !== bot) toast.success(`${target.name} has it`);
   };
   const add = async (list: File[]) => {

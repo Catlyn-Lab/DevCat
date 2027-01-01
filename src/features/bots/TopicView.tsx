@@ -8,10 +8,10 @@ import type { Tab } from "../../tabs/types";
 import { useTabs } from "../../store/tabs";
 import { useComputers } from "../computers/store";
 import { botsApi } from "./api";
-import { Composer, Entry, Live, day, dayLabel } from "./Chat";
+import { Composer, Entry, Live, OnTheWay, day, dayLabel } from "./Chat";
 import { Details } from "./Details";
 import { useFollow } from "./follow";
-import { rooms as roomsOf, talk, type Room } from "./logic";
+import { onTheWay, rooms as roomsOf, talk, type Room } from "./logic";
 import type { Placed } from "./MapView";
 import { act, chatKey, leaveRoom, loadRoom, loadState, useBots } from "./store";
 
@@ -39,7 +39,9 @@ export function TopicView({ tab, topic }: { tab: Tab; topic: { computer: string;
   const items = useMemo(() => talk(have.filter((h) => h.page).map((h) => ({ computer: h.computer, ...h.page! }))), have.map((h) => h.page)); // eslint-disable-line react-hooks/exhaustive-deps
   const botOf = (computer: string, id: string) => states[computer]?.bots.find((b) => b.id === id);
   const working: Placed[] = (room?.members ?? []).flatMap((m) => { const b = m.id ? botOf(m.computer, m.id) : undefined; return b?.job && room!.jobs.includes(`${m.computer}/${b.job}`) ? [{ bot: b, computer: m.computer || null, where: m.where }] : []; });
-  const { scroller, inner, up, toEnd, hold, onScroll } = useFollow([items.length, items[items.length - 1]?.item.state, working.length]);
+  const sent = useBots((s) => s.sending[room?.key ?? ""]);
+  const sending = onTheWay(items.map((x) => x.item), sent ?? []);
+  const { scroller, inner, up, toEnd, hold, onScroll } = useFollow([items.length, items[items.length - 1]?.item.state, working.length, sending.length]);
 
   if (!states[topic.computer]) return <div className="flex h-full items-center justify-center text-muted"><Spinner /></div>;
   if (!room) return <div className="flex h-full items-center justify-center text-muted">This topic isn't on the list any more. It comes back when a bot works on it again.</div>;
@@ -84,10 +86,11 @@ export function TopicView({ tab, topic }: { tab: Tab; topic: { computer: string;
                 );
               })}
               {working.map((p) => <Live key={chatKey(p.computer, p.bot.id)} named bot={p.bot} computer={p.computer} onDetails={(job) => setDetails({ job, computer: p.computer ?? "", bot: p.bot.id })} />)}
+              <OnTheWay list={sending} />
             </div>
           </div>
           {up && <button title="To the newest message" className="absolute bottom-36 left-1/2 flex size-7 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-raised text-muted shadow-lg hover:text-fg" onClick={toEnd}><ArrowDown className="size-4" /></button>}
-          {team[0] && <Composer key={room.key} bot={team[0].bot} computer={team[0].computer} team={team.slice(1)} starters={[]} room={room} />}
+          {team[0] && <Composer key={room.key} bot={team[0].bot} computer={team[0].computer} team={team.slice(1)} starters={[]} room={room} last={items[items.length - 1]?.item.id ?? null} />}
         </div>
         {opened && <div className="w-[44%] min-w-80 shrink-0"><Details key={details.job} job={details.job} bot={opened} computer={details.computer || null} onClose={() => setDetails(null)} /></div>}
       </div>

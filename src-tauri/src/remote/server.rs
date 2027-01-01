@@ -22,10 +22,10 @@ const PAIR_MAX_ATTEMPTS: u32 = 5;
 /// Terminal output queued for a slow phone before we drop it (the phone re-attaches).
 const MAX_QUEUED_OUTPUT: usize = 4 * 1024 * 1024;
 
-/// Events every phone gets.
-const BROADCAST_EVENTS: &[&str] = &["pty-exit", "agent-status", "agent-gone", "agent-chat", "agent-chat-gone", "agent-notify", "net-status", "net-traffic", "net-log", "keep-awake", "remote-pty-opened", "bots-event"];
+/// Events every phone gets. Each must be in `FORWARDED` (remote/mod.rs) too.
+pub(super) const BROADCAST_EVENTS: &[&str] = &["pty-exit", "agent-status", "agent-gone", "agent-chat", "agent-chat-gone", "agent-notify", "net-status", "net-traffic", "net-log", "keep-awake", "remote-pty-opened", "bots-event"];
 /// Events only the phone that started the stream gets (matched on `streamId`).
-const STREAM_EVENTS: &[&str] = &["k8s-log", "k8s-log-end", "k8s-watch"];
+pub(super) const STREAM_EVENTS: &[&str] = &["k8s-log", "k8s-log-end", "k8s-watch"];
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

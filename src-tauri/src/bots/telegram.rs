@@ -254,7 +254,7 @@ fn message(b: &Bot, i: &Item, needs: bool, quiet: bool) -> Option<Outgoing> {
             let detail = i.data["detail"].as_str().or(i.data["run"].as_str()).unwrap_or("");
             // the whole of it must be readable before it can be allowed here
             let whole = detail.chars().count() <= 1500;
-            let mut m = Outgoing::text(format!("🙋 {}\n\n{}", if i.data["run"].is_string() { i.text.as_str() } else { "May I do this?" }, detail.chars().take(1500).collect::<String>()));
+            let mut m = Outgoing::text(format!("🙋 {}\n\n{}", if i.data["run"].is_string() || i.data["purpose"].is_string() { i.text.as_str() } else { "May I do this?" }, detail.chars().take(1500).collect::<String>()));
             if t.allow_approvals && whole {
                 m.buttons.push(vec![Button::action("Allow", &format!("y:{}", i.id)), Button::action("Don't allow", &format!("n:{}", i.id))]);
             } else {
