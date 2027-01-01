@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.46.0 - 2027-01-01
+
 - **Bots: topics.** What bots do together gets a topic, like "Checkout", that stays in the list. Click it for the group
   chat: who gave whom work, what came back, and what needs your answer. Work a bot does alone stays in its own chat.
 - **Hand over to a bot** on any chat, in DevCat and on the phone: a bot goes on from where a chat with Claude Code, Codex, the
