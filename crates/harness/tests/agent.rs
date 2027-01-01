@@ -2918,7 +2918,8 @@ async fn a_command_the_user_types_runs_and_the_model_hears_of_it() {
     let mut agent = Agent::new(model.clone(), Registry::standard(), Policy::Plan, Arc::new(DenyAll), "system".into());
     with_rules(&agent, &dir.join("proj"), &[(Effect::Deny, "Bash(touch denied.txt)"), (Effect::Ask, "Bash(touch asks.txt)")]);
     let mut events = Vec::new();
-    for c in ["echo hi; exit 3", "touch denied.txt", "touch asks.txt"] {
+    // (it goes on for a moment: one that ends at once may have only its result)
+    for c in ["echo hi; sleep 0.3; exit 3", "touch denied.txt", "touch asks.txt"] {
         agent.user_command(&mut session, c, &Cancel::default(), &mut |e| events.push(e)).await.unwrap();
     }
     let kinds: Vec<&str> = events.iter().map(|e| match e {
@@ -2939,7 +2940,7 @@ async fn a_command_the_user_types_runs_and_the_model_hears_of_it() {
     assert!(model.seen.lock().unwrap().is_empty());
     agent.turn(&mut session, "what did it say?", &Cancel::default(), &mut |_| {}).await.unwrap();
     let sent = serde_json::to_string(&session.messages()).unwrap();
-    assert!(sent.contains("!echo hi; exit 3") && sent.contains("hi\\n(exit code 3)") && sent.contains("what did it say?"), "{sent}");
+    assert!(sent.contains("!echo hi; sleep 0.3; exit 3") && sent.contains("hi\\n(exit code 3)") && sent.contains("what did it say?"), "{sent}");
     assert_eq!(session.title(), "what did it say?");
     let _ = std::fs::remove_dir_all(dir);
 }

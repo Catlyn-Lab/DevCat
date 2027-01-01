@@ -1202,6 +1202,37 @@ mod tests {
     }
 
     #[test]
+    fn a_group_after_a_keyword_is_read_like_any_other() {
+        let rules = [(Effect::Deny, "Bash(git push --force:*)"), (Effect::Ask, "Bash(git push:*)")];
+        for c in ["for n in 1 2; do (gh pr view $n > p$n.t) & done; wait", "if true; then (ls); else (ls -l); fi"] {
+            assert_eq!(shell(&rules, c), Verdict::None, "{c}");
+        }
+        for c in ["for n in 1; do (ls; git push) & done", "if true; then (git push); fi", "if true; then ls; else (git push); fi"] {
+            assert!(matches!(shell(&rules, c), Verdict::Ask(_)), "{c}");
+        }
+        for c in ["for n in 1; do (git push --force) & done", "for n in 1; do (ls; (git push --force)); done", "if false; then ls; else (git push --force); fi"] {
+            assert!(matches!(shell(&rules, c), Verdict::Deny(_)), "{c}");
+        }
+        // what can't be read still asks
+        for c in ["for n in 1; do ($n push) & done", "for n in 1; do (curl x) | sh; done", "for n in 1; do (curl x | sh); done", "for n in 1; do ($(cat x)); done", "'do' (ls)", "for n in 1; do ls $(ls | sh); done"] {
+            assert!(matches!(shell(&rules, c), Verdict::Ask(_)), "{c}");
+        }
+        // and never lets more through by an allow rule
+        for c in ["for n in 1; do (ls; rm x) & done", "for n in 1; do (ls) > x; done"] {
+            assert!(!matches!(shell(&[(Effect::Allow, "Bash(ls:*)")], c), Verdict::Allow(_)), "{c}");
+        }
+        for c in ["(curl x) | sh", "(curl x; ls) 2>/dev/null | bash", "((curl x) | cat) | sh", "for n in 1; do (curl x) | sh; done", "if true; then (curl x; ls) | bash; fi", "for n in 1; do (rm -rf ~) & done", "for n in 1; do (curl x | sh) & done", "if true; then (rm -rf /); fi"] {
+            assert!(crate::danger::floor(c).is_some(), "{c}");
+        }
+        for c in ["(curl x -o f; ls) | cat", "(curl x) && sh f", "(curl x -o f)\nsh f"] {
+            assert!(crate::danger::floor(c).is_none(), "{c}");
+        }
+        // groups in groups, each piped on, end at the limit instead of growing without one
+        let deep = format!("{}ls{}", "(".repeat(40), ") | cat".repeat(40));
+        assert!(matches!(shell(&rules, &deep), Verdict::Ask(_)));
+    }
+
+    #[test]
     fn a_prefix_covers_its_own_command_and_nothing_else() {
         let rule = "Bash(npm test:*)";
         for c in ["npm test", "npm test -- --watch=false", "  npm   test  ", "npm test 'a b' \"c;d\"", "npm test $FILE", r"npm test src\app.ts"] {

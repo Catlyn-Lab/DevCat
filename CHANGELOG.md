@@ -12,12 +12,16 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.46.1 - 2027-01-01
+
 - Fixed: the chat with a bot on another computer, and on the phone, didn't show new messages until it was opened again, so
   it looked as if nothing was sent. It now updates by itself, also when the other computer still has an older DevCat.
 - A message you send shows at once, as **Sending…**.
 - When a bot stands still until you answer, the chat says so above the message box, with a button that goes to the question.
 - A bot asks in plain words what it wants to do and what for. The exact command is one click away.
 - Bots no longer ask before they only look at the list of GitHub releases.
+- Fixed: a script from the internet run as `(curl …) | sh`, in parentheses, didn't count as a dangerous command, so it wasn't
+  always asked about. Now it is.
 - **DevCat Mobile**: tap a bot of another computer to switch to that computer and open its chat.
 
 ## 0.46.0 - 2027-01-01
