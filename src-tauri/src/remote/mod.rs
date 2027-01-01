@@ -36,10 +36,12 @@ const PHONE_GHOST_GRACE: Duration = Duration::from_secs(10 * 60);
 /// to see the notification and answer it.
 const ASKING_GRACE: Duration = Duration::from_secs(12 * 60 * 60);
 
-/// App events mirrored to phones (the host filters per phone).
+/// App events mirrored to phones and computers (the host filters per device: `server::BROADCAST_EVENTS` and what each
+/// follows). One that is missing here never leaves this computer.
 const FORWARDED: &[&str] = &[
     "pty-output", "pty-resize", "pty-exit", "agent-status", "agent-gone", "agent-event", "agent-chat", "agent-chat-gone", "agent-notify", "net-status", "net-traffic", "net-log", "keep-awake", "k8s-log",
     "k8s-log-end", "k8s-watch", "remote-pty-opened", "claude-msg", "claude-exit",
+    "bots-event",
 ];
 
 struct Remote {
@@ -715,6 +717,14 @@ pub async fn remote_reset_identity() -> AppResult<RemoteStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_devices_get_leaves_this_computer() {
+        // (an event in one list only is never sent: the bots' were missing here in 0.45 and 0.46.0)
+        for e in server::BROADCAST_EVENTS.iter().chain(server::STREAM_EVENTS) {
+            assert!(FORWARDED.contains(e), "{e} isn't in FORWARDED");
+        }
+    }
 
     #[test]
     fn a_run_that_asks_waits_for_its_answer() {

@@ -47,6 +47,7 @@ impl Tool for Shell {
                 "type": "object",
                 "properties": {
                     "command": { "type": "string" },
+                    "description": { "type": "string", "description": "What the command does and what for, in a few plain words" },
                     "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600 }
                 },
                 "required": ["command"]

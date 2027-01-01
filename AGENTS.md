@@ -648,6 +648,12 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
 - **Handing a chat over** (`hand_over`): the window or phone reads the chat with `ai_conversation` (its checks hold: Full access,
   secrets hidden, no SSH folder) and sends the text. It's a message of the user, never something an agent can start;
   the folder and branch in it are text for the bot, not a path DevCat opens.
+- **What bots do reaches other devices as `bots-event`**, which must be in `FORWARDED` (`remote/mod.rs`) and `BROADCAST_EVENTS`
+  (`remote/server.rs`); a test holds them together. A computer with 0.46.0 or older sends none, so the window and the phone ask
+  it again while a chat is open (`tells` in both stores).
+- **A request is in words** (`rules::purpose`, `logic.ts` `request`): the agent's own `description` of a command, which its instructions
+  say must be the whole truth. The exact command stays with it, folded, and the danger floor and rules look at the command only.
+  Without words, the command is shown open.
 - **The chat is a summary**: tool calls and output go to the task's log (`bots/logs/`), shown by Details, never to the
   chat, a phone's notification or Telegram.
 - **Screenshots and PDFs** (`browser.rs`) use an installed browser, headless, with an empty profile per page: never the

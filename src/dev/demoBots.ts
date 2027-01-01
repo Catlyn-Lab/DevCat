@@ -21,7 +21,7 @@ const bot = (id: string, name: string, x: object) => ({
 const bots = [
   bot("admin-pshop", "Admin", { admin: true, role: "Makes the bots of this project with you, gives them work, and tells you how it goes." }),
   bot("b-mira", "Mira", { role: "Builds features and fixes bugs in the storefront.", instructions: "Keep pull requests small. Put the reason in the description.", status: "working", job: "j-mira", doing: "Bash npm test -- cart", agents: ["Check the checkout page for the same problem"], writing: "The cart total is right now. Running the whole test suite once more before I take the screenshot.", plans: [{ id: "p1", text: "Look at the failing checks of our pull requests and fix them", schedule: { kind: "every", minutes: 60 }, enabled: true, nextMs: NOW + 25 * 60_000 }] }),
-  bot("b-otto", "Otto", { last: { at: min(75), text: "May I merge #219? It's approved and every check passes.", from: "bot" }, role: "Reviews every open pull request against our checklist.", status: "asks", needs: 1, telegram: { ...tg, enabled: true, username: "@acme_otto_bot", chat: "1", chatName: "Sam" }, telegramNow: { ...none, hasToken: true, running: true } }),
+  bot("b-otto", "Otto", { last: { at: min(75), text: "May I merge #219? It's approved and every check passes.", from: "bot" }, role: "Reviews every open pull request against our checklist.", status: "asks", needs: 1, queued: 1, job: "j5", telegram: { ...tg, enabled: true, username: "@acme_otto_bot", chat: "1", chatName: "Sam" }, telegramNow: { ...none, hasToken: true, running: true } }),
   bot("b-juno", "Juno", { role: "Watches the staging site and writes a report every Monday.", hours: { from: "06:00", to: "22:00", days: [1, 2, 3, 4, 5] }, plans: [{ id: "p2", text: "Write the weekly report and send it as a PDF", schedule: { kind: "daily", time: "09:00", days: [1] }, enabled: true, nextMs: NOW + 40 * 3600_000 }] }),
 ];
 const me = (id: string) => ({ kind: "bot", id, name: bots.find((b) => b.id === id)?.name ?? "", via: "", computer: "" });
@@ -53,7 +53,8 @@ const chats: Record<string, ReturnType<typeof it>[]> = {
   ],
   "b-otto": [
     it("o1", 76, me("b-otto"), "text", "#219 looks good: small, tested, and the names are clear. One thing I'd change later: the date is formatted in two places.", null, "", "j5"),
-    it("o2", 75, me("b-otto"), "approval", "May I merge #219? It's approved and every check passes.", { tool: "Bash", run: "gh pr merge 219 --squash", summary: "gh pr merge 219 --squash" }, "open", "j5"),
+    it("o2", 75, me("b-otto"), "approval", "May I merge #219? It's approved and every check passes.", { tool: "Bash", purpose: "Merge pull request 219 (the date picker) into the main branch. It's approved and every check passes.", detail: "gh pr merge 219 --squash --delete-branch", why: "your rule says so: Merge a pull request", always: true, live: true }, "open", "j5"),
+    it("o3", 12, you(), "text", "Which pull requests are still open?"),
   ],
   "b-juno": [
     it("u1", 4300, { kind: "schedule" }, "task", "Write the weekly report and send it as a PDF", null, "", "j10"),
@@ -108,12 +109,15 @@ function shot(): string {
   return c.toDataURL("image/png").split(",")[1];
 }
 
-export function demoBots(cmd: string, a: Record<string, unknown>, emit: Emit): unknown {
+const MUTE = typeof location !== "undefined" && new URLSearchParams(location.search).has("mute");
+/** `?mute`: as on a computer with DevCat 0.46.0, which doesn't tell what its bots do. */
+export function demoBots(cmd: string, a: Record<string, unknown>, tell: Emit): unknown {
+  const emit: Emit = MUTE ? () => {} : tell;
   const say = (b: string, item: unknown) => emit("bots-event", { type: "item", bot: b, item });
   const id = String(a.bot ?? "");
   const b = bots.find((x) => x.id === id) as (typeof bots)[0] & Record<string, unknown> | undefined;
   switch (cmd) {
-    case "state": return { bots: bots.map((x) => ({ ...x })), jobs, topics: topics.map((x) => ({ ...x })), limits: {}, settings: { ...settings }, others: typeof location !== "undefined" && new URLSearchParams(location.search).has("others") ? [{ computer: "", name: "Office Mac", bots: [{ name: "Rex", role: "Nightly checks", project: "Acme Shop", status: "working", admin: false }], heardAt: NOW, waiting: 0 }] : [], keptAlive: true, running: true, version: "demo" };
+    case "state": return { bots: bots.map((x) => ({ ...x })), jobs, topics: topics.map((x) => ({ ...x })), limits: {}, settings: { ...settings }, others: typeof location !== "undefined" && new URLSearchParams(location.search).has("others") ? [{ computer: "", name: "Office Mac", bots: [{ name: "Admin", role: "", project: "Acme Shop", status: "idle", admin: true }, { name: "Juno", role: "Nightly checks", project: "Acme Shop", status: "working", admin: false }], heardAt: NOW, waiting: 0 }] : [], keptAlive: true, running: true, version: "demo" };
     case "chat": return { items: a.before ? [] : [...(chats[id] ?? [])], more: false };
     case "log": return { job: jobs.find((j) => j.id === a.job) ?? jobs[0], steps: a.job === "j-mira" ? [...steps, ...agentSteps].sort((x, y) => x.at - y.at) : steps, total: steps.length, session: { id: "demo", folder: "/tmp/devcat-demo/storefront" } };
     case "topic": return { items: a.before ? [] : (inTopic[String(a.topic)] ?? []).map(([bot, item]) => ({ bot, item })), more: false };

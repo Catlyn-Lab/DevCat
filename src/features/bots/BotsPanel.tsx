@@ -12,7 +12,7 @@ import { useContextMenu, type MenuItem } from "../connections/ContextMenu";
 import { botsApi, type Bot, type Where } from "./api";
 import { Dot, statusText } from "./parts";
 import { TELL, when, type Room } from "./logic";
-import { act, loadState, openAdmin, openBot, openRoom, openTeam, refreshBots, useBots } from "./store";
+import { act, actOn, loadState, openAdmin, openBot, openRoom, openTeam, refreshBots, useBots } from "./store";
 import { RenameTopic, useRooms } from "./TopicView";
 
 export function BotsActions() {
@@ -154,7 +154,7 @@ function Row({ bot: b, computer, note }: { bot: Bot; computer: Where; note?: str
     ...(computer ? [] : [{ label: "Rules and settings", icon: <Settings2 className="size-3.5" />, onClick: () => openBot(b, null, "setup") }]),
     "separator",
     { label: b.paused ? "Switch on" : "Switch off", icon: b.paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />, onClick: () => void act(() => botsApi.pause(computer, b.id, !b.paused)).then(() => loadState(computer)) },
-    ...(b.job ? [{ label: "Stop what it does", icon: <Square className="size-3.5" />, onClick: () => void act(() => botsApi.stop(computer, b.id)) }] : []),
+    ...(b.job ? [{ label: "Stop what it does", icon: <Square className="size-3.5" />, onClick: () => void actOn(computer, () => botsApi.stop(computer, b.id)) }] : []),
   ];
   return (
     <button onClick={() => openBot(b, computer)} onContextMenu={(e) => menu.show(e, items)} title={b.role} className="group flex w-full items-center gap-2 px-3 py-1.5 pl-4 text-left hover:bg-hover">

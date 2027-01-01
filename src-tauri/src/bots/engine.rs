@@ -1202,9 +1202,10 @@ impl Engine {
             }
         }
         s.push_str(match rules::guard(p.kind) {
-            rules::Guard::Asks => "\nWhen a rule makes you ask, just make the call: DevCat asks the user and you go on when they answered.\n",
+            rules::Guard::Asks => "\nWhen a rule makes you ask, just make the call: DevCat asks the user and you go on when they answered. Make that call alone, without the looking and reading around it, so that the question is only about what needs a yes.\n",
             _ => "\nWhat you must ask for, or is refused to you here, you ask for with `bot_run`.\n",
         });
+        s.push_str("The user decides by your words, not by the code: they see the `description` of a command (`why` in `bot_run`), and the command itself only when they open it. So say in it, in the user's language and without code, what it does and for what, to whom or where something goes, and whether anything changes: \"Send the reply to the review of pull request 12, saying both points are fixed\", not \"Run gh pr comment\". It must be the whole truth about the command.\n");
         let team = self.team(b);
         if !team.is_empty() {
             s.push_str(&format!("\n# Your team\n{}\nGive work to them, or ask them, with `bot_give`. The answer comes later as a message: end your turn, don't wait.\n", team.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n")));
@@ -1713,10 +1714,12 @@ impl Listener for Follow {
             return Ok(());
         }
         let detail = input["command"].as_str().map(String::from).unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default());
-        let data = json!({ "tool": tool, "summary": summary, "detail": clip(&detail, 4000), "why": why, "always": !floor });
-        let ask = match input["command"].as_str() {
-            Some(c) => format!("May I run this? {}", clip(c, 600)),
-            None => format!("May I do this? {summary}"),
+        let data = json!({ "tool": tool, "summary": summary, "detail": clip(&detail, 4000), "why": why, "always": !floor, "purpose": rules::purpose(tool, input) });
+        // (a notification on the phone: what for, not the code)
+        let ask = match (rules::purpose(tool, input), input["command"].as_str()) {
+            (Some(p), _) => format!("May I do this? {p}"),
+            (None, Some(c)) => format!("May I run this? {}", clip(c, 600)),
+            (None, None) => format!("May I do this? {summary}"),
         };
         match self.engine.ask_live(&bot, &self.job, "approval", ask, data, &self.stop).await {
             Some(a) if a["decision"] == "allow" => Ok(()),

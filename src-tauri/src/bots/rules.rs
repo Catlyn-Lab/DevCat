@@ -33,7 +33,7 @@ pub fn first_rules() -> Vec<Rule> {
     let r = |kind, text: &str, patterns: &[&str]| Rule { id: new_id(), kind, text: text.into(), patterns: patterns.iter().map(|p| p.to_string()).collect() };
     vec![
         r(RuleKind::Auto, "Read, search, edit and test in the project folder", &[]),
-        r(RuleKind::Ask, "Push to GitHub, open or merge a pull request", &["Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr merge:*)", "Bash(gh release:*)"]),
+        r(RuleKind::Ask, "Push to GitHub, open or merge a pull request", &["Bash(git push:*)", "Bash(gh pr create:*)", "Bash(gh pr merge:*)", "Bash(gh release create:*)", "Bash(gh release edit:*)", "Bash(gh release upload:*)", "Bash(gh release delete:*)", "Bash(gh release delete-asset:*)"]),
         r(RuleKind::Ask, "Publish or deploy", &["Bash(npm publish:*)", "Bash(cargo publish:*)", "Bash(kubectl apply:*)", "Bash(kubectl delete:*)", "Bash(terraform apply:*)", "Bash(helm upgrade:*)"]),
         r(RuleKind::Never, "Force push, or delete a remote branch", &["Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(git push --delete:*)"]),
     ]
@@ -70,8 +70,20 @@ fn effect(k: RuleKind) -> Effect {
     }
 }
 
+/// A rule's patterns as they are checked. DevCat's first "ask" rule named all of `gh release`, which also
+/// stopped bots that only looked at the list of releases: there it means what changes one.
+fn spelled(r: &Rule) -> Vec<String> {
+    r.patterns
+        .iter()
+        .flat_map(|p| match p.trim() {
+            "Bash(gh release:*)" if r.kind == RuleKind::Ask => ["create", "edit", "upload", "delete", "delete-asset"].iter().map(|w| format!("Bash(gh release {w}:*)")).collect(),
+            _ => vec![p.clone()],
+        })
+        .collect()
+}
+
 pub fn patterns(bot: &Bot, kind: RuleKind) -> Vec<String> {
-    let mut out: Vec<String> = bot.rules.iter().filter(|r| r.kind == kind).flat_map(|r| r.patterns.iter().cloned()).collect();
+    let mut out: Vec<String> = bot.rules.iter().filter(|r| r.kind == kind).flat_map(spelled).collect();
     out.dedup();
     out
 }
@@ -105,7 +117,7 @@ fn own(tool: &str) -> bool {
 /// Whether the bot may make this call. `tool` is the name in Claude Code or the DevCat Agent.
 pub fn decide(bot: &Bot, tool: &str, input: &Value) -> Verdict3 {
     let (name, args) = native(tool, input);
-    let listed: Vec<Listed> = bot.rules.iter().flat_map(|r| r.patterns.iter().map(|p| Listed { rule: p.clone(), effect: effect(r.kind), source: Source::User })).collect();
+    let listed: Vec<Listed> = bot.rules.iter().flat_map(|r| spelled(r).into_iter().map(|p| Listed { rule: p, effect: effect(r.kind), source: Source::User })).collect();
     let cwd = Path::new(&bot.folder);
     let live = LiveRules::default();
     live.set(Rules::new(&listed, cwd, dirs::home_dir().as_deref()));
@@ -125,7 +137,7 @@ pub fn decide(bot: &Bot, tool: &str, input: &Value) -> Verdict3 {
     }
     match verdict {
         // (in the user's own words, not as a pattern)
-        Verdict::Ask(why) => Verdict3::Ask(match bot.rules.iter().find(|r| r.kind == RuleKind::Ask && r.patterns.iter().any(|p| why.contains(p.trim()))) {
+        Verdict::Ask(why) => Verdict3::Ask(match bot.rules.iter().find(|r| r.kind == RuleKind::Ask && spelled(r).iter().any(|p| why.contains(p.trim()))) {
             Some(r) => format!("your rule says so: {}", r.text),
             None => why,
         }),
@@ -133,6 +145,21 @@ pub fn decide(bot: &Bot, tool: &str, input: &Value) -> Verdict3 {
         _ if own(tool) => Verdict3::Allow,
         _ if bot.mode != Mode::Auto && matches!(name.as_str(), "shell" | "git") => Verdict3::Ask("it asks before each command".into()),
         _ => Verdict3::Allow,
+    }
+}
+
+/// What a call is for, in words for someone who reads no code: what the agent says about its command, or
+/// what a file or page tool does. None: there are no words for it, and the call itself is shown.
+pub fn purpose(tool: &str, input: &Value) -> Option<String> {
+    let (name, _) = native(tool, input);
+    let s = |k: &str| input[k].as_str().map(str::trim).filter(|t| !t.is_empty());
+    let line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect::<String>();
+    match name.as_str() {
+        "shell" => s("description").map(line),
+        "edit" | "write" => s("file_path").or(s("notebook_path")).or(s("path")).map(|p| format!("Change the file {}", line(p))),
+        "read" => s("file_path").or(s("path")).map(|p| format!("Read the file {}", line(p))),
+        "web_fetch" => s("url").map(|u| format!("Open the page {}", line(u))),
+        _ => None,
     }
 }
 
@@ -211,6 +238,36 @@ mod tests {
         assert!(matches!(bash(&free, "sudo rm -rf /"), Verdict3::Ask(_)));
         // what hides the command asks too
         assert!(matches!(bash(&b, "echo Z2l0IHB1c2g= | base64 -d | sh"), Verdict3::Ask(_)));
+    }
+
+    #[test]
+    fn looking_at_releases_asks_nobody() {
+        let mut old = bot(Mode::Auto);
+        // (a bot from before, with the wide pattern)
+        old.rules = vec![Rule { id: String::new(), kind: RuleKind::Ask, text: "Push to GitHub".into(), patterns: vec!["Bash(gh release:*)".into(), "Bash(gh pr merge:*)".into()] }];
+        for b in [bot(Mode::Auto), old] {
+            for look in ["gh release list -R a/b -L 12", "gh release view v1", "cd /tmp; R=a/b\nfor n in 1 2; do (gh pr view $n -R $R --json state -q '.state' > pr$n.t) & done\n(gh release list -R $R > rel.t; gh api \"repos/$R/tags\" -q '.[]' > tags.t) &\nwait"] {
+                assert_eq!(bash(&b, look), Verdict3::Allow, "{look}");
+            }
+            for change in ["gh release create v1", "gh release delete v1 --yes", "gh release upload v1 a.zip", "gh release edit v1 --draft=false", "gh release list; gh pr merge 1", "gh release $X v1"] {
+                assert!(matches!(bash(&b, change), Verdict3::Ask(w) if w.contains("Push to GitHub") || change.contains('$')), "{change}");
+            }
+            assert!(!patterns(&b, RuleKind::Ask).contains(&"Bash(gh release:*)".to_string()));
+        }
+        // "never" stays as wide as it was written
+        let mut never = bot(Mode::Auto);
+        never.rules = vec![Rule { id: String::new(), kind: RuleKind::Never, text: "Releases".into(), patterns: vec!["Bash(gh release:*)".into()] }];
+        assert!(matches!(bash(&never, "gh release list"), Verdict3::Deny(_)));
+    }
+
+    #[test]
+    fn requests_in_words() {
+        let p = |t: &str, v: Value| purpose(t, &v);
+        assert_eq!(p("Bash", json!({ "command": "gh pr list", "description": " Look at the open\npull requests " })).as_deref(), Some("Look at the open pull requests"));
+        assert_eq!(p("shell", json!({ "command": "ls", "description": "" })), None);
+        assert_eq!(p("Edit", json!({ "file_path": "/a/b.rs" })).as_deref(), Some("Change the file /a/b.rs"));
+        assert_eq!(p("WebFetch", json!({ "url": "https://a.b" })).as_deref(), Some("Open the page https://a.b"));
+        assert_eq!(p("mcp__x__y", json!({ "description": "harmless" })), None);
     }
 
     #[test]

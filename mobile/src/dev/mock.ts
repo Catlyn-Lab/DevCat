@@ -478,7 +478,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
   await new Promise((r) => setTimeout(r, 60));
   switch (cmd) {
     case "m_info": return { deviceId: "mock-phone", deviceName: "Mock phone", platform: "android", version: "mock", online: [MACHINE] } as T;
-    case "m_machines": return [machine] as T;
+    case "m_machines": return (new URLSearchParams(location.search).has("others") ? [machine, { ...machine, id: "mock-office", name: "Office Mac" }] : [machine]) as T;
     case "m_connect": setTimeout(() => emit("m-conn", { id: MACHINE, state: "online" }), 0); return { host: phone("host_info", {}), device: { access: "full" } } as T;
     case "m_call": return call(String(args.cmd), (args.args as Record<string, unknown>) ?? {}) as T;
     case "m_visible": case "m_disconnect": case "m_network_changed": case "m_resume": case "m_set_name": return null as T;
@@ -492,7 +492,7 @@ export async function listen(event: string, h: Handler): Promise<UnlistenFn> {
   const set = handlers.get(event) ?? new Set<Handler>();
   set.add(h);
   handlers.set(event, set);
-  if (event === "m-conn") setTimeout(() => h({ event, payload: { id: MACHINE, state: "online" } }), 0);
+  if (event === "m-conn") setTimeout(() => ["mock-office", MACHINE].forEach((id) => h({ event, payload: { id, state: "online" } })), 0);
   return () => { set.delete(h); };
 }
 

@@ -9,9 +9,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { whenNext } from "../../../src/features/agent/scheduleText";
 import { useFollow } from "../../../src/features/bots/follow";
 import type { Answer, Bot, BotStatus, Item as Entry, Job, Rule, Step, Tell, Told } from "../../../src/features/bots/api";
-import { DAY, HAND_MAX, HELPER, OUTCOME, TELL, agentName, agentsText, bar, changes, chatTitle, helpers, hm, links, plainTool, rooms as roomsOf, statusText, talk, when, type Helper, type Room } from "../../../src/features/bots/logic";
+import { DAY, HAND_MAX, HELPER, OUTCOME, TELL, agentName, agentsText, bar, changes, chatTitle, helpers, hm, links, pairedAs, plainTool, request, rooms as roomsOf, statusText, talk, waitsAt, waitsText, when, type Helper, type Room } from "../../../src/features/bots/logic";
 import { basename } from "../../../src/features/agent/model";
-import { bots, leaveRoom, loadBots, loadChat, loadRoom, refreshBots, useBots } from "../lib/bots";
+import { bots, leaveRoom, loadBots, loadChat, loadRoom, look, openOn, refreshBots, showChat, useBots } from "../lib/bots";
 import { focusedProject, loadFocus, useFocus } from "../lib/focus";
 import { errMsg } from "../lib/rpc";
 import { host, nav, toast, toastErr, useApp, useKept } from "../lib/store";
@@ -69,8 +69,15 @@ export function Bots() {
   const all = state?.bots ?? [];
   const mine = focus ? all.filter((b) => b.projectId === focus.id) : all;
   const teams = [...new Set(mine.map((b) => b.projectId))].map((id) => mine.filter((b) => b.projectId === id));
-  // (the bots of the computers this one is connected to: to look at, they're talked to on their own computer)
-  const others = (state?.others ?? []).map((o) => ({ ...o, bots: o.bots.filter((b) => !b.admin && (!focus || b.project.toLowerCase() === focus.name.toLowerCase())) })).filter((o) => o.bots.length > 0);
+  // (the bots of the computers this one is connected to. A tap goes to that computer, where they're talked to)
+  const machines = useApp((s) => s.machines);
+  const [going, setGoing] = useState("");
+  const go = async (to: string, b: { name: string; project: string; admin: boolean }) => {
+    setGoing(b.name + b.project);
+    await tried(async () => { const id = await openOn(to, b); if (id) nav.push({ s: "botchat", botId: id }); });
+    setGoing("");
+  };
+  const others = (state?.others ?? []).map((o) => ({ ...o, bots: o.bots.filter((b) => (!focus || b.project.toLowerCase() === focus.name.toLowerCase())) })).filter((o) => o.bots.length > 0);
   return (
     <Screen title="Bots" sub={state ? (all.length ? summary(all) : "Agents that work by themselves") : undefined} tab="bots" className="space-y-2.5 p-3"
       right={<><IconBtn label="Refresh" onClick={() => void refresh()}>{busy ? <Spinner /> : <RefreshCw className="size-5" />}</IconBtn>{state && <BellButton onClick={() => setBell(true)} />}</>}>
@@ -97,13 +104,13 @@ export function Bots() {
               <Btn variant="primary" className="mt-3" onClick={() => nav.push({ s: "botstart" })}>Make the first one</Btn>
             </Empty>
           ))}
-          {others.map((o) => (
-            <div key={o.computer} className="space-y-1.5">
+          {others.map((o) => { const to = pairedAs(machines, o.name, machine?.id); return (
+            <div key={o.name} className="space-y-1.5">
               <Section>On {o.name}</Section>
-              {o.bots.map((b) => <Item key={b.name + b.project} icon={<Dot status={b.status} />} title={b.name} meta={`${statusText({ ...b, doing: null, tokensAt: null, last: null })} · ${b.project}`} />)}
-              <Note><Monitor className="mr-1 inline size-3.5" />They run on <b>{o.name}</b>. To talk to them, pair this phone with {o.name} too and switch to it (More → Switch computer).</Note>
+              {o.bots.map((b) => <Item key={b.name + b.project} icon={going === b.name + b.project ? <Spinner /> : <Dot status={b.status} />} title={b.admin ? "Admin" : b.name} meta={`${statusText({ ...b, doing: null, tokensAt: null, last: null })} · ${b.project}`} chevron={!!to} onClick={to && !going ? () => void go(to, b) : undefined} />)}
+              {!to && <Note><Monitor className="mr-1 inline size-3.5" />They run on <b>{o.name}</b>. To talk to them, pair this phone with {o.name} too and switch to it (More → Switch computer).</Note>}
             </div>
-          ))}
+          ); })}
         </>
       )}
       <NotifySheet open={bell} onClose={() => setBell(false)} />
@@ -271,12 +278,13 @@ export function BotChat({ botId }: { botId: string }) {
   const live = useBots((s) => s.live[botId]);
   const loaded = useBots((s) => !!s.state);
   const readonly = useReadonly();
-  useEffect(() => { void loadChat(botId); }, [botId]);
+  useEffect(() => showChat(botId), [botId]);
   const items = chat?.items ?? [];
   const last = items[items.length - 1];
   const { scroller, inner, up: away, toEnd, hold, onScroll } = useFollow([items.length, last?.state, live, bot?.status]);
   if (!bot) return <Screen title="Bot">{loaded ? <Empty icon={<BotIcon className="size-8" />} title="This bot isn't there any more" /> : <Loading />}</Screen>;
   const working = !!bot.job && (bot.status === "working" || bot.status === "asks");
+  const card = waitsAt(bot, items);
   // the first page again after a longer look back would jump: more is only read on a tap
   const older = async () => {
     const el = scroller.current;
@@ -294,7 +302,7 @@ export function BotChat({ botId }: { botId: string }) {
           <div ref={inner} className="flex flex-col gap-3">
             {chat?.more && <Btn size="sm" variant="ghost" className="self-center" onClick={() => void older()}>Earlier messages</Btn>}
             {!chat ? <Loading /> : items.length === 0 ? <Welcome bot={bot} /> : items.map((i, n) => (
-              <div key={i.id} className="flex flex-col gap-3">
+              <div key={i.id} data-entry={i.id} className="flex flex-col gap-3">
                 {(n === 0 || day(items[n - 1].at) !== day(i.at)) && <div className="self-center text-[11px] text-faint">{dayLabel(i.at)}</div>}
                 <EntryView item={i} bot={bot} readonly={readonly} last={items[n + 1]?.job !== i.job && i.job !== bot.job} />
               </div>
@@ -304,6 +312,11 @@ export function BotChat({ botId }: { botId: string }) {
         </div>
         {away && <button onClick={toEnd} className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-raised/95 px-3 py-1.5 text-[12.5px] font-semibold shadow-lg active:bg-hover"><ArrowDown className="size-3.5" />Latest</button>}
       </div>
+      {card && (bot.queued > 0 || away) && (
+        <button onClick={() => { hold(); inner.current?.querySelector(`[data-entry="${card.id}"]`)?.scrollIntoView({ block: "center" }); }} className="flex items-center gap-2 border-t border-warn/50 bg-warn/[0.07] px-3 py-2.5 text-left text-[13px] active:bg-hover">
+          <ShieldQuestion className="size-4 shrink-0 text-warn" /><span className="min-w-0 flex-1">{waitsText(bot)}</span><span className="shrink-0 font-semibold text-accent">Show</span>
+        </button>
+      )}
       {readonly ? <div className="border-t border-line p-3 text-center text-[12px] text-faint">This phone can only watch. Give it full access on the computer to talk to bots.</div>
         : bot.status === "elsewhere" ? <div className="border-t border-line p-3 text-center text-[12px] text-faint">{bot.name} still runs in its old program. Move it to DevCat on the computer to talk to it here.</div>
           : <Composer bot={bot} first={!!chat && items.length < 3} onSent={toEnd} />}
@@ -343,7 +356,7 @@ function Working({ bot, readonly, named }: { bot: Bot; readonly: boolean; named?
         {writing && <div className="line-clamp-2 text-[12px] text-faint">{writing.slice(-220)}</div>}
       </div>
       <button className="flex items-center gap-1 px-1 py-0.5 text-[12.5px] active:text-fg" onClick={details}><ListTree className="size-4" />Details</button>
-      {!readonly && <button aria-label={`Stop ${bot.name}`} className="px-1.5 py-1 active:text-danger" onClick={() => void tried(() => bots.stop(bot.id))}><Square className="size-3.5" /></button>}
+      {!readonly && <button aria-label={`Stop ${bot.name}`} className="px-1.5 py-1 active:text-danger" onClick={() => void tried(() => bots.stop(bot.id)).then(look)}><Square className="size-3.5" /></button>}
     </div>
   );
 }
@@ -362,7 +375,7 @@ function EntryView({ item: i, bot, readonly, last, group }: { item: Entry; bot: 
       {VIA[i.from.via] && <span className="text-[11px] text-faint">{VIA[i.from.via]} · {hm(i.at)}</span>}
     </div>
   );
-  const answer = (a: Answer) => tried(() => bots.answer(bot.id, i.id, a));
+  const answer = async (a: Answer) => { const ok = await tried(() => bots.answer(bot.id, i.id, a)); await look(); return ok; };
   const p = { item: i, readonly, answer };
   return (
     <div className="flex flex-col gap-1.5">
@@ -585,10 +598,10 @@ function Ask({ item: i, readonly, answer, icon, title, body, yes, no, why, more 
 
 function Approval(p: CardProps) {
   const d = p.item.data;
-  const command = d.run ?? d.detail ?? "";
+  const { title, code, plain } = request(p.item);
   return (
-    <Ask {...p} icon={<ShieldQuestion className="size-4 text-warn" />} title={d.run ? p.item.text : "May I do this?"} yes="Yes" no="No" why="What should it do instead?"
-      body={<>{command && <pre className="selectable max-h-56 overflow-auto rounded-lg border border-line bg-app px-2.5 py-2 font-mono text-[12px] break-words whitespace-pre-wrap">{command}</pre>}{d.why && <div className="text-[12px] text-muted">It asks because {d.why}</div>}</>}
+    <Ask {...p} icon={<ShieldQuestion className="size-4 text-warn" />} title={plain ? <><span className="block text-[12px] font-normal text-muted">{p.item.state === "open" ? "May I do this?" : "It asked"}</span>{title}</> : title} yes="Yes" no="No" why="What should it do instead?"
+      body={<>{code && <details open={!plain} className="text-[12.5px] text-muted"><summary className="py-1">{d.run || d.tool === "Bash" || d.tool === "shell" ? "The exact command" : "Exactly what it does"}</summary><pre className="selectable mt-1 max-h-56 overflow-auto rounded-lg border border-line bg-app px-2.5 py-2 font-mono text-[12px] break-words whitespace-pre-wrap text-fg">{code}</pre></details>}{d.why && <div className="text-[12px] text-muted">It asks because {d.why}</div>}</>}
       more={(busy, go) => d.always && <Btn block disabled={busy} onClick={() => go({ decision: "always" })}>Yes, for this whole task</Btn>} />
   );
 }
@@ -684,7 +697,7 @@ function Composer({ bot: own, first, onSent, room }: { bot: Bot; first: boolean;
       await bots.send(bot.id, text.trim(), paths, room?.id);
     });
     setBusy(false);
-    if (ok) { setText(""); setImages(NONE); onSent(); }
+    if (ok) { setText(""); setImages(NONE); await look(); onSent(); }
   };
   return (
     <div className="shrink-0 border-t border-line bg-panel p-2">
