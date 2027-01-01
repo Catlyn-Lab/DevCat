@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.47.0 - 2027-01-02
+
 - **Bots: topics are yours to set up.** A topic is a group chat about one subject with the bots you choose, also ones on your
   other computers: make one with the **+** next to Topics, or ask the Admin for it. The bots write to each other there, and you
   write to one of them or to all. DevCat no longer makes topics by itself; the ones it made are folded away, to keep or delete.
