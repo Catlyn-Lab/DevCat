@@ -1510,7 +1510,7 @@ fn asked(j: &Job) -> String {
         _ => "DevCat".into(),
     };
     match &j.handover {
-        Some(h) => format!("[{who}]\nTask: {}\nDone already: {}\nLeft to do: {}\nFinished when: {}\nBranch: {}\n\nFirst say back with `bot_say`, in one or two sentences, what you understood and what you'll do. Then start.", h.task, h.done, h.left, h.finished_when, h.branch),
+        Some(h) => format!("[{who}]\nTask: {}\nDone already: {}\nLeft to do: {}\nFinished when: {}\nBranch: {}\n\nFirst say back with `bot_say`, in one or two sentences, what you understood and what you'll do. Then start.{}", h.task, h.done, h.left, h.finished_when, h.branch, if matches!(j.from.kind.as_str(), "bot" | "computer") { " What you say last goes back to who gave you this by itself: don't send it with `bot_give`." } else { "" }),
         None if j.from.kind == "user" && j.from.via == "app" => j.text.clone(),
         None => format!("[{who}]\n{}", j.text),
     }
