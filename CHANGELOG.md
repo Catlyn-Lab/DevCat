@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.46.1 - 2027-01-01
+
 - Fixed: the chat with a bot on another computer, and on the phone, didn't show new messages until it was opened again, so
   it looked as if nothing was sent. It now updates by itself, also when the other computer still has an older DevCat.
 - A message you send shows at once, as **Sending…**.
