@@ -387,6 +387,9 @@ const integrations = {
 const OLD_SERVICE = typeof location !== "undefined" && new URLSearchParams(location.search).has("oldservice");
 const OTHERS = typeof location !== "undefined" && new URLSearchParams(location.search).has("others");
 
+// (`?silent`: its bots don't answer, until `window.silent = false`)
+if (typeof location !== "undefined" && new URLSearchParams(location.search).has("silent")) (window as { silent?: boolean }).silent = true;
+
 const githubPicture = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" font-family="sans-serif"><rect width="640" height="360" fill="#f4f5f7"/><rect x="190" y="60" width="260" height="240" rx="10" fill="#fff" stroke="#d5d8de"/><text x="215" y="105" font-size="20" font-weight="700">Sign in</text><rect x="215" y="125" width="210" height="30" rx="5" fill="#eef0f3"/><rect x="215" y="165" width="210" height="30" rx="5" fill="#eef0f3"/><rect x="215" y="210" width="210" height="32" rx="5" fill="#22c55e"/><text x="215" y="272" font-size="13" fill="#dc2626">500: something went wrong</text></svg>')}`;
 let githubAlways: GithubImageAlways[] = [{ host: "github.com", repo: "acme/app", id: 1 }, { host: "ghe.acme.internal", repo: "platform/console", id: 2 }];
 
@@ -396,7 +399,8 @@ export function demoInvoke(cmd: string, args: Record<string, unknown>, emit: Emi
   switch (cmd) {
     case "list_projects": return projects;
     // (`?others`: a connected computer has bots too)
-    case "bots_call": if (args.computer) return args.computer === "mac" && OTHERS ? demoBots(String(args.cmd), (args.args ?? {}) as Record<string, unknown>, (event, payload) => emit("computer-event", { computer: "mac", event, payload })) : null;
+    case "bots_call": if (args.computer && (window as { silent?: boolean }).silent) return Promise.reject(new Error("The bots there don't answer. DevCat starts them again by itself within a few minutes."));
+      if (args.computer) return args.computer === "mac" && OTHERS ? demoBots(String(args.cmd), (args.args ?? {}) as Record<string, unknown>, (event, payload) => emit("computer-event", { computer: "mac", event, payload })) : null;
       return demoBots(String(args.cmd), (args.args ?? {}) as Record<string, unknown>, emit);
     case "list_connections": return connections;
     case "list_bookmarks": return bookmarks;

@@ -421,6 +421,12 @@ impl Engine {
         }
     }
 
+    /// Returns once nothing holds the engine up (`host.rs` watches that it does).
+    pub fn alive(&self) {
+        drop(self.store.lock());
+        drop(self.running.lock());
+    }
+
     pub fn idle(&self) -> bool {
         self.running.lock().is_empty()
     }
@@ -687,12 +693,13 @@ impl Engine {
     }
 
     pub fn delete(&self, id: &str) -> AppResult<()> {
-        if self.store.lock().bot(id)?.admin {
+        let b = self.store.lock().bot(id)?.clone();
+        if b.admin {
             return Err(AppError::msg("The Admin belongs to the project and stays"));
         }
         self.stop(id);
         self.store.lock().forget_bot(id)?;
-        crate::secrets::delete(&super::telegram::token_key(id));
+        super::telegram::forget(&b);
         self.changed();
         Ok(())
     }
@@ -742,7 +749,7 @@ impl Engine {
                 v["writing"] = json!(r.map(|r| r.writing.clone()));
                 v["agents"] = json!(r.map(|r| r.agent_names()).unwrap_or_default());
                 v["tokensAt"] = json!(wait);
-                v["telegramNow"] = super::telegram::status(&b.id);
+                v["telegramNow"] = super::telegram::status(b);
                 v["last"] = json!(item.map(|i| json!({ "at": i.at, "text": clip(&i.text, 200), "from": i.from.kind })));
                 v
             })
@@ -1778,6 +1785,38 @@ mod tests {
     }
     fn give(to: &str, task: &str, topic: &str) -> Value {
         json!({ "bot": to, "task": task, "done": "nothing yet", "left": "all", "finished_when": "it works", "branch": "none", "topic": topic })
+    }
+
+    /// macOS asks the user before an updated DevCat may read its keychain. While nobody answers, the bots
+    /// go on: they're listed, take messages, and only Telegram waits (0.46.1 hung here for hours).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_keychain_that_waits_for_the_user_holds_nothing_up() {
+        let (e, dir) = shop(&["Admin", "Ada"]);
+        {
+            let mut st = e.store.lock();
+            let ada = st.bots.iter_mut().find(|b| b.name == "Ada").unwrap();
+            (ada.telegram.enabled, ada.telegram.username) = (true, "@ada".into());
+        }
+        let (done, asked) = std::sync::mpsc::channel::<()>();
+        let (held, holds) = std::sync::mpsc::channel::<()>();
+        let keychain = std::thread::spawn(move || crate::secrets::hold(|| {
+            held.send(()).unwrap();
+            let _ = asked.recv_timeout(std::time::Duration::from_secs(20));
+        }));
+        holds.recv().unwrap();
+        let e2 = e.clone();
+        let r = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || {
+            super::super::telegram::follow(&e2);
+            e2.send("b-Ada", "Review #7", &[], "computer", None).unwrap();
+            e2.alive();
+            e2.state()
+        })).await;
+        done.send(()).unwrap();
+        keychain.join().unwrap();
+        let s = r.expect("the bots wait for the keychain").unwrap();
+        assert_eq!(s["bots"].as_array().unwrap().len(), 2);
+        assert!(s["bots"][1]["queued"] == json!(1) && s["bots"][1]["telegramNow"]["hasToken"] == json!(true), "{s}");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

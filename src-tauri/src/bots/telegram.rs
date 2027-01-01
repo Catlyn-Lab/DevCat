@@ -17,6 +17,8 @@ pub fn token_key(bot: &str) -> String {
     format!("bot-telegram:{bot}")
 }
 
+const WAITS: &str = "The computer this bot runs on asks whether DevCat may read its keychain. Click Always Allow on its screen: until then this bot can't use Telegram. It works in DevCat meanwhile.";
+
 const CODE_TIME: Duration = Duration::from_secs(10 * 60);
 
 /// Someone who sent the right code and waits for the user's OK in DevCat.
@@ -29,6 +31,13 @@ struct Asking {
 
 #[derive(Default)]
 struct State {
+    /// Bot → its token, or None where the keychain has none or refused. Only what is here is used:
+    /// macOS asks the user before it gives a secret away after each update, and that question can
+    /// stay open for hours on a computer nobody sits at. So the keychain is read in the background
+    /// (`learn`), only for bots with Telegram on, and never while something of the engine is locked.
+    tokens: HashMap<String, Option<String>>,
+    /// The keychain is being read, since then.
+    reading: Option<Instant>,
     /// Bot → its polling task and the token it uses.
     polls: HashMap<String, (tokio::task::JoinHandle<()>, String)>,
     codes: HashMap<String, (String, Instant)>,
@@ -37,15 +46,64 @@ struct State {
 }
 static STATE: Lazy<Mutex<State>> = Lazy::new(Default::default);
 
-/// What the window shows of a bot's Telegram besides its settings.
-pub fn status(bot: &str) -> Value {
+/// A keychain that takes longer than this waits for the user.
+const ASKS: Duration = Duration::from_secs(5);
+
+/// A bot's token. Waits for the keychain without holding anything up.
+async fn token(bot: &str) -> Option<String> {
+    if let Some(t) = STATE.lock().tokens.get(bot) {
+        return t.clone();
+    }
+    let key = token_key(bot);
+    tokio::task::spawn_blocking(move || crate::secrets::get(&key)).await.ok()?
+}
+
+/// Read these bots' tokens, then start what waited for them.
+fn learn(e: &Arc<Engine>, bots: Vec<String>) {
+    {
+        let mut s = STATE.lock();
+        if bots.is_empty() || s.reading.is_some() {
+            return;
+        }
+        s.reading = Some(Instant::now());
+    }
+    let e = e.clone();
+    tokio::spawn(async move {
+        let read = tokio::task::spawn_blocking(move || bots.into_iter().map(|b| (crate::secrets::get(&token_key(&b)), b)).collect::<Vec<_>>());
+        tokio::pin!(read);
+        let got = match tokio::time::timeout(ASKS, &mut read).await {
+            Ok(r) => r,
+            Err(_) => {
+                // (the window says what it waits for)
+                e.changed();
+                read.await
+            }
+        };
+        {
+            let mut s = STATE.lock();
+            s.reading = None;
+            for (token, b) in got.unwrap_or_default() {
+                // (one that was set meanwhile stays)
+                s.tokens.entry(b).or_insert(token);
+            }
+        }
+        follow(&e);
+        e.changed();
+    });
+}
+
+/// What the window shows of a bot's Telegram besides its settings. Called with the engine's store
+/// locked: it must not wait for anything.
+pub fn status(bot: &Bot) -> Value {
     let s = STATE.lock();
+    let (b, bot) = (bot, bot.id.as_str());
+    let waits = b.telegram.enabled && !s.tokens.contains_key(bot) && s.reading.is_some_and(|t| t.elapsed() >= ASKS);
     json!({
         "code": s.codes.get(bot).filter(|(_, t)| t.elapsed() < CODE_TIME).map(|(c, _)| c.clone()),
         "asking": s.asking.get(bot).map(|a| a.chat_name.clone()),
-        "problem": s.problems.get(bot),
+        "problem": if waits { Some(WAITS.to_string()) } else { s.problems.get(bot).cloned() },
         "running": s.polls.contains_key(bot),
-        "hasToken": crate::secrets::get(&token_key(bot)).is_some(),
+        "hasToken": s.tokens.get(bot).map_or(!b.telegram.username.is_empty(), Option::is_some),
     })
 }
 
@@ -54,11 +112,15 @@ pub async fn set_token(e: &Arc<Engine>, bot: &str, token: &str) -> AppResult<Val
     e.store.lock().bot(bot)?;
     let token = token.trim();
     let name = Telegram::new(token).check().await?;
-    let taken = e.store.lock().bots.iter().filter(|b| b.id != bot).any(|b| crate::secrets::get(&token_key(&b.id)).as_deref() == Some(token));
-    if taken {
-        return Err(AppError::msg("Another of your bots uses this Telegram bot already: each needs its own"));
+    let others: Vec<String> = e.store.lock().bots.iter().filter(|b| b.id != bot && !b.telegram.username.is_empty()).map(|b| b.id.clone()).collect();
+    for o in others {
+        if self::token(&o).await.as_deref() == Some(token) {
+            return Err(AppError::msg("Another of your bots uses this Telegram bot already: each needs its own"));
+        }
     }
-    crate::secrets::set(&token_key(bot), token)?;
+    let (key, t) = (token_key(bot), token.to_string());
+    tokio::task::spawn_blocking(move || crate::secrets::set(&key, &t)).await.map_err(|e| AppError::msg(e.to_string()))??;
+    STATE.lock().tokens.insert(bot.into(), Some(token.to_string()));
     e.set(bot, |b| {
         b.telegram.enabled = true;
         b.telegram.username = format!("@{name}");
@@ -74,7 +136,8 @@ pub fn new_code(e: &Arc<Engine>, bot: &str) -> AppResult<Value> {
     STATE.lock().codes.insert(bot.into(), (code, Instant::now()));
     follow(e);
     e.changed();
-    Ok(status(bot))
+    let b = e.store.lock().bot(bot)?.clone();
+    Ok(status(&b))
 }
 
 /// The user's OK (or no) for whoever sent the code.
@@ -95,15 +158,24 @@ pub async fn allow(e: &Arc<Engine>, bot: &str, yes: bool) -> AppResult<()> {
     Ok(())
 }
 
+/// Forget a bot's token, if it had one (a keychain that isn't needed isn't asked).
+pub fn forget(b: &Bot) {
+    let had = STATE.lock().tokens.remove(&b.id).is_some();
+    if had || !b.telegram.username.is_empty() {
+        crate::rt::may_block(|| crate::secrets::delete(&token_key(&b.id)));
+    }
+}
+
 pub fn remove(e: &Arc<Engine>, bot: &str) -> AppResult<()> {
-    crate::secrets::delete(&token_key(bot));
+    let b = e.store.lock().bot(bot)?.clone();
+    forget(&b);
     e.set(bot, |b| b.telegram = TelegramSettings { instructions: b.telegram.instructions.clone(), ..Default::default() })?;
     follow(e);
     Ok(())
 }
 
 async fn send(bot: &str, chat: &str, m: Outgoing) {
-    let Some(token) = crate::secrets::get(&token_key(bot)) else { return };
+    let Some(token) = token(bot).await else { return };
     let r = Telegram::new(&token).send(chat, &m).await;
     let mut s = STATE.lock();
     match r {
@@ -114,8 +186,11 @@ async fn send(bot: &str, chat: &str, m: Outgoing) {
 
 /// Start polling for bots that have Telegram on, stop it for the others.
 pub fn follow(e: &Arc<Engine>) {
-    let want: HashMap<String, String> = e.store.lock().bots.iter().filter(|b| b.telegram.enabled).filter_map(|b| Some((b.id.clone(), crate::secrets::get(&token_key(&b.id))?))).collect();
+    let on: Vec<String> = e.store.lock().bots.iter().filter(|b| b.telegram.enabled).map(|b| b.id.clone()).collect();
+    let (known, unread): (Vec<String>, Vec<String>) = { let s = STATE.lock(); on.into_iter().partition(|b| s.tokens.contains_key(b)) };
+    learn(e, unread);
     let mut s = STATE.lock();
+    let want: HashMap<String, String> = known.into_iter().filter_map(|b| { let t = s.tokens.get(&b)?.clone()?; Some((b, t)) }).collect();
     s.polls.retain(|id, (task, token)| {
         let keep = want.get(id) == Some(token) && !task.is_finished();
         if !keep {
@@ -294,7 +369,7 @@ pub fn tell(e: &Engine, b: &Bot, i: &Item, needs: bool) {
         let _g = ORDER.lock().await;
         match file {
             Some(p) => {
-                if let (Some(token), Ok(bytes)) = (crate::secrets::get(&token_key(&id)), tokio::fs::read(p).await) {
+                if let (Some(token), Ok(bytes)) = (token(&id).await, tokio::fs::read(p).await) {
                     let _ = Telegram::new(&token).send_file(&chat, &name, bytes, &m.text).await;
                 }
             }

@@ -57,6 +57,13 @@ pub fn memory_only() {
     MEMORY_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// What the keychain does while it asks the user: no secret is given out until `f` ends.
+#[cfg(test)]
+pub fn hold(f: impl FnOnce()) {
+    let _g = CACHE.lock();
+    f();
+}
+
 fn in_memory() -> bool {
     MEMORY_ONLY.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -147,10 +154,11 @@ pub fn get(key: &str) -> Option<String> {
     if in_memory() {
         return None; // tests never touch the real keychain
     }
+    // (the keychain may ask the user first, and wait for as long as nobody answers)
     #[cfg(target_os = "macos")]
-    let v = vault::get(key)?;
+    let v = crate::rt::may_block(|| vault::get(key))?;
     #[cfg(not(target_os = "macos"))]
-    let v = item(key)?;
+    let v = crate::rt::may_block(|| item(key))?;
     CACHE.lock().insert(key.to_string(), v.clone());
     Some(v)
 }

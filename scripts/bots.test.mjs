@@ -1,7 +1,7 @@
 // The bots' shared view logic (src/features/bots/logic.ts): node --experimental-strip-types --test scripts/bots.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DAY, bar, canHandOver, changes, chatTitle, helpers, links, newest, newestOf, onTheWay, pairedAs, plainTool, request, rooms, statusText, talk, waitsAt, waitsText, withItem } from "../src/features/bots/logic.ts";
+import { DAY, bar, canHandOver, changes, chatTitle, helpers, links, newest, newestOf, onTheWay, pairedAs, plainTool, remembered, request, rooms, statusText, talk, unreachable, waitsAt, waitsText, withItem } from "../src/features/bots/logic.ts";
 
 const now = 1_800_000_000_000;
 const job = (bot, from, x = {}) => ({ id: bot + from, bot, kind: "task", from: { kind: "bot", id: from }, state: "done", createdAt: now - 1000, startedAt: now - 1000, finishedAt: now, ...x });
@@ -10,6 +10,15 @@ test("links count both ways, today, without answers", () => {
   const bots = [{ id: "a" }, { id: "b" }];
   const l = links([job("a", "b"), job("b", "a", { state: "working" }), job("a", "b", { kind: "reply" }), job("a", "b", { createdAt: now - DAY - 1 }), job("a", "gone"), job("a", "b", { from: { kind: "user", id: "b" } })], bots, now);
   assert.deepEqual(l, [{ a: "a", b: "b", n: 2, active: true }]);
+});
+
+test("the bots of a computer that doesn't answer stay on the list, with why", () => {
+  const s = remembered({ computer: "c1", name: "Mini", heardAt: now, waiting: 0, bots: [{ id: "x", name: "Ada", role: "Reviews", project: "Shop", status: "working", admin: false }, { name: "from an old one" }] });
+  assert.deepEqual(s.bots.map((b) => [b.id, b.name, b.project, b.status, b.job]), [["x", "Ada", "Shop", "idle", null]]);
+  assert.deepEqual(rooms({ "": { bots: [], topics: [] }, c1: s }, () => "Mini"), []);
+  assert.equal(unreachable("Mini", true, undefined), "");
+  assert.match(unreachable("Mini", false, "x"), /isn't connected/);
+  assert.match(unreachable("Mini", true, "The bots there don't answer"), /connected, but: The bots/);
 });
 
 test("a task's bar stays inside the last day", () => {

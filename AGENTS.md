@@ -619,6 +619,11 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
   `service.rs`, so bots go on with DevCat closed. The app, `devcat serve`, `devcat mcp` and `devcat bot <tool>` only ask it
   (`client.rs`: 127.0.0.1, a random port and token in `bots/host.json`, 0600). `engine.rs`, `telegram.rs` and `store.rs`
   run only there. Never write the bots' files from another process.
+- **Nothing of the engine waits for the keychain.** macOS asks the user before an updated DevCat may read it, and on a
+  computer nobody sits at that stays open for hours. So never read a secret with the store locked or for `state`: Telegram's
+  tokens are read in the background (`telegram::learn`), only for bots that have it on. `host.rs` `watch` ends a process that
+  hangs for two minutes, and the login service starts it again. A window gives up on a look after 15 s (`client::patience`)
+  and keeps showing the bots it last heard of (`logic.ts` `remembered`).
 - **Three lists say who may ask what** (`bots/mod.rs`): `WINDOW`, `DEVICE_READ` and `DEVICE_WRITE` (phones, paired
   computers; writing needs Full). How a bot is set up (accounts, mode, hours, Telegram, its rules by hand, its old program)
   is for the computer's window only. A full-access phone may say yes to a card the Admin made. Of the bots on other computers

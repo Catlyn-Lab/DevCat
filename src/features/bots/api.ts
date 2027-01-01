@@ -62,7 +62,7 @@ export type Tell = "all" | "needs" | "off";
 export interface BotSettings { notify: Tell; notifyBots: Record<string, Tell>; keepAlive: boolean }
 export interface BotsState {
   bots: Bot[]; jobs: Job[]; /** None from a DevCat before topics. */ topics?: Topic[]; /** AI connection → no tokens until (ms). */ limits: Record<string, number>;
-  settings: BotSettings; others: { computer: string; name: string; bots: Pick<Bot, "name" | "role" | "project" | "status" | "admin">[]; heardAt: number; waiting: number }[];
+  settings: BotSettings; others: { computer: string; name: string; bots: Pick<Bot, "id" | "name" | "role" | "project" | "status" | "admin">[]; heardAt: number; waiting: number }[];
   keptAlive: boolean; running: boolean; version: string;
 }
 /** `agent`: one the bot started did it (its id). That one starts with "agent" (the text: what for) and ends with

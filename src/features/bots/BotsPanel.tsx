@@ -12,7 +12,7 @@ import { useContextMenu, type MenuItem } from "../connections/ContextMenu";
 import { botsApi, type Bot, type Where } from "./api";
 import { Dot, statusText } from "./parts";
 import { TELL, when, type Room } from "./logic";
-import { act, actOn, loadState, openAdmin, openBot, openRoom, openTeam, refreshBots, useBots } from "./store";
+import { act, actOn, loadState, openAdmin, openBot, openRoom, openTeam, refreshBots, useBots, useUnreachable } from "./store";
 import { RenameTopic, useRooms } from "./TopicView";
 
 export function BotsActions() {
@@ -77,14 +77,14 @@ export default function BotsPanel() {
             </button>
             {away.length > 0 && mine.length > 1 && <Computer name="This computer" online />}
             {mine.filter((b) => !b.admin).map((b) => <Row key={b.id} bot={b} computer={null} />)}
-            {away.map(({ c, bots }) => <div key={c}><Computer name={name(c)} online={on(c)} />{bots.map((b) => <Row key={b.id} bot={b} computer={c} />)}</div>)}
+            {away.map(({ c, bots }) => <div key={c}><Computer name={name(c)} online={on(c)} id={c} />{bots.map((b) => <Row key={b.id} bot={b} computer={c} />)}</div>)}
             <Topics rooms={topicsOf(p.name)} />
           </section>
         );
       })}
       {foreign.map(({ c, bots }) => (
         <section key={c} className="border-b border-line pb-1">
-          <Computer name={name(c)} online={on(c)} />
+          <Computer name={name(c)} online={on(c)} id={c} />
           {bots.map((b) => <Row key={b.id} bot={b} computer={c} note={`${statusText(b)} · ${b.project}`} />)}
           {[...new Set(bots.map((b) => b.project))].map((p) => <Topics key={p} rooms={topicsOf(p)} />)}
         </section>
@@ -107,7 +107,15 @@ export default function BotsPanel() {
   );
 }
 
-const Computer = ({ name, online }: { name: string; online: boolean }) => <div className="flex items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-xs text-muted"><Monitor className="size-3.5" />{name}{!online && <span className="text-faint">offline</span>}</div>;
+function Computer({ name, online, id }: { name: string; online: boolean; id?: string }) {
+  const why = useUnreachable(id);
+  return (
+    <>
+      <div className="flex items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-xs text-muted" title={why || undefined}><Monitor className="size-3.5" />{name}{!online ? <span className="text-faint">offline</span> : why && <span className="text-warn">doesn't answer</span>}</div>
+      {online && why && <div className="selectable px-3 pb-1 pl-8 text-[11px] text-faint">{why}</div>}
+    </>
+  );
+}
 
 /** What bots do together: it stays here after the work is done, and opens as their group chat. */
 function Topics({ rooms }: { rooms: Room[] }) {
@@ -149,6 +157,7 @@ function TopicRow({ room: r }: { room: Room }) {
 
 function Row({ bot: b, computer, note }: { bot: Bot; computer: Where; note?: string }) {
   const menu = useContextMenu();
+  const away = useUnreachable(computer);
   const items: MenuItem[] = [
     { label: "Chat", icon: <MessageSquare className="size-3.5" />, onClick: () => openBot(b, computer) },
     ...(computer ? [] : [{ label: "Rules and settings", icon: <Settings2 className="size-3.5" />, onClick: () => openBot(b, null, "setup") }]),
@@ -158,8 +167,8 @@ function Row({ bot: b, computer, note }: { bot: Bot; computer: Where; note?: str
   ];
   return (
     <button onClick={() => openBot(b, computer)} onContextMenu={(e) => menu.show(e, items)} title={b.role} className="group flex w-full items-center gap-2 px-3 py-1.5 pl-4 text-left hover:bg-hover">
-      <Dot status={b.status} />
-      <span className="flex min-w-0 flex-1 flex-col"><span className={clsx("truncate", b.paused && "text-muted")}>{b.name}</span><span className={clsx("truncate text-[11px]", b.status === "asks" ? "text-warn" : "text-faint")}>{note ?? statusText(b)}</span></span>
+      <Dot status={away ? "paused" : b.status} />
+      <span className="flex min-w-0 flex-1 flex-col"><span className={clsx("truncate", b.paused && "text-muted")}>{b.name}</span><span className={clsx("truncate text-[11px]", b.status === "asks" && !away ? "text-warn" : "text-faint")}>{away ? b.role || "can't be reached now" : note ?? statusText(b)}</span></span>
       <ChevronRight className="size-3.5 text-faint opacity-0 group-hover:opacity-100" />
       {menu.element}
     </button>

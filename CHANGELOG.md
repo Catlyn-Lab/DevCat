@@ -12,6 +12,13 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- Fixed: after an update, the bots of a Mac could stop answering for hours, and their chats with them: macOS asked on that
+  Mac's screen whether DevCat may read its keychain, and the bots waited for the answer. Now only bots that use Telegram
+  need the keychain, and nothing else waits for it.
+- Bots that hang for another reason start again by themselves.
+- The bots of another computer stay on the list when it's off or doesn't answer, also after a restart of DevCat. The list and
+  the chat say why they can't be reached, with **Try again**, and what you wrote goes back into the message box.
+
 ## 0.46.1 - 2027-01-01
 
 - Fixed: the chat with a bot on another computer, and on the phone, didn't show new messages until it was opened again, so

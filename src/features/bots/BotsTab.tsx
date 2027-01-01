@@ -10,7 +10,7 @@ import { useConnections } from "../../store/connections";
 import { useTabs } from "../../store/tabs";
 import { useComputers } from "../computers/store";
 import { basename } from "../files/format";
-import { act, loadState, openAdmin, openBot, useBots, type BotView as View } from "./store";
+import { act, loadState, openAdmin, openBot, useBots, useUnreachable, type BotView as View } from "./store";
 import { Chat } from "./Chat";
 import { Details } from "./Details";
 import { MapView, type Placed } from "./MapView";
@@ -30,6 +30,7 @@ function BotView({ tab, t }: { tab: Tab; t: Extract<Tab, { type: "bots" }> }) {
   const error = useBots((s) => s.error);
   const state = states[computer ?? ""];
   const computers = useComputers((s) => s.computers);
+  const unreached = useUnreachable(computer);
   const [details, setDetails] = useState<string | null>(null);
   useEffect(() => { if (!state) void loadState(computer); }, [computer]); // eslint-disable-line react-hooks/exhaustive-deps
   const bot = state?.bots.find((b) => b.id === t.botId);
@@ -51,9 +52,9 @@ function BotView({ tab, t }: { tab: Tab; t: Extract<Tab, { type: "bots" }> }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-line px-4">
-        {!bot.admin && <Dot status={bot.status} />}
+        {!bot.admin && <Dot status={unreached ? "paused" : bot.status} />}
         <span className="font-semibold">{bot.admin ? bot.project : bot.name}</span>
-        <span className="min-w-0 flex-1 truncate text-xs text-muted" title={bot.role}>{bot.admin ? (others.length ? `Admin and ${others.length} bot${others.length === 1 ? "" : "s"}${away ? `, ${away} on other computers` : ""}` : "The Admin, no bots yet") : `${statusText(bot)}${bot.role ? ` · ${bot.role}` : ""}`}</span>
+        <span className="min-w-0 flex-1 truncate text-xs text-muted" title={bot.role}>{bot.admin ? (others.length ? `Admin and ${others.length} bot${others.length === 1 ? "" : "s"}${away ? `, ${away} on other computers` : ""}` : "The Admin, no bots yet") : `${unreached ? "can't be reached now" : statusText(bot)}${bot.role ? ` · ${bot.role}` : ""}`}</span>
         {computer && <span className="text-xs text-faint">on {computers.find((x) => x.id === computer)?.name}</span>}
         {views.length > 1 && <div className="flex rounded-md border border-line p-0.5">{views.map(([v, l]) => <button key={v} onClick={() => useTabs.getState().update(tab.id, { view: v } as never)} className={clsx("h-6 rounded px-2.5 text-xs", v === view ? "bg-raised text-fg" : "text-muted hover:text-fg")}>{l}</button>)}</div>}
       </div>

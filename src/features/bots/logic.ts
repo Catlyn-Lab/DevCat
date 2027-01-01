@@ -178,6 +178,17 @@ export function pairedAs(machines: { id: string; name: string }[], name: string,
   return fit.length === 1 ? fit[0].id : undefined;
 }
 
+/** The bots of a computer that didn't say anything yet since DevCat started, as they were when it last did: they stay
+ *  on the list while it's off or doesn't answer. */
+export function remembered(o: BotsState["others"][number]): BotsState {
+  const told = { instructions: "", rules: [], accounts: [], effort: "", mode: "auto" as const, fullAccess: false, hours: { from: "", to: "", days: [] }, plans: [], service: null, history: [], createdAt: 0, folder: "" };
+  const now = { status: "idle" as const, paused: false, needs: 0, queued: 0, job: null, doing: null, writing: null, tokensAt: null, telegramNow: null, last: null };
+  const bots = o.bots.filter((b) => b.id).map((b) => ({ ...told, ...now, telegram: { enabled: false } as Bot["telegram"], id: b.id, name: b.name, role: b.role, project: b.project, projectId: "", admin: !!b.admin }));
+  return { bots, jobs: [], topics: [], limits: {}, settings: { notify: "all", notifyBots: {}, keepAlive: true }, others: [], keptAlive: true, running: false, version: "" };
+}
+/** Why the bots of another computer can't be reached now; "" when they can. */
+export const unreachable = (name: string, online: boolean, trouble: string | undefined) => (!online ? `${name} isn't connected. Its bots go on there if it's on.` : trouble ? `${name} is connected, but: ${trouble}` : "");
+
 /** The card a bot waits at in the middle of a task: nothing else it was given starts before the answer. */
 export const waitsAt = (bot: Pick<Bot, "job" | "status">, items: Item[]): Item | undefined => (bot.status === "asks" && bot.job ? items.find((i) => i.state === "open" && i.job === bot.job && i.data?.live) : undefined);
 export const waitsText = (bot: Pick<Bot, "name" | "queued">) => `${bot.name} waits for your answer${bot.queued ? `. ${bot.queued === 1 ? "Your next message starts" : `${bot.queued} things start`} after it` : ""}`;

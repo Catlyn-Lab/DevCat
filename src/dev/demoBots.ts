@@ -109,6 +109,7 @@ function shot(): string {
   return c.toDataURL("image/png").split(",")[1];
 }
 
+const SILENT = typeof location !== "undefined" && new URLSearchParams(location.search).has("silent");
 const MUTE = typeof location !== "undefined" && new URLSearchParams(location.search).has("mute");
 /** `?mute`: as on a computer with DevCat 0.46.0, which doesn't tell what its bots do. */
 export function demoBots(cmd: string, a: Record<string, unknown>, tell: Emit): unknown {
@@ -117,7 +118,7 @@ export function demoBots(cmd: string, a: Record<string, unknown>, tell: Emit): u
   const id = String(a.bot ?? "");
   const b = bots.find((x) => x.id === id) as (typeof bots)[0] & Record<string, unknown> | undefined;
   switch (cmd) {
-    case "state": return { bots: bots.map((x) => ({ ...x })), jobs, topics: topics.map((x) => ({ ...x })), limits: {}, settings: { ...settings }, others: typeof location !== "undefined" && new URLSearchParams(location.search).has("others") ? [{ computer: "", name: "Office Mac", bots: [{ name: "Admin", role: "", project: "Acme Shop", status: "idle", admin: true }, { name: "Juno", role: "Nightly checks", project: "Acme Shop", status: "working", admin: false }], heardAt: NOW, waiting: 0 }] : [], keptAlive: true, running: true, version: "demo" };
+    case "state": return { bots: bots.map((x) => ({ ...x })), jobs, topics: topics.map((x) => ({ ...x })), limits: {}, settings: { ...settings }, others: typeof location !== "undefined" && new URLSearchParams(location.search).has("others") ? [{ computer: "", name: "Office Mac", bots: [{ name: "Admin", role: "", project: "Acme Shop", status: "idle", admin: true }, { name: "Juno", role: "Nightly checks", project: "Acme Shop", status: "working", admin: false }], heardAt: NOW, waiting: 0 }] : SILENT ? [{ computer: "mac", name: "", bots: [{ id: "b-otto", name: "Otto", role: "Reviews every open pull request", project: "Acme Shop", status: "idle", admin: false }], heardAt: NOW, waiting: 0 }] : [], keptAlive: true, running: true, version: "demo" };
     case "chat": return { items: a.before ? [] : [...(chats[id] ?? [])], more: false };
     case "log": return { job: jobs.find((j) => j.id === a.job) ?? jobs[0], steps: a.job === "j-mira" ? [...steps, ...agentSteps].sort((x, y) => x.at - y.at) : steps, total: steps.length, session: { id: "demo", folder: "/tmp/devcat-demo/storefront" } };
     case "topic": return { items: a.before ? [] : (inTopic[String(a.topic)] ?? []).map(([bot, item]) => ({ bot, item })), more: false };

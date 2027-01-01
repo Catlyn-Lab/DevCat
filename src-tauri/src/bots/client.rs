@@ -81,6 +81,21 @@ pub fn names_for(scope: &crate::agent_tools::Scope) -> Vec<String> {
         .collect()
 }
 
+/// How long a start may take.
+const STARTS: Duration = Duration::from_secs(20);
+const NO_ANSWER: &str = "The bots there don't answer. DevCat starts them again by itself within a few minutes.";
+
+/// How long an answer may take. What only looks at the bots or passes something on comes at once: a
+/// window must not wait minutes for a process that hangs.
+fn patience(cmd: &str) -> Duration {
+    Duration::from_secs(match cmd {
+        "state" | "chat" | "topic" | "log" | "sync_say" | "sync_hear" | "sync_serve" => 15,
+        "send" | "answer" | "stop" | "cancel" | "pause" => 30,
+        // (a headless browser and a slow page: a few minutes at most)
+        _ => 300,
+    })
+}
+
 async fn connect(i: &Info) -> Option<TcpStream> {
     tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(("127.0.0.1", i.port))).await.ok()?.ok()
 }
@@ -134,7 +149,9 @@ async fn reach() -> AppResult<(Info, TcpStream)> {
     static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = STARTING.lock().await;
     let data = data()?.clone();
-    for n in 0..100 {
+    let since = std::time::Instant::now();
+    let mut n = 0;
+    while since.elapsed() < STARTS {
         if let Some(i) = info()
             && let Some(s) = connect(&i).await
         {
@@ -144,6 +161,7 @@ async fn reach() -> AppResult<(Info, TcpStream)> {
         if n % 40 == 0 {
             launch(&data).map_err(|e| AppError::msg(format!("The bots' process didn't start: {e}")))?;
         }
+        n += 1;
         tokio::time::sleep(Duration::from_millis(150)).await;
     }
     Err(AppError::msg(format!("The bots' process didn't start. Its log: {}", super::service::log(&data).display())))
@@ -170,8 +188,7 @@ async fn call_there(cmd: &str, args: Value) -> AppResult<Value> {
     let (i, s) = reach().await?;
     let mut r = ask(s, &i, cmd, args).await?;
     let mut line = String::new();
-    // (a headless browser and a slow page: a few minutes at most)
-    tokio::time::timeout(Duration::from_secs(300), r.read_line(&mut line)).await.map_err(|_| AppError::msg("The bots' process didn't answer"))??;
+    tokio::time::timeout(patience(cmd), r.read_line(&mut line)).await.map_err(|_| AppError::msg(NO_ANSWER))??;
     let v: Value = serde_json::from_str(&line).map_err(|_| AppError::msg("The bots' process closed the connection"))?;
     match v["error"].as_str() {
         Some(e) => Err(AppError::msg(e)),
