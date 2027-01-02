@@ -43,6 +43,11 @@ struct State {
     codes: HashMap<String, (String, Instant)>,
     asking: HashMap<String, Asking>,
     problems: HashMap<String, String>,
+    /// Bot → when it last reminded the user, and until when it shouldn't (ms).
+    reminded: HashMap<String, u64>,
+    later: HashMap<String, u64>,
+    /// Bot → the reminder in its chat (chat, message): the next one takes its place.
+    reminder: HashMap<String, (String, i64)>,
 }
 static STATE: Lazy<Mutex<State>> = Lazy::new(Default::default);
 
@@ -254,7 +259,7 @@ async fn heard(e: &Arc<Engine>, bot: &str, token: &str, m: Inbound) {
             }
             if text.trim() == "/stop" {
                 e.stop(bot);
-                return reply("Stopping.".into()).await;
+                return reply("Stopping. What waited for me is dropped too.".into()).await;
             }
             if text.trim() == "/start" {
                 return reply(format!("I'm {}. Write to me here; /stop stops what I'm doing.", b.name)).await;
@@ -280,7 +285,18 @@ async fn heard(e: &Arc<Engine>, bot: &str, token: &str, m: Inbound) {
             if t.chat.is_empty() || chat != t.chat || from.id != t.user {
                 return;
             }
-            let done = press(e, &b, &data).unwrap_or_else(|why| why);
+            if data == LATER {
+                let mut s = STATE.lock();
+                s.later.insert(bot.into(), now_ms() + 3_600_000);
+            }
+            // (a reminder that was answered stays, with what was said)
+            {
+                let mut s = STATE.lock();
+                if s.reminder.get(bot).is_some_and(|(_, m)| m.to_string() == ack.message_id) {
+                    s.reminder.remove(bot);
+                }
+            }
+            let done = if data == LATER { "⏰ Again in an hour".to_string() } else { press(e, &b, &data).unwrap_or_else(|why| why) };
             answered(token, &ack, &done).await;
         }
     }
@@ -332,7 +348,7 @@ fn words(b: &Bot, i: &Item, needs: bool, quiet: bool) -> Option<Outgoing> {
         return None;
     }
     match i.kind.as_str() {
-        "text" | "say" if t.send_answers => Some(Outgoing::text(&i.text)),
+        "text" | "say" if t.send_answers => Some(Outgoing::text(super::engine::plain(&i.text, true))),
         "problem" if t.send_problems => Some(Outgoing::text(format!("⚠️ {}", i.text))),
         "file" if t.send_files => Some(Outgoing::text(&i.text)),
         "approval" if needs && t.send_questions => {
@@ -365,13 +381,113 @@ fn words(b: &Bot, i: &Item, needs: bool, quiet: bool) -> Option<Outgoing> {
     }
 }
 
+// ---------------------------------------------------------------- reminders
+
+/// The button that puts reminders off.
+const LATER: &str = "later";
+/// Cards named in one reminder, each with its link.
+const MAX_NAMED: usize = 6;
+
+/// What a bot should remind the user of now: the cards that wait for longer than its reminders are
+/// apart. None: nothing, or it isn't time yet.
+fn due<'a>(b: &Bot, open: &'a [Item], last: u64, now: u64, hours_open: bool) -> Option<Vec<&'a Item>> {
+    let (t, every) = (&b.telegram, b.telegram.remind.every());
+    if !t.enabled || t.chat.is_empty() || !t.send_questions || !t.remind.on || b.paused || !hours_open || now < last.saturating_add(every) {
+        return None;
+    }
+    let old: Vec<&Item> = open.iter().filter(|i| i.state == "open" && now >= i.at.saturating_add(every)).collect();
+    (!old.is_empty()).then_some(old)
+}
+
+/// The reminder: one card as it was first sent, with its buttons; of several, a line and a link each.
+fn reminder(b: &Bot, cards: &[&Item], now: u64, link: impl Fn(&Item) -> Option<String>) -> Option<Outgoing> {
+    let since = |i: &Item| match now.saturating_sub(i.at) / 60_000 {
+        m if m < 60 => format!("{m} min"),
+        m if m < 48 * 60 => format!("{} h", m / 60),
+        m => format!("{} days", m / (24 * 60)),
+    };
+    let mut m = if let [i] = cards {
+        let mut m = message(b, i, true, false, link(i).as_deref())?;
+        m.text = format!("⏰ Waits for you since {}\n\n{}", since(i), m.text);
+        m
+    } else {
+        let mut m = Outgoing::text(format!("⏰ {} things wait for you\n", cards.len()));
+        for (n, i) in cards.iter().take(MAX_NAMED).enumerate() {
+            let text = super::engine::plain(&i.text, false).split_whitespace().collect::<Vec<_>>().join(" ");
+            m.text.push_str(&format!("\n{}. {} ({})", n + 1, crate::integrations::text::clip(&text, 200), since(i)));
+            if let Some(url) = link(i).filter(|_| b.telegram.send_link) {
+                m.buttons.push(vec![Button::Url { label: format!("{}. {}", n + 1, crate::integrations::text::clip(&text, 40)), url }]);
+            }
+        }
+        if cards.len() > MAX_NAMED {
+            m.text.push_str(&format!("\n… and {} more", cards.len() - MAX_NAMED));
+        }
+        m
+    };
+    m.buttons.push(vec![Button::action("Remind me in an hour", LATER)]);
+    Some(m)
+}
+
+/// Called every few seconds: what still waits for the user is said again on Telegram, for the bots
+/// that do (`Remind`). Only the newest reminder stays in the chat, and none once all is answered.
+pub fn remind(e: &Engine) {
+    let now = now_ms();
+    let bots: Vec<(Bot, Vec<Item>)> = {
+        let mut st = e.store.lock();
+        let on: Vec<Bot> = st.bots.iter().filter(|b| b.telegram.enabled && !b.telegram.chat.is_empty()).cloned().collect();
+        on.into_iter().map(|b| { let open = st.chat(&b.id).iter().filter(|i| i.state == "open").cloned().collect(); (b, open) }).collect()
+    };
+    for (b, open) in bots {
+        let (token, last, old) = {
+            let mut s = STATE.lock();
+            let old = s.reminder.get(&b.id).cloned();
+            // (a token that isn't read yet: the keychain waits, and so does this)
+            let Some(Some(token)) = s.tokens.get(&b.id).cloned() else { continue };
+            if open.is_empty() {
+                s.reminder.remove(&b.id);
+                s.later.remove(&b.id);
+            }
+            // (put off for an hour: counted so that the next one comes right then)
+            let later = s.later.get(&b.id).map_or(0, |t| t.saturating_sub(b.telegram.remind.every()));
+            (token, s.reminded.get(&b.id).copied().unwrap_or(0).max(later), old)
+        };
+        let m = due(&b, &open, last, now, b.telegram.remind.hours.now_open()).and_then(|cards| {
+            reminder(&b, &cards, now, |i| link_to(e, &json!({ "kind": "bot", "botId": b.id, "item": i.id, "topic": i.data["topic"], "tab": "review" })))
+        });
+        let Some(mut m) = m else {
+            if let Some((chat, id)) = old.filter(|_| open.is_empty()) {
+                tokio::spawn(async move { drop(Telegram::new(&token).delete(&chat, id).await) });
+            }
+            continue;
+        };
+        STATE.lock().reminded.insert(b.id.clone(), now);
+        m.text = crate::integrations::text::clip(&m.text, 3900);
+        let (id, chat) = (b.id.clone(), b.telegram.chat.clone());
+        tokio::spawn(async move {
+            let tg = Telegram::new(&token);
+            match tg.post(&chat, &m).await {
+                Ok(n) => {
+                    STATE.lock().reminder.insert(id, (chat, n));
+                    if let Some((chat, n)) = old {
+                        let _ = tg.delete(&chat, n).await;
+                    }
+                }
+                Err(e) => drop(STATE.lock().problems.insert(id, e.to_string())),
+            }
+        });
+    }
+}
+
+fn link_to(e: &Engine, open: &Value) -> Option<String> {
+    crate::remote::place_link(e.dir().parent()?, open)
+}
+
 /// `open`: what its notification opens.
 pub fn tell(e: &Engine, b: &Bot, i: &Item, needs: bool, open: &Value) {
     use chrono::Timelike;
     let now = chrono::Local::now();
     let quiet = between(&b.telegram.quiet_from, &b.telegram.quiet_to, now.hour() * 60 + now.minute(), false);
-    let data = e.dir();
-    let link = data.parent().and_then(|d| crate::remote::place_link(d, open));
+    let link = link_to(e, open);
     let Some(mut m) = message(b, i, needs, quiet, link.as_deref()) else { return };
     m.text = crate::integrations::text::clip(&m.text, 3900);
     let file = (i.kind == "file").then(|| e.file(&b.id, i.data["file"].as_str().unwrap_or("")).ok()).flatten();
@@ -394,6 +510,34 @@ pub fn tell(e: &Engine, b: &Bot, i: &Item, needs: bool, open: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_waits_is_said_again() {
+        const MIN: u64 = 60_000;
+        let mut b = Bot { telegram: TelegramSettings { enabled: true, chat: "1".into(), ..Default::default() }, ..Default::default() };
+        let now = 1_000 * MIN;
+        let card = |ago: u64, text: &str| Item { at: now - ago * MIN, state: "open".into(), ..Engine::item(From::default(), "question", text, json!({ "questions": [{ "question": text, "options": [{ "label": "Yes" }] }] })) };
+        let open = [card(12, "Ship **it**?"), card(1, "Which color?")];
+        // every five minutes, and only of what waits that long
+        let n = |b: &Bot, last: u64, hours: bool| due(b, &open, last, now, hours).map_or(0, |c| c.len());
+        assert_eq!((n(&b, 0, true), n(&b, now - 4 * MIN, true), n(&b, now - 5 * MIN, true), n(&b, 0, false)), (1, 0, 1, 0));
+        b.telegram.remind.minutes = 1;
+        assert_eq!(n(&b, 0, true), 2);
+        b.telegram.remind.on = false;
+        assert_eq!(n(&b, 0, true), 0);
+        b.telegram.remind.on = true;
+        b.paused = true;
+        assert_eq!(n(&b, 0, true), 0);
+        // one: with its own buttons and its link; several: a link each
+        let link = |i: &Item| Some(format!("https://x.y/open.html#item={}", i.id));
+        let one = reminder(&b, &[&open[0]], now, link).unwrap();
+        assert!(one.text.starts_with("⏰ Waits for you since 12 min") && one.buttons.len() == 3, "{one:?}");
+        let two = reminder(&b, &[&open[0], &open[1]], now, link).unwrap();
+        assert!(two.text.contains("2 things") && two.text.contains("1. Ship it? (12 min)"), "{}", two.text);
+        assert!(matches!(&two.buttons[1][0], Button::Url { url, .. } if url.ends_with(&open[1].id)) && two.buttons.len() == 3);
+        b.telegram.send_link = false;
+        assert_eq!(reminder(&b, &[&open[0], &open[1]], now, link).unwrap().buttons.len(), 1);
+    }
 
     #[test]
     fn what_goes_to_telegram() {

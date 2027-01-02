@@ -93,24 +93,10 @@ fn without_daemon(args: &mut Vec<String>) {
     args.insert(at, NO_DAEMON.into());
 }
 
-/// Whether this `codex` knows [`NO_DAEMON`] (an older one has no shared server, and would refuse
-/// it). Asked once per program file.
+/// Whether this `codex` knows [`NO_DAEMON`] (an older one has no shared server, and would refuse it).
 #[cfg(unix)]
 async fn has_no_daemon(program: &str) -> bool {
-    type Asked = std::collections::HashMap<(std::path::PathBuf, Option<std::time::SystemTime>), bool>;
-    static ASKED: once_cell::sync::Lazy<Mutex<Asked>> = once_cell::sync::Lazy::new(Default::default);
-    let path = if program.contains('/') { Some(std::path::PathBuf::from(program)) } else { locate::find_program(program).await };
-    let Some(path) = path.and_then(|p| std::fs::canonicalize(p).ok()) else { return false };
-    let key = (path.clone(), std::fs::metadata(&path).and_then(|m| m.modified()).ok());
-    if let Some(known) = ASKED.lock().get(&key) {
-        return *known;
-    }
-    let mut cmd = locate::tool_command(&path.to_string_lossy()).await;
-    cmd.arg("--help").stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await else { return false };
-    let knows = String::from_utf8_lossy(&out.stdout).contains(NO_DAEMON);
-    ASKED.lock().insert(key, knows);
-    knows
+    locate::knows_flag(program, NO_DAEMON).await
 }
 
 /// What is typed into a terminal, written by a thread of its own: a program that doesn't read its

@@ -248,7 +248,7 @@ pub fn take_over(e: &Engine, bot: &str, take: bool) -> AppResult<Value> {
         stop(&s, true).map_err(AppError::msg)?;
     } else {
         // (never both: DevCat lets go first)
-        e.stop(bot);
+        e.halt(bot);
     }
     e.set(bot, |b| {
         if let Some(s) = &mut b.service {

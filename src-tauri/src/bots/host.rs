@@ -256,6 +256,9 @@ fn apply(b: &mut Bot, p: &Value) -> AppResult<()> {
     }
     if p.get("telegram").is_some() {
         let t: TelegramSettings = get_arg(p, "telegram")?;
+        if let Some(why) = t.remind.problem() {
+            return Err(AppError::msg(why));
+        }
         b.telegram = TelegramSettings { username: b.telegram.username.clone(), chat: b.telegram.chat.clone(), chat_name: b.telegram.chat_name.clone(), user: b.telegram.user.clone(), ..t };
     }
     Ok(())
@@ -326,6 +329,14 @@ async fn handle_it(cmd: &str, a: Value) -> AppResult<Value> {
             crate::network::store::write_private(&path, &bytes)?;
             Ok(json!(path))
         }
+        // to bots of a topic that run on other computers, by name
+        "send" if a["to"].is_array() => {
+            if a["files"].as_array().is_some_and(|f| !f.is_empty()) {
+                return Err(AppError::msg("Files can't go to a bot on another computer"));
+            }
+            e.pass_on(&s("topic"), &get_arg::<Vec<String>>(&a, "to")?, &s("text"), &via, a["all"].as_str().filter(|m| !m.is_empty()))?;
+            done
+        }
         "send" => {
             e.send(&bot, &s("text"), &get_arg::<Option<Vec<String>>>(&a, "files")?.unwrap_or_default(), &via, a["topic"].as_str(), a["all"].as_str().filter(|m| !m.is_empty()))?;
             done
@@ -353,7 +364,20 @@ async fn handle_it(cmd: &str, a: Value) -> AppResult<Value> {
             let mut b = e.store.lock().bot(&bot)?.clone();
             apply(&mut b, &p)?;
             e.set(&bot, |b| drop(apply(b, &p)))?;
+            // (switched off is off at once; what waits stays in line until it's on again)
+            if b.paused {
+                e.halt(&bot);
+            }
             super::telegram::follow(e);
+            done
+        }
+        // how often Telegram says again what waits, and when: nothing else of its Telegram
+        "remind" => {
+            let r: Remind = get_arg(&a, "remind")?;
+            if let Some(why) = r.problem() {
+                return Err(AppError::msg(why));
+            }
+            e.set(&bot, |b| b.telegram.remind = r)?;
             done
         }
         "change" => {

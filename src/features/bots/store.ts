@@ -168,13 +168,16 @@ export async function actOn(c: Where, f: () => Promise<unknown>): Promise<boolea
 }
 
 /** Send a message, in a topic also to several bots: it's in the chat at once, as on its way. `key`: the chat or topic it
- *  was written in. False: nobody has it. */
-export async function sendTo(key: string, after: string | null, to: { computer: Where; bot: string }[], text: string, files: string[], room?: Room): Promise<boolean> {
+ *  was written in. `names`: bots that `computer` passes it on to. False: nobody has it. */
+export async function sendTo(key: string, after: string | null, to: ({ computer: Where; bot: string } | { computer: Where; names: string[] })[], text: string, files: string[], room?: Room, several = to.length > 1): Promise<boolean> {
   const s: Sending = { id: crypto.randomUUID(), text: text.trim(), after };
   const set = (f: (l: Sending[]) => Sending[]) => useBots.setState((x) => ({ sending: { ...x.sending, [key]: f(x.sending[key] ?? []) } }));
   set((l) => [...l, s]);
-  const all = to.length > 1 ? s.id : undefined;
-  const sent = await Promise.all(to.map(({ computer, bot }) => actOn(computer, async () => botsApi.send(computer, bot, text, files, room && (await partOn(room, computer)), all))));
+  const all = several ? s.id : undefined;
+  const sent = await Promise.all(to.map((t) => actOn(t.computer, async () => {
+    const part = room && (await partOn(room, t.computer));
+    return "bot" in t ? botsApi.send(t.computer, t.bot, text, files, part, all) : botsApi.pass(t.computer, t.names, text, part ?? "", all);
+  })));
   set((l) => l.filter((x) => x.id !== s.id));
   return sent.includes(true);
 }
@@ -212,11 +215,19 @@ export async function saveTopic(room: Room | null, p: { project: string; name: s
   return first ? allRooms().find((r) => r.parts.some((x) => x.computer === first.c && x.id === first.id)) ?? null : null;
 }
 
-/** Delete topics everywhere. What was said in them stays in each bot's own chat. */
+/** Delete topics everywhere. What was said in them stays in each bot's own chat. A computer that can't be reached
+ *  doesn't keep the others from it: it hears of it from them once it's back. */
 export async function deleteTopics(list: Room[]): Promise<boolean> {
-  const parts = list.flatMap((r) => r.parts);
-  const ok = await act(async () => { for (const p of parts) await botsApi.topicDelete(p.computer || null, p.id); });
-  await Promise.all([...new Set(parts.map((p) => p.computer))].map((c) => loadState(c || null)));
+  const wrong = new Map<string, string>();
+  let ok = true;
+  for (const r of list) {
+    const done = await Promise.all(r.parts.map(async (p) => {
+      try { await botsApi.topicDelete(p.computer || null, p.id); return true; } catch (e) { wrong.set(p.computer, errMsg(e)); return false; }
+    }));
+    ok &&= done.includes(true);
+  }
+  for (const [c, e] of wrong) toast.error(c ? `On ${named(c)}: ${e}` : e);
+  await Promise.all([...new Set(list.flatMap((r) => r.parts.map((p) => p.computer)))].map((c) => loadState(c || null)));
   return ok;
 }
 

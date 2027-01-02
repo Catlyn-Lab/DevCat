@@ -1,24 +1,26 @@
-// The user's bots on the phone: the Bots tab (the projects' bots and the topics: group chats with the
-// bots the user chose), a topic's group chat, each bot's chat (what it did and what it needs,
-// in a few words) with its cards to answer, the steps behind a task, their last 24 hours, and what
+// The user's bots on the phone: the Bots tab (what waits for an answer, the topics: group chats with the
+// bots the user chose, and the projects' bots), a topic's group chat, each bot's chat (what it did and
+// what it needs, in a few words), both with a tab of the cards to answer (botcards.tsx), the steps behind a task, their last 24 hours, and what
 // a bot is told. Setting bots up stays at the computer; a rule changes here only by saying yes to
 // the Admin's card.
 import clsx from "clsx";
-import { ArrowDown, ArrowUp, ArrowUpRight, Bell, BellOff, Bot as BotIcon, Check, ChevronRight, CircleHelp, Clock, FileText, ImagePlus, Info, ListTree, MessageSquareShare, Monitor, OctagonX, Paperclip, Pencil, PencilLine, Play, Plus, Power, RefreshCw, Send, ShieldQuestion, Square, Trash2, TriangleAlert, Users, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Ban, Bell, BellOff, Bot as BotIcon, Check, ChevronRight, CircleHelp, Clock, FileText, ImagePlus, Info, ListTree, MessageSquareShare, Monitor, Paperclip, Pencil, Play, Plus, Power, RefreshCw, Send, ShieldQuestion, Square, Trash2, TriangleAlert, Users, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { whenNext } from "../../../src/features/agent/scheduleText";
 import { useFollow } from "../../../src/features/bots/follow";
-import type { Answer, Bot, BotStatus, Item as Entry, Job, Rule, Step, Tell, Told } from "../../../src/features/bots/api";
-import { DAY, HAND_MAX, HELPER, OUTCOME, TELL, agentName, agentsText, bar, changes, chatTitle, helpers, hm, links, membersFor, pairedAs, pickable, plainTool, request, rooms as roomsOf, statusText, talk, toNames, waitsAt, waitsText, when, type Helper, type Room, type RoomEntry, type RoomMember } from "../../../src/features/bots/logic";
+import { useMentions } from "../../../src/features/bots/useMentions";
+import type { Bot, BotStatus, Item as Entry, Job, Remind, Step, Tell, Waiting } from "../../../src/features/bots/api";
+import { DAY, DAYS, EVERYONE, HAND_MAX, HELPER, REMIND, REMIND_MINUTES, TELL, agentName, agentsText, bar, byUser, cantPass, cardLine, chatTitle, gotBy, helpers, hm, links, membersFor, mentioned, nothingNew, pairedAs, pickable, plainText, plainTool, remindText, rooms as roomsOf, statusText, talk, toNames, toWhom, topicOrder, waitingIn, waitsAt, waitsText, when, withoutQuiet, type Helper, type Room, type RoomEntry, type RoomMember } from "../../../src/features/bots/logic";
 import { basename } from "../../../src/features/agent/model";
 import { bots, leaveRoom, loadBots, loadChat, loadRoom, look, openOn, refreshBots, showChat, useBots } from "../lib/bots";
 import { focusedProject, loadFocus, useFocus } from "../lib/focus";
 import { errMsg } from "../lib/rpc";
-import { host, nav, toast, toastErr, useApp, useKept } from "../lib/store";
+import { host, nav, toastErr, useApp, useKept } from "../lib/store";
 import { openData, uploadPasteImage } from "../lib/transfer";
-import { Badge, Btn, Card, Confirm, Empty, ErrorBox, Field, IconBtn, Input, Item, Loading, Note, OfflineNote, Screen, Section, Sheet, Spinner, TextArea, duration, useLoad } from "../ui";
-import type { AiConversation } from "../lib/types";
+import { Badge, Btn, Card, Confirm, Empty, ErrorBox, Field, IconBtn, Input, Item, Loading, Note, OfflineNote, Screen, Section, Sheet, Spinner, TextArea, Toggle, duration, useLoad } from "../ui";
+import type { AiConversation, Route } from "../lib/types";
 import { ProjectBar } from "./focus";
+import { CardOf, RuleList, tried } from "./botcards";
 import { Markdown } from "./files";
 
 const TONE: Record<BotStatus, string> = { working: "bg-accent", asks: "bg-warn", paused: "bg-faint/40", queued: "bg-info", noTokens: "bg-danger", elsewhere: "bg-faint", idle: "bg-ok" };
@@ -28,16 +30,15 @@ const useReadonly = () => useApp((s) => s.machines.find((m) => m.id === s.curren
 const useBot = (id: string) => useBots((s) => s.state?.bots.find((b) => b.id === id));
 const openBot = (b: Bot) => nav.push({ s: "botchat", botId: b.id });
 
-async function tried(f: () => Promise<unknown>, done?: string): Promise<boolean> {
-  try { await f(); if (done) toast(done, "ok"); return true; } catch (e) { toastErr(e); return false; }
-}
-
 /** Every minute: times and bars move on. */
 function useMinute() {
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 60_000); return () => clearInterval(t); }, []);
   return now;
 }
+
+/** The chat (a bot's, a topic's) where a card waits, open at it. */
+const reviewOf = (w: Waiting): Route => (w.topic ? { s: "botroom", topic: w.topic, item: w.item.id, botId: w.bot, tab: "review" } : { s: "botchat", botId: w.bot, item: w.item.id, tab: "review" });
 
 const summary = (list: Bot[]) => {
   const n = (s: BotStatus) => list.filter((b) => b.status === s).length;
@@ -53,10 +54,10 @@ function useTopics(): Room[] {
   return useMemo(() => (state ? roomsOf({ "": state }, () => "") : []), [state]);
 }
 
-/** The Bots tab: what waits for an answer, each project's Admin and bots, and the topics they work on
- *  together (each a group chat). It's always there, and says why when it has nothing to show. */
+/** The Bots tab: what waits for the user first, then the topics (what goes on before the rest), then each
+ *  project's bots. It's always there, and says why when it has nothing to show. */
 export function Bots() {
-  const { state, unknown, error } = useBots();
+  const { state, unknown, error, waiting } = useBots();
   const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
   const machine = useApp((s) => s.machines.find((m) => m.id === s.current));
   const readonly = useReadonly();
@@ -69,6 +70,7 @@ export function Bots() {
   const all = state?.bots ?? [];
   const mine = focus ? all.filter((b) => b.projectId === focus.id) : all;
   const teams = [...new Set(mine.map((b) => b.projectId))].map((id) => mine.filter((b) => b.projectId === id));
+  const working = all.filter((b) => b.status === "working").length;
   // (the bots of the computers this one is connected to. A tap goes to that computer, where they're talked to)
   const machines = useApp((s) => s.machines);
   const [going, setGoing] = useState("");
@@ -78,8 +80,9 @@ export function Bots() {
     setGoing("");
   };
   const others = (state?.others ?? []).map((o) => ({ ...o, bots: o.bots.filter((b) => (!focus || b.project.toLowerCase() === focus.name.toLowerCase())) })).filter((o) => o.bots.length > 0);
+  const sub = waiting.length ? `${waiting.length} to review${working ? ` · ${working} working` : ""}` : summary(all);
   return (
-    <Screen title="Bots" sub={state ? (all.length ? summary(all) : "Agents that work by themselves") : undefined} tab="bots" className="space-y-2.5 p-3"
+    <Screen title="Bots" sub={state ? (all.length ? sub : "Agents that work by themselves") : undefined} tab="bots" className="space-y-2.5 p-3"
       right={<><IconBtn label="Refresh" onClick={() => void refresh()}>{busy ? <Spinner /> : <RefreshCw className="size-5" />}</IconBtn>{state && <BellButton onClick={() => setBell(true)} />}</>}>
       <ProjectBar />
       <OfflineNote />
@@ -90,14 +93,9 @@ export function Bots() {
         </Empty>
       ) : !state ? (error ? <ErrorBox error={error} onRetry={() => void loadBots()} /> : online ? <Loading /> : <Empty icon={<BotIcon className="size-8" />} title="Your bots show here once the computer is connected" />) : (
         <>
-          {all.filter((b) => b.needs > 0).map((b) => (
-            <button key={b.id} onClick={() => openBot(b)} className="flex w-full items-center gap-3 rounded-2xl border border-warn/50 bg-warn/[0.08] p-3 text-left active:bg-warn/15">
-              <BotIcon className="size-5 shrink-0 text-warn" />
-              <span className="min-w-0 flex-1"><b className="block truncate">{b.name} needs you</b><span className="line-clamp-2 text-[13px]">{b.last?.text ?? b.project}</span></span>
-              <span className="shrink-0 rounded-full bg-warn px-3 py-1 text-[12.5px] font-bold text-accent-fg">Review</span>
-            </button>
-          ))}
-          {teams.map((t) => <Team key={t[0].projectId} team={t} topics={topics.filter((r) => r.project.toLowerCase() === t[0].project.toLowerCase())} />)}
+          <NeedsReview topics={topics} projects={!focus && teams.length > 1} />
+          {teams.length > 0 && <Topics teams={teams} topics={topics.filter((r) => teams.some((t) => r.project.toLowerCase() === t[0].project.toLowerCase()))} />}
+          {teams.map((t) => <Team key={t[0].projectId} team={t} topics={topics} named={teams.length > 1} />)}
           {teams.length === 0 && (readonly ? <Empty icon={<BotIcon className="size-8" />} title={focus ? `No bots for ${focus.name} yet` : "No bots yet"}>They are made on the computer, or on a phone with full access.</Empty> : (
             <Empty icon={<BotIcon className="size-8" />} title={focus ? `No bots for ${focus.name} yet` : "No bots yet"}>
               <p>They work by themselves in your projects, day and night, and ask you when they need you.</p>
@@ -118,47 +116,107 @@ export function Bots() {
   );
 }
 
-function Team({ team, topics }: { team: Bot[]; topics: Room[] }) {
+const SHOWN = 4;
+/** Every card that waits for the user, one row each: a tap goes to it. */
+function NeedsReview({ topics, projects }: { topics: Room[]; projects: boolean }) {
+  const waiting = useBots((s) => s.waiting);
+  const list = useBots((s) => s.state?.bots) ?? [];
   const now = useMinute();
-  const [more, setMore] = useState(false);
-  const [old, setOld] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const [clearing, setClearing] = useState(false);
-  const readonly = useReadonly();
-  const made = topics.filter((r) => r.made);
-  const earlier = topics.filter((r) => !r.made);
-  const admin = team.find((b) => b.admin);
-  const others = team.filter((b) => !b.admin);
+  const [all, setAll] = useState(false);
+  if (!waiting.length) return null;
   return (
     <div className="space-y-1.5">
-      <Section>{team[0].project}</Section>
-      {admin && <Item icon={<Dot status={admin.status} />} title="Admin" meta={admin.needs ? "Needs you" : admin.status === "idle" ? "Makes bots, gives them work and answers for all" : statusText(admin)} chevron onClick={() => openBot(admin)} className="!border-accent/40" />}
-      {others.map((b) => <Item key={b.id} icon={<Dot status={b.status} />} title={b.name} meta={`${statusText(b)}${b.agents?.length ? ` · ${b.agents.length} agent${b.agents.length === 1 ? "" : "s"}` : ""}`} right={b.needs > 0 ? <Badge tone="warn">needs you</Badge> : undefined} chevron onClick={() => openBot(b)} />)}
-      {others.length === 0 && admin && <Note>No bots yet. Tell the Admin what you need, like "a bot that looks after our pull requests".</Note>}
-      {(made.length > 0 || (!readonly && others.length > 0)) && (
-        <div className="flex items-center justify-between pt-1 pl-1">
-          <span className="text-[12px] font-semibold text-muted">Topics</span>
-          {!readonly && others.length > 0 && <Btn size="sm" variant="ghost" onClick={() => setAdding(true)}><Plus className="size-4" />New topic</Btn>}
-        </div>
-      )}
-      {(more ? made : made.slice(0, 8)).map((r) => <TopicItem key={r.key} room={r} now={now} />)}
-      {!more && made.length > 8 && <Btn size="sm" variant="ghost" block onClick={() => setMore(true)}>{made.length - 8} more topics</Btn>}
-      {made.length === 0 && !readonly && others.length > 0 && <Note>A topic is a group chat with the bots you choose. You can ask the Admin for one too.</Note>}
-      {earlier.length > 0 && <Btn size="sm" variant="ghost" block onClick={() => setOld(!old)}><ChevronRight className={clsx("size-4", old && "rotate-90")} />{earlier.length} earlier, made by DevCat</Btn>}
-      {old && earlier.map((r) => <TopicItem key={r.key} room={r} now={now} />)}
-      {old && !readonly && earlier.length > 0 && <Btn size="sm" variant="ghost" block className="text-danger" onClick={() => setClearing(true)}><Trash2 className="size-4" />Delete these {earlier.length}</Btn>}
-      <Item icon={<Clock className="size-4" />} title="Last 24 hours" meta="Who worked when, and every task" chevron onClick={() => nav.push({ s: "botteam", projectId: team[0].projectId })} />
-      <TopicSheet open={adding} project={team[0].project} projectId={team[0].projectId} onClose={() => setAdding(false)} onDone={(id) => nav.push({ s: "botroom", topic: id })} />
-      <Confirm open={clearing} danger title={`Delete ${earlier.length} topics?`} confirm="Delete" onCancel={() => setClearing(false)}
-        onConfirm={() => { setClearing(false); void tried(async () => { for (const r of earlier) await bots.topicDelete(r.parts[0].id); }).then(() => loadBots()); }}>DevCat made these by itself, one for each task bots gave each other. What was said stays in each bot's own chat.</Confirm>
+      <Section right={<Badge tone="warn">{waiting.length}</Badge>}>Needs review</Section>
+      {(all ? waiting : waiting.slice(0, SHOWN)).map((w) => {
+        const bot = list.find((b) => b.id === w.bot);
+        const topic = topics.find((r) => r.parts.some((p) => p.id === w.topic));
+        const { what, text } = cardLine(w.item);
+        return (
+          <button key={w.item.id} onClick={() => nav.push(reviewOf(w))} className="flex w-full items-start gap-3 rounded-xl border border-warn/50 bg-warn/[0.07] px-3 py-2.5 text-left active:bg-warn/15">
+            {w.item.kind === "question" ? <CircleHelp className="mt-0.5 size-4 shrink-0 text-warn" /> : <ShieldQuestion className="mt-0.5 size-4 shrink-0 text-warn" />}
+            <span className="min-w-0 flex-1">
+              <span className="flex items-baseline gap-2 text-[11.5px] text-muted"><span className="min-w-0 flex-1 truncate"><b className="text-fg">{bot?.admin ? "Admin" : bot?.name}</b>{topic && ` in ${topic.name}`} · {what}{projects && bot && ` · ${bot.project}`}</span><span className="shrink-0 text-faint">{since(w.item.at, now)}</span></span>
+              <span className="mt-0.5 line-clamp-2 text-[13.5px] break-words">{text}</span>
+            </span>
+            <ChevronRight className="mt-2 size-4 shrink-0 text-faint" />
+          </button>
+        );
+      })}
+      {waiting.length > SHOWN && <Btn size="sm" variant="ghost" block onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${waiting.length}`}</Btn>}
+    </div>
+  );
+}
+/** "12m", "3h", "2d": how long something waits. */
+const since = (ms: number, now: number) => { const m = Math.max(0, Math.round((now - ms) / 60_000)); return m < 1 ? "now" : m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`; };
+
+/** The group chats: those that go on or need the user first, also ones DevCat made by itself. */
+function Topics({ teams, topics }: { teams: Bot[][]; topics: Room[] }) {
+  const waiting = useBots((s) => s.waiting);
+  const now = useMinute();
+  const readonly = useReadonly();
+  const [more, setMore] = useState(false);
+  const [old, setOld] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [adding, setAdding] = useState<Bot | "pick" | null>(null);
+  const { running, quiet, over } = topicOrder(topics, waiting);
+  // (a topic needs a bot besides the Admin)
+  const able = teams.filter((t) => t.some((b) => !b.admin)).map((t) => t[0]);
+  const add = !readonly && able.length > 0;
+  if (!topics.length && !add) return null;
+  const rest = more ? quiet : quiet.slice(0, Math.max(0, 6 - running.length));
+  const project = (r: Room) => (teams.length > 1 ? r.project : undefined);
+  return (
+    <div className="space-y-1.5">
+      <Section right={add && <button onClick={() => setAdding(able.length > 1 ? "pick" : able[0])} className="-my-1 flex items-center gap-1 rounded-full px-2 py-1 text-[12px] font-semibold tracking-normal text-accent normal-case active:bg-hover"><Plus className="size-3.5" />New topic</button>}>Topics</Section>
+      {running.map((r) => <TopicItem key={r.key} room={r} now={now} project={project(r)} />)}
+      {rest.map((r) => <TopicItem key={r.key} room={r} now={now} project={project(r)} />)}
+      {quiet.length > rest.length && <Btn size="sm" variant="ghost" block onClick={() => setMore(true)}>{quiet.length - rest.length} more topics</Btn>}
+      {!running.length && !quiet.length && <Note>{over.length ? "No topic goes on now. " : ""}A topic is a group chat with the bots you choose. You can ask the Admin for one too.</Note>}
+      {over.length > 0 && <Btn size="sm" variant="ghost" block onClick={() => setOld(!old)}><ChevronRight className={clsx("size-4", old && "rotate-90")} />{over.length} finished, made by DevCat</Btn>}
+      {old && over.map((r) => <TopicItem key={r.key} room={r} now={now} project={project(r)} />)}
+      {old && !readonly && over.length > 0 && <Btn size="sm" variant="ghost" block className="text-danger" onClick={() => setClearing(true)}><Trash2 className="size-4" />Delete these {over.length}</Btn>}
+      <Sheet open={adding === "pick"} onClose={() => setAdding(null)} title="New topic in which project?">{able.map((b) => <Item key={b.projectId} title={b.project} chevron onClick={() => setAdding(b)} />)}</Sheet>
+      {adding && adding !== "pick" && <TopicSheet open project={adding.project} projectId={adding.projectId} onClose={() => setAdding(null)} onDone={(id) => nav.push({ s: "botroom", topic: id })} />}
+      <Confirm open={clearing} danger title={`Delete ${over.length} topics?`} confirm="Delete" onCancel={() => setClearing(false)}
+        onConfirm={() => { setClearing(false); void tried(() => Promise.all(over.map((r) => bots.topicDelete(r.parts[0].id)))).then(() => loadBots()); }}>DevCat made these by itself, one for each task bots gave each other. What was said stays in each bot's own chat.</Confirm>
     </div>
   );
 }
 
-function TopicItem({ room: r, now }: { room: Room; now: number }) {
+/** A project's Admin and bots, each with what it does or said last. */
+function Team({ team, topics, named }: { team: Bot[]; topics: Room[]; named: boolean }) {
+  const waiting = useBots((s) => s.waiting);
+  const now = useMinute();
+  const others = team.filter((b) => !b.admin);
+  const line = (b: Bot) => {
+    const own = waiting.filter((w) => w.bot === b.id);
+    // (what it asked in a topic is asked there, not here)
+    const places = [...new Set(own.map((w) => w.topic).filter(Boolean))].flatMap((t) => topics.find((r) => r.parts.some((p) => p.id === t))?.name ?? []);
+    const asks = own.some((w) => !w.topic);
+    const agents = b.agents?.length ? ` · ${b.agents.length} agent${b.agents.length === 1 ? "" : "s"}` : "";
+    const said = b.last && !nothingNew(b.last.text) ? plainText(b.last.text) : "";
+    if (b.status === "asks" && !asks && places.length) return `waits for your answer in ${places.join(", ")}`;
+    if (b.status === "idle") return said || (b.admin ? "Makes bots, gives them work and answers for all" : b.role || "ready");
+    return statusText(b) + agents;
+  };
   return (
-    <Item icon={<Users className="size-4 text-accent" />} title={r.name} meta={r.members.filter((m) => !m.admin || !r.made).map((m) => (m.where ? `${m.name} (on ${m.where})` : m.name)).join(", ")}
-      right={r.needs > 0 ? <Badge tone="warn">needs you</Badge> : r.jobs.length > 0 ? <Badge tone="accent">working</Badge> : <span className="shrink-0 text-[11.5px] text-faint">{when(r.at, now)}</span>} chevron onClick={() => nav.push({ s: "botroom", topic: r.parts[0].id })} />
+    <div className="space-y-1.5">
+      <Section>{named ? team[0].project : "Bots"}</Section>
+      {[...team.filter((b) => b.admin), ...others].map((b) => {
+        const n = waiting.filter((w) => w.bot === b.id && !w.topic).length;
+        return <Item key={b.id} icon={<Dot status={b.status} />} title={b.admin ? "Admin" : b.name} meta={line(b)} right={n > 0 ? <Badge tone="warn">{n} to review</Badge> : b.last && <span className="shrink-0 self-start pt-0.5 text-[11px] text-faint">{when(b.last.at, now)}</span>} chevron onClick={() => openBot(b)} className={b.admin ? "!border-accent/40" : undefined} />;
+      })}
+      {others.length === 0 && team.some((b) => b.admin) && <Note>No bots yet. Tell the Admin what you need, like "a bot that looks after our pull requests".</Note>}
+      <Item icon={<Clock className="size-4" />} title="Last 24 hours" meta="Who worked when, and every task" chevron onClick={() => nav.push({ s: "botteam", projectId: team[0].projectId })} />
+    </div>
+  );
+}
+
+function TopicItem({ room: r, now, project }: { room: Room; now: number; /** Named when several are shown. */ project?: string }) {
+  const n = useBots((s) => s.waiting.filter((w) => r.parts.some((p) => p.id === w.topic)).length) || r.needs;
+  return (
+    <Item icon={<Users className="size-4 text-accent" />} title={r.name} meta={r.members.filter((m) => !m.admin || !r.made).map((m) => (m.where ? `${m.name} (on ${m.where})` : m.name)).join(", ") + (project ? ` · ${project}` : "")}
+      right={n > 0 ? <Badge tone="warn">{n} to review</Badge> : r.jobs.length > 0 ? <Badge tone="accent">working</Badge> : <span className="shrink-0 text-[11.5px] text-faint">{when(r.at, now)}</span>} chevron onClick={() => nav.push({ s: "botroom", topic: r.parts[0].id })} />
   );
 }
 
@@ -325,7 +383,124 @@ export function NotifySheet({ open, onClose }: { open: boolean; onClose: () => v
     <Sheet open={open} onClose={onClose} title="Notifications of your bots">
       <Choices value={s?.notify} onPick={(t) => { if (t) void tried(() => bots.notify({ notify: t })).then(() => loadBots()); }} />
       <Note>For every phone paired with this computer. A single bot can have its own: open its chat, then <b>About</b>.</Note>
+      <Reminders all />
     </Sheet>
+  );
+}
+
+/** What waits for an answer is said again on Telegram: how often, and when. For one bot, or (`all`) for every
+ *  bot that is linked there. */
+function Reminders({ bot, all }: { bot?: Bot; all?: boolean }) {
+  const every = useBots((s) => s.state?.bots);
+  const can = useBots((s) => s.cancels);
+  const readonly = useReadonly();
+  const list = (bot ? [bot] : every ?? []).filter((b) => b.telegram.enabled && b.telegram.linked !== false && b.telegram.username);
+  const now = list[0]?.telegram.remind ?? REMIND;
+  const [r, setR] = useState(now);
+  const as = JSON.stringify(now);
+  useEffect(() => setR(JSON.parse(as) as Remind), [as]);
+  const title = <Section>Reminders on Telegram</Section>;
+  if (!can) return <>{title}<Note>Update DevCat on the computer to get reminders for what waits for your answer.</Note></>;
+  if (!list.length) return <>{title}<Note>{all ? "None of your bots is" : "This bot isn't"} linked with Telegram yet. Set it up on the computer: the bot's page → Settings → Telegram.</Note></>;
+  const set = (p: Partial<Remind>) => {
+    const next = { ...r, ...p };
+    setR(next);
+    void tried(async () => { for (const b of list) await bots.remind(b.id, next); }).then((ok) => { if (!ok) setR(now); void loadBots(); });
+  };
+  const hours = (p: Partial<Remind["hours"]>) => set({ hours: { ...r.hours, ...p } });
+  const always = !r.hours.from && !r.hours.to;
+  const on = (d: number) => !r.hours.days.length || r.hours.days.includes(d);
+  const day = (d: number) => { const was = r.hours.days.length ? r.hours.days : [1, 2, 3, 4, 5, 6, 7]; const next = on(d) ? was.filter((x) => x !== d) : [...was, d].sort(); if (next.length) hours({ days: next.length === 7 ? [] : next }); };
+  const mixed = list.some((b) => JSON.stringify(b.telegram.remind) !== as);
+  const mute = list.filter((b) => b.telegram.sendQuestions === false);
+  return (
+    <>
+      {title}
+      <Card>
+        <div className="flex items-center gap-3"><span className="min-w-0 flex-1"><span className="block font-semibold">Remind me until I answer</span><span className="block text-[11.5px] text-muted">{remindText(r)}</span></span><Toggle on={r.on} disabled={readonly} onChange={(v) => set({ on: v })} /></div>
+        {r.on && !readonly && (
+          <div className="mt-3 space-y-3 border-t border-line pt-3">
+            <div className="space-y-1.5"><div className="text-[11.5px] text-muted">Every</div>
+              <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="How often">{[...new Set([...REMIND_MINUTES, r.minutes])].sort((a, b) => a - b).map((m) => <Chip key={m} on={m === r.minutes} onClick={() => set({ minutes: m })}>{m < 60 ? `${m} min` : `${m / 60} h`}</Chip>)}</div></div>
+            <div className="space-y-1.5"><div className="text-[11.5px] text-muted">When</div>
+              <div className="flex gap-1.5"><Chip on={always} onClick={() => hours({ from: "", to: "" })}>Day and night</Chip><Chip on={!always} onClick={() => { if (always) hours({ from: "08:00", to: "22:00" }); }}>Between two times</Chip></div>
+              {!always && <div className="flex items-center gap-2 text-[13px] text-muted"><Input type="time" aria-label="From" value={r.hours.from} onChange={(e) => { if (e.target.value) hours({ from: e.target.value }); }} /><span>to</span><Input type="time" aria-label="To" value={r.hours.to} onChange={(e) => { if (e.target.value) hours({ to: e.target.value }); }} /></div>}
+              <div className="flex gap-1">{DAYS.map((d, i) => <Chip key={d} small on={on(i + 1)} onClick={() => day(i + 1)}>{d}</Chip>)}</div></div>
+          </div>
+        )}
+      </Card>
+      {mixed && <Note>Your bots have different reminders now. A change here is for all of them.</Note>}
+      {mute.length > 0 && <Note><b>{mute.map((b) => b.name).join(", ")}</b> sends no questions to Telegram, so no reminders either. That's set on the computer.</Note>}
+    </>
+  );
+}
+function Chip({ on, small, onClick, children }: { on: boolean; small?: boolean; onClick: () => void; children: ReactNode }) {
+  return <button aria-pressed={on} onClick={onClick} className={clsx("rounded-full border text-[12.5px]", small ? "min-w-0 flex-1 py-1.5" : "px-3 py-1.5", on ? "border-accent bg-accent/10 font-semibold text-accent" : "border-line text-muted active:bg-hover")}>{children}</button>;
+}
+
+// ------------------------------------------------------------------ what waits for an answer
+
+type Tab = "chat" | "review";
+/** Which tab of a chat shows, and at which entry. A link says what it wants, but a card that was answered
+ *  meanwhile is in the chat. `there`: the entry, as the chat has it. */
+function useTab(item: string | undefined, want: Tab | undefined, list: Waiting[], there: Entry | undefined) {
+  const [at, setAt] = useState<{ tab: Tab; item?: string }>({ tab: want ?? "chat", item });
+  const key = `${item ?? ""}/${want ?? ""}`;
+  const settled = useRef<string>(undefined);
+  useEffect(() => {
+    if (settled.current === key) return;
+    const waits = list.some((w) => w.item.id === item);
+    if (!item || waits || there) settled.current = key;
+    setAt({ tab: waits ? "review" : there && there.state !== "open" ? "chat" : want ?? "chat", item });
+  }, [key, item, want, list, there]);
+  return { ...at, go: (tab: Tab, item?: string) => { settled.current = key; setAt({ tab, item }); } };
+}
+
+const Tabs = ({ tab, n, onTab }: { tab: Tab; n: number; onTab: (t: Tab) => void }) => (
+  <div className="flex shrink-0 border-b border-line px-3" role="tablist">
+    {(["chat", "review"] as const).map((t) => (
+      <button key={t} role="tab" aria-selected={t === tab} onClick={() => onTab(t)} className={clsx("-mb-px flex flex-1 items-center justify-center gap-1.5 border-b-2 py-2.5 text-[13.5px]", t === tab ? "border-accent font-semibold text-fg" : "border-transparent text-muted")}>
+        {t === "chat" ? "Chat" : "Needs review"}{t === "review" && n > 0 && <span className="min-w-5 rounded-full bg-warn px-1.5 text-center text-[11px] leading-5 font-bold text-accent-fg">{n}</span>}
+      </button>
+    ))}
+  </div>
+);
+
+/** The cards of one chat that wait for the user, to answer one after the other. `topic`: this is a topic's. */
+function Review({ list, item, topic, onShow }: { list: Waiting[]; item?: string; topic?: boolean; onShow: (item: string) => void }) {
+  const waiting = useBots((s) => s.waiting);
+  const all = useBots((s) => s.state?.bots) ?? [];
+  const can = useBots((s) => s.cancels);
+  const topics = useTopics();
+  const readonly = useReadonly();
+  const now = useMinute();
+  const [clearing, setClearing] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const there = list.some((w) => w.item.id === item);
+  useEffect(() => { if (item && there) box.current?.querySelector(`[data-entry="${CSS.escape(item)}"]`)?.scrollIntoView({ block: "start" }); }, [item, there]);
+  const rest = waiting.filter((w) => !list.includes(w));
+  const next = rest[0];
+  const nextBot = next && all.find((b) => b.id === next.bot);
+  return (
+    <div ref={box} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-3">
+      {list.length === 0 && <Empty icon={<Check className="size-8 text-ok" />} title="Nothing waits for you here">What needs your yes or an answer shows here until you give it.</Empty>}
+      {list.map((w) => {
+        const bot = all.find((b) => b.id === w.bot);
+        const room = topic ? undefined : topics.find((r) => r.parts.some((p) => p.id === w.topic));
+        return bot && (
+          <div key={w.item.id} data-entry={w.item.id} className="scroll-mt-2 space-y-1.5">
+            <div className="flex items-center gap-1.5 text-[12px] text-muted"><BotIcon className="size-3.5 shrink-0 text-accent" /><span className="min-w-0 flex-1 truncate">{bot.admin ? "Admin" : bot.name}{room && ` in ${room.name}`} · waits {since(w.item.at, now) === "now" ? "since now" : since(w.item.at, now)}</span>
+              <button className="shrink-0 py-0.5 font-semibold text-accent" onClick={() => (room ? nav.push({ s: "botroom", topic: w.topic!, item: w.item.id, botId: w.bot }) : onShow(w.item.id))}>{room ? "Open the topic" : "Show in chat"}</button></div>
+            <CardOf bot={bot} item={w.item} readonly={readonly} />
+          </div>
+        );
+      })}
+      {can && !readonly && list.length > 0 && <Note><b>Cancel</b> sets a request aside: nothing is done, and the bot doesn't start work because of it.</Note>}
+      {can && !readonly && list.length > 1 && <Btn size="sm" variant="ghost" block className="text-danger" onClick={() => setClearing(true)}><Ban className="size-4" />Cancel all {list.length}</Btn>}
+      {next && nextBot && <Item icon={<ShieldQuestion className="size-4 text-warn" />} title={`Next: ${nextBot.admin ? "Admin" : nextBot.name}`} meta={`${rest.length} more ${rest.length === 1 ? "waits" : "wait"} for you · ${cardLine(next.item).text}`} chevron onClick={() => nav.replace(reviewOf(next))} />}
+      <Confirm open={clearing} title={`Cancel all ${list.length}?`} confirm="Cancel them" onCancel={() => setClearing(false)}
+        onConfirm={() => { setClearing(false); void tried(async () => { for (const w of list) await bots.answer(w.bot, w.item.id, { decision: "cancel" }); }, "Cancelled: nothing is done").then(look); }}>Nothing of it is done. The bots are told that these aren't needed.</Confirm>
+    </div>
   );
 }
 
@@ -358,18 +533,40 @@ function useEntryAt(item: string | undefined, have: string[] | null, more: boole
 }
 const MARKED = "-mx-1.5 rounded-xl px-1.5 py-1 ring-2 ring-accent/60";
 
-export function BotChat({ botId, item }: { botId: string; item?: string }) {
+export function BotChat({ botId, item, tab }: { botId: string; item?: string; tab?: "review" }) {
   const bot = useBot(botId);
   const chat = useBots((s) => s.chats[botId]);
   const live = useBots((s) => s.live[botId]);
   const loaded = useBots((s) => !!s.state);
-  const readonly = useReadonly();
+  const waiting = useBots((s) => s.waiting);
   useEffect(() => showChat(botId), [botId]);
-  const items = chat?.items ?? [];
-  const last = items[items.length - 1];
-  const { scroller, inner, up: away, toEnd, hold, onScroll } = useFollow([items.length, last?.state, live, bot?.status]);
-  const marked = useEntryAt(item, bot && chat ? items.map((i) => i.id) : null, !!chat?.more, () => loadChat(botId, true), { inner, hold });
+  const list = useMemo(() => waitingIn(waiting, { bot: botId }), [waiting, botId]);
+  const at = useTab(item, tab, list, chat?.items.find((i) => i.id === item));
   if (!bot) return <Screen title="Bot">{loaded ? <Empty icon={<BotIcon className="size-8" />} title="This bot isn't there any more" /> : <Loading />}</Screen>;
+  return (
+    <Screen title={bot.admin ? "Admin" : bot.name} sub={<span className="flex items-center gap-1.5"><Dot status={bot.status} /><span className="truncate">{bot.project} · {statusText({ ...bot, doing: live?.doing || bot.doing })}</span></span>}
+      right={<IconBtn label="About this bot" onClick={() => nav.push({ s: "botabout", botId })}><Info className="size-5" /></IconBtn>} scroll={false} className="relative">
+      <Tabs tab={at.tab} n={list.length} onTab={at.go} />
+      <OfflineNote className="m-2" />
+      {at.tab === "review" ? <Review list={list} item={at.item} onShow={(i) => at.go("chat", i)} /> : <BotTalk bot={bot} item={at.item} onReview={(i) => at.go("review", i)} />}
+    </Screen>
+  );
+}
+
+function BotTalk({ bot, item, onReview }: { bot: Bot; item?: string; onReview: (item: string) => void }) {
+  const botId = bot.id;
+  const chat = useBots((s) => s.chats[botId]);
+  const live = useBots((s) => s.live[botId]);
+  const readonly = useReadonly();
+  const topics = useTopics();
+  const items = useMemo(() => withoutQuiet(chat?.items ?? [], bot.job), [chat?.items, bot.job]);
+  const last = items[items.length - 1];
+  const { scroller, inner, up: away, toEnd, hold, onScroll } = useFollow([items.length, last?.state, live, bot.status]);
+  const marked = useEntryAt(item, chat ? items.map((i) => i.id) : null, !!chat?.more, () => loadChat(botId, true), { inner, hold });
+  // (a page that was nearly all "nothing new" shows next to nothing: the one before it too, a few times)
+  const tries = useRef(4);
+  const few = !!chat?.more && items.length < 8;
+  useEffect(() => { if (few && tries.current-- > 0) void loadChat(botId, true); }, [few, botId, chat?.items.length]);
   const working = !!bot.job && (bot.status === "working" || bot.status === "asks");
   const card = waitsAt(bot, items);
   // the first page again after a longer look back would jump: more is only read on a tap
@@ -381,33 +578,36 @@ export function BotChat({ botId, item }: { botId: string; item?: string }) {
     requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight - from; });
   };
   return (
-    <Screen title={bot.admin ? "Admin" : bot.name} sub={<span className="flex items-center gap-1.5"><Dot status={bot.status} /><span className="truncate">{bot.project} · {statusText({ ...bot, doing: live?.doing || bot.doing })}</span></span>}
-      right={<IconBtn label="About this bot" onClick={() => nav.push({ s: "botabout", botId })}><Info className="size-5" /></IconBtn>} scroll={false} className="relative">
-      <OfflineNote className="m-2" />
+    <>
       <div className="relative min-h-0 flex-1">
         <div ref={scroller} className="h-full overflow-y-auto overscroll-contain px-3 py-3" onScroll={onScroll}>
           <div ref={inner} className="flex flex-col gap-3">
             {chat?.more && <Btn size="sm" variant="ghost" className="self-center" onClick={() => void older()}>Earlier messages</Btn>}
-            {!chat ? <Loading /> : items.length === 0 ? <Welcome bot={bot} /> : items.map((i, n) => (
-              <div key={i.id} data-entry={i.id} className={clsx("flex flex-col gap-3", marked === i.id && MARKED)}>
-                {(n === 0 || day(items[n - 1].at) !== day(i.at)) && <div className="self-center text-[11px] text-faint">{dayLabel(i.at)}</div>}
-                <EntryView item={i} bot={bot} readonly={readonly} last={items[n + 1]?.job !== i.job && i.job !== bot.job} />
-              </div>
-            ))}
+            {!chat ? <Loading /> : items.length === 0 ? <Welcome bot={bot} /> : items.map((i, n) => {
+              // (asked in a topic: answered there, not here once more)
+              const room = i.state === "open" && i.data?.topic ? topics.find((r) => r.parts.some((p) => p.id === i.data.topic)) : undefined;
+              return (
+                <div key={i.id} data-entry={i.id} className={clsx("flex flex-col gap-3", marked === i.id && MARKED)}>
+                  {(n === 0 || day(items[n - 1].at) !== day(i.at)) && <div className="self-center text-[11px] text-faint">{dayLabel(i.at)}</div>}
+                  {room ? <Item icon={<Users className="size-4 text-accent" />} title={`Asked in ${room.name}`} meta={cardLine(i).text} chevron onClick={() => nav.push(reviewOf({ bot: botId, topic: i.data.topic, item: i }))} />
+                    : <EntryView item={i} bot={bot} readonly={readonly} last={items[n + 1]?.job !== i.job && i.job !== bot.job} />}
+                </div>
+              );
+            })}
             {working && <Working bot={bot} readonly={readonly} />}
           </div>
         </div>
         {away && <button onClick={toEnd} className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-raised/95 px-3 py-1.5 text-[12.5px] font-semibold shadow-lg active:bg-hover"><ArrowDown className="size-3.5" />Latest</button>}
       </div>
       {card && (bot.queued > 0 || away) && (
-        <button onClick={() => { hold(); inner.current?.querySelector(`[data-entry="${card.id}"]`)?.scrollIntoView({ block: "center" }); }} className="flex items-center gap-2 border-t border-warn/50 bg-warn/[0.07] px-3 py-2.5 text-left text-[13px] active:bg-hover">
-          <ShieldQuestion className="size-4 shrink-0 text-warn" /><span className="min-w-0 flex-1">{waitsText(bot)}</span><span className="shrink-0 font-semibold text-accent">Show</span>
+        <button onClick={() => onReview(card.id)} className="flex items-center gap-2 border-t border-warn/50 bg-warn/[0.07] px-3 py-2.5 text-left text-[13px] active:bg-hover">
+          <ShieldQuestion className="size-4 shrink-0 text-warn" /><span className="min-w-0 flex-1">{waitsText(bot)}</span><span className="shrink-0 font-semibold text-accent">Review</span>
         </button>
       )}
       {readonly ? <div className="border-t border-line p-3 text-center text-[12px] text-faint">This phone can only watch. Give it full access on the computer to talk to bots.</div>
         : bot.status === "elsewhere" ? <div className="border-t border-line p-3 text-center text-[12px] text-faint">{bot.name} still runs in its old program. Move it to DevCat on the computer to talk to it here.</div>
           : <Composer bot={bot} first={!!chat && items.length < 3} onSent={toEnd} />}
-    </Screen>
+    </>
   );
 }
 
@@ -448,11 +648,11 @@ function Working({ bot, readonly, named }: { bot: Bot; readonly: boolean; named?
   );
 }
 
-const VIA: Record<string, string> = { phone: "", app: "from the computer", telegram: "from Telegram", computer: "from another computer" };
+const VIA: Record<string, string> = { phone: "", app: "from the computer", telegram: "from Telegram", computer: "from another computer", user: "from another computer" };
 
 function EntryView({ item: i, bot, readonly, last, group }: { item: Entry; bot: Bot; readonly: boolean; last: boolean; /** In a group chat: who says it, and to whom. */ group?: { first: boolean; to?: string } }) {
   if (i.kind === "notice") return <div className="selectable self-center text-center text-[12px] text-faint">{group && `${bot.name}: `}{i.text}</div>;
-  if (i.from.kind === "user") return (
+  if (byUser(i)) return (
     <div className="flex max-w-[85%] flex-col items-end gap-1 self-end">
       <div className="selectable rounded-2xl rounded-br-sm bg-hover px-3.5 py-2 text-[14px] break-words whitespace-pre-wrap">{i.text}
         {i.data?.handed && <span className="mt-1 flex items-center gap-1 text-[12px] text-muted"><MessageSquareShare className="size-3 shrink-0" />{i.data.handed.agent}{i.data.handed.title && `: ${i.data.handed.title}`}</span>}
@@ -462,8 +662,6 @@ function EntryView({ item: i, bot, readonly, last, group }: { item: Entry; bot: 
       {VIA[i.from.via] && <span className="text-[11px] text-faint">{VIA[i.from.via]} · {hm(i.at)}</span>}
     </div>
   );
-  const answer = async (a: Answer) => { const ok = await tried(() => bots.answer(bot.id, i.id, a)); await look(); return ok; };
-  const p = { item: i, readonly, answer };
   const wrote = toNames(i);
   return (
     <div className="flex flex-col gap-1.5">
@@ -474,10 +672,7 @@ function EntryView({ item: i, bot, readonly, last, group }: { item: Entry; bot: 
         : i.kind === "file" ? <FileView bot={bot.id} item={i} />
         : i.kind === "task" ? <Task item={i} bot={bot} />
         : i.kind === "problem" ? <div className="selectable flex items-start gap-2 rounded-xl border border-danger/40 bg-danger/10 px-3 py-2 text-[13.5px]"><TriangleAlert className="mt-0.5 size-4 shrink-0 text-danger" /><span className="min-w-0 break-words whitespace-pre-wrap">{i.text}</span></div>
-        : i.kind === "approval" ? <Approval {...p} />
-        : i.kind === "question" ? <Question {...p} />
-        : i.kind === "draft" ? <Draft {...p} />
-        : i.kind === "change" ? <Change {...p} /> : null}
+        : <CardOf bot={bot} item={i} readonly={readonly} />}
       {last && i.job && <button className="flex items-center gap-1 self-start py-0.5 text-[11.5px] text-faint active:text-fg" onClick={() => nav.push({ s: "botjob", botId: bot.id, job: i.job })}><ListTree className="size-3.5" />Details · {hm(i.at)}</button>}
     </div>
   );
@@ -503,7 +698,7 @@ function Task({ item: i, bot }: { item: Entry; bot: Bot }) {
 // ------------------------------------------------------------------ a topic's group chat
 
 /** What a topic's bots and the user say to each other, in one place, with the bots' cards to answer. */
-export function BotRoom({ topic, item, botId }: { topic: string; item?: string; botId?: string }) {
+export function BotRoom({ topic, item, botId, tab }: { topic: string; item?: string; botId?: string; tab?: "review" }) {
   const state = useBots((s) => s.state);
   const page = useBots((s) => s.rooms[topic]);
   const readonly = useReadonly();
@@ -513,15 +708,36 @@ export function BotRoom({ topic, item, botId }: { topic: string; item?: string; 
   const botOf = (id: string) => state?.bots.find((b) => b.id === id);
   const team = (room?.members ?? []).flatMap((m) => { const b = m.id ? botOf(m.id) : undefined; return b ? [b] : []; });
   const working = team.filter((b) => b.job && room!.jobs.includes(`/${b.job}`) && (b.status === "working" || b.status === "asks"));
-  const { scroller, inner, up: away, toEnd, hold, onScroll } = useFollow([items.length, items[items.length - 1]?.item.state, working.length]);
+  const waiting = useBots((s) => s.waiting);
+  const list = useMemo(() => waitingIn(waiting, { topic }), [waiting, topic]);
+  const at = useTab(item, tab, list, page?.items.find((x) => x.item.id === item)?.item);
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  if (!room) return <Screen title="Topic">{state ? <Empty icon={<Users className="size-8" />} title="This topic isn't there any more">{botId && <Btn className="mt-3" onClick={() => { nav.back(); nav.push({ s: "botchat", botId, item }); }}>Open the bot's own chat</Btn>}</Empty> : <Loading />}</Screen>;
+  const projectId = state?.topics?.find((t) => t.id === topic)?.projectId ?? "";
+  return (
+    <Screen title={room.name} sub={`${room.members.map((m) => m.name).join(", ")} · ${room.project}`} scroll={false} className="relative"
+      right={!readonly && <IconBtn label="Name, purpose and bots" onClick={() => setEditing(true)}><Pencil className="size-5" /></IconBtn>}>
+      <TopicSheet open={editing} project={room.project} projectId={projectId} room={room} onClose={() => setEditing(false)} onDelete={() => { setEditing(false); setDeleting(true); }} />
+      <Confirm open={deleting} danger title={`Delete ${room.name}?`} confirm="Delete" onCancel={() => setDeleting(false)}
+        onConfirm={() => { setDeleting(false); void tried(() => bots.topicDelete(topic), `${room.name} is deleted`).then((ok) => { void loadBots(); if (ok) nav.back(); }); }}>The group chat goes. What was said stays in each bot's own chat, and work that goes on isn't stopped.</Confirm>
+      <Tabs tab={at.tab} n={list.length} onTab={at.go} />
+      <OfflineNote className="m-2" />
+      {at.tab === "review" ? <Review topic list={list} item={at.item} onShow={(i) => at.go("chat", i)} /> : <RoomTalk topic={topic} room={room} items={items} team={team} working={working} item={at.item} />}
+    </Screen>
+  );
+}
+
+function RoomTalk({ topic, room, items, team, working, item }: { topic: string; room: Room; items: RoomEntry[]; team: Bot[]; working: Bot[]; item?: string }) {
+  const all = useBots((s) => s.state?.bots);
+  const page = useBots((s) => s.rooms[topic]);
+  const readonly = useReadonly();
+  const botOf = (id: string) => all?.find((b) => b.id === id);
+  const { scroller, inner, up: away, toEnd, hold, onScroll } = useFollow([items.length, items[items.length - 1]?.item.state, working.length]);
   // (one message to several bots is shown once: a notification may name another's copy of it)
   const at = items.find((x) => x.item.id === item) ?? items.find((x) => x.item.data?.msg && page?.items.some((y) => y.item.id === item && y.item.data?.msg === x.item.data.msg));
-  const marked = useEntryAt(item && (at?.item.id ?? item), room && page ? items.map((x) => x.item.id) : null, !!page?.more, () => loadRoom(topic, true), { inner, hold });
-  if (!room) return <Screen title="Topic">{state ? <Empty icon={<Users className="size-8" />} title="This topic isn't there any more">{botId && <Btn className="mt-3" onClick={() => { nav.back(); nav.push({ s: "botchat", botId, item }); }}>Open the bot's own chat</Btn>}</Empty> : <Loading />}</Screen>;
-  const names = (x: RoomEntry) => (x.got && x.got.length > 1 ? x.got.map((g) => botOf(g.bot)?.name ?? "").filter(Boolean).join(", ") : undefined);
-  const projectId = state?.topics?.find((t) => t.id === topic)?.projectId ?? "";
+  const marked = useEntryAt(item && (at?.item.id ?? item), page ? items.map((x) => x.item.id) : null, !!page?.more, () => loadRoom(topic, true), { inner, hold });
+  const names = (x: RoomEntry) => gotBy(x, (_, b) => botOf(b)?.name);
   const older = async () => {
     const el = scroller.current;
     const from = el ? el.scrollHeight - el.scrollTop : 0;
@@ -530,12 +746,7 @@ export function BotRoom({ topic, item, botId }: { topic: string; item?: string; 
     requestAnimationFrame(() => { if (el) el.scrollTop = el.scrollHeight - from; });
   };
   return (
-    <Screen title={room.name} sub={`${room.members.map((m) => m.name).join(", ")} · ${room.project}`} scroll={false} className="relative"
-      right={!readonly && <IconBtn label="Name, purpose and bots" onClick={() => setEditing(true)}><Pencil className="size-5" /></IconBtn>}>
-      <TopicSheet open={editing} project={room.project} projectId={projectId} room={room} onClose={() => setEditing(false)} onDelete={() => { setEditing(false); setDeleting(true); }} />
-      <Confirm open={deleting} danger title={`Delete ${room.name}?`} confirm="Delete" onCancel={() => setDeleting(false)}
-        onConfirm={() => { setDeleting(false); void tried(() => bots.topicDelete(topic), `${room.name} is deleted`).then((ok) => { void loadBots(); if (ok) nav.back(); }); }}>The group chat goes. What was said stays in each bot's own chat, and work that goes on isn't stopped.</Confirm>
-      <OfflineNote className="m-2" />
+    <>
       <div className="relative min-h-0 flex-1">
         <div ref={scroller} className="h-full overflow-y-auto overscroll-contain px-3 py-3" onScroll={onScroll}>
           <div ref={inner} className="flex flex-col gap-3">
@@ -558,8 +769,8 @@ export function BotRoom({ topic, item, botId }: { topic: string; item?: string; 
         {away && <button onClick={toEnd} className="absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-raised/95 px-3 py-1.5 text-[12.5px] font-semibold shadow-lg active:bg-hover"><ArrowDown className="size-3.5" />Latest</button>}
       </div>
       {readonly ? <div className="border-t border-line p-3 text-center text-[12px] text-faint">This phone can only watch. Give it full access on the computer to talk to bots.</div>
-        : team[0] && <Composer bot={team[0]} first={false} onSent={toEnd} room={{ id: topic, name: room.name, team }} />}
-    </Screen>
+        : team[0] && <Composer bot={team[0]} first={false} onSent={toEnd} room={{ id: topic, name: room.name, team, members: room.members }} />}
+    </>
   );
 }
 
@@ -661,146 +872,51 @@ function FileView({ bot, item: i }: { bot: string; item: Entry }) {
   );
 }
 
-// ------------------------------------------------------------------ cards to answer
-
-type CardProps = { item: Entry; readonly: boolean; answer: (a: Answer) => Promise<boolean> };
-
-function Outcome({ item: i }: { item: Entry }) {
-  const yes = i.state === "allowed" || i.state === "answered";
-  return <div className={clsx("flex items-center gap-1.5 text-[12.5px]", yes ? "text-ok" : "text-faint")}>{yes ? <Check className="size-4" /> : <X className="size-4" />}{OUTCOME[i.state]}</div>;
-}
-
-/** A card: what it asks, then the buttons (`yes`, more in `children`) or how it was answered. */
-function Ask({ item: i, readonly, answer, icon, title, body, yes, no, why, more }: CardProps & { icon: ReactNode; title: ReactNode; body?: ReactNode; yes: string; no: string; why: string; more?: (busy: boolean, go: (a: Answer) => void) => ReactNode }) {
-  const [busy, setBusy] = useState(false);
-  const [refusing, setRefusing] = useState(false);
-  const [note, setNote] = useState("");
-  // a tap meant for what was there before the card can't answer it
-  const shown = useRef(Date.now());
-  const go = async (a: Answer) => { if (Date.now() - shown.current < 500) return; setBusy(true); await answer(a); setBusy(false); };
-  const open = i.state === "open";
-  return (
-    <div className={clsx("flex flex-col gap-2.5 rounded-xl border p-3", open ? "border-warn/50 bg-warn/[0.07]" : "border-line bg-raised")}>
-      <div className="flex items-start gap-2 text-[14px] font-semibold"><span className="mt-0.5 shrink-0">{icon}</span><span className="selectable min-w-0 break-words">{title}</span></div>
-      {body}
-      {!open ? <Outcome item={i} /> : readonly ? <div className="text-[12px] text-faint">Answer it on the computer or on a phone with full access.</div> : refusing ? (
-        <div className="flex gap-2"><Input autoFocus value={note} placeholder={why} onChange={(e) => setNote(e.target.value)} /><Btn loading={busy} onClick={() => void go({ decision: "deny", note: note.trim() })}>Send</Btn></div>
-      ) : (
-        <div className="flex flex-col gap-2">
-          <div className="flex gap-2"><Btn variant="primary" className="flex-1" loading={busy} onClick={() => void go({ decision: "allow" })}>{yes}</Btn><Btn className="flex-1" disabled={busy} onClick={() => setRefusing(true)}>{no}</Btn></div>
-          {more?.(busy, (a) => void go(a))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Approval(p: CardProps) {
-  const d = p.item.data;
-  const { title, code, plain } = request(p.item);
-  return (
-    <Ask {...p} icon={<ShieldQuestion className="size-4 text-warn" />} title={plain ? <><span className="block text-[12px] font-normal text-muted">{p.item.state === "open" ? "May I do this?" : "It asked"}</span>{title}</> : title} yes="Yes" no="No" why="What should it do instead?"
-      body={<>{code && <details open={!plain} className="text-[12.5px] text-muted"><summary className="py-1">{d.run || d.tool === "Bash" || d.tool === "shell" ? "The exact command" : "Exactly what it does"}</summary><pre className="selectable mt-1 max-h-56 overflow-auto rounded-lg border border-line bg-app px-2.5 py-2 font-mono text-[12px] break-words whitespace-pre-wrap text-fg">{code}</pre></details>}{d.why && <div className="text-[12px] text-muted">It asks because {d.why}</div>}</>}
-      more={(busy, go) => d.always && <Btn block disabled={busy} onClick={() => go({ decision: "always" })}>Yes, for this whole task</Btn>} />
-  );
-}
-
-function RuleList({ rules }: { rules: Rule[] }) {
-  const groups = [["auto", "Does by itself", <Check key="i" className="size-4 text-ok" />], ["ask", "Asks you first", <ShieldQuestion key="i" className="size-4 text-warn" />], ["never", "Never does", <OctagonX key="i" className="size-4 text-danger" />]] as const;
-  return (
-    <div className="space-y-2.5">{groups.map(([kind, label, icon]) => {
-      const list = rules.filter((r) => r.kind === kind);
-      return list.length > 0 && <div key={kind}><div className="flex items-center gap-1.5 text-[13px] font-semibold">{icon}{label}</div><ul className="selectable mt-1 space-y-1 pl-[22px] text-[13px] text-muted">{list.map((r, n) => <li key={n}>{r.text}</li>)}</ul></div>;
-    })}</div>
-  );
-}
-
-function Draft(p: CardProps) {
-  const b = p.item.data.bot as Bot;
-  return (
-    <Ask {...p} icon={<BotIcon className="size-4 text-accent" />} title={`New bot: ${b.name}`} yes={`Create ${b.name}`} no="Change…" why="What should be different?"
-      body={<><div className="selectable text-[13.5px]">{b.role}</div><RuleList rules={b.rules} />{b.plans?.length > 0 && <div className="text-[12.5px] text-muted">By the clock: {b.plans.map((x) => x.text).join("; ")}</div>}{b.instructions && <details className="text-[12.5px] text-muted"><summary>How it works</summary><div className="selectable mt-1 whitespace-pre-wrap">{b.instructions}</div></details>}</>} />
-  );
-}
-
-function Change(p: CardProps) {
-  const d = p.item.data as { bot: string; what: string; before: Told; after: Told };
-  return (
-    <Ask {...p} icon={<PencilLine className="size-4 text-accent" />} title={`${d.bot}: ${d.what}`} yes="Yes, change it" no="No" why="What should be different?"
-      body={<div className="selectable space-y-1">{changes(d.before, d.after).map((c, n) => (
-        <div key={n} className={clsx("rounded-lg px-2.5 py-1.5 text-[12.5px] break-words whitespace-pre-wrap", c.sign === "-" ? "bg-danger/10" : "bg-ok/10")}><span className={c.sign === "-" ? "text-danger" : "text-ok"}>{c.sign} </span><span className="text-muted">{c.label}: </span>{c.text}</div>
-      ))}</div>} />
-  );
-}
-
-type Q = { question: string; multiSelect?: boolean; options?: { label: string; description?: string }[] };
-function Question({ item: i, readonly, answer }: CardProps) {
-  const qs: Q[] = i.data.questions ?? [];
-  const [picked, setPicked] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const shown = useRef(Date.now());
-  const open = i.state === "open";
-  const said: Record<string, string> = i.data.answer?.answers ?? {};
-  const go = async (a: Answer) => { if (Date.now() - shown.current < 500) return; setBusy(true); await answer(a); setBusy(false); };
-  const one = qs.length === 1 && !qs[0].multiSelect;
-  return (
-    <div className={clsx("flex flex-col gap-2.5 rounded-xl border p-3", open ? "border-warn/50 bg-warn/[0.07]" : "border-line bg-raised")}>
-      <div className="flex items-start gap-2 text-[14px] font-semibold"><CircleHelp className="mt-0.5 size-4 shrink-0 text-info" /><span className="selectable min-w-0">{qs.length === 1 ? qs[0].question : "A few questions"}</span></div>
-      {qs.map((q) => (
-        <div key={q.question} className="space-y-1.5">
-          {qs.length > 1 && <div className="selectable text-[13px]">{q.question}</div>}
-          {!open ? <div className="selectable text-[13px] text-muted">{said[q.question] ?? ""}</div> : !readonly && (
-            <>
-              {q.options?.map((o) => {
-                const now = (picked[q.question] ?? "").split(", ").filter(Boolean);
-                const on = q.multiSelect ? now.includes(o.label) : picked[q.question] === o.label;
-                return (
-                  <button key={o.label} disabled={busy} className={clsx("block w-full rounded-lg border px-3 py-2 text-left active:bg-hover disabled:opacity-50", on ? "border-accent bg-accent/10" : "border-line bg-raised")} onClick={() => {
-                    if (one) return void go({ answers: { [q.question]: o.label } });
-                    setPicked({ ...picked, [q.question]: q.multiSelect ? (on ? now.filter((x) => x !== o.label) : [...now, o.label]).join(", ") : o.label });
-                  }}><span className="block text-[13.5px] font-semibold">{o.label}</span>{o.description && <span className="block text-[12px] text-muted">{o.description}</span>}</button>
-                );
-              })}
-              <Input value={picked[q.question] ?? ""} placeholder={q.options?.length ? "Or type an answer" : "Type your answer"} onChange={(e) => setPicked({ ...picked, [q.question]: e.target.value })} />
-            </>
-          )}
-        </div>
-      ))}
-      {!open ? <Outcome item={i} /> : readonly ? <div className="text-[12px] text-faint">Answer it on the computer or on a phone with full access.</div> : <Btn variant="primary" block disabled={!qs.every((q) => picked[q.question]?.trim())} loading={busy} onClick={() => void go({ answers: picked })}>Answer</Btn>}
-    </div>
-  );
-}
-
 // ------------------------------------------------------------------ writing to it
 
 const ALL = "*";
 const NONE: File[] = [];
 const STARTERS = ["I need a bot that…", "What is everyone doing?"];
-/** `room`: a topic's group chat, where a message goes to one of its bots. */
-function Composer({ bot: own, first, onSent, room }: { bot: Bot; first: boolean; onSent: () => void; room?: { id: string; name: string; team: Bot[] } }) {
+/** Who can be written to in a topic. No `bot`: it runs on another computer (`where`), and this one passes the message on. */
+interface Person { key: string; name: string; admin: boolean; bot?: Bot; where: string }
+/** `room`: a topic's group chat, where a message goes to the bot that is picked, or to those it mentions with an `@`. */
+function Composer({ bot: own, first, onSent, room }: { bot: Bot; first: boolean; onSent: () => void; room?: { id: string; name: string; team: Bot[]; members: RoomMember[] } }) {
   const key = room ? `botroom:${room.id}` : `bot:${own.id}`;
   const [text, setText] = useKept(key, "");
   const [images, setImages] = useKept(`${key}:images`, NONE);
   const [to, setTo] = useState(own.id);
-  const bot = room?.team.find((b) => b.id === to) ?? own;
+  const people = useMemo((): Person[] => (!room ? [{ key: own.id, name: own.name, admin: own.admin, bot: own, where: "" }] : [
+    ...room.team.map((b) => ({ key: b.id, name: b.name, admin: b.admin, bot: b, where: "" })),
+    ...room.members.filter((m) => !m.id && m.where).map((m) => ({ key: `${m.where}:${m.name}`, name: m.name, admin: false, where: m.where })),
+  ]), [own, room?.team, room?.members]); // eslint-disable-line react-hooks/exhaustive-deps
   // (all the topic's bots at once. The Admin answers for all when it's asked itself)
-  const crew = room?.team.filter((b) => !b.admin) ?? [];
+  const crew = people.filter((p) => !p.admin);
   const everyone = to === ALL && crew.length > 1;
+  const picked = everyone ? crew : [people.find((p) => p.key === to) ?? people[0]];
+  const named = !!room && mentioned(text, [...people.map((p) => p.name), EVERYONE]).length > 0;
+  const got = room ? toWhom(text, people, picked) : picked;
+  const far = got.filter((p) => !p.bot);
+  const passes = useBots((s) => !!s.state?.passes);
   const [busy, setBusy] = useState(false);
   const online = useApp((s) => s.conn[s.current ?? ""]?.state === "online");
   const picker = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
+  const at = useMentions(text, setText, box, room ? people : null);
   useLayoutEffect(() => { const el = box.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 160)}px`; } }, [text]);
   const send = async () => {
     if (!text.trim() && !images.length) return;
+    if (far[0] && !passes) return toastErr(cantPass(far[0].name, far[0].where));
+    if (far[0] && images.length) return toastErr(`${far[0].name} runs on ${far[0].where}: pictures can't go there from here`);
     setBusy(true);
     const ok = await tried(async () => {
       const paths: string[] = [];
       for (const f of images) paths.push(await uploadPasteImage(f));
-      if (!everyone) return bots.send(bot.id, text.trim(), paths, room?.id);
+      const all = got.length > 1 ? crypto.randomUUID() : undefined;
       // (who got it has it: only when nobody did it's written again)
-      const all = crypto.randomUUID();
-      const sent = await Promise.allSettled(crew.map((b) => bots.send(b.id, text.trim(), paths, room!.id, all)));
+      const sent = await Promise.allSettled([
+        ...got.flatMap((p) => (p.bot ? [bots.send(p.bot.id, text.trim(), paths, room?.id, all)] : [])),
+        ...(far.length ? [bots.pass(far.map((p) => p.name), text.trim(), room!.id, all)] : []),
+      ]);
       const no = sent.find((r) => r.status === "rejected");
       if (no && sent.some((r) => r.status === "fulfilled")) toastErr(no.reason);
       else if (no) throw no.reason;
@@ -808,20 +924,32 @@ function Composer({ bot: own, first, onSent, room }: { bot: Bot; first: boolean;
     setBusy(false);
     if (ok) { setText(""); setImages(NONE); await look(); onSent(); }
   };
+  const chips = [...people.map((p) => ({ key: p.key, name: p.name, on: named ? got.includes(p) : !everyone && p === picked[0] })), ...(crew.length > 1 ? [{ key: ALL, name: "All bots", on: named ? crew.every((p) => got.includes(p)) : everyone }] : [])];
   return (
     <div className="shrink-0 border-t border-line bg-panel p-2">
-      {bot.admin && first && !text && <div className="flex gap-1.5 overflow-x-auto pb-2">{STARTERS.map((s) => <button key={s} className="shrink-0 rounded-full border border-line px-3 py-1.5 text-[12.5px] text-muted active:bg-hover" onClick={() => { setText(s.replace("…", " ")); box.current?.focus(); }}>{s}</button>)}</div>}
-      {room && room.team.length > 1 && (
-        <div className="flex gap-1.5 overflow-x-auto pb-2" role="radiogroup" aria-label="Who gets the message">
-          {[...room.team, ...(crew.length > 1 ? [{ id: ALL, name: "All bots" }] : [])].map((b) => <button key={b.id} role="radio" aria-checked={b.id === (everyone ? ALL : bot.id)} onClick={() => setTo(b.id)} className={clsx("shrink-0 rounded-full border px-3 py-1 text-[12.5px]", b.id === (everyone ? ALL : bot.id) ? "border-accent bg-accent/10 font-semibold text-accent" : "border-line text-muted active:bg-hover")}>{b.name}</button>)}
+      {own.admin && first && !text && <div className="flex gap-1.5 overflow-x-auto pb-2">{STARTERS.map((s) => <button key={s} className="shrink-0 rounded-full border border-line px-3 py-1.5 text-[12.5px] text-muted active:bg-hover" onClick={() => { setText(s.replace("…", " ")); box.current?.focus(); }}>{s}</button>)}</div>}
+      {at.names.length > 0 ? (
+        <div role="listbox" aria-label="Bots" className="mb-2 max-h-[34vh] overflow-y-auto rounded-xl border border-line bg-raised py-1">
+          {at.names.map((n) => { const p = people.find((x) => x.name === n); return (
+            // (the keyboard stays open: the box keeps the focus)
+            <button key={n} role="option" aria-selected={false} onPointerDown={(e) => e.preventDefault()} onMouseDown={(e) => e.preventDefault()} onClick={() => at.choose(n)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left active:bg-hover">
+              {p ? <BotIcon className="size-4 shrink-0 text-accent" /> : <Users className="size-4 shrink-0 text-accent" />}
+              <span className="shrink-0 text-[14px]">{n}</span><span className="min-w-0 truncate text-[12px] text-faint">{p ? [p.admin ? "Gives it to the right bot" : p.bot?.role, p.where && `on ${p.where}`].filter(Boolean).join(" · ") : "Every bot of this topic"}</span>
+            </button>
+          ); })}
+        </div>
+      ) : people.length > 1 && (
+        <div className="flex max-h-[6.5rem] flex-wrap gap-1.5 overflow-y-auto pb-2" role="group" aria-label="Who gets the message">
+          {chips.map((c) => <button key={c.key} aria-pressed={c.on} onClick={() => { if (!named) setTo(c.key); else if (!c.on) at.add(c.key === ALL ? EVERYONE : c.name); }} className={clsx("max-w-full truncate rounded-full border px-3 py-1 text-[12.5px]", c.on ? "border-accent bg-accent/10 font-semibold text-accent" : "border-line text-muted active:bg-hover")}>{c.name}</button>)}
         </div>
       )}
+      {far.length > 0 && <div className="flex items-start gap-1.5 px-1 pb-2 text-[11.5px] text-faint"><Monitor className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0">{far.map((p) => `${p.name} runs on ${p.where}`).join(", ")}. It's sent when that computer is connected, and the answer comes here.</span></div>}
       {images.length > 0 && <div className="flex flex-wrap gap-1.5 pb-2">{images.map((f, n) => <span key={n} className="flex items-center gap-1.5 rounded-full bg-hover px-2.5 py-1 text-[12px]"><Paperclip className="size-3" /><span className="max-w-32 truncate">{f.name || "Picture"}</span><button aria-label="Remove" onClick={() => setImages((x) => x.filter((y) => y !== f))}><X className="size-3.5" /></button></span>)}</div>}
       <div className="flex items-end gap-1.5">
         <input ref={picker} type="file" accept="image/*" multiple hidden onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ""; setImages((x) => [...x, ...fs]); }} />
         <button aria-label="Add image" disabled={busy || !online} onClick={() => picker.current?.click()} className="flex size-10 shrink-0 items-center justify-center rounded-full text-muted active:bg-hover disabled:opacity-40"><ImagePlus className="size-5" /></button>
-        <TextArea ref={box} rows={1} value={text} placeholder={room ? `Write in ${room.name}, to ${everyone ? "all bots" : bot.name}` : bot.admin ? "Ask or instruct the team" : `Tell ${bot.name} what to do`} onChange={(e) => setText(e.target.value)} className="max-h-40 min-h-10 flex-1 resize-none !py-2"
-          onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); } }} />
+        <TextArea ref={box} rows={1} value={text} placeholder={room ? `To ${everyone ? "all bots" : picked[0].name}. @ names one or more` : own.admin ? "Ask or instruct the team" : `Tell ${own.name} what to do`} onChange={(e) => { setText(e.target.value); at.onSelect(e); }} onSelect={at.onSelect} className="max-h-40 min-h-10 flex-1 resize-none !py-2"
+          onKeyDown={(e) => { if (!at.onKey(e) && e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); } }} />
         <button aria-label="Send" disabled={busy || !online || (!text.trim() && !images.length)} onClick={() => void send()} className="flex size-10 shrink-0 items-center justify-center rounded-full bg-accent text-accent-fg active:brightness-90 disabled:opacity-40">{busy ? <Spinner className="text-accent-fg" /> : <ArrowUp className="size-5" />}</button>
       </div>
     </div>
@@ -904,6 +1032,7 @@ export function BotAbout({ botId }: { botId: string }) {
       {!bot.admin && <Note>To change a rule, tell the Admin in a sentence. It shows you the change, and it counts after your yes.</Note>}
       <Section>Notifications on your phone</Section>
       <Choices value={settings?.notifyBots[botId]} none={TELL.find(([v]) => v === settings?.notify)?.[1] ?? ""} onPick={set} />
+      <Reminders bot={bot} />
       <Section>How it runs</Section>
       <Item icon={<Clock className="size-4" />} title={bot.hours.from ? `${bot.hours.from} to ${bot.hours.to}` : "Day and night"} meta={bot.plans.filter((p) => p.enabled).map((p) => p.text).join("; ") || "No plans by the clock"} />
       <Item icon={<Send className="size-4" />} title={`Telegram ${bot.telegram.enabled ? "on" : "off"}`} meta={bot.telegram.enabled ? bot.telegram.username || "Connected" : "Set it up on the computer"} />

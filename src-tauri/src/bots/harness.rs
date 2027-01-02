@@ -91,6 +91,15 @@ pub struct Turn {
     /// The conversation to go on with; None: a new one, whose first message has `instructions`.
     pub session: Option<String>,
     pub mcp: Option<Value>,
+    /// `text` is a slash command: the program gets it alone, or it's only words to it.
+    pub bare: bool,
+}
+
+impl Turn {
+    /// The message for a program that has no place for instructions of ours: they come before it.
+    fn message(&self) -> String {
+        if self.bare { self.text.clone() } else { format!("<bot-instructions>\n{}\n</bot-instructions>\n\n{}", self.instructions, self.text) }
+    }
 }
 
 /// Conversations are kept per key: every Claude Code login reads the same transcripts, so the next
@@ -193,7 +202,7 @@ async fn agent(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
     let mut helpers = HashSet::new();
     HEARD.lock().insert(id.clone(), tx);
     let window = crate::ai::provider_context_window(&t.provider.id).await.unwrap_or(128_000);
-    let text = format!("<bot-instructions>\n{}\n</bot-instructions>\n\n{}", t.instructions, t.text);
+    let text = t.message();
     let policy = if t.bot.mode == Mode::ReadOnly { devcat_harness::Policy::Plan } else { devcat_harness::Policy::Ask };
     let model = Some(t.model.clone()).filter(|m| !m.is_empty());
     let effort = Some(t.bot.effort.clone()).filter(|e| !e.is_empty());
@@ -666,9 +675,7 @@ async fn cli(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
         return Err(Fail::Other(format!("{} is a program of your own: DevCat doesn't know how to give it a message. Pick another AI connection for this bot.", t.provider.name)));
     }
     let launch = crate::ai::launch(&t.provider.id, vec![]).await.map_err(|e| Fail::Login(e.to_string()))?;
-    // they have no place for instructions of ours, so those come before the message
-    let message = format!("<bot-instructions>\n{}\n</bot-instructions>\n\n{}", t.instructions, t.text);
-    let st = start(&t, &launch.args, &launch.env, &message);
+    let st = start(&t, &launch.args, &launch.env, &t.message());
     let own = if kind == AiKind::Antigravity { without(launch.args, "--settings").0 } else { launch.args };
     let mut cmd = crate::claude::locate::tool_command(&launch.program).await;
     // Hermes and opencode take their command first
@@ -843,7 +850,15 @@ mod tests {
         let provider: AiProvider = serde_json::from_value(json!({ "id": "p", "name": "P", "kind": kind, "command": null, "args": [], "env": [], "apiKeyEnv": null, "hasApiKey": false, "builtin": false })).unwrap();
         let bot = Bot { folder: "/tmp".into(), rules: rules::first_rules(), effort: "high".into(), ..Default::default() };
         let mcp = json!({ "mcpServers": { "devcat": { "type": "stdio", "command": "/x/devcat", "args": ["mcp", "--bot", "b1"] } } });
-        Turn { bot, provider, model: "m".into(), instructions: "I".into(), text: "T".into(), session: session.map(String::from), mcp: Some(mcp) }
+        Turn { bot, provider, model: "m".into(), instructions: "I".into(), text: "T".into(), session: session.map(String::from), mcp: Some(mcp), bare: false }
+    }
+
+    #[test]
+    fn a_command_goes_alone() {
+        let mut t = turn(AiKind::Codex, Some("t1"));
+        assert!(t.message().starts_with("<bot-instructions>\nI\n") && t.message().ends_with("\n\nT"));
+        (t.text, t.bare) = ("/compact".into(), true);
+        assert_eq!(t.message(), "/compact");
     }
 
     #[test]

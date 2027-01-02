@@ -12,6 +12,33 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Bots stay quiet when nothing happened.** No message and no notification that only says there is nothing new, neither from a plan
+  nor from another bot. What you ask yourself is still answered.
+- **The Bots page on the phone is in order:** what needs your review first, then the topics with the running ones on top, then each
+  bot. Topics that go on are never folded away.
+- **Needs review** is a tab of its own in each bot's chat and each topic, with everything that still waits for you. A tap on
+  something under Needs review, on a notification or on the Telegram button opens it right there, and **Next** takes you to the next one.
+- **Cancel** on every question and approval, on the phone and the computer: for what isn't needed any more. Nothing is done, and the
+  bot doesn't start work because of it.
+- **Asked once.** What a bot already asked you in a topic isn't asked again by the others or in their own chats; they all hear your answer.
+- **Reminders on Telegram:** a bot that is linked with Telegram reminds you of what still waits for your answer, every 5 minutes
+  between 08:00 and 22:00, with a button that opens it on your phone. Turn it off or change the minutes, hours and days under the bell
+  on the phone's Bots page, or in the bot's Telegram settings on the computer.
+- **Name bots with `@` in a topic**, on the phone and the computer: type `@` and choose. A message goes to every bot it names, one
+  or several, and `@all` is all of them. Without an `@` it goes to the one that is picked, as before.
+- **The phone shows every bot of a topic.** Those that run on another computer were left out. Now you can write to them too: the
+  computer the phone is connected to passes the message on, and the answer comes back into the topic.
+- **Stop really stops a bot.** It went on with the next thing that waited, which looked like a restart. Now Stop also drops what waits
+  for it, and the bots that gave it the work don't give it again by themselves. Switching a bot off ends what it does at once, too.
+- **Changed rules count at once.** A bot with Claude Code kept to the old ones until its conversation was compacted. Now the next message
+  already goes by the new ones, and a bot that is working starts its task again with them.
+- **Claude Code's commands work in a bot's chat** (`/compact`, `/context`, your own), from the phone, Telegram, a topic and another computer
+  too. Your messages go to the bot as you wrote them, without "[The user, on the phone]" in front, and the chat shows that it compacts
+  and what came out.
+- **Deleted topics stay deleted.** A topic that is on two computers was deleted on one only, and came back with the next message.
+- Notifications and Telegram messages of bots no longer show Markdown signs like `**`.
+- These need the new DevCat on the computer where the bots run as well as on the phone.
+
 ## 0.47.0 - 2027-01-02
 
 - **Bots: topics are yours to set up.** A topic is a group chat about one subject with the bots you choose, also ones on your

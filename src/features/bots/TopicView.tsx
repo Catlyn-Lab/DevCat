@@ -10,7 +10,7 @@ import { useComputers } from "../computers/store";
 import { Composer, Entry, Live, OnTheWay, day, dayLabel } from "./Chat";
 import { Details } from "./Details";
 import { useFollow } from "./follow";
-import { onTheWay, rooms as roomsOf, talk, type Room } from "./logic";
+import { gotBy, onTheWay, rooms as roomsOf, talk, type Room } from "./logic";
 import type { Placed } from "./MapView";
 import { TopicDialog, askDelete } from "./TopicDialog";
 import { chatKey, leaveRoom, loadRoom, useBots } from "./store";
@@ -79,7 +79,7 @@ export function TopicView({ tab, topic }: { tab: Tab; topic: { computer: string;
                 return bot && (
                   <div key={x.item.id} className="flex flex-col gap-3">
                     {(!prev || day(prev.item.at) !== day(x.item.at)) && <div className="self-center text-[11px] text-faint">{dayLabel(x.item.at)}</div>}
-                    <Entry group to={x.got && x.got.length > 1 ? x.got.map((g) => botOf(g.computer, g.bot)?.name ?? "").filter(Boolean).join(", ") : undefined} item={x.item} bot={bot} computer={x.computer || null} onDetails={(job) => setDetails({ job, computer: x.computer, bot: x.bot })}
+                    <Entry group to={gotBy(x, (c, b) => botOf(c, b)?.name)} item={x.item} bot={bot} computer={x.computer || null} onDetails={(job) => setDetails({ job, computer: x.computer, bot: x.bot })}
                       first={!prev || prev.item.kind === "task" || prev.item.from.name !== x.item.from.name} last={!!x.item.job && x.item.job !== bot.job && !items.slice(n + 1).some((y) => y.item.job === x.item.job && y.bot === x.bot)} />
                   </div>
                 );

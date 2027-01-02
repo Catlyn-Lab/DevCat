@@ -187,6 +187,26 @@ pub async fn tool_command(program: &str) -> tokio::process::Command {
     cmd
 }
 
+/// Whether a program's `--help` names this flag: an older one would refuse it. Asked once per
+/// program file and flag.
+pub async fn knows_flag(program: &str, flag: &'static str) -> bool {
+    type Asked = std::collections::HashMap<(PathBuf, Option<std::time::SystemTime>, &'static str), bool>;
+    static ASKED: once_cell::sync::Lazy<parking_lot::Mutex<Asked>> = once_cell::sync::Lazy::new(Default::default);
+    let path = if program.contains(['/', '\\']) { Some(PathBuf::from(program)) } else { find_program(program).await };
+    let Some(path) = path.filter(|p| p.exists()) else { return false };
+    let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+    let key = (real.clone(), std::fs::metadata(&real).and_then(|m| m.modified()).ok(), flag);
+    if let Some(known) = ASKED.lock().get(&key) {
+        return *known;
+    }
+    let mut cmd = tool_command(&path.to_string_lossy()).await;
+    cmd.arg("--help").stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await else { return false };
+    let knows = String::from_utf8_lossy(&out.stdout).contains(flag);
+    ASKED.lock().insert(key, knows);
+    knows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -48,14 +48,14 @@ const WINDOW: &[&str] = &[
 ];
 /// What a paired phone or computer may look at.
 const DEVICE_READ: &[&str] = &["state", "chat", "topic", "log", "file"];
-/// What one with full access may do: talk, answer, stop, switch a bot or its notifications off, set up
-/// topics, delete a bot (a computer without a window, like one with `devcat serve`, has no other way). How
+/// What one with full access may do: talk, answer, stop, switch a bot or its notifications off, say how
+/// often Telegram reminds (`remind`: nothing else of a bot's Telegram), set up topics, delete a bot (a computer without a window, like one with `devcat serve`, has no other way). How
 /// bots are set up (accounts, rules, Telegram, the login service) stays at the computer; a rule
 /// changes from a phone by saying yes to the Admin's card.
-const DEVICE_WRITE: &[&str] = &["send", "hand_over", "answer", "stop", "cancel", "admin", "pause", "notify", "topic_save", "topic_delete", "delete"];
+const DEVICE_WRITE: &[&str] = &["send", "hand_over", "answer", "stop", "cancel", "admin", "pause", "notify", "remind", "topic_save", "topic_delete", "delete"];
 
 fn empty() -> Value {
-    json!({ "bots": [], "jobs": [], "topics": [], "limits": {}, "settings": engine::Settings::default(), "others": [], "keptAlive": false, "running": false, "version": env!("DEVCAT_VERSION") })
+    json!({ "bots": [], "jobs": [], "topics": [], "waiting": [], "limits": {}, "settings": engine::Settings::default(), "others": [], "keptAlive": false, "running": false, "version": env!("DEVCAT_VERSION") })
 }
 
 async fn ask(cmd: &str, args: Value) -> AppResult<Value> {
@@ -125,7 +125,8 @@ pub async fn from_device(write: bool, via: &str, cmd: &str, mut args: Value, may
             let mut v = ask("state", args).await?;
             for b in v["bots"].as_array_mut().into_iter().flatten() {
                 // (who the bot talks to on Telegram is the computer's business)
-                b["telegram"] = json!({ "enabled": b["telegram"]["enabled"], "username": b["telegram"]["username"] });
+                let t = b["telegram"].take();
+                b["telegram"] = json!({ "enabled": t["enabled"], "username": t["username"], "linked": t["chat"].as_str().is_some_and(|c| !c.is_empty()), "sendQuestions": t["sendQuestions"], "remind": t["remind"] });
                 b["telegramNow"] = Value::Null;
             }
             // the bots of the other computers: who they are, nothing to reach them by (a device talks

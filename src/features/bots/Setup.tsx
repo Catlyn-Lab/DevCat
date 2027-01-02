@@ -9,8 +9,8 @@ import { KINDS, loadProviders, openManageProviders, providerLabel, useProviders 
 import { MODEL_ALIASES } from "../claude/util";
 import { confirmDialog } from "../connections/dialogs";
 import { copyText } from "../files/format";
-import { botsApi, type Bot, type BotsState, type Planned, type Tell, type TelegramSettings } from "./api";
-import { TELL, hm } from "./logic";
+import { botsApi, type Bot, type BotsState, type Planned, type Remind, type Tell, type TelegramSettings } from "./api";
+import { REMIND, REMIND_MINUTES, TELL, everyText, hm } from "./logic";
 import { RulesView } from "./Rules";
 import { act, useBots } from "./store";
 
@@ -162,6 +162,28 @@ function PlanForm({ onAdd, onCancel }: { onAdd: (p: Planned) => void; onCancel: 
   );
 }
 
+function Reminders({ remind: r, sends, onChange }: { remind: Remind; sends: boolean; onChange: (r: Remind) => void }) {
+  const h = r.hours;
+  const always = !h.from && !h.to;
+  const hours = (p: Partial<Remind["hours"]>) => onChange({ ...r, hours: { ...h, ...p } });
+  return (
+    <Section title="Reminders" hint="Something that waits for your answer is said again until you answer or cancel it, with a button that opens it on your phone.">
+      <Checkbox label="Remind me until I answer" checked={r.on} onChange={(on) => onChange({ ...r, on })} />
+      {r.on && !sends && <span className="text-xs text-warn">Questions aren't sent to Telegram, so reminders aren't either.</span>}
+      {r.on && (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Select className="w-44" value={r.minutes} onChange={(e) => onChange({ ...r, minutes: Number(e.target.value) })}>{[...new Set([...REMIND_MINUTES, r.minutes])].sort((a, b) => a - b).map((m) => <option key={m} value={m}>Every {everyText(m)}</option>)}</Select>
+            <Select className="w-44" value={always ? "always" : "hours"} onChange={(e) => hours(e.target.value === "always" ? { from: "", to: "" } : { from: REMIND.hours.from, to: REMIND.hours.to })}><option value="always">Day and night</option><option value="hours">Between two times</option></Select>
+            {!always && <><Time title="From" value={h.from} onChange={(from) => { if (from) hours({ from }); }} /><span className="text-muted">to</span><Time title="To" value={h.to} onChange={(to) => { if (to) hours({ to }); }} /></>}
+          </div>
+          <Days days={h.days} onChange={(days) => hours({ days })} />
+        </>
+      )}
+    </Section>
+  );
+}
+
 function Telegram({ bot }: { bot: Bot }) {
   const t = bot.telegram;
   const now = bot.telegramNow;
@@ -196,6 +218,7 @@ function Telegram({ bot }: { bot: Bot }) {
         <Checkbox label="A button that opens it in DevCat on your phone" checked={t.sendLink ?? true} onChange={(sendLink) => set({ sendLink })} />
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted">Quiet between<Time title="Quiet from" value={t.quietFrom} onChange={(quietFrom) => set({ quietFrom })} />and<Time title="Quiet to" value={t.quietTo} onChange={(quietTo) => set({ quietTo })} />(only questions come then)</div>
       </Section>
+      <Reminders remind={t.remind ?? REMIND} sends={t.sendQuestions} onChange={(remind) => set({ remind })} />
       <Section title="What you can do from there">
         <Checkbox label="Give it work" checked={t.allowMessages} onChange={(allowMessages) => set({ allowMessages })} />
         <Checkbox label="Say yes or no when it asks" checked={t.allowApprovals} onChange={(allowApprovals) => set({ allowApprovals })} />

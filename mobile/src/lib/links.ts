@@ -9,10 +9,10 @@ import type { Route } from "./types";
 /** What to open (`integrations::Note::open` on the computer), and on which computer. */
 export interface Place {
   host?: string; kind: string; sessionId?: string; cwd?: string; providerId?: string; ptyId?: string; runId?: string;
-  botId?: string; /** An entry of the chat. */ item?: string; topic?: string;
+  botId?: string; /** An entry of the chat. */ item?: string; topic?: string; /** "review": among what waits for an answer. */ tab?: string;
   /** Android's own notifications number their links: the last one is handed over again after a reload. */ n?: string;
 }
-const KEYS = ["host", "kind", "sessionId", "cwd", "providerId", "ptyId", "runId", "botId", "item", "topic", "n"] as const;
+const KEYS = ["host", "kind", "sessionId", "cwd", "providerId", "ptyId", "runId", "botId", "item", "topic", "tab", "n"] as const;
 
 /** The place a link names; null for any other link. */
 export function parsePlace(link: string): Place | null {
@@ -39,8 +39,9 @@ export function routesOf(o: Place): Route[] | null {
   if (o.kind === "chat" && o.sessionId && o.cwd && o.providerId) return [...agents, { s: "agentchat", cwd: o.cwd, providerId: o.providerId, sessionId: o.sessionId }];
   // (a Claude Code chat that waits for an answer)
   if (o.kind === "claude" && o.cwd && (o.runId || o.sessionId)) return [...agents, { s: "claudechat", cwd: o.cwd, providerId: o.providerId ?? "", sessionId: o.sessionId ?? null, runId: o.runId }];
-  if (o.kind === "bot" && o.topic) return [...bots, { s: "botroom", topic: o.topic, item: o.item, botId: o.botId }];
-  if (o.kind === "bot" && o.botId) return [...bots, { s: "botchat", botId: o.botId, item: o.item }];
+  const tab = o.tab === "review" ? { tab: "review" as const } : {};
+  if (o.kind === "bot" && o.topic) return [...bots, { s: "botroom", topic: o.topic, item: o.item, botId: o.botId, ...tab }];
+  if (o.kind === "bot" && o.botId) return [...bots, { s: "botchat", botId: o.botId, item: o.item, ...tab }];
   if (o.kind === "terminal" && o.ptyId) return [...agents, { s: "terminal", id: o.ptyId }];
   return null;
 }

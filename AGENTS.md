@@ -627,7 +627,8 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
 - **Three lists say who may ask what** (`bots/mod.rs`): `WINDOW`, `DEVICE_READ` and `DEVICE_WRITE` (phones, paired
   computers; writing needs Full). How a bot is set up (accounts, mode, hours, Telegram, its rules by hand, its old program)
   is for the computer's window only. A full-access device may also set topics up
-  (`topic_save`, `topic_delete`) and delete a bot (a computer with only `devcat serve` has no window). A full-access phone may say yes to a card the Admin made. Of the bots on other computers
+  (`topic_save`, `topic_delete`), set when Telegram reminds (`remind`: on, minutes and hours, nothing else of Telegram) and delete
+  a bot (a computer with only `devcat serve` has no window). A full-access phone may say yes to a card the Admin made. Of the bots on other computers
   a device gets names, roles and states only (`others`), no ids. A device names a project,
   never a folder, and may attach only files it may read.
 - **A bot's rules** are Claude Code's permission rules (`rules.rs`). Order: never, then the danger floor, then ask, then
@@ -650,8 +651,44 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
   in topics they are in, within the hop limit; one sent with `answer: false` wakes nobody with its answer. What follows from a
   task stays in its topic (`carry`). The same topic on two computers is one by its name; work from another computer makes it
   there (`join`). Deleting one leaves the bots' chats.
+- **A deleted topic stays deleted, on every computer** (`topics::Gone`, `topics-deleted.json`): the others with bots of the project
+  get a "topicGone" piece (`sync.rs`), and `join` doesn't make one again that was made before the deletion (`since`; an older DevCat
+  doesn't send it, and then it isn't made). Only the user making one of that name again (`Engine::back`) ends that.
+- **The user's words go to the agent as they are** (`asked`): nothing in front says who or what device wrote them. What the agent
+  can't know stays before them, only when there is some (`Engine::message`: the topic, what changed, what was set aside). One that is a
+  slash command (`command`, also after `@names`) goes alone (`Turn::bare`), or the agent takes it for text; what it did is said when it
+  ends without an answer (`claude/bot.rs` `Command`). Only the user's own message is ever a command.
+- **What a bot is told counts at once.** Claude Code repeats the instructions a conversation began with until it's compacted, so
+  `claude/bot.rs` passes `--system-prompt-snapshot off` (when `--help` has it). So `Engine::instructions` must be the same words as
+  long as nothing of it changes (no time, no status: those are in `now`), or each turn pays for the whole conversation again. The
+  conversation is told once what changed (`news`, `Bot::knows`), and a bot that works starts its task again (`Engine::again`).
+- **Stop is a stop** (`Engine::stop`): what it does ends and what waits for it is dropped, the user's messages too. Who gave it the
+  work isn't woken, only told with its next turn (`data.later`), and answers to what the bot itself had given don't wake it until
+  something new came for it. `halt` ends only what it does (switched off, or given back to its old program); `stop_all` is for the
+  process ending, and goes on later.
+- **Who a topic's message is for** (`logic.ts` `toWhom`, the same on the phone and the computer): the bots it names with `@`, else the
+  one that is picked. A bot on a computer the window or phone can't reach itself gets it through the one they talk to
+  (`Engine::pass_on`, `state.passes`): a "message" piece of `sync.rs` with `user`. There it's work from a computer
+  (`From::passed_on`): it never answers a card, but it is answered even when nothing is new (`From::wrote_user`). Message and answer
+  are kept in the Admin's chat with `data.passed`, for the topic only: they wake nobody, and the Admin's own chat leaves them out.
+  The answer is notified where the user wrote, not on the bot's computer.
 - **A notification** (`Engine::note`) has the action and the bot as its title ("Approval · Otto in Checkout") and only the message as its
   text, never the computer's name. `open` names the entry (`botId`, `item`, `topic`): the tap and Telegram's button use it.
+- **Nothing happened means nothing is said.** A run the user didn't ask for that found nothing ends with `NOTHING_NEW`
+  (`devcat_remote_client::nothing_new` also knows the usual ways to say it, as the whole text only): no entry, no notification, no
+  Telegram, and a plan's "It's time for" is written with the first thing told (`Running::opening`). The window and the phone hide
+  what an older DevCat wrote (`logic.ts` `withoutQuiet`, `watch.rs`). What the user asks is always answered.
+- **What waits for the user** is in `state.waiting` (bot, topic, entry), for the phone's **Needs review**. A state without it is from
+  0.47 or older: such a computer knows neither Cancel nor reminders, so the window and the phone don't offer them there.
+- **The user is asked once** (`asked_already`). A question, or an approval of the very same command, that waits in a topic isn't
+  asked again by another bot of it, nor one a bot asked already; an answer to a question reaches every bot that had it too
+  (`data.also`). One the user cancelled isn't asked again for a day, unless they write to the bot themselves. An approval still counts
+  only for the bot and the call it was given to.
+- **Cancel** (`{decision: "cancel"}`, state `cancelled`) sets a card aside: nothing runs and no task starts because of it. A
+  tool call that waits live is refused, never allowed.
+- **Reminders** (`telegram::remind`, `TelegramSettings::remind`): what waits is said again on the bot's linked Telegram every few minutes
+  (5, from 08:00 to 22:00, unless the user chose otherwise), with a button to its place. One message, which replaces the last one and is
+  deleted once all is answered. Never with `sendQuestions` off.
 - **An agent that a bot's agent starts** is a part of the same task: `Ev::Agent` / `AgentEnd` / `Of`, steps with `agent` (its id),
   put together by `logic.ts` `helpers`. What it says is never the bot's answer. Claude Code's may work on in the background
   after a `result`, and ask: `RunState` keeps stdin open until none is left (`agents`), not for background commands, which

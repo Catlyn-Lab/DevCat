@@ -79,6 +79,39 @@ fn yes() -> bool {
     true
 }
 
+/// What waits for the user is told again on Telegram until it's answered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Remind {
+    pub on: bool,
+    pub minutes: u32,
+    /// Only then.
+    pub hours: Hours,
+}
+
+impl Default for Remind {
+    fn default() -> Self {
+        Remind { on: true, minutes: 5, hours: Hours { from: "08:00".into(), to: "22:00".into(), days: vec![] } }
+    }
+}
+
+impl Remind {
+    /// Every so often (ms).
+    pub fn every(&self) -> u64 {
+        u64::from(self.minutes.clamp(1, 24 * 60)) * 60_000
+    }
+
+    /// What is wrong with it, if something is.
+    pub fn problem(&self) -> Option<&'static str> {
+        let h = &self.hours;
+        let time = |t: &str| t.is_empty() || (t.len() <= 5 && minutes(t).is_some());
+        if !(1..=24 * 60).contains(&self.minutes) {
+            return Some("A reminder comes every 1 to 1440 minutes");
+        }
+        (!time(&h.from) || !time(&h.to) || h.from.is_empty() != h.to.is_empty() || h.days.len() > 7 || h.days.iter().any(|d| !(1..=7).contains(d))).then_some("Those times aren't right")
+    }
+}
+
 /// A bot's own Telegram bot. Its token is in the keychain (`telegram::token_key`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -105,6 +138,7 @@ pub struct TelegramSettings {
     /// Nothing but questions between these times ("HH:MM").
     pub quiet_from: String,
     pub quiet_to: String,
+    pub remind: Remind,
 }
 
 impl Default for TelegramSettings {
@@ -125,6 +159,7 @@ impl Default for TelegramSettings {
             instructions: String::new(),
             quiet_from: String::new(),
             quiet_to: String::new(),
+            remind: Remind::default(),
         }
     }
 }
@@ -190,6 +225,10 @@ pub struct Bot {
     pub created_at: u64,
     /// The conversation it goes on with, per kind of agent or connection (`harness::session_key`).
     pub sessions: BTreeMap<String, String>,
+    /// The newest change (`history`) each of those conversations was told of.
+    pub knows: BTreeMap<String, String>,
+    /// When the user last pressed Stop.
+    pub stopped_at: u64,
 }
 
 impl Bot {
@@ -222,6 +261,19 @@ pub struct From {
     pub via: String,
     /// The paired computer whose bot it is, for "computer" (`sync.rs`).
     pub computer: String,
+}
+
+impl From {
+    /// The user wrote it in a topic on another computer, which passed it on (`Engine::pass_on`).
+    pub fn passed_on(&self) -> bool {
+        self.kind == "computer" && self.via == "user"
+    }
+
+    /// The user wrote it, here or there: it's always answered, and goes before plans. (Not whether it may answer a
+    /// card: what comes from another computer never does.)
+    pub fn wrote_user(&self) -> bool {
+        self.kind == "user" || self.passed_on()
+    }
 }
 
 /// Work handed over: what whoever takes it on has to know.
@@ -282,7 +334,8 @@ pub struct Item {
     pub text: String,
     #[serde(default)]
     pub data: Value,
-    /// For what waits on the user: "open", then what became of it.
+    /// For what waits on the user: "open", then what became of it ("answered", "allowed", "denied",
+    /// "cancelled": set aside, nothing follows from it, "expired").
     #[serde(default)]
     pub state: String,
     #[serde(default)]
@@ -343,5 +396,15 @@ mod tests {
         // days alone
         assert!(h("", "", &[1]).open(1, 5) && !h("", "", &[1]).open(2, 5));
         assert!(!between("", "", 5, false));
+    }
+
+    #[test]
+    fn reminders() {
+        // on for bots from before them, by day
+        let t: TelegramSettings = serde_json::from_value(serde_json::json!({ "enabled": true })).unwrap();
+        assert_eq!((t.remind.on, t.remind.every(), t.remind.hours.open(1, 480), t.remind.hours.open(1, 1320)), (true, 300_000, true, false));
+        let r = |minutes, from: &str, to: &str| Remind { on: true, minutes, hours: Hours { from: from.into(), to: to.into(), days: vec![] } };
+        assert!(r(5, "", "").problem().is_none() && r(1, "22:00", "06:00").problem().is_none());
+        assert!(r(0, "", "").problem().is_some() && r(5, "08:00", "").problem().is_some() && r(5, "8", "9").problem().is_some());
     }
 }

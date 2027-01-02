@@ -60,9 +60,14 @@ impl Default for Settings {
     }
 }
 
+#[derive(Default)]
 struct Running {
     job: String,
     stop: Arc<AtomicBool>,
+    /// Stopped only to start again: what it's told changed (what changed).
+    again: Option<String>,
+    /// How many things that waited were dropped with it, when the user stopped it.
+    dropped: usize,
     /// The text being written, and the last tool used.
     writing: String,
     doing: String,
@@ -70,6 +75,9 @@ struct Running {
     agents: Vec<(String, String)>,
     /// Waits for the user, with its turn open.
     asks: usize,
+    /// "It's time for …": goes into the chat with the first thing the task has to tell. One that finds
+    /// nothing new leaves no trace there.
+    opening: Option<Item>,
 }
 
 impl Running {
@@ -100,12 +108,43 @@ pub fn get() -> AppResult<&'static Arc<Engine>> {
     ENGINE.get().ok_or_else(|| AppError::msg("The bots aren't running"))
 }
 
+/// What each of several bots that got the same message of the user is told with it.
+const SEVERAL: &str = "\n\n(The user wrote this to several bots of the topic at once. Answer for your own part, briefly. Take on work only when it's clearly yours: the others read this too.)";
+/// The longest message that goes to a bot on another computer (it takes no more: `sync::hear`).
+pub const MAX_PASSED: usize = 8000;
+
+/// Kept in a bot's chat for a topic only: what the user wrote there to a bot on another computer, and its answer.
+fn passed(i: &Item) -> bool {
+    i.data["passed"] == json!(true)
+}
+
 fn user(via: &str) -> From {
     From { kind: "user".into(), name: "you".into(), via: via.into(), ..Default::default() }
 }
 
 fn clip(s: &str, max: usize) -> String {
     if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max).collect::<String>()) }
+}
+
+/// A slash command of the agent itself ("/compact"), also after the names of who it's for ("@Rex /compact").
+/// It works only when the agent gets nothing but that. A path ("/tmp/x is full") isn't one.
+fn command(text: &str, names: &[String]) -> Option<String> {
+    let mut t = text.strip_suffix(SEVERAL).unwrap_or(text).trim();
+    while let Some(rest) = t.strip_prefix('@') {
+        let n = names.iter().map(|n| n.len()).filter(|n| *n > 0 && rest.get(..*n).is_some_and(|r| names.iter().any(|x| x.eq_ignore_ascii_case(r))) && rest[*n..].starts_with(|c: char| c.is_whitespace() || c == ',')).max()?;
+        t = rest[n..].trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+    }
+    let word = t.strip_prefix('/')?.split_whitespace().next()?;
+    (t.as_bytes()[1].is_ascii_alphanumeric() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c))).then(|| t.to_string())
+}
+
+/// "1 thing that waited was dropped too": what Stop says.
+fn stopped_text(dropped: usize) -> String {
+    match dropped {
+        0 => "Stopped.".into(),
+        1 => "Stopped. One more thing that waited for it is dropped too.".into(),
+        n => format!("Stopped. {n} more things that waited for it are dropped too."),
+    }
 }
 
 /// The Admin's bot for a project.
@@ -184,14 +223,24 @@ impl Engine {
     // ---------------------------------------------------------------- the chat
 
     /// Add an entry to a bot's chat, or change one. New ones from the bot are told to the phone.
-    pub fn put(&self, bot: &str, item: Item) {
-        let (new, b) = {
+    pub fn put(&self, bot: &str, mut item: Item) {
+        let opening = self.running.lock().get_mut(bot).filter(|r| !item.job.is_empty() && r.job == item.job).and_then(|r| r.opening.take());
+        if let Some(first) = opening {
+            self.put(bot, first);
+        }
+        // what it asks is asked where the task is: in the topic's group chat
+        if item.state == "open" && item.data["topic"].is_null() && let Some((t, _)) = self.topic_of(&item) {
+            item.data["topic"] = json!(t);
+        }
+        let (new, b, told_there) = {
             let mut st = self.store.lock();
             let new = !st.chat(bot).iter().any(|i| i.id == item.id);
+            // (the answer to what the user wrote on another computer is told there)
+            let there = item.kind == "text" && !item.job.is_empty() && st.jobs.iter().any(|j| j.id == item.job && j.from.passed_on());
             if let Err(e) = st.put(bot, item.clone()) {
                 eprintln!("bots: chat of {bot}: {e}");
             }
-            (new, st.bot(bot).cloned().ok())
+            (new, st.bot(bot).cloned().ok(), there)
         };
         self.emit(json!({ "type": "item", "bot": bot, "item": item }));
         let Some(b) = b.filter(|_| new) else { return };
@@ -199,15 +248,22 @@ impl Engine {
         let from_bot = item.from.kind == "bot" && item.from.id == b.id;
         // (what it writes to other bots is for them: the user reads it in the group chat)
         let to_bots = item.data["msg"].is_string();
-        if needs || (from_bot && !to_bots && matches!(item.kind.as_str(), "text" | "say" | "file")) || item.kind == "problem" {
+        let answer = passed(&item) && item.from.kind == "bot";
+        if needs || answer || (from_bot && !to_bots && matches!(item.kind.as_str(), "text" | "say" | "file")) || item.kind == "problem" {
             let topic = self.topic_of(&item);
-            let open = json!({ "kind": "bot", "botId": b.id, "item": item.id, "topic": topic.as_ref().map(|t| &t.0) });
+            let mut open = json!({ "kind": "bot", "botId": b.id, "item": item.id, "topic": topic.as_ref().map(|t| &t.0) });
+            if needs {
+                open["tab"] = json!("review");
+            }
             let tell = { let s = self.settings.lock(); s.notify_bots.get(&b.id).copied().unwrap_or(s.notify) };
-            if tell == Tell::All || (tell == Tell::Needs && needs) {
+            if !told_there && (tell == Tell::All || (tell == Tell::Needs && needs)) {
                 let (title, text) = note(&b, &item, topic.as_ref().map(|t| t.1.as_str()));
                 self.emit(json!({ "type": "notify", "title": title, "text": text, "needsYou": needs, "open": open }));
             }
-            super::telegram::tell(self, &b, &item, needs, &open);
+            // (it isn't this bot's own word: nothing for its Telegram)
+            if !answer {
+                super::telegram::tell(self, &b, &item, needs, &open);
+            }
         }
     }
 
@@ -254,12 +310,7 @@ impl Engine {
 
     /// The topic (id, name) an entry of a chat is shown in.
     fn topic_of(&self, i: &Item) -> Option<(String, String)> {
-        let st = self.store.lock();
-        let t = match i.data["topic"].as_str() {
-            Some(id) => st.topics.iter().find(|t| t.id == id),
-            None => topics::of(&st.topics, &i.job),
-        };
-        t.filter(|t| t.made).map(|t| (t.id.clone(), t.name.clone()))
+        topics::shown_in(&self.store.lock().topics, i).map(|t| (t.id.clone(), t.name.clone()))
     }
 
     /// Make a topic in the project of `bot` (or of `project`, its id), or change `topic`. Its id.
@@ -280,12 +331,45 @@ impl Engine {
                 }).collect::<AppResult<Vec<_>>>()?)
             }
         };
-        self.topics(|all| topics::save(all, (&id, &name), topic, topics::Plan { bots, ..plan }, now_ms())).map_err(AppError::msg)
+        let id = self.topics(|all| topics::save(all, (&id, &name), topic, topics::Plan { bots, ..plan }, now_ms())).map_err(AppError::msg)?;
+        self.back(&id);
+        Ok(id)
     }
 
-    /// The group chat goes; what was said in it stays in each bot's own chat.
+    /// A topic with the name of a deleted one is there again.
+    fn back(&self, id: &str) {
+        let mut st = self.store.lock();
+        let Some((project, name)) = st.topics.iter().find(|t| t.id == id).map(|t| (t.project.clone(), t.name.clone())) else { return };
+        let had = st.gone.len();
+        st.gone.retain(|g| !g.covers(&project, &name, 0));
+        if st.gone.len() != had
+            && let Err(e) = st.save_gone()
+        {
+            eprintln!("bots: topics: {e}");
+        }
+    }
+
+    /// The group chat goes, here and on the user's other computers that have it; what was said in it stays
+    /// in each bot's own chat.
     pub fn topic_delete(&self, id: &str) {
+        let Some(t) = self.store.lock().topics.iter().find(|t| t.id == id).cloned() else { return };
+        let gone = topics::Gone::of(&t, now_ms());
         self.topics(|all| all.retain(|t| t.id != id));
+        self.links.lock().send_all(&t.project, json!({ "kind": "topicGone", "gone": gone }));
+        self.topic_gone(gone);
+    }
+
+    /// A topic was deleted, here or on another computer of the user: it's gone here too, and stays so.
+    pub fn topic_gone(&self, gone: topics::Gone) {
+        {
+            let mut st = self.store.lock();
+            st.gone.retain(|g| !(g.project == gone.project && g.names == gone.names && g.made == gone.made));
+            st.gone.push(gone.clone());
+            if let Err(e) = st.save_gone() {
+                eprintln!("bots: topics: {e}");
+            }
+        }
+        self.topics(|all| all.retain(|t| !gone.is(t)));
     }
 
     /// The topic in which `b` gives work or writes: the one it names, else the one its own task is in.
@@ -367,7 +451,7 @@ impl Engine {
     }
 
     /// A message of the user. A typed "yes" answers the one card that waits. `all`: the same message
-    /// goes to everyone in the topic (the id its copies share).
+    /// goes to several bots of the topic (the id its copies share).
     pub fn send(&self, bot: &str, text: &str, files: &[String], via: &str, topic: Option<&str>, all: Option<&str>) -> AppResult<()> {
         let text = text.trim();
         if text.is_empty() && files.is_empty() {
@@ -390,7 +474,7 @@ impl Engine {
             told.push_str(&format!("\n\nFiles the user attached:\n{}", files.join("\n")));
         }
         if all.is_some() {
-            told.push_str("\n\n(The user wrote this to everyone in the topic. Answer for your own part, briefly. Take on work only when it's clearly yours: the others read this too.)");
+            told.push_str(SEVERAL);
         }
         let job = self.add_job(bot, "message", text, &told, user(via), None, 0)?;
         // written in a topic's group chat: it stays in that topic
@@ -403,6 +487,48 @@ impl Engine {
         }
         item.job = job;
         self.put(bot, item);
+        Ok(())
+    }
+
+    /// What the user wrote in a topic to bots of it that run on other computers (`to`: their names): each gets it the
+    /// way it gets a word of another bot, so it's never an answer to a card there. The Admin's chat keeps it for the
+    /// group chat, and the answers; the Admin isn't woken. `all`: as in `send`.
+    pub fn pass_on(&self, topic: &str, to: &[String], text: &str, via: &str, all: Option<&str>) -> AppResult<()> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AppError::msg("Type a message first"));
+        }
+        if text.chars().count() > MAX_PASSED {
+            return Err(AppError::msg(format!("That's too long for a bot on another computer ({MAX_PASSED} characters at most)")));
+        }
+        let (t, holder) = {
+            let st = self.store.lock();
+            let t = st.topics.iter().find(|t| t.id == topic && t.made).cloned().ok_or_else(|| AppError::msg("That topic isn't there any more"))?;
+            let holder = st.bots.iter().filter(|b| b.project_id == t.project_id).max_by_key(|b| b.admin).map(|b| b.id.clone()).ok_or_else(|| AppError::msg("This project has no bots here"))?;
+            (t, holder)
+        };
+        let mut names: Vec<String> = vec![];
+        for n in to {
+            let m = t.bots.iter().find(|m| m.id.is_empty() && m.name.eq_ignore_ascii_case(n.trim())).ok_or_else(|| AppError::msg(format!("{n} isn't in \"{}\"", t.name)))?;
+            if !self.links.lock().knows(&t.project, &m.name) {
+                return Err(AppError::msg(format!("{} can't be reached: {} doesn't tell of it any more", m.name, m.computer)));
+            }
+            if !names.contains(&m.name) {
+                names.push(m.name.clone());
+            }
+        }
+        if names.is_empty() {
+            return Err(AppError::msg("Say which bot it's for"));
+        }
+        let msg = all.map_or_else(new_id, |a| clip(a, 64));
+        for n in &names {
+            let mut body = json!({ "kind": "message", "job": "task", "from": holder, "by": "The user", "user": true, "several": all.is_some(), "text": text, "msg": msg, "to": names, "hops": 0 });
+            about(&mut body, Some(&t));
+            self.links.lock().give(&t.project, n, body);
+        }
+        // (the topic goes to the top of the list)
+        self.take(&t.id, &[]);
+        self.put(&holder, Engine::item(user(via), "text", text, json!({ "topic": t.id, "msg": msg, "to": names, "passed": true })));
         Ok(())
     }
 
@@ -441,8 +567,55 @@ impl Engine {
         Ok(())
     }
 
+    /// The user's Stop: what it does ends, and what waited for it is dropped, or it would start with that
+    /// at once. Who gave it the work isn't woken, only told with its next turn.
     pub fn stop(&self, bot: &str) {
-        if let Some(r) = self.running.lock().get(bot) {
+        let now = now_ms();
+        let (b, dropped) = {
+            let mut st = self.store.lock();
+            let Ok(b) = st.bot_mut(bot) else { return };
+            b.stopped_at = now;
+            let b = b.clone();
+            let _ = st.save_bots();
+            let mut dropped = vec![];
+            for j in st.jobs.iter_mut().filter(|j| j.bot == bot && j.state == JobState::Queued) {
+                j.state = JobState::Stopped;
+                j.finished_at = Some(now);
+                j.result = "Stopped".into();
+                dropped.push(j.clone());
+            }
+            let _ = st.save_jobs();
+            (b, dropped)
+        };
+        let running = self.running.lock().get_mut(bot).map(|r| {
+            r.again = None;
+            r.dropped += dropped.iter().filter(|j| j.id != r.job).count();
+            r.doing = "Stopping".into();
+            r.stop.store(true, Ordering::SeqCst);
+            r.job.clone()
+        });
+        if running.is_none() && !dropped.is_empty() {
+            self.notice(bot, "", stopped_text(dropped.len() - 1));
+        }
+        for j in dropped.iter().filter(|j| running.as_ref() != Some(&j.id)) {
+            self.report_stopped(&b, j);
+        }
+        self.changed();
+    }
+
+    /// End what it does now; what waits stays in line (it's switched off, or its old program goes on).
+    pub fn halt(&self, bot: &str) {
+        if let Some(r) = self.running.lock().get_mut(bot) {
+            r.again = None;
+            r.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// What it's told changed while it works: it starts the same task again, with the new.
+    fn again(&self, bot: &str, what: &str) {
+        if let Some(r) = self.running.lock().get_mut(bot).filter(|r| !r.stop.load(Ordering::SeqCst)) {
+            r.again = Some(what.into());
+            r.doing = "Starting again with what changed".into();
             r.stop.store(true, Ordering::SeqCst);
         }
     }
@@ -541,12 +714,21 @@ impl Engine {
             return Err(AppError::msg("That was answered already"));
         }
         let yes = matches!(answer["decision"].as_str(), Some("allow" | "always"));
-        i.state = if i.kind == "question" { "answered" } else if yes { "allowed" } else { "denied" }.into();
+        // set aside: nothing is run, changed or answered, and the bot isn't woken for it
+        let cancel = answer["decision"] == "cancel";
+        i.state = if cancel { "cancelled" } else if i.kind == "question" { "answered" } else if yes { "allowed" } else { "denied" }.into();
         i.data["answer"] = answer.clone();
         i.data["answeredBy"] = json!(via);
-        if let Some(tx) = self.waiting.lock().remove(item) {
+        let waits = self.waiting.lock().remove(item);
+        if let Some(tx) = waits {
+            self.tell_others(&b, &i, via);
             self.put(bot, i);
             let _ = tx.send(answer);
+            return Ok(());
+        }
+        if cancel {
+            self.put(bot, i);
+            self.changed();
             return Ok(());
         }
         if i.data["live"] == json!(true) {
@@ -556,7 +738,8 @@ impl Engine {
         }
         match i.kind.as_str() {
             "question" => {
-                let said = answer["answers"].as_object().map(|a| a.values().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default();
+                let said = said(&answer);
+                self.tell_others(&b, &i, via);
                 let job = self.add_job(bot, "reply", &said, &format!("You asked the user: {}\nThe user answered: {said}", i.text), user(via), None, 0)?;
                 self.carry(&i.job, &job);
             }
@@ -593,6 +776,103 @@ impl Engine {
         }
         self.put(bot, i);
         Ok(())
+    }
+
+    /// The bots that wanted to ask the same hear the answer too (`asked_already`).
+    fn tell_others(&self, asker: &Bot, i: &Item, via: &str) {
+        if i.kind != "question" || i.state != "answered" {
+            return;
+        }
+        let said = said(&i.data["answer"]);
+        for o in i.data["also"].as_array().into_iter().flatten() {
+            let (Some(id), Some(job), Some(q)) = (o["bot"].as_str(), o["job"].as_str(), o["question"].as_str()) else { continue };
+            let text = format!("You wanted to ask the user: {q}\n{} had asked them already: {}\nThe user answered: {said}", asker.name, i.text);
+            if let Ok(new) = self.add_job(id, "reply", &said, &text, user(via), None, 0) {
+                self.carry(job, &new);
+            }
+        }
+    }
+
+    /// The user is asked a thing once. What the bot is told instead when this question (or this very
+    /// command, for "approval") waits for the user already: its own, or one in a topic it is in. The
+    /// same when the user set it aside today, unless they just wrote to the bot themselves.
+    fn asked_already(&self, b: &Bot, job: &Job, kind: &str, what: &str) -> Option<String> {
+        let day = now_ms().saturating_sub(24 * 3_600_000);
+        let found = {
+            let mut st = self.store.lock();
+            let mine: HashSet<String> = st.topics.iter().filter(|t| t.made && t.project_id == b.project_id && (b.admin || t.has(&Engine::member(b)))).map(|t| t.id.clone()).collect();
+            let team: Vec<(String, String)> = st.bots.iter().filter(|o| o.project_id == b.project_id).map(|o| (o.id.clone(), o.name.clone())).collect();
+            team.into_iter().find_map(|(id, name)| {
+                st.chat(&id)
+                    .iter()
+                    .rev()
+                    .find(|i| {
+                        i.kind == kind
+                            && (i.state == "open" || (i.state == "cancelled" && i.at > day && job.from.kind != "user"))
+                            && (id == b.id || i.data["topic"].as_str().is_some_and(|t| mine.contains(t)))
+                            && if kind == "question" { same_question(&i.text, what) } else { i.data["run"].as_str().or(i.data["detail"].as_str()) == Some(what) }
+                    })
+                    .map(|i| (id.clone(), name, i.clone()))
+            })
+        };
+        let (id, name, mut i) = found?;
+        if i.state == "cancelled" {
+            return Some("The user set this aside already: it isn't needed. Don't ask for it again and don't do it another way. Go on without it, or end your turn.".into());
+        }
+        if id == b.id {
+            return Some("You asked the user this already, and they see it. Don't ask again: end your turn, the answer comes as a message.".into());
+        }
+        if kind == "question" {
+            let mut also = i.data["also"].as_array().cloned().unwrap_or_default();
+            if !also.iter().any(|o| o["bot"] == json!(b.id)) {
+                also.push(json!({ "bot": b.id, "job": job.id, "question": what }));
+                i.data["also"] = json!(also);
+                self.put(&id, i.clone());
+            }
+            return Some(format!("{name} asked the user that already: \"{}\". Don't ask again: end your turn, the answer comes to you too.", clip(&i.text, 300)));
+        }
+        Some(format!("{name} asked the user already for this very command. Don't ask again: end your turn, or ask {name} how it went."))
+    }
+
+    /// What came for the bot that it wasn't woken for (`data.later`): work it gave that the user stopped, and
+    /// answers that came after the user stopped it.
+    fn later(&self, bot: &str) -> String {
+        let new: Vec<Item> = self.store.lock().chat(bot).iter().filter(|i| i.data["later"] == json!(true) && i.data["told"] != json!(true)).cloned().collect();
+        if new.is_empty() {
+            return String::new();
+        }
+        let lines: Vec<String> = new.iter().map(|i| format!("- {} on \"{}\": {}", i.from.name, i.data["about"].as_str().unwrap_or(""), clip(&i.text, 700))).collect();
+        for mut i in new {
+            i.data["told"] = json!(true);
+            self.put(bot, i);
+        }
+        format!("[Came meanwhile:\n{}]\n\n", lines.join("\n"))
+    }
+
+    /// What was changed in what the bot is told since this conversation heard of it. The instructions are the
+    /// new ones in any case; but a long conversation holds much that was done by the old.
+    fn news(&self, b: &Bot, j: &Job, key: &str) -> String {
+        let known = b.knows.get(key);
+        let new: Vec<&str> = b.history.iter().take_while(|c| Some(&c.id) != known).filter(|c| !c.before.name.is_empty()).take(5).map(|c| c.what.as_str()).collect();
+        if new.is_empty() {
+            return String::new();
+        }
+        let on = if j.started_at.is_some() { " You were stopped in the middle of this task to take it in: go on with the task from where you were." } else { "" };
+        format!("[What you are told changed: {}. Your instructions are the new ones already. They count from now on, also where something else was said or done earlier in this conversation.{on}]\n\n", new.iter().rev().map(|w| format!("\"{}\"", w.trim_end_matches('.'))).collect::<Vec<_>>().join(", "))
+    }
+
+    /// What the user set aside since the bot's last turn: it isn't woken for that, only told.
+    fn set_aside(&self, bot: &str) -> String {
+        let gone: Vec<Item> = self.store.lock().chat(bot).iter().filter(|i| i.state == "cancelled" && i.data["live"] != json!(true) && i.data["told"] != json!(true)).cloned().collect();
+        if gone.is_empty() {
+            return String::new();
+        }
+        let lines: Vec<String> = gone.iter().map(|i| format!("- {}", clip(&i.text, 300))).collect();
+        for mut i in gone {
+            i.data["told"] = json!(true);
+            self.put(bot, i);
+        }
+        format!("[The user set these aside: they aren't needed. Don't ask for them again.\n{}]\n\n", lines.join("\n"))
     }
 
     /// A command the user allowed (`bot_run`): DevCat runs it, the bot gets the output.
@@ -700,12 +980,17 @@ impl Engine {
             for r in b.rules.iter_mut().filter(|r| r.id.is_empty()) {
                 r.id = new_id();
             }
+            let other = (&before.role, &before.instructions, &before.rules) != (&b.role, &b.instructions, &b.rules);
             b.history.insert(0, Change { id: new_id(), at: now_ms(), by: by.into(), what: what.into(), before });
             b.history.truncate(50);
             let b = b.clone();
             st.save_bots()?;
-            b
+            (b, other)
         };
+        let (b, other) = b;
+        if other {
+            self.again(id, what);
+        }
         self.changed();
         Ok(b)
     }
@@ -754,12 +1039,15 @@ impl Engine {
         let now = now_ms();
         let limits = st.limits.clone();
         let ids: Vec<String> = st.bots.iter().map(|b| b.id.clone()).collect();
+        // everything that waits for the user, with the topic it's asked in
+        let mut waiting: Vec<(String, Item)> = vec![];
         let last: HashMap<String, (Option<Item>, usize)> = ids
             .into_iter()
             .map(|id| {
                 let chat = st.chat(&id);
+                waiting.extend(chat.iter().filter(|i| i.state == "open").map(|i| (id.clone(), i.clone())));
                 let needs = chat.iter().filter(|i| i.state == "open").count();
-                (id.clone(), (chat.iter().rev().find(|i| i.kind != "notice").cloned(), needs))
+                (id.clone(), (chat.iter().rev().find(|i| i.kind != "notice" && !passed(i)).cloned(), needs))
             })
             .collect();
         let bots: Vec<Value> = st
@@ -768,7 +1056,7 @@ impl Engine {
             .map(|b| {
                 let mut v = serde_json::to_value(b).unwrap_or_default();
                 // (its conversations' ids are nobody else's business)
-                v.as_object_mut().map(|o| o.remove("sessions"));
+                v.as_object_mut().map(|o| (o.remove("sessions"), o.remove("knows")));
                 let queued = st.jobs.iter().filter(|j| j.bot == b.id && j.state == JobState::Queued).count();
                 let r = running.get(&b.id);
                 let wait = self.waits_for_tokens(b, &limits, now);
@@ -810,17 +1098,21 @@ impl Engine {
             })
             .collect();
         drop(running);
+        waiting.sort_by_key(|(_, i)| i.at);
+        let waiting: Vec<Value> = waiting.iter().map(|(b, i)| json!({ "bot": b, "topic": topics::shown_in(&st.topics, i).map(|t| &t.id), "item": i })).collect();
         let topics = topics::list(&mut st);
         json!({
-            "bots": bots, "jobs": jobs, "topics": topics, "limits": limits, "settings": *self.settings.lock(), "version": env!("DEVCAT_VERSION"),
+            "bots": bots, "jobs": jobs, "topics": topics, "waiting": waiting, "limits": limits, "settings": *self.settings.lock(), "version": env!("DEVCAT_VERSION"),
             "keptAlive": super::service::installed(), "others": self.links.lock().directory(), "running": true,
+            // it takes what the user writes to a topic's bots on other computers (`pass_on`)
+            "passes": true,
         })
     }
 
     pub fn chat(&self, bot: &str, before: Option<&str>, limit: usize) -> AppResult<Value> {
         let mut st = self.store.lock();
         st.bot(bot)?;
-        let all = st.chat(bot);
+        let all: Vec<&Item> = st.chat(bot).iter().filter(|i| !passed(i)).collect();
         let end = before.and_then(|id| all.iter().position(|i| i.id == id)).unwrap_or(all.len());
         let start = end.saturating_sub(limit.clamp(1, 200));
         Ok(json!({ "items": &all[start..end], "more": start > 0 }))
@@ -923,11 +1215,11 @@ impl Engine {
             .filter(|j| j.state == JobState::Queued && !running.contains(&j.bot))
             .filter_map(|j| Some((st.bot(&j.bot).ok()?, j)))
             .filter(|(b, j)| {
-                let mine = j.from.kind == "user";
+                let mine = j.from.wrote_user();
                 !b.paused && !b.service.as_ref().is_some_and(|s| s.stage == "connected") && (mine || b.hours.now_open()) && self.waits_for_tokens(b, &st.limits, now).is_none()
             })
             // what the user says goes before what was planned
-            .min_by_key(|(_, j)| (j.from.kind != "user", j.created_at))
+            .min_by_key(|(_, j)| (!j.from.wrote_user(), j.created_at))
             .map(|(b, j)| (b.clone(), j.clone()))
     }
 
@@ -966,12 +1258,17 @@ impl Engine {
 
     pub async fn run(self: Arc<Self>) {
         self.tidy_logs();
+        let mut reminded = std::time::Instant::now();
         loop {
             self.plans();
+            if reminded.elapsed() > Duration::from_secs(15) {
+                reminded = std::time::Instant::now();
+                super::telegram::remind(&self);
+            }
             self.limits_over();
             while let Some((b, j)) = self.next() {
                 let stop = Arc::new(AtomicBool::new(false));
-                self.running.lock().insert(b.id.clone(), Running { job: j.id.clone(), stop: stop.clone(), writing: String::new(), doing: String::new(), agents: vec![], asks: 0 });
+                self.running.lock().insert(b.id.clone(), Running { job: j.id.clone(), stop: stop.clone(), ..Default::default() });
                 let e = self.clone();
                 tokio::spawn(async move {
                     let bot = b.id.clone();
@@ -1027,13 +1324,20 @@ impl Engine {
     }
 
     async fn work(self: Arc<Self>, mut b: Bot, j: Job, stop: Arc<AtomicBool>) {
+        // (dropped in the moment before it started)
+        if !stop.load(Ordering::SeqCst) && !self.store.lock().jobs.iter().any(|x| x.id == j.id && x.state == JobState::Queued) {
+            return;
+        }
         self.job_set(&j.id, |j| {
             j.state = JobState::Working;
             j.started_at.get_or_insert_with(now_ms);
             j.tries += 1;
         });
         if j.kind == "schedule" {
-            self.put(&b.id, Item { job: j.id.clone(), ..Engine::item(j.from.clone(), "task", &j.text, Value::Null) });
+            let there = self.store.lock().chat(&b.id).iter().rev().any(|i| i.kind == "task" && i.job == j.id);
+            if let Some(r) = self.running.lock().get_mut(&b.id).filter(|_| !there) {
+                r.opening = Some(Item { job: j.id.clone(), ..Engine::item(j.from.clone(), "task", &j.text, Value::Null) });
+            }
         }
         let providers = crate::ai::providers().await.unwrap_or_default();
         let mut names = vec![];
@@ -1042,6 +1346,9 @@ impl Engine {
         let mut lost = false;
         let mut n = 0;
         let end = loop {
+            if stop.load(Ordering::SeqCst) {
+                break Some(Err(Fail::Stopped));
+            }
             let Some(a) = b.accounts.get(n).cloned() else { break None };
             let Some(p) = providers.iter().find(|p| p.id == a.provider).cloned() else {
                 last = "One of its AI accounts isn't in DevCat any more".into();
@@ -1058,6 +1365,7 @@ impl Engine {
             // (the conversation it has now)
             if let Ok(now) = self.store.lock().bot(&b.id) {
                 b.sessions = now.sessions.clone();
+                b.knows = now.knows.clone();
             }
             let next = b.accounts.get(n + 1).and_then(|a| providers.iter().find(|p| p.id == a.provider)).map(|p| p.name.clone());
             match r {
@@ -1092,9 +1400,16 @@ impl Engine {
             Some(Ok(text)) => self.finish(&b, &j, &text),
             Some(Err(Fail::Stopped)) if self.closing.load(Ordering::SeqCst) => self.ended(&j.id, JobState::Queued, ""),
             Some(Err(Fail::Stopped)) => {
-                self.ended(&j.id, JobState::Stopped, "Stopped");
-                self.notice(&b.id, &j.id, "Stopped.".into());
-                self.report(&b, &j, "It was stopped by the user.");
+                let (again, dropped) = self.running.lock().get_mut(&b.id).map(|r| (r.again.take(), r.dropped)).unwrap_or_default();
+                if let Some(what) = again {
+                    self.ended(&j.id, JobState::Queued, "");
+                    self.job_set(&j.id, |j| j.tries = j.tries.saturating_sub(1));
+                    self.notice(&b.id, &j.id, format!("Starts this again with what changed: {what}"));
+                } else {
+                    self.ended(&j.id, JobState::Stopped, "Stopped");
+                    self.notice(&b.id, &j.id, stopped_text(dropped));
+                    self.report_stopped(&b, &j);
+                }
             }
             Some(Err(Fail::Other(why))) => self.failed(&b, &j, &why),
             Some(Err(_)) => self.failed(&b, &j, "It couldn't go on with its conversation"),
@@ -1138,7 +1453,15 @@ impl Engine {
 
     fn finish(&self, b: &Bot, j: &Job, text: &str) {
         let text = text.trim();
-        self.ended(&j.id, JobState::Done, text);
+        // nothing happened, and the user didn't ask: nobody is told. (Who handed work over is.)
+        let quiet = !j.from.wrote_user() && devcat_remote_client::nothing_new(text);
+        self.ended(&j.id, JobState::Done, if quiet { "Nothing new" } else { text });
+        if quiet {
+            if j.handover.is_some() {
+                self.report(b, j, "Nothing new.");
+            }
+            return;
+        }
         if !text.is_empty() {
             self.put(&b.id, Item { job: j.id.clone(), ..Engine::item(Engine::as_bot(b), "text", text, Value::Null) });
             for p in linked_files(text, Path::new(&b.folder)) {
@@ -1155,6 +1478,8 @@ impl Engine {
         }
         let said = format!("{} answered on \"{}\":\n\n{text}", b.name, j.title);
         match j.from.kind.as_str() {
+            // the user stopped the one that asked, and it did nothing since: the answer doesn't set it going again
+            "bot" if j.from.id != b.id && self.stopped_since(&j.from.id, j.created_at) => self.for_later(b, j, text),
             "bot" if j.from.id != b.id => {
                 if let Ok(reply) = self.add_job(&j.from.id, "reply", &format!("{} answered: {}", b.name, j.title), &said, Engine::as_bot(b), None, j.hops + 1) {
                     self.carry(&j.id, &reply);
@@ -1167,25 +1492,98 @@ impl Engine {
         }
     }
 
+    /// The user stopped this work: whoever gave it learns it with its next turn. (Woken now, it would give it again.)
+    fn report_stopped(&self, b: &Bot, j: &Job) {
+        const SAID: &str = "The user stopped this.";
+        if matches!(j.kind.as_str(), "reply" | "note") {
+            return;
+        }
+        match j.from.kind.as_str() {
+            "bot" if j.from.id != b.id => self.for_later(b, j, SAID),
+            "computer" => self.links.lock().send(&j.from.computer, json!({ "kind": "result", "bot": j.from.id, "by": b.name, "title": j.title, "text": SAID, "stopped": true, "hops": j.hops + 1 })),
+            _ => {}
+        }
+    }
+
+    fn for_later(&self, b: &Bot, j: &Job, text: &str) {
+        let topic = topics::of(&self.store.lock().topics, &j.id).map(|t| t.id.clone());
+        self.put(&j.from.id, Engine::item(Engine::as_bot(b), "text", text, json!({ "about": j.title, "topic": topic, "later": true })));
+    }
+
+    /// Whether the user stopped this bot after `at`, and nothing came for it since.
+    fn stopped_since(&self, bot: &str, at: u64) -> bool {
+        let st = self.store.lock();
+        let stopped = st.bot(bot).map_or(0, |b| b.stopped_at);
+        stopped > at && !st.jobs.iter().any(|j| j.bot == bot && j.created_at > stopped)
+    }
+
     // ---------------------------------------------------------------- one turn
 
     async fn turn(self: Arc<Self>, b: &Bot, j: &Job, p: &AiProvider, model: &str, stop: Arc<AtomicBool>) -> Result<String, Fail> {
         let key = harness::session_key(p);
         let session = b.sessions.get(&key).cloned();
-        let mut text = String::new();
-        if session.is_none() {
-            text.push_str(&self.before(&b.id, &j.id));
+        let claude = p.kind == crate::ai::AiKind::Claude;
+        // (another program has our instructions only from a message, so its first one is never a command alone)
+        let order = self.command_of(j).filter(|_| claude || session.is_some());
+        self.note(&b.id, &j.id, "start", &format!("{}{}", p.name, if model.is_empty() { String::new() } else { format!(" · {model}") }));
+        if claude && session.is_none() && order.as_ref().is_some_and(|o| ["/compact", "/clear"].contains(&o.split_whitespace().next().unwrap_or(""))) {
+            return Ok("There's no conversation yet, so there is nothing to do.".into());
+        }
+        let bare = order.is_some();
+        let text = match &order {
+            Some(o) => o.clone(),
+            None => self.message(b, j, &key, session.is_none(), claude),
+        };
+        let mut instructions = self.instructions(b, p);
+        if !claude {
+            instructions.push_str(&self.now(b));
+        }
+        let heard = if bare && session.is_some() { None } else { b.history.first().map(|c| c.id.clone()) };
+        let on = Arc::new(Follow { engine: self.clone(), bot: b.clone(), job: j.id.clone(), key: key.clone(), stop, allowed: Default::default(), said: Default::default() });
+        let mcp = super::mcp_config(b).ok();
+        let turn = harness::Turn { bot: b.clone(), provider: p.clone(), model: model.into(), instructions, text, session, mcp, bare };
+        let end = harness::run(turn, on).await;
+        if let Some(id) = heard.filter(|_| !matches!(end, Err(Fail::Limit { .. } | Fail::Login(_) | Fail::SessionLost))) {
+            let mut st = self.store.lock();
+            if let Ok(b) = st.bot_mut(&b.id)
+                && b.knows.insert(key, id.clone()).as_ref() != Some(&id)
+            {
+                let _ = st.save_bots();
+            }
+        }
+        match (end, order) {
+            (Ok(said), Some(o)) if said.trim().is_empty() => Ok(format!("{} is done.", o.split_whitespace().next().unwrap_or(""))),
+            (end, _) => end,
+        }
+    }
+
+    /// The agent's own slash command, when that's what the user wrote.
+    fn command_of(&self, j: &Job) -> Option<String> {
+        if !j.from.wrote_user() || j.handover.is_some() || j.kind != "message" {
+            return None;
+        }
+        let st = self.store.lock();
+        let mut names: Vec<String> = topics::of(&st.topics, &j.id).map(|t| t.bots.iter().map(|m| m.name.clone()).collect()).unwrap_or_default();
+        names.extend(st.bot(&j.bot).map(|b| b.name.clone()));
+        names.push("all".into());
+        command(&j.text, &names)
+    }
+
+    /// What the agent gets for a job: the words, and before them only what it can't know.
+    fn message(&self, b: &Bot, j: &Job, key: &str, new: bool, claude: bool) -> String {
+        let mut text = if new { self.before(&b.id, &j.id) } else { self.news(b, j, key) };
+        text.push_str(&self.later(&b.id));
+        text.push_str(&self.set_aside(&b.id));
+        // (the others have it with their instructions)
+        if claude && !j.from.wrote_user() {
+            text.push_str(&self.waits(b).map(|w| format!("[{w}]\n\n")).unwrap_or_default());
         }
         text.push_str(&self.around(j));
         text.push_str(&asked(j));
         if j.from.via == "telegram" && !b.telegram.instructions.trim().is_empty() {
             text.push_str(&format!("\n\n(How to answer on Telegram: {})", b.telegram.instructions.trim()));
         }
-        let on = Arc::new(Follow { engine: self.clone(), bot: b.clone(), job: j.id.clone(), key, stop, allowed: Default::default(), said: Default::default() });
-        let mcp = super::mcp_config(b).ok();
-        let turn = harness::Turn { bot: b.clone(), provider: p.clone(), model: model.into(), instructions: self.instructions(b, p), text, session, mcp };
-        self.note(&b.id, &j.id, "start", &format!("{}{}", p.name, if model.is_empty() { String::new() } else { format!(" · {model}") }));
-        harness::run(turn, on).await
+        text
     }
 
     /// The end of the chat, for a program that doesn't have the conversation.
@@ -1195,7 +1593,7 @@ impl Engine {
             .chat(bot)
             .iter()
             .rev()
-            .filter(|i| i.job != job && matches!(i.kind.as_str(), "text" | "say" | "task" | "question"))
+            .filter(|i| i.job != job && !passed(i) && matches!(i.kind.as_str(), "text" | "say" | "task" | "question"))
             .take(14)
             .map(|i| format!("{}: {}", if i.from.kind == "bot" && i.from.id == bot { "you" } else if i.from.kind == "user" { "the user" } else { &i.from.name }, clip(&i.text, 700)))
             .collect();
@@ -1237,6 +1635,28 @@ impl Engine {
         out
     }
 
+    /// What the user was asked already.
+    fn waits(&self, b: &Bot) -> Option<String> {
+        let asked = self.open_questions(b);
+        (!asked.is_empty()).then(|| format!("The user was asked already. They see these and will answer. Don't ask any of it again, also not in other words:\n{}", asked.join("\n")))
+    }
+
+    /// What is different at each turn. Claude Code doesn't get it with its instructions: one changed word there
+    /// makes it read the whole conversation again, at the full price.
+    fn now(&self, b: &Bot) -> String {
+        let mut s = format!("\n# Now\nIt's {}.\n", chrono::Local::now().format("%A %Y-%m-%d %H:%M"));
+        let team = self.team(b);
+        if !team.is_empty() {
+            s.push_str(&format!("What your team does:\n{}\n", team.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n")));
+        }
+        if let Some(w) = self.waits(b) {
+            s.push_str(&format!("{w}\n"));
+        }
+        s
+    }
+
+    /// What a bot is told about itself, its rules and its team. The same words as long as nothing of that
+    /// changes (`now` has the rest).
     fn instructions(&self, b: &Bot, p: &AiProvider) -> String {
         let mut s = String::new();
         let who = if b.admin {
@@ -1252,7 +1672,8 @@ impl Engine {
             format!("You are {}, a bot that works by itself for the user in the project \"{}\". Responsible for: {}", b.name, b.project, if b.role.is_empty() { "what the user gives you" } else { &b.role })
         };
         s.push_str(&who);
-        s.push_str(&format!("\nYour folder: {}. This computer: {}. Today: {}.\n", b.folder, crate::remote::this_computer(), chrono::Local::now().format("%A %Y-%m-%d %H:%M")));
+        s.push_str(&format!("\nYour folder: {}. This computer: {}.\n", b.folder, crate::remote::this_computer()));
+        s.push_str("These instructions are always the newest: the user can change them at any time. Where something earlier in the conversation says otherwise, these count.\n");
         if !b.instructions.trim().is_empty() {
             s.push_str(&format!("\n# How you work\n{}\n", b.instructions.trim()));
         }
@@ -1267,13 +1688,16 @@ impl Engine {
             _ => "\nWhat you must ask for, or is refused to you here, you ask for with `bot_run`.\n",
         });
         s.push_str("The user decides by your words, not by the code: they see the `description` of a command (`why` in `bot_run`), and the command itself only when they open it. So say in it, in the user's language and without code, what it does and for what, to whom or where something goes, and whether anything changes: \"Send the reply to the review of pull request 12, saying both points are fixed\", not \"Run gh pr comment\". It must be the whole truth about the command.\n");
-        let team = self.team(b);
+        let mut team: Vec<String> = self.store.lock().bots.iter().filter(|o| o.project_id == b.project_id && o.id != b.id).map(|o| format!("{}: {}", o.name, o.role)).collect();
+        team.extend(self.links.lock().mates(&b.project, |on, b| format!("{}: {} (on {on})", b["name"].as_str().unwrap_or(""), b["role"].as_str().unwrap_or(""))));
         if !team.is_empty() {
-            s.push_str(&format!("\n# Your team\n{}\nGive work to them, or ask them, with `bot_give`. The answer comes later as a message: end your turn, don't wait.\n", team.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n")));
+            s.push_str(&format!("\n# Your team\n{}\nWhat each does now, `bot_team` says. Give work to them, or ask them, with `bot_give`. The answer comes later as a message: end your turn, don't wait.\n", team.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n")));
             let mut known: Vec<topics::Topic> = self.store.lock().topics.iter().filter(|t| t.made && t.project_id == b.project_id && (b.admin || t.has(&Engine::member(b)))).cloned().collect();
             known.sort_by_key(|t| std::cmp::Reverse(t.at));
+            known.truncate(20);
+            known.sort_by(|a, b| a.name.cmp(&b.name));
             if !known.is_empty() {
-                let lines: Vec<String> = known.iter().take(20).map(|t| format!("- \"{}\"{}{}. In it: {}", t.name, if t.about.is_empty() { "" } else { ": " }, t.about.trim_end_matches('.'), t.bots.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "))).collect();
+                let lines: Vec<String> = known.iter().map(|t| format!("- \"{}\"{}{}. In it: {}", t.name, if t.about.is_empty() { "" } else { ": " }, t.about.trim_end_matches('.'), t.bots.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "))).collect();
                 s.push_str(&format!("\n# Topics\nGroup chats the user has with you and the others, each about one subject:\n{}\nWork or a question that belongs to one goes there: name it in `bot_give`, and write to the others in it with `bot_message`. What belongs to none needs no topic.\n", lines.join("\n")));
             }
         }
@@ -1282,7 +1706,9 @@ impl Engine {
              - On longer work, say with `bot_say` in a sentence where you are, at the start and when something changes.\n\
              - Something to look at (a page you built, a design, a report) you show: `bot_screenshot` for a page, `bot_pdf` for a report, `bot_show` for a file you made.\n\
              - Work handed over to you: first say back in one or two sentences with `bot_say` what you understood and what you'll do, then start.\n\
-             - Don't ask what you can find out or safely decide yourself; say what you decided.\n",
+             - Don't ask what you can find out or safely decide yourself; say what you decided.\n\
+             - When you looked because of a plan, or another bot's answer or message, and there is nothing new, your whole answer is NOTHING_NEW: the user isn't told then. Never tell them that nothing happened, and in such a run say nothing with `bot_say` before there is something to tell. (When the user asks you, answer them.)\n\
+             - Ask the user a thing once. What was asked in a topic is asked there: you don't ask it again in your own chat, and neither does another bot of the topic. Who waits for the same answer gets it too.\n",
         );
         if p.kind != crate::ai::AiKind::Claude && p.kind != crate::ai::AiKind::Agent && p.kind != crate::ai::AiKind::Opencode && p.kind != crate::ai::AiKind::Codex {
             s.push('\n');
@@ -1290,6 +1716,24 @@ impl Engine {
         }
         // (over MCP `devcat mcp` tells the memory, and the DevCat Agent has it)
         s
+    }
+
+    /// What waits for the user of this bot, and of the others in its topics.
+    fn open_questions(&self, b: &Bot) -> Vec<String> {
+        let mut st = self.store.lock();
+        let team: Vec<(String, String)> = st.bots.iter().filter(|o| o.project_id == b.project_id).map(|o| (o.id.clone(), o.name.clone())).collect();
+        let topics: HashMap<String, String> = st.topics.iter().filter(|t| t.made && t.project_id == b.project_id && (b.admin || t.has(&Engine::member(b)))).map(|t| (t.id.clone(), t.name.clone())).collect();
+        let mut out = vec![];
+        for (id, name) in team {
+            for i in st.chat(&id).iter().filter(|i| i.state == "open") {
+                let topic = i.data["topic"].as_str().and_then(|t| topics.get(t));
+                if id == b.id || topic.is_some() {
+                    out.push(format!("- {}{}: {}", if id == b.id { "You" } else { &name }, topic.map(|t| format!(", in \"{t}\"")).unwrap_or_default(), clip(&i.text.split_whitespace().collect::<Vec<_>>().join(" "), 300)));
+                }
+            }
+        }
+        out.truncate(20);
+        out
     }
 
     // ---------------------------------------------------------------- the bots' tools
@@ -1368,6 +1812,9 @@ impl Engine {
             }
             "bot_ask" => {
                 let q = need("question")?;
+                if let Some(why) = self.asked_already(&b, &job, "question", &q) {
+                    return done(&why);
+                }
                 let options: Vec<Value> = input["options"].as_array().into_iter().flatten().filter_map(Value::as_str).take(6).map(|o| json!({ "label": o })).collect();
                 put("question", q.clone(), json!({ "questions": [{ "question": q, "options": options }] }), true);
                 done("Asked. End your turn now: the answer comes as your next message.")
@@ -1376,6 +1823,9 @@ impl Engine {
                 let command = need("command")?;
                 if let Verdict3::Deny(why) = rules::decide(&b, "Bash", &json!({ "command": command })) {
                     return Err(why);
+                }
+                if let Some(why) = self.asked_already(&b, &job, "approval", &command) {
+                    return done(&why);
                 }
                 put("approval", text("why").unwrap_or_else(|| "May I run this?".into()), json!({ "run": command, "tool": "Bash", "summary": command }), true);
                 done("Asked. End your turn now: if the user says yes, its output comes as your next message.")
@@ -1529,7 +1979,8 @@ impl Engine {
 
     /// What another bot writes to this one in a topic (`data.topic`).
     pub fn write(&self, to: &str, kind: &str, text: &str, from: From, hops: u32, data: Value) -> AppResult<()> {
-        let id = self.add_job(to, kind, text, text, from.clone(), None, hops)?;
+        let told = if data["several"] == json!(true) { format!("{text}{SEVERAL}") } else { text.to_string() };
+        let id = self.add_job(to, kind, text, &told, from.clone(), None, hops)?;
         if let Some(t) = data["topic"].as_str() {
             self.take(t, std::slice::from_ref(&id));
         }
@@ -1538,13 +1989,21 @@ impl Engine {
     }
 
     /// Work from a topic on another computer belongs to the one of that name here; it's made when it
-    /// isn't there yet, with the two it is between.
-    pub fn join(&self, to: &Bot, name: &str, about: &str, other: Member) -> Option<String> {
-        if let Some(t) = topics::named(&self.store.lock().topics, &to.project_id, name) {
-            return Some(t.id.clone());
+    /// isn't there yet, with the two it is between. Not one the user deleted (`since`: when it was made there).
+    pub fn join(&self, to: &Bot, name: &str, about: &str, other: Member, since: u64) -> Option<String> {
+        {
+            let st = self.store.lock();
+            if let Some(t) = topics::named(&st.topics, &to.project_id, name) {
+                return Some(t.id.clone());
+            }
+            if st.gone.iter().any(|g| g.covers(&to.project, name, since)) {
+                return None;
+            }
         }
         let plan = topics::Plan { name: Some(name.into()), about: Some(about.into()), bots: Some(vec![Engine::member(to), other]) };
-        self.topics(|all| topics::save(all, (&to.project_id, &to.project), None, plan, now_ms())).ok()
+        let id = self.topics(|all| topics::save(all, (&to.project_id, &to.project), None, plan, now_ms())).ok()?;
+        self.back(&id);
+        Some(id)
     }
 
     /// Give a bot work with everything it has to know.
@@ -1658,8 +2117,33 @@ fn unpushed(folder: &Path, branch: &str) -> Option<String> {
 fn about(body: &mut Value, t: Option<&topics::Topic>) {
     if let Some(t) = t {
         // (`made`: DevCat 0.46 sent the task's text as a topic's name)
-        (body["topic"], body["about"], body["made"]) = (json!(t.name), json!(t.about), json!(true));
+        (body["topic"], body["about"], body["made"], body["since"]) = (json!(t.name), json!(t.about), json!(true), json!(t.created_at));
     }
+}
+
+/// The user's answer to a question card, as text.
+fn said(answer: &Value) -> String {
+    answer["answers"].as_object().map(|a| a.values().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default()
+}
+
+/// Whether two questions are the same one, said a bit differently. What has a digit (#12, 0.48) must
+/// be the same in both: "Merge #12?" isn't "Merge #13?".
+fn same_question(a: &str, b: &str) -> bool {
+    let words = |t: &str| -> HashSet<String> { t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect() };
+    let (a, b) = (words(a), words(b));
+    let numbers = |s: &HashSet<String>| s.iter().filter(|w| w.chars().any(|c| c.is_ascii_digit())).cloned().collect::<HashSet<_>>();
+    let both = a.intersection(&b).count();
+    both > 0 && numbers(&a) == numbers(&b) && both * 10 >= a.union(&b).count() * 8
+}
+
+/// A Markdown text as a notification or a chat app without Markdown shows it. `links`: keep where
+/// they lead.
+pub fn plain(text: &str, links: bool) -> String {
+    static LINK: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"!?\[([^\]\n]+)\]\(<?([^)>\s]+)>?\)").unwrap());
+    static MARK: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"(?m)\*\*|__|`+|^#{1,6}\s+|^>\s?").unwrap());
+    let t = LINK.replace_all(text, if links { "$1 ($2)" } else { "$1" });
+    // (an address may hold "__")
+    if links && t.contains("://") { t.replace("**", "").replace('`', "") } else { MARK.replace_all(&t, "").into_owned() }
 }
 
 /// A notification about an entry of a bot's chat: what it is and who it's from, then only its words.
@@ -1674,7 +2158,7 @@ fn note(b: &Bot, i: &Item, topic: Option<&str>) -> (String, String) {
         "say" => "Update",
         _ => "Message",
     };
-    let who = if b.admin { format!("Admin of {}", b.project) } else { b.name.clone() };
+    let who = if passed(i) { i.from.name.clone() } else if b.admin { format!("Admin of {}", b.project) } else { b.name.clone() };
     let place = topic.map(|t| format!(" in {t}")).unwrap_or_default();
     // (the title says already that it asks)
     let text = i.text.trim().trim_start_matches("May I do this? ").trim_start_matches("May I run this? ");
@@ -1682,25 +2166,23 @@ fn note(b: &Bot, i: &Item, topic: Option<&str>) -> (String, String) {
         ("", Some(file)) => file,
         _ => text,
     };
-    (format!("{what} · {who}{place}"), clip(text, 400))
+    (format!("{what} · {who}{place}"), clip(&plain(text, false), 400))
 }
 
-/// What a job says to the bot.
+/// What a job says to the bot. The user's words stay as they are, whatever they were written on.
 fn asked(j: &Job) -> String {
-    let who = match (j.from.kind.as_str(), j.from.via.as_str()) {
-        ("user", "telegram") => "The user, on Telegram".to_string(),
-        ("user", "phone") => "The user, on the phone".into(),
-        ("user", _) => "The user".into(),
-        ("schedule", _) => "Your plan (it's time for this)".into(),
-        ("bot", _) => format!("{} (a bot of your team)", j.from.name),
-        ("agent", _) => format!("{} hands work over to you, as the user asked", j.from.name),
-        ("computer", _) => format!("{} (on another computer of the user)", j.from.name),
+    let who = match j.from.kind.as_str() {
+        "user" => "The user".to_string(),
+        "schedule" => "Your plan (it's time for this)".into(),
+        "bot" => format!("{} (a bot of your team)", j.from.name),
+        "agent" => format!("{} hands work over to you, as the user asked", j.from.name),
+        "computer" => format!("{} (on another computer of the user)", j.from.name),
         _ => "DevCat".into(),
     };
     match &j.handover {
         Some(h) => format!("[{who}]\nTask: {}\nDone already: {}\nLeft to do: {}\nFinished when: {}\nBranch: {}\n\nFirst say back with `bot_say`, in one or two sentences, what you understood and what you'll do. Then start.{}", h.task, h.done, h.left, h.finished_when, h.branch, if matches!(j.from.kind.as_str(), "bot" | "computer") { " What you say last goes back to who gave you this by itself: don't send it with `bot_give`." } else { "" }),
-        None if j.from.kind == "user" && j.from.via == "app" => j.text.clone(),
-        None => format!("[{who}]\n{}", j.text),
+        None if j.from.wrote_user() => j.text.clone(),
+        None => format!("[{who}]\n{}\n\n(If nothing is new and there is nothing to do, answer only NOTHING_NEW.)", j.text),
     }
 }
 
@@ -1916,6 +2398,7 @@ impl Listener for Follow {
                 }
                 Ok(())
             }
+            Some(a) if a["decision"] == "cancel" => Err("The user set this aside: it isn't needed. Don't ask for it again and don't do it another way. Go on without it, or end your turn.".into()),
             Some(a) => Err(a["note"].as_str().filter(|n| !n.is_empty()).map(|n| format!("The user said no: {n}")).unwrap_or_else(|| "The user said no.".into())),
             None => Err("Nobody answered.".into()),
         }
@@ -1923,7 +2406,15 @@ impl Listener for Follow {
 
     async fn question(&self, input: &Value) -> Option<Value> {
         let text = input["questions"].as_array().into_iter().flatten().filter_map(|q| q["question"].as_str()).collect::<Vec<_>>().join("\n");
+        let all = |said: &str| Value::Object(input["questions"].as_array().into_iter().flatten().filter_map(|q| Some((q["question"].as_str()?.to_string(), json!(said)))).collect());
+        let job = self.engine.store.lock().jobs.iter().find(|j| j.id == self.job).cloned();
+        if let Some(why) = job.and_then(|j| self.engine.asked_already(&self.bot, &j, "question", &text)) {
+            return Some(all(&format!("(From DevCat, not the user) {why}")));
+        }
         let a = self.engine.ask_live(&self.bot, &self.job, "question", text, json!({ "questions": input["questions"] }), &self.stop).await?;
+        if a["decision"] == "cancel" {
+            return Some(all("The user set this question aside. Don't ask it again: decide yourself what is safe, or leave it out."));
+        }
         Some(a["answers"].clone())
     }
 }
@@ -1952,7 +2443,7 @@ mod tests {
     /// The bot takes its next task.
     fn start(e: &Engine, bot: &str) -> Job {
         let j = e.store.lock().jobs.iter().rev().find(|j| j.bot == bot && j.state == JobState::Queued).cloned().unwrap();
-        e.running.lock().insert(bot.into(), Running { job: j.id.clone(), stop: Default::default(), writing: String::new(), doing: String::new(), agents: vec![], asks: 0 });
+        e.running.lock().insert(bot.into(), Running { job: j.id.clone(), ..Default::default() });
         j
     }
     fn end(e: &Engine, bot: &str, j: &Job, text: &str) {
@@ -2101,15 +2592,128 @@ mod tests {
         let id = put("Ada", "approval", "May I do this? Merge pull request 7", "open", &j.id);
         let n = next();
         assert_eq!((n["title"].as_str(), n["text"].as_str(), n["needsYou"].as_bool()), (Some("Approval · Ada in Checkout"), Some("Merge pull request 7"), Some(true)));
-        assert_eq!(n["open"], json!({ "kind": "bot", "botId": "b-Ada", "item": id, "topic": t }));
+        assert_eq!(n["open"], json!({ "kind": "bot", "botId": "b-Ada", "item": id, "topic": t, "tab": "review" }));
         put("Admin", "draft", "A new bot: Bob", "open", "");
         let n = next();
         assert_eq!((n["title"].as_str(), n["open"]["topic"].clone()), (Some("New bot · Admin of Shop"), Value::Null));
-        put("Ada", "text", "All done", "", "");
-        assert_eq!(next()["title"], "Message · Ada");
+        put("Ada", "text", "**All done**: [#7](https://x.y/7) is in", "", "");
+        let n = next();
+        assert_eq!((n["title"].as_str(), n["text"].as_str(), n["open"]["tab"].clone()), (Some("Message · Ada"), Some("All done: #7 is in"), Value::Null));
         // what it writes to other bots isn't for the user
         e.put("b-Ada", Engine::item(from("Ada"), "text", "Hi Bob", json!({ "msg": "1" })));
         assert!(std::iter::from_fn(|| heard.try_recv().ok()).all(|v| v["type"] != "notify"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A plan's run or an answer that found nothing leaves no message and no notification.
+    #[tokio::test]
+    async fn nothing_new_is_not_told() {
+        let (e, dir) = shop(&["Ada", "Bob"]);
+        let mut heard = e.events.subscribe();
+        let plan = || {
+            e.add_job("b-Ada", "schedule", "Look at the pull requests", "Look at the pull requests", From { kind: "schedule".into(), ..Default::default() }, None, 0).unwrap();
+            let j = start(&e, "b-Ada");
+            e.running.lock().get_mut("b-Ada").unwrap().opening = Some(Item { job: j.id.clone(), ..Engine::item(j.from.clone(), "task", &j.text, Value::Null) });
+            j
+        };
+        let kinds = |b: &str| e.store.lock().chat(b).iter().map(|i| i.kind.clone()).collect::<Vec<_>>();
+        let j = plan();
+        end(&e, "b-Ada", &j, "Tidak ada yang baru.");
+        assert!(kinds("b-Ada").is_empty());
+        assert!(e.store.lock().jobs.iter().any(|x| x.id == j.id && x.state == JobState::Done && x.result == "Nothing new"));
+        assert!(std::iter::from_fn(|| heard.try_recv().ok()).all(|v| v["type"] != "notify"));
+        // one with something to tell says what it was for first
+        let j = plan();
+        end(&e, "b-Ada", &j, "#12 waits for your review");
+        assert_eq!(kinds("b-Ada"), ["task", "text"]);
+        // the user asked: they get an answer
+        e.send("b-Ada", "Anything new?", &[], "phone", None, None).unwrap();
+        let j = start(&e, "b-Ada");
+        end(&e, "b-Ada", &j, "Nothing new.");
+        assert_eq!(kinds("b-Ada").last().unwrap(), "text");
+        assert_eq!(kinds("b-Ada").len(), 4);
+        // work that was handed over is answered, a word between bots isn't
+        let (ada, bob) = { let st = e.store.lock(); (Engine::as_bot(st.bot("b-Ada").unwrap()), st.bot("b-Bob").unwrap().clone()) };
+        e.assign(&bob, &Handover { task: "Check".into(), ..Default::default() }, ada.clone(), 1).unwrap();
+        let j = start(&e, "b-Bob");
+        end(&e, "b-Bob", &j, "NOTHING_NEW");
+        assert_eq!(replies(&e, "b-Ada"), 1);
+        e.write("b-Bob", "task", "Seen #12?", ada, 1, Value::Null).unwrap();
+        let j = start(&e, "b-Bob");
+        end(&e, "b-Bob", &j, "NOTHING_NEW");
+        assert_eq!(replies(&e, "b-Ada"), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Asked in a topic, a question isn't asked again by another bot of it, nor in its own chat.
+    #[tokio::test]
+    async fn the_user_is_asked_once() {
+        let (e, dir) = shop(&["Ada", "Bob", "Cy"]);
+        let t = make(&e, "Checkout", &["Ada", "Bob"]);
+        e.send("b-Ada", "Ship it", &[], "app", Some(&t), None).unwrap();
+        start(&e, "b-Ada");
+        let ask = |b: &'static str, q: &'static str| { let e = e.clone(); async move { e.tool(b, "bot_ask", &json!({ "question": q })).await["text"].as_str().unwrap().to_string() } };
+        assert!(ask("b-Ada", "Should I merge #12 into the main branch?").await.starts_with("Asked."));
+        let w = e.state()["waiting"].clone();
+        assert_eq!((w.as_array().unwrap().len(), w[0]["topic"].as_str(), w[0]["bot"].as_str()), (1, Some(t.as_str()), Some("b-Ada")));
+        // by a plan of its own, outside the topic: the other one, and itself
+        for b in ["b-Bob", "b-Cy"] {
+            e.add_job(b, "schedule", "Look", "Look", From { kind: "schedule".into(), ..Default::default() }, None, 0).unwrap();
+            start(&e, b);
+        }
+        assert!(ask("b-Bob", "Should I merge #12 into the main branch now?").await.contains("Ada asked the user that already"));
+        assert!(ask("b-Ada", "should I merge #12 into the main branch").await.contains("You asked the user this already"));
+        let bob = e.store.lock().bot("b-Bob").unwrap().clone();
+        let asked = e.open_questions(&bob);
+        assert!(asked.len() == 1 && asked[0].starts_with("- Ada, in \"Checkout\": Should I merge #12"), "{asked:?}");
+        // another number is another question; who isn't in the topic knows nothing of it
+        assert!(ask("b-Bob", "Should I merge #13 into the main branch?").await.starts_with("Asked."));
+        assert!(ask("b-Cy", "Should I merge #12 into the main branch?").await.starts_with("Asked."));
+        // the answer goes to both
+        let item = w[0]["item"]["id"].as_str().unwrap();
+        e.answer("b-Ada", item, json!({ "answers": { "q": "Yes, squash it" } }), "phone").unwrap();
+        for b in ["b-Ada", "b-Bob"] {
+            assert!(e.store.lock().jobs.iter().any(|j| j.bot == b && j.kind == "reply" && j.text.contains("Yes, squash it")), "{b}");
+        }
+        assert!(same_question("Deploy 0.48?", "deploy 0.48") && !same_question("Deploy 0.48?", "Deploy 0.49?") && !same_question("?", "!"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Cancel: nothing runs and nobody is woken; the bot hears of it with its next task.
+    #[tokio::test]
+    async fn a_card_is_set_aside() {
+        let (e, dir) = shop(&["Ada"]);
+        let plan = || { e.add_job("b-Ada", "schedule", "Look", "Look", From { kind: "schedule".into(), ..Default::default() }, None, 0).unwrap(); start(&e, "b-Ada") };
+        let j = plan();
+        let run = json!({ "command": "touch never-made", "why": "Make the file" });
+        e.tool("b-Ada", "bot_run", &run).await;
+        end(&e, "b-Ada", &j, "Asked");
+        let id = e.state()["waiting"][0]["item"]["id"].as_str().unwrap().to_string();
+        e.answer("b-Ada", &id, json!({ "decision": "cancel" }), "phone").unwrap();
+        assert!(e.answer("b-Ada", &id, json!({ "decision": "allow" }), "phone").is_err());
+        let s = e.state();
+        assert_eq!((s["waiting"].clone(), s["bots"][0]["needs"].clone(), s["bots"][0]["queued"].clone()), (json!([]), json!(0), json!(0)));
+        assert_eq!(e.store.lock().chat("b-Ada").iter().find(|i| i.id == id).unwrap().state, "cancelled");
+        assert!(e.set_aside("b-Ada").contains("Make the file") && e.set_aside("b-Ada").is_empty());
+        // its plan doesn't bring it back; the user can
+        plan();
+        assert!(e.tool("b-Ada", "bot_run", &run).await["text"].as_str().unwrap().contains("set this aside"));
+        e.running.lock().clear();
+        e.send("b-Ada", "Do it after all", &[], "app", None, None).unwrap();
+        e.store.lock().jobs.iter_mut().filter(|j| j.kind == "schedule").for_each(|j| j.state = JobState::Done);
+        start(&e, "b-Ada");
+        assert!(e.tool("b-Ada", "bot_run", &run).await["text"].as_str().unwrap().starts_with("Asked."));
+        // one that holds its turn open is told at once
+        let (e2, b) = (e.clone(), e.store.lock().bot("b-Ada").unwrap().clone());
+        let waits = tokio::spawn(async move { e2.ask_live(&b, "", "approval", "May I?".into(), json!({}), &AtomicBool::new(false)).await });
+        let id = loop {
+            if let Some(i) = e.store.lock().chat("b-Ada").iter().find(|i| i.state == "open" && i.data["live"] == json!(true)) {
+                break i.id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        e.answer("b-Ada", &id, json!({ "decision": "cancel" }), "phone").unwrap();
+        assert_eq!(waits.await.unwrap().unwrap()["decision"], "cancel");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2198,9 +2802,230 @@ mod tests {
         let old = json!({ "bots": [], "items": [{ "id": "old", "kind": "job", "bot": "b-Ada", "from": "x", "by": "Rex", "hops": 1, "topic": "Look at #9 please", "handover": { "task": "Look", "done": "-", "left": "-", "finishedWhen": "-", "branch": "-" } }] });
         crate::bots::sync::hear(&here, "mini", "Mini", &old);
         assert_eq!(here.state()["topics"].as_array().unwrap().len(), 1);
+
+        // deleted on one computer, it's deleted on both, and work that comes from there doesn't bring it back
+        let piece = |id: &str, since: Value| json!({ "bots": [], "items": [{ "id": id, "kind": "message", "job": "task", "bot": "b-Rex", "from": "b-Ada", "by": "Ada", "hops": 0, "topic": "checkout", "about": "Paying", "made": true, "since": since, "text": "Still there?" }] });
+        let count = |e: &Engine| e.state()["topics"].as_array().unwrap().len();
+        // (what was heard last had no bots in it)
+        exchange();
+        here.topic_delete(&t);
+        assert_eq!((count(&here), count(&there)), (0, 1));
+        exchange();
+        assert_eq!((count(&here), count(&there)), (0, 0));
+        // (0.47 doesn't say when the topic was made)
+        for (id, since) in [("m1", Value::Null), ("m2", json!(1))] {
+            crate::bots::sync::hear(&there, "laptop", "Laptop", &piece(id, since));
+        }
+        assert_eq!(count(&there), 0);
+        assert!(there.store.lock().jobs.iter().any(|j| j.text == "Still there?"), "the message itself arrives");
+        // the user makes one of that name again: that one counts, also over there
+        make(&here, "Checkout", &["Ada"]);
+        crate::bots::sync::hear(&there, "laptop", "Laptop", &piece("m3", json!(now_ms() + 1)));
+        assert_eq!((count(&here), count(&there)), (1, 1));
+        assert!(here.store.lock().gone.is_empty() && there.store.lock().gone.is_empty());
         for d in [d1, d2] {
             let _ = std::fs::remove_dir_all(d);
         }
+    }
+
+    /// The phone talks to one computer: a topic's bots on the user's others get the message through it, and
+    /// their answers come back into the topic, without the Admin doing anything.
+    #[tokio::test]
+    async fn the_user_writes_to_a_bot_on_another_computer() {
+        let (here, d1) = shop(&["Admin", "Ada"]);
+        let (there, d2) = shop(&["Admin", "Rex"]);
+        let exchange = || {
+            let a = crate::bots::sync::serve(&there, "laptop", "Laptop", &crate::bots::sync::say(&here, "mini", &[]));
+            let have = crate::bots::sync::hear(&here, "mini", "Mini", &a);
+            crate::bots::sync::serve(&there, "laptop", "Laptop", &crate::bots::sync::say(&here, "mini", &have));
+        };
+        exchange();
+        let rex = Member { name: "Rex".into(), computer: "Mini".into(), ..Default::default() };
+        let ada = Member { id: "b-Ada".into(), name: "Ada".into(), ..Default::default() };
+        let t = here.topic_save(None, "p", topics::Plan { name: Some("Checkout".into()), about: Some("Paying".into()), bots: Some(vec![ada, rex]) }).unwrap();
+        // a card waits at Rex: a "yes" from another computer doesn't answer it
+        there.put("b-Rex", Item { state: "open".into(), ..Engine::item(From::default(), "change", "New rule", json!({})) });
+        let one = |n: &str| vec![n.to_string()];
+        here.pass_on(&t, &one("rex"), "yes", "phone", None).unwrap();
+        here.send("b-Ada", "How far are you?", &[], "phone", Some(&t), Some("m1")).unwrap();
+        here.pass_on(&t, &one("Rex"), "How far are you?", "phone", Some("m1")).unwrap();
+        // only who is in the topic, and on another computer
+        for (to, text) in [(one("Ada"), "x"), (one("Bob"), "x"), (vec![], "x"), (one("Rex"), " ")] {
+            assert!(here.pass_on(&t, &to, text, "phone", None).is_err(), "{to:?}");
+        }
+        assert!(here.pass_on(&t, &one("Rex"), &"x".repeat(MAX_PASSED + 1), "phone", None).is_err());
+        assert!(here.pass_on("nope", &one("Rex"), "x", "phone", None).is_err());
+        exchange();
+        let jobs: Vec<Job> = there.store.lock().jobs.iter().filter(|j| j.bot == "b-Rex").cloned().collect();
+        assert_eq!(jobs.len(), 2);
+        assert!(jobs.iter().all(|j| j.from.kind == "computer" && j.from.wrote_user()));
+        assert_eq!(asked(&jobs[0]), "yes");
+        assert!(asked(&jobs[1]).contains("to several bots") && !asked(&jobs[0]).contains("to several bots"));
+        assert_eq!(there.store.lock().chat("b-Rex")[0].state, "open");
+        let mut told = there.events.subscribe();
+        // (also when there is nothing new: the user asked)
+        for (j, answer) in jobs.iter().zip(["All right", "Nothing new."]) {
+            there.running.lock().insert("b-Rex".into(), Running { job: j.id.clone(), ..Default::default() });
+            end(&there, "b-Rex", j, answer);
+        }
+        while let Ok(v) = told.try_recv() {
+            assert!(v["type"] != json!("notify"), "told where the user wrote it: {v}");
+        }
+        let mut told = here.events.subscribe();
+        exchange();
+        let all = said(&here, &t);
+        for want in ["b-Admin|text|yes", "b-Admin|text|All right", "b-Admin|text|Nothing new.", "b-Ada|text|How far are you?"] {
+            assert!(all.contains(&want.to_string()), "{want} in {all:?}");
+        }
+        let notes: Vec<Value> = std::iter::from_fn(|| told.try_recv().ok()).filter(|v| v["type"] == json!("notify")).collect();
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0]["title"] == json!("Message · Rex on Mini in Checkout") && notes[0]["open"]["topic"] == json!(t), "{}", notes[0]);
+        // the Admin isn't woken, and its own chat has nothing of it
+        assert!(!here.store.lock().jobs.iter().any(|j| j.bot == "b-Admin"));
+        assert_eq!(here.chat("b-Admin", None, 50).unwrap()["items"], json!([]));
+        let state = here.state();
+        assert!(state["passes"] == json!(true) && state["bots"][0]["last"].is_null(), "{state}");
+        for d in [d1, d2] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// The next task of a bot, run by the engine itself (`work`), with its stop pressed already.
+    async fn stopped(e: &Arc<Engine>, bot: &str, j: &Job) {
+        let (b, stop) = (e.store.lock().bot(bot).unwrap().clone(), e.running.lock()[bot].stop.clone());
+        assert!(stop.load(Ordering::SeqCst));
+        e.clone().work(b, j.clone(), stop).await;
+        e.running.lock().remove(bot);
+    }
+    fn notices(e: &Engine, bot: &str) -> Vec<String> {
+        e.store.lock().chat(bot).iter().filter(|i| i.kind == "notice").map(|i| i.text.clone()).collect()
+    }
+
+    /// Stop is a stop: nothing that waited starts after it, and nobody is set going to give it again.
+    #[tokio::test]
+    async fn stop_ends_what_waits_too() {
+        let (e, dir) = shop(&["Admin", "Ada", "Rex"]);
+        let ask = |to: &str, task: &str, from: &str| {
+            let to = e.store.lock().bot(to).unwrap().clone();
+            e.assign(&to, &Handover { task: task.into(), ..Default::default() }, From { kind: "bot".into(), id: format!("b-{from}"), name: from.into(), ..Default::default() }, 0)
+        };
+        ask("b-Ada", "Look at the logs", "Admin").unwrap();
+        let j = start(&e, "b-Ada");
+        ask("b-Ada", "Look at the tests", "Rex").unwrap();
+        e.send("b-Ada", "how far are you?", &[], "phone", None, None).unwrap();
+        // work Ada gave before, which goes on
+        ask("b-Rex", "Count the files", "Ada").unwrap();
+        let rex = e.store.lock().jobs.iter().find(|j| j.bot == "b-Rex").cloned().unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+
+        e.stop("b-Ada");
+        stopped(&e, "b-Ada", &j).await;
+        assert_eq!(notices(&e, "b-Ada"), ["Stopped. 2 more things that waited for it are dropped too."]);
+        assert!(e.store.lock().jobs.iter().all(|j| (j.bot == "b-Rex") == (j.state == JobState::Queued)), "only Rex has work left");
+        // who gave it isn't woken, and hears it with its next turn, once
+        let admin = e.store.lock().bot("b-Admin").unwrap().clone();
+        let told = e.later("b-Admin");
+        assert!(told.contains("Ada on \"Look at the logs\": The user stopped this."), "{told}");
+        assert_eq!(e.later("b-Admin"), "");
+        assert!(e.later("b-Rex").contains("Look at the tests"));
+        // an answer that comes now doesn't set Ada going again
+        let rex_bot = e.store.lock().bot("b-Rex").unwrap().clone();
+        e.report(&rex_bot, &rex, "12 files");
+        assert!(!e.store.lock().jobs.iter().any(|j| j.bot == "b-Ada" && j.state == JobState::Queued));
+        // once the user wrote again, answers wake it as ever
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        e.send("b-Ada", "go on", &[], "app", None, None).unwrap();
+        let next = start(&e, "b-Ada");
+        let ada = e.store.lock().bot("b-Ada").unwrap().clone();
+        assert!(e.message(&ada, &next, "claude", false, true).contains("Rex on \"Count the files\": 12 files"));
+        e.report(&rex_bot, &rex, "13 files");
+        assert!(e.store.lock().jobs.iter().any(|j| j.bot == "b-Ada" && j.kind == "reply"));
+        // nothing runs, something waits: it's dropped as well
+        ask("b-Admin", "Say hi", "Rex").unwrap();
+        e.stop(&admin.id);
+        assert_eq!(notices(&e, "b-Admin"), ["Stopped."]);
+        // switched off: what waits stays in line
+        ask("b-Rex", "Later", "Admin").unwrap();
+        let j = start(&e, "b-Rex");
+        e.halt("b-Rex");
+        stopped(&e, "b-Rex", &j).await;
+        assert!(e.store.lock().jobs.iter().any(|j| j.bot == "b-Rex" && j.state == JobState::Queued));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a bot is told counts at once: one that works starts its task again with it.
+    #[tokio::test]
+    async fn a_change_counts_at_once() {
+        let (e, dir) = shop(&["Admin", "Ada"]);
+        e.send("b-Ada", "Merge it", &[], "app", None, None).unwrap();
+        let j = start(&e, "b-Ada");
+        e.store.lock().bot_mut("b-Ada").unwrap().knows.insert("claude".into(), "old".into());
+        let b = e.store.lock().bot("b-Ada").unwrap().clone();
+        let told = |f: &dyn Fn(&mut Told)| { let mut t = e.store.lock().bot("b-Ada").unwrap().told(); f(&mut t); t };
+        // a new name alone is no reason to start again
+        e.change("b-Ada", told(&|t| t.name = "Ida".into()), "you", "Renamed").unwrap();
+        assert!(!e.running.lock()["b-Ada"].stop.load(Ordering::SeqCst));
+        e.change("b-Ada", told(&|t| t.instructions = "Never merge.".into()), "Admin (you said yes)", "Ada never merges.").unwrap();
+        stopped(&e, "b-Ada", &j).await;
+        let again = e.store.lock().jobs.iter().find(|x| x.id == j.id).cloned().unwrap();
+        assert!(again.state == JobState::Queued && again.tries == 0 && again.started_at.is_some());
+        assert_eq!(notices(&e, "b-Ada"), ["Starts this again with what changed: Ada never merges."]);
+        let now = e.store.lock().bot("b-Ada").unwrap().clone();
+        let text = e.message(&now, &again, "claude", false, true);
+        assert!(text.contains("\"Renamed\", \"Ada never merges\"") && text.contains("in the middle of this task") && text.ends_with("Merge it"), "{text}");
+        // told once, and never to a new conversation (its instructions are the new ones)
+        let mut heard = now.clone();
+        heard.knows.insert("claude".into(), now.history[0].id.clone());
+        assert_eq!(e.message(&heard, &again, "claude", false, true), "Merge it");
+        assert!(!e.message(&now, &again, "claude", true, true).contains("What you are told changed"));
+        // the user's Stop wins over a change
+        let j = start(&e, "b-Ada");
+        e.change("b-Ada", told(&|t| t.role = "Tests".into()), "you", "Tests").unwrap();
+        e.stop("b-Ada");
+        stopped(&e, "b-Ada", &j).await;
+        assert!(e.store.lock().jobs.iter().all(|j| j.state == JobState::Stopped));
+        // the instructions are the same words until something in them changes: Claude Code keeps what it read
+        let p: AiProvider = serde_json::from_value(json!({ "id": "p", "name": "P", "kind": "claude", "command": null, "args": [], "env": [], "apiKeyEnv": null, "hasApiKey": false, "builtin": false })).unwrap();
+        let first = e.instructions(&b, &p);
+        e.send("b-Admin", "hello", &[], "app", None, None).unwrap();
+        start(&e, "b-Admin");
+        e.put("b-Admin", Item { state: "open".into(), ..Engine::item(Engine::as_bot(&b), "question", "Which one?", json!({})) });
+        assert_eq!(e.instructions(&b, &p), first);
+        assert!(e.instructions(&now, &p).contains("Never merge.") && e.now(&b).contains("working on \"hello\""));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The user's words go as they are, from wherever, and the agent's own commands alone.
+    #[tokio::test]
+    async fn what_the_user_writes_has_nothing_in_front() {
+        let (e, dir) = shop(&["Admin", "Ada", "Ada Two"]);
+        let ada = e.store.lock().bot("b-Ada").unwrap().clone();
+        for via in ["app", "phone", "telegram", "computer"] {
+            e.send("b-Ada", "How far are you?", &[], via, None, None).unwrap();
+            assert_eq!(e.message(&ada, &start(&e, "b-Ada"), "claude", false, true), "How far are you?", "{via}");
+        }
+        let t = make(&e, "Checkout", &["Ada", "Ada Two"]);
+        for (text, all, want) in [
+            ("/compact", None, Some("/compact")),
+            ("@Ada /compact keep the plan", None, Some("/compact keep the plan")),
+            ("@ada @Ada Two, /compact", Some("m1"), Some("/compact")),
+            ("@all /context", Some("m2"), Some("/context")),
+            ("/plugin:do-it now", None, Some("/plugin:do-it now")),
+            ("@Bob /compact", None, None),
+            ("/tmp/x is full", None, None),
+            ("/ what", None, None),
+            ("say /compact", None, None),
+        ] {
+            e.send("b-Ada", text, &[], "phone", Some(&t), all).unwrap();
+            let j = start(&e, "b-Ada");
+            assert_eq!(e.command_of(&j).as_deref(), want, "{text}");
+            e.ended(&j.id, JobState::Done, "");
+        }
+        // only the user's: what another bot writes is never a command here
+        let mut j = e.store.lock().jobs.last().unwrap().clone();
+        (j.text, j.from) = ("/compact".into(), Engine::as_bot(&ada));
+        assert_eq!(e.command_of(&j), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

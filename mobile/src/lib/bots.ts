@@ -2,7 +2,7 @@
 // the open chats, what each writes now. Looking is `bots_read`; talking, answering, stopping and
 // switching off are `bots_write` (full access). How bots are set up stays at the computer.
 import { create } from "zustand";
-import type { Answer, BotsState, Handed, Item, JobLog, Said, Tell, TopicMember } from "../../../src/features/bots/api";
+import type { Answer, BotsState, Handed, Item, JobLog, Remind, Said, Tell, TopicMember, Waiting } from "../../../src/features/bots/api";
 import { newest, newestOf, withItem } from "../../../src/features/bots/logic";
 import { errMsg, onConn, onEvent } from "./rpc";
 import { host, selectMachine, toastErr, useApp } from "./store";
@@ -15,6 +15,8 @@ export const bots = {
   file: (bot: string, file: string) => read<{ data: string }>("file", { bot, file }),
   /** `topic`: written in that topic's group chat. `all`: one id for the same message to several bots there. */
   send: (bot: string, text: string, files: string[], topic?: string, all?: string) => write<void>("send", { bot, text, files, topic: topic ?? null, all: all ?? null }),
+  /** The same to bots of the topic that run on other computers, by name: this one passes it on (DevCat 0.48 and later). */
+  pass: (to: string[], text: string, topic: string, all?: string) => write<void>("send", { to, text, topic, all: all ?? null }),
   /** Make a topic, or (`topic`) change one. Its id. */
   topicSave: (p: { topic: string | null; projectId: string; name: string; about: string; bots: TopicMember[] }) => write<string>("topic_save", p),
   topicDelete: (topic: string) => write<void>("topic_delete", { topic }),
@@ -22,6 +24,8 @@ export const bots = {
   handOver: (bot: string, chat: Handed) => write<void>("hand_over", { bot, chat }),
   answer: (bot: string, item: string, answer: Answer) => write<void>("answer", { bot, item, answer }),
   stop: (bot: string) => write<void>("stop", { bot }),
+  /** How often Telegram says again what waits (DevCat 0.48 and later). */
+  remind: (bot: string, remind: Remind) => write<void>("remind", { bot, remind }),
   pause: (bot: string, paused: boolean) => write<void>("pause", { bot, paused }),
   admin: (projectId: string) => write<{ id: string }>("admin", { projectId }),
   notify: (p: { notify?: Tell; notifyBots?: Record<string, Tell> }) => write<void>("notify", p),
@@ -31,6 +35,10 @@ interface Store {
   /** The computer these are of. */
   machine: string | null;
   state: BotsState | null;
+  /** The cards that wait for the user, on any bot. */
+  waiting: Waiting[];
+  /** That DevCat can set a card aside and remind on Telegram (0.48 and later). */
+  cancels: boolean;
   /** Its DevCat doesn't know bots. */
   unknown: boolean;
   error: string | null;
@@ -39,8 +47,25 @@ interface Store {
   /** Open group chats, by topic. */
   rooms: Record<string, { items: Said[]; more: boolean; error?: string }>;
 }
-const EMPTY = { state: null, unknown: false, error: null, chats: {}, live: {}, rooms: {} };
+const EMPTY = { state: null, waiting: [], cancels: false, unknown: false, error: null, chats: {}, live: {}, rooms: {} };
 export const useBots = create<Store>(() => ({ machine: null, ...EMPTY }));
+
+/** What waits on a computer that doesn't list it (DevCat 0.47 and older): read from its bots' chats, again only
+ *  for a bot with something new. */
+const looked = new Map<string, { as: string; items: Waiting[] }>();
+async function waitingOf(machine: string, s: BotsState): Promise<Waiting[]> {
+  const all = await Promise.all(s.bots.filter((b) => b.needs > 0).map(async (b) => {
+    const [key, as] = [`${machine}/${b.id}`, `${b.needs}/${b.last?.at}/${b.status}`];
+    const had = looked.get(key);
+    if (had?.as === as) return had.items;
+    const r = await read<{ items: Item[] }>("chat", { bot: b.id, before: null, limit: 200 }).catch(() => null);
+    if (!r) return had?.items ?? [];
+    const items = r.items.filter((i) => i.state === "open").map((item) => ({ bot: b.id, topic: null, item }));
+    looked.set(key, { as, items });
+    return items;
+  }));
+  return all.flat().sort((a, b) => a.item.at - b.item.at);
+}
 
 export async function loadBots() {
   const machine = useApp.getState().current;
@@ -49,7 +74,11 @@ export async function loadBots() {
   try {
     const s = await read<BotsState>("state");
     if (useApp.getState().current !== machine) return;
-    useBots.setState(Array.isArray(s?.bots) ? { state: s, unknown: false, error: null } : { state: null, unknown: true });
+    if (!Array.isArray(s?.bots)) return useBots.setState({ state: null, waiting: [], unknown: true });
+    useBots.setState({ state: s, unknown: false, error: null, cancels: !!s.waiting, ...(s.waiting && { waiting: s.waiting }) });
+    if (s.waiting) return;
+    const waiting = await waitingOf(machine, s);
+    if (useBots.getState().state === s) useBots.setState({ waiting });
   } catch (e) {
     if (useApp.getState().current !== machine) return;
     // (a DevCat from before bots; a lost connection keeps what was shown)
@@ -162,5 +191,5 @@ export async function refreshBots() {
   await Promise.all([loadBots(), ...Object.keys(useBots.getState().chats).map((b) => loadChat(b)), ...Object.keys(useBots.getState().rooms).map((t) => loadRoom(t))]);
 }
 
-/** Bots that wait for the user (the Bots tab's number). */
-export const useBotsWaiting = () => useBots((s) => s.state?.bots.filter((b) => b.needs > 0).length ?? 0);
+/** What waits for the user (the Bots tab's number). */
+export const useBotsWaiting = () => useBots((s) => s.waiting.length);
