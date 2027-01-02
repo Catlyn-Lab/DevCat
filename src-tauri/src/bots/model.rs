@@ -225,6 +225,10 @@ pub struct Bot {
     pub created_at: u64,
     /// The conversation it goes on with, per kind of agent or connection (`harness::session_key`).
     pub sessions: BTreeMap<String, String>,
+    /// The newest change (`history`) each of those conversations was told of.
+    pub knows: BTreeMap<String, String>,
+    /// When the user last pressed Stop.
+    pub stopped_at: u64,
 }
 
 impl Bot {
@@ -257,6 +261,19 @@ pub struct From {
     pub via: String,
     /// The paired computer whose bot it is, for "computer" (`sync.rs`).
     pub computer: String,
+}
+
+impl From {
+    /// The user wrote it in a topic on another computer, which passed it on (`Engine::pass_on`).
+    pub fn passed_on(&self) -> bool {
+        self.kind == "computer" && self.via == "user"
+    }
+
+    /// The user wrote it, here or there: it's always answered, and goes before plans. (Not whether it may answer a
+    /// card: what comes from another computer never does.)
+    pub fn wrote_user(&self) -> bool {
+        self.kind == "user" || self.passed_on()
+    }
 }
 
 /// Work handed over: what whoever takes it on has to know.

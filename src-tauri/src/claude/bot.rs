@@ -111,6 +111,53 @@ impl Agents {
     }
 }
 
+/// Claude Code sends the instructions a conversation began with for as long as it isn't compacted, whatever
+/// it's started with later. A bot's may change any day, so each turn says to send them as they are now.
+const SNAPSHOT: &str = "--system-prompt-snapshot";
+
+/// What one of Claude Code's own commands did: most of them end without an answer.
+#[derive(Default)]
+struct Command {
+    printed: String,
+    compacted: Option<(u64, u64)>,
+    failed: String,
+}
+
+impl Command {
+    fn heard(&mut self, m: &Value) {
+        match (m["type"].as_str(), m["subtype"].as_str()) {
+            (Some("system"), Some("compact_boundary")) => {
+                let c = &m["compact_metadata"];
+                self.compacted = Some((c["pre_tokens"].as_u64().unwrap_or(0), c["post_tokens"].as_u64().unwrap_or(0)));
+            }
+            (Some("system"), Some("status")) if m["compact_result"].as_str().is_some_and(|r| r != "success") => {
+                self.failed = m["compact_error"].as_str().unwrap_or("it didn't say why").into();
+            }
+            (Some("user"), _) => {
+                if let Some(said) = m["message"]["content"].as_str().and_then(|t| t.trim().strip_prefix("<local-command-stdout>")?.strip_suffix("</local-command-stdout>")) {
+                    self.printed = said.trim().into();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Instead of an answer that is empty.
+    fn said(self) -> String {
+        match self.compacted {
+            _ if !self.failed.is_empty() => format!("The conversation couldn't be compacted: {}", self.failed),
+            Some((from, to)) if from > to && to > 0 => format!("Compacted this conversation: from about {} to {} tokens.", thousands(from), thousands(to)),
+            Some(_) => "Compacted this conversation.".into(),
+            None => self.printed,
+        }
+    }
+}
+
+/// 18887 → "19k".
+fn thousands(n: u64) -> String {
+    if n < 1000 { n.to_string() } else { format!("{}k", (n + 500) / 1000) }
+}
+
 /// How long Claude Code may say nothing after an answer, with no agent left, before its input is closed.
 const QUIET: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -120,6 +167,12 @@ pub async fn turn(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
     let sink: Sink = Arc::new(move |e, v| drop(tx.send((e, v))));
     let mut extra: Vec<String> = runner::without_permission_args(t.args);
     extra.extend(["--append-system-prompt".into(), t.instructions, "--settings".into(), t.settings.to_string(), "--mcp-config".into(), t.mcp.to_string()]);
+    let program = t.program.clone().or_else(locate::claude_path);
+    if let Some(p) = program
+        && locate::knows_flag(&p.to_string_lossy(), SNAPSHOT).await
+    {
+        extra.extend([SNAPSHOT.into(), "off".into()]);
+    }
     if !t.effort.is_empty() {
         extra.extend(["--effort".into(), t.effort]);
     }
@@ -144,6 +197,7 @@ pub async fn turn(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
     let mut agents = Agents::default();
     let mut limit: Option<u64> = None;
     let mut result: Option<Value> = None;
+    let mut command = Command::default();
     // the mode it really runs in: auto mode isn't there for every login and model
     let mut auto = false;
     let asking = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -184,10 +238,17 @@ pub async fn turn(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
         // what an agent it started does is that one's, never the bot's answer
         let of = agents.of(m);
         let (main, of) = (of.is_none(), of.as_deref());
+        if main {
+            command.heard(m);
+        }
         match m["type"].as_str().unwrap_or("") {
             "system" => {
                 if let Some(mode) = m["permissionMode"].as_str() {
                     auto = mode == "auto";
+                }
+                // (that takes minutes in a long conversation, without a word)
+                if m["status"] == "compacting" {
+                    on.event(Ev::Activity("Making the conversation shorter (compacting)".into()));
                 }
                 if let Some(e) = agents.system(m) {
                     on.event(e);
@@ -277,7 +338,7 @@ pub async fn turn(t: Turn, on: Arc<dyn Listener>) -> Result<String, Fail> {
         }
         return Err(sort(if why.is_empty() { r["subtype"].as_str().unwrap_or("error") } else { &why }, limit));
     }
-    Ok(text)
+    Ok(if text.trim().is_empty() { command.said() } else { text })
 }
 
 fn sort(why: &str, limit: Option<u64>) -> Fail {
@@ -293,6 +354,67 @@ mod tests {
 
     fn call(id: &str) -> Value {
         json!({ "description": format!("Look at {id}"), "prompt": "…" })
+    }
+
+    /// As Claude Code 2.1.354 says it.
+    #[test]
+    fn what_a_command_did() {
+        let of = |ms: &[Value]| {
+            let mut c = Command::default();
+            ms.iter().for_each(|m| c.heard(m));
+            c.said()
+        };
+        let small = json!({ "type": "system", "subtype": "status", "status": null, "compact_result": "success" });
+        let cut = json!({ "type": "system", "subtype": "compact_boundary", "compact_metadata": { "trigger": "manual", "pre_tokens": 18887, "post_tokens": 3110 } });
+        let out = json!({ "type": "user", "message": { "role": "user", "content": "<local-command-stdout>Compacted </local-command-stdout>" } });
+        assert_eq!(of(&[small, cut, out.clone()]), "Compacted this conversation: from about 19k to 3k tokens.");
+        assert_eq!(of(&[out]), "Compacted");
+        assert_eq!(of(&[json!({ "type": "system", "subtype": "status", "compact_result": "failed", "compact_error": "Not enough messages to compact." })]), "The conversation couldn't be compacted: Not enough messages to compact.");
+        assert_eq!(of(&[json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "content": "x" }] } })]), "");
+    }
+
+    /// With a real Claude Code (it uses a little quota): a conversation that goes on gets the instructions as they
+    /// are now, and `/compact` says what it did. `cargo test --lib real_claude_bot -- --ignored`
+    #[tokio::test]
+    #[ignore]
+    async fn real_claude_bot() {
+        #[derive(Default)]
+        struct Hears(parking_lot::Mutex<(String, Vec<String>)>);
+        #[async_trait::async_trait]
+        impl Listener for Hears {
+            fn event(&self, e: Ev) {
+                match e {
+                    Ev::Session(id) => self.0.lock().0 = id,
+                    Ev::Activity(t) => self.0.lock().1.push(t),
+                    _ => {}
+                }
+            }
+            fn stopped(&self) -> bool {
+                false
+            }
+            async fn may(&self, _: &str, _: &Value, _: bool) -> Result<(), String> {
+                Err("no".into())
+            }
+            async fn question(&self, _: &Value) -> Option<Value> {
+                None
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("devcat-real-bot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let on = Arc::new(Hears::default());
+        let ask = |text: &str, code: &str| {
+            let resume = Some(on.0.lock().0.clone()).filter(|s| !s.is_empty());
+            let t = Turn { cwd: dir.to_string_lossy().into(), mode: "manual", text: text.into(), images: vec![], model: Some("haiku".into()), effort: String::new(), instructions: format!("The code word is {code}."), settings: json!({}), mcp: json!({ "mcpServers": {} }), resume, program: None, args: vec![], env: vec![] };
+            turn(t, on.clone())
+        };
+        let q = "What is the code word in your system prompt? Answer with that one word.";
+        assert!(ask(q, "APPLE").await.unwrap().contains("APPLE"));
+        assert!(ask(q, "BANANA").await.unwrap().contains("BANANA"));
+        let said = ask("/compact", "BANANA").await.unwrap();
+        assert!(said.starts_with("Compacted this conversation"), "{said}");
+        assert!(on.0.lock().1.iter().any(|t| t.contains("compacting")));
+        assert!(ask(q, "CHERRY").await.unwrap().contains("CHERRY"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

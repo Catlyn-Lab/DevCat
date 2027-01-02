@@ -259,7 +259,7 @@ async fn heard(e: &Arc<Engine>, bot: &str, token: &str, m: Inbound) {
             }
             if text.trim() == "/stop" {
                 e.stop(bot);
-                return reply("Stopping.".into()).await;
+                return reply("Stopping. What waited for me is dropped too.".into()).await;
             }
             if text.trim() == "/start" {
                 return reply(format!("I'm {}. Write to me here; /stop stops what I'm doing.", b.name)).await;

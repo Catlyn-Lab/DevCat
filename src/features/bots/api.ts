@@ -72,6 +72,7 @@ export interface BotsState {
   /** All cards that wait, the oldest first. None from DevCat 0.47 or older (which can't cancel one either). */ waiting?: Waiting[]; /** AI connection → no tokens until (ms). */ limits: Record<string, number>;
   settings: BotSettings; others: { computer: string; name: string; bots: Pick<Bot, "id" | "name" | "role" | "project" | "status" | "admin">[]; heardAt: number; waiting: number }[];
   keptAlive: boolean; running: boolean; version: string;
+  /** It passes what the user writes in a topic on to its bots on other computers (DevCat 0.48 and later). */ passes?: boolean;
 }
 /** `agent`: one the bot started did it (its id). That one starts with "agent" (the text: what for) and ends with
  *  "agentEnd" (the text: "done", "failed" or "stopped"). */
@@ -101,6 +102,8 @@ export const botsApi = {
   attach: (bot: string, name: string, data: string) => call<string>(null, "attach", { bot, name, data }),
   /** `topic`: written in that topic's group chat. `all`: one id for the same message to several bots there. */
   send: (c: Where, bot: string, text: string, files: string[] = [], topic?: string, all?: string) => call<void>(c, "send", { bot, text, files, topic: topic ?? null, all: all ?? null }),
+  /** The same, to bots of the topic that run on other computers than `c`, by name: `c` passes it on. */
+  pass: (c: Where, to: string[], text: string, topic: string, all?: string) => call<void>(c, "send", { to, text, topic, all: all ?? null }),
   handOver: (c: Where, bot: string, chat: Handed) => call<void>(c, "hand_over", { bot, chat }),
   answer: (c: Where, bot: string, item: string, answer: Answer) => call<void>(c, "answer", { bot, item, answer }),
   stop: (c: Where, bot: string) => call<void>(c, "stop", { bot }),

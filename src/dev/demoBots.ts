@@ -81,6 +81,8 @@ const agentSteps = [
 /** The group chats; the last one is from before topics were set up. */
 const t = (id: string, name: string, of: string[], at: number, x: object = {}) => ({ id, projectId: "p-shop", project: "Acme Shop", name, about: "", made: true, was: [], bots: of.map((b) => ({ id: b, name: me(b).name, computer: "" })), createdAt: min(9000), at: min(at), jobs: [] as string[], needs: 0, ...x });
 const topics = [t("t-cart", "Checkout", ["b-mira", "b-otto"], 4, { about: "Paying: the cart, discounts, invoices", jobs: ["j-mira"] }), t("t-rel", "Release 2.4", ["b-otto", "b-juno"], 75, { needs: 1 }), t("t-stage", "Staging", ["b-juno", "b-mira"], 1700, { made: false }), t("t-old", "Look at the picture sizes of the product pages", ["b-mira", "b-otto"], 11, { made: false, jobs: ["j-mira"] })];
+// (`?others`: two of its bots run on another computer)
+if (typeof location !== "undefined" && new URLSearchParams(location.search).has("others")) topics[0].bots.push({ id: "b-juno", name: "Juno", computer: "" }, ...["Nora", "Nora-2"].map((name) => ({ id: "", name, computer: "Office Mac" })));
 const inTopic: Record<string, [string, ReturnType<typeof it>][]> = {
   "t-cart": [
     ["admin-pshop", it("g1", 15, me("admin-pshop"), "task", handover.task, { to: "Mira", toId: "b-mira" }, "", "j11")],
@@ -129,7 +131,7 @@ export function demoBots(cmd: string, a: Record<string, unknown>, tell: Emit): u
   const id = String(a.bot ?? "");
   const b = bots.find((x) => x.id === id) as (typeof bots)[0] & Record<string, unknown> | undefined;
   switch (cmd) {
-    case "state": needs(); return { ...(!OLD47 && { waiting: waiting() }), bots: bots.map((x) => ({ ...x })), jobs, topics: topics.map((x) => ({ ...x })), limits: {}, settings: { ...settings }, others: typeof location !== "undefined" && new URLSearchParams(location.search).has("others") ? [{ computer: "", name: "Office Mac", bots: [{ name: "Admin", role: "", project: "Acme Shop", status: "idle", admin: true }, { name: "Juno", role: "Nightly checks", project: "Acme Shop", status: "working", admin: false }], heardAt: NOW, waiting: 0 }] : SILENT ? [{ computer: "mac", name: "", bots: [{ id: "b-otto", name: "Otto", role: "Reviews every open pull request", project: "Acme Shop", status: "idle", admin: false }], heardAt: NOW, waiting: 0 }] : [], keptAlive: true, running: true, version: "demo" };
+    case "state": needs(); return { ...(!OLD47 && { waiting: waiting() }), bots: bots.map((x) => ({ ...x })), jobs, topics: topics.map((x) => ({ ...x })), limits: {}, settings: { ...settings }, passes: !OLD47, others: typeof location !== "undefined" && new URLSearchParams(location.search).has("others") ? [{ computer: "", name: "Office Mac", bots: [{ name: "Admin", role: "", project: "Acme Shop", status: "idle", admin: true }, { name: "Juno", role: "Nightly checks", project: "Acme Shop", status: "working", admin: false }], heardAt: NOW, waiting: 0 }] : SILENT ? [{ computer: "mac", name: "", bots: [{ id: "b-otto", name: "Otto", role: "Reviews every open pull request", project: "Acme Shop", status: "idle", admin: false }], heardAt: NOW, waiting: 0 }] : [], keptAlive: true, running: true, version: "demo" };
     case "chat": return { items: a.before ? [] : [...(chats[id] ?? [])], more: false };
     case "log": return { job: jobs.find((j) => j.id === a.job) ?? jobs[0], steps: a.job === "j-mira" ? [...steps, ...agentSteps].sort((x, y) => x.at - y.at) : steps, total: steps.length, session: { id: "demo", folder: "/tmp/devcat-demo/storefront" } };
     case "topic": return { items: a.before ? [] : (inTopic[String(a.topic)] ?? []).map(([bot, item]) => ({ bot, item })), more: false };
@@ -145,6 +147,13 @@ export function demoBots(cmd: string, a: Record<string, unknown>, tell: Emit): u
     case "hand_over": { const c = a.chat as { task: string; agent: string; title: string }; const mine = { ...it(`s${Date.now()}`, 0, you(), "text", c.task || "Go on with this from where the chat stops.", { handed: { agent: c.agent, title: c.title, file: "x.md" } }), at: Date.now() }; (chats[id] ??= []).push(mine); say(id, mine); return null; }
     case "file": return { data: a.file === "shot.png" ? shot() : "" };
     case "send": {
+      if (Array.isArray(a.to)) {
+        const names = a.to as string[], admin = "admin-pshop", at = Date.now();
+        const put = (item: ReturnType<typeof it>) => { inTopic[String(a.topic)]?.push([admin, item]); say(admin, item); };
+        put({ ...it(`s${at}`, 0, you(), "text", String(a.text), { msg: a.all ?? `m${at}`, to: names, passed: true }), at });
+        names.forEach((n, k) => setTimeout(() => put({ ...it(`p${at}${n}`, 0, { ...me("b-mira"), id: "", name: `${n} on Office Mac` }, "text", "Half of it is done. I'll write here when the rest is.", { about: String(a.text), passed: true }), at: Date.now() }), 1500 + k * 600));
+        return null;
+      }
       const mine = { ...it(`s${Date.now()}`, 0, you(), "text", String(a.text), a.all ? { msg: a.all } : null), id: `s${Date.now()}${id}`, at: Date.now() };
       (chats[id] ??= []).push(mine); if (a.topic) inTopic[String(a.topic)]?.push([id, mine]); say(id, mine);
       setTimeout(() => { const r = { ...it(`r${Date.now()}`, 0, me(id), "text", "On it. I'll write here when it's done."), id: `r${Date.now()}${id}`, at: Date.now() }; chats[id].push(r); if (a.topic) inTopic[String(a.topic)]?.push([id, r]); say(id, r); }, 900);

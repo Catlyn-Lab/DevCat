@@ -27,8 +27,13 @@ export function statusText(b: Pick<Bot, "status" | "doing" | "tokensAt" | "last"
 export const TELL: [Tell, string][] = [["all", "Every message"], ["needs", "Only when it needs me"], ["off", "Off"]];
 export const OUTCOME: Record<string, string> = { allowed: "You said yes", denied: "You said no", cancelled: "Cancelled", answered: "Answered", expired: "It doesn't wait for this any more" };
 
+/** The user wrote it, here or in the same topic on another computer, which passed it on. */
+export const byUser = (i: Item) => i.from.kind === "user" || (i.from.kind === "computer" && i.from.via === "user");
+
 /** Put an entry where it belongs: a new one at the end, a changed one in its place. */
 export function withItem(items: Item[], item: Item): Item[] {
+  // (kept there for a topic's group chat only)
+  if (item.data?.passed) return items;
   const i = items.findIndex((x) => x.id === item.id);
   if (i < 0) return [...items, item];
   const next = items.slice();
@@ -46,8 +51,8 @@ export const nothingNew = (text: string) => text.length <= 200 && SAYS.has(text.
 /** A chat without the runs that had nothing to tell (DevCat 0.47 and older wrote each of them down). What the user
  *  asked for stays answered. `job`: the task that goes on now. */
 export function withoutQuiet(items: Item[], job: string | null): Item[] {
-  const asked = new Set(items.filter((i) => i.from.kind === "user").map((i) => i.job));
-  const quiet = (i: Item) => (i.kind === "text" || i.kind === "say") && i.from.kind !== "user" && !(i.job && asked.has(i.job)) && nothingNew(i.text);
+  const asked = new Set(items.filter(byUser).map((i) => i.job));
+  const quiet = (i: Item) => (i.kind === "text" || i.kind === "say") && !byUser(i) && !i.data?.passed && !(i.job && asked.has(i.job)) && nothingNew(i.text);
   const told = new Set(items.filter((i) => i.kind !== "task" && !quiet(i)).map((i) => i.job));
   const kept = items.filter((i) => !quiet(i) && !(i.kind === "task" && i.from.kind === "schedule" && i.job && i.job !== job && !told.has(i.job)));
   return kept.length === items.length ? items : kept;
@@ -230,6 +235,51 @@ export const newestOf = (old: Page<Item> | undefined, page: Page<Item>): Page<It
 
 // ------------------------------------------------------------------ what the user sent, and what waits for them
 
+/** Every bot, in an `@`. (A bot of that name goes before it.) */
+export const EVERYONE = "all";
+const PART_OF_NAME = /^(?:[\p{L}\p{N}_]|-[\p{L}\p{N}])/u;
+/** Which of `names` a text mentions with an `@`, in the order of the text. A name may have spaces; an `@` in a word (an
+ *  email address) is none. */
+export function mentioned(text: string, names: string[]): string[] {
+  const long = [...new Set(names)].filter(Boolean).sort((a, b) => b.length - a.length);
+  const out: string[] = [];
+  for (const m of text.matchAll(/(^|[^\p{L}\p{N}_.@/-])@/gu)) {
+    const rest = text.slice(m.index + m[0].length);
+    const name = long.find((n) => same(rest.slice(0, n.length), n) && !PART_OF_NAME.test(rest.slice(n.length)));
+    if (name && !out.includes(name)) out.push(name);
+  }
+  return out;
+}
+/** Who gets a message: the bots it mentions (`@all`: every bot but the Admin), else the one that is picked. */
+export function toWhom<T extends { name: string; admin: boolean }>(text: string, people: T[], picked: T[]): T[] {
+  const names = mentioned(text, [...people.map((p) => p.name), EVERYONE]).map((n) => n.toLowerCase());
+  if (!names.length) return picked;
+  const every = names.includes(EVERYONE) && !people.some((p) => same(p.name, EVERYONE));
+  // (two of one name, on two computers: the first, as when a bot names one. The other can be picked)
+  return people.filter((p, n) => (every && !p.admin) || (names.includes(p.name.toLowerCase()) && people.findIndex((o) => same(o.name, p.name)) === n));
+}
+/** The `@` that is being written at `caret`, and what stands after it. */
+export function mentionBeing(text: string, caret: number): { start: number; query: string } | null {
+  // (no lookbehind: the web view of an older macOS doesn't know it)
+  const m = /(^|[^\p{L}\p{N}_.@/-])@([^\s@]*)$/u.exec(text.slice(0, caret));
+  return m && { start: m.index + m[1].length, query: m[2] };
+}
+/** The names that fit what was typed after an `@`, those that start so first. */
+export function namesFor(query: string, people: { name: string; admin: boolean }[]): string[] {
+  const q = query.toLowerCase();
+  const all = [...new Set(people.map((p) => p.name))];
+  if (people.filter((p) => !p.admin).length > 1 && !all.some((n) => same(n, EVERYONE))) all.push(EVERYONE);
+  return [...all.filter((n) => n.toLowerCase() === q), ...all.filter((n) => n.toLowerCase() !== q && n.toLowerCase().startsWith(q)), ...all.filter((n) => n.toLowerCase().indexOf(q) > 0)];
+}
+/** The text with `name` mentioned from `start` to `end` (what was typed of it), and where the cursor goes. */
+export function withMention(text: string, start: number, end: number, name: string): { text: string; caret: number } {
+  const [before, after] = [text.slice(0, start), text.slice(end)];
+  const put = `${before && !/[\s([{"']$/.test(before) ? " " : ""}@${name}${/^[\s.,;:!?)]/.test(after) ? "" : " "}`;
+  return { text: before + put + after, caret: before.length + put.length + (after.startsWith(" ") ? 1 : 0) };
+}
+/** Why a computer with an older DevCat can't pass a message on to a bot of another one. */
+export const cantPass = (name: string, where: string) => `${name} runs on ${where}. Update DevCat on the computer you're connected to, to write to it from here.`;
+
 /** A message on its way to a bot. `after`: the chat's last entry when it was sent. */
 export interface Sending { id: string; text: string; after: string | null }
 /** Those that aren't in the chat yet. */
@@ -267,7 +317,12 @@ export function request(i: Pick<Item, "text" | "data">): { title: string; code: 
 }
 
 /** `got`: every bot that has it, of a message that went to several. */
-export interface RoomEntry extends Said { computer: string; got?: { computer: string; bot: string }[] }
+export interface RoomEntry extends Said { computer: string; got?: { computer: string; bot: string }[]; /** The names of those on other computers it was passed on to. */ also?: string[] }
+/** Who got a message of the user in a topic ("Otto, Mira"); none when only the bot whose chat it's in. */
+export function gotBy(x: RoomEntry, name: (computer: string, bot: string) => string | undefined): string | undefined {
+  const all = [...new Set([...(x.got ?? []).map((g) => name(g.computer, g.bot) ?? ""), ...(x.also ?? [])].filter(Boolean))];
+  return all.length > 1 || x.also ? all.join(", ") : undefined;
+}
 /** Whom a bot wrote to in a topic ("Otto, Mira"); "" for anything else. */
 export const toNames = (i: Item): string => (i.kind !== "task" && Array.isArray(i.data?.to) ? i.data.to.join(", ") : "");
 const words = (i: Item) => i.text.replace(/^(I|It) couldn't do it: /, "").slice(0, 300).trim();
@@ -288,8 +343,10 @@ export function talk(parts: { computer: string; items: Said[]; more: boolean }[]
     const msg: string | undefined = x.item.data?.msg;
     if (!msg) return true;
     const had = first.get(msg);
-    if (had) had.got!.push({ computer: x.computer, bot: x.bot });
-    else { x.got = [{ computer: x.computer, bot: x.bot }]; first.set(msg, x); }
+    // (what was passed on is in the Admin's chat, who isn't one that got it)
+    const got = x.item.data.passed ? [] : [{ computer: x.computer, bot: x.bot }];
+    if (had) { had.got!.push(...got); if (x.item.data.passed) had.also = x.item.data.to; }
+    else { x.got = got; if (x.item.data.passed) x.also = x.item.data.to; first.set(msg, x); }
     return !had;
   });
 }

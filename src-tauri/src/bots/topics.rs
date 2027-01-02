@@ -44,6 +44,37 @@ pub struct Topic {
     pub at: u64,
 }
 
+/// A topic the user deleted, by its names: the same one may be on other computers too.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Gone {
+    /// The project's name: its id is another one on each computer.
+    pub project: String,
+    pub names: Vec<String>,
+    pub made: bool,
+    pub at: u64,
+}
+
+impl Gone {
+    pub fn of(t: &Topic, at: u64) -> Gone {
+        Gone { project: t.project.clone(), names: std::iter::once(&t.name).chain(&t.was).cloned().collect(), made: t.made, at }
+    }
+
+    fn says(&self, project: &str, name: &str) -> bool {
+        self.project.eq_ignore_ascii_case(project) && self.names.iter().any(|n| plain(n) == plain(name))
+    }
+
+    /// Whether `t` is that topic here (one made since with its name isn't).
+    pub fn is(&self, t: &Topic) -> bool {
+        self.made == t.made && t.created_at <= self.at && self.says(&t.project, &t.name)
+    }
+
+    /// Whether a topic of that name, made at `since` on another computer (0: an older DevCat doesn't say when), is that one.
+    pub fn covers(&self, project: &str, name: &str, since: u64) -> bool {
+        self.made && since <= self.at && self.says(project, name)
+    }
+}
+
 fn plain(s: &str) -> String {
     s.trim_matches(|c: char| c.is_whitespace() || "#\"'`.:".contains(c)).split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
@@ -229,7 +260,7 @@ pub fn lately(st: &mut Store, id: &str, job: &str, max: usize) -> Vec<String> {
         .flatten()
         .map(|x| &x["item"])
         // (one thing in two chats: once)
-        .filter(|i| i["job"] != json!(job) && i["kind"] != "notice" && i["data"]["about"].is_null() && !(i["kind"] == "task" && i["data"]["computer"].is_null() && i["data"]["to"].is_string()))
+        .filter(|i| i["job"] != json!(job) && i["kind"] != "notice" && (i["data"]["about"].is_null() || i["data"]["passed"] == json!(true)) && !(i["kind"] == "task" && i["data"]["computer"].is_null() && i["data"]["to"].is_string()))
         .filter(|i| i["data"]["msg"].as_str().is_none_or(|m| told.insert(m.to_string())))
         .filter_map(|i| {
             let who = if i["from"]["kind"] == "user" { "The user" } else { i["from"]["name"].as_str()? };

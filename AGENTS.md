@@ -651,6 +651,27 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
   in topics they are in, within the hop limit; one sent with `answer: false` wakes nobody with its answer. What follows from a
   task stays in its topic (`carry`). The same topic on two computers is one by its name; work from another computer makes it
   there (`join`). Deleting one leaves the bots' chats.
+- **A deleted topic stays deleted, on every computer** (`topics::Gone`, `topics-deleted.json`): the others with bots of the project
+  get a "topicGone" piece (`sync.rs`), and `join` doesn't make one again that was made before the deletion (`since`; an older DevCat
+  doesn't send it, and then it isn't made). Only the user making one of that name again (`Engine::back`) ends that.
+- **The user's words go to the agent as they are** (`asked`): nothing in front says who or what device wrote them. What the agent
+  can't know stays before them, only when there is some (`Engine::message`: the topic, what changed, what was set aside). One that is a
+  slash command (`command`, also after `@names`) goes alone (`Turn::bare`), or the agent takes it for text; what it did is said when it
+  ends without an answer (`claude/bot.rs` `Command`). Only the user's own message is ever a command.
+- **What a bot is told counts at once.** Claude Code repeats the instructions a conversation began with until it's compacted, so
+  `claude/bot.rs` passes `--system-prompt-snapshot off` (when `--help` has it). So `Engine::instructions` must be the same words as
+  long as nothing of it changes (no time, no status: those are in `now`), or each turn pays for the whole conversation again. The
+  conversation is told once what changed (`news`, `Bot::knows`), and a bot that works starts its task again (`Engine::again`).
+- **Stop is a stop** (`Engine::stop`): what it does ends and what waits for it is dropped, the user's messages too. Who gave it the
+  work isn't woken, only told with its next turn (`data.later`), and answers to what the bot itself had given don't wake it until
+  something new came for it. `halt` ends only what it does (switched off, or given back to its old program); `stop_all` is for the
+  process ending, and goes on later.
+- **Who a topic's message is for** (`logic.ts` `toWhom`, the same on the phone and the computer): the bots it names with `@`, else the
+  one that is picked. A bot on a computer the window or phone can't reach itself gets it through the one they talk to
+  (`Engine::pass_on`, `state.passes`): a "message" piece of `sync.rs` with `user`. There it's work from a computer
+  (`From::passed_on`): it never answers a card, but it is answered even when nothing is new (`From::wrote_user`). Message and answer
+  are kept in the Admin's chat with `data.passed`, for the topic only: they wake nobody, and the Admin's own chat leaves them out.
+  The answer is notified where the user wrote, not on the bot's computer.
 - **A notification** (`Engine::note`) has the action and the bot as its title ("Approval · Otto in Checkout") and only the message as its
   text, never the computer's name. `open` names the entry (`botId`, `item`, `topic`): the tap and Telegram's button use it.
 - **Nothing happened means nothing is said.** A run the user didn't ask for that found nothing ends with `NOTHING_NEW`

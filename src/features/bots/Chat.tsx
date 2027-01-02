@@ -2,7 +2,7 @@
 // (Details.tsx), like the agent's own terminal.
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import clsx from "clsx";
-import { ArrowDown, ArrowUp, ArrowUpRight, Ban, Bot as BotIcon, Check, ChevronRight, CircleHelp, Clock, ListTree, MessageSquareShare, Paperclip, PencilLine, Play, ShieldQuestion, Square, TriangleAlert, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Ban, Bot as BotIcon, Check, ChevronRight, CircleHelp, Clock, ListTree, MessageSquareShare, Paperclip, PencilLine, Play, ShieldQuestion, Square, TriangleAlert, Users, X } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Spinner } from "../../components/ui";
 import { errMsg } from "../../lib/api";
@@ -12,7 +12,8 @@ import { basename } from "../files/format";
 import type { Placed } from "./MapView";
 import { botsApi, type Answer, type Bot, type Item, type Told, type Where } from "./api";
 import { actOn, chatKey, loadChat, look, sendTo, showChat, useBots, useUnreachable } from "./store";
-import { OUTCOME, agentName, agentsText, changes, hm, onTheWay, plainTool, request, toNames, waitsAt, waitsText, withoutQuiet, type Room, type Sending } from "./logic";
+import { OUTCOME, agentName, agentsText, changes, hm, onTheWay, plainTool, request, toNames, waitsAt, waitsText, withoutQuiet, EVERYONE, byUser, cantPass, mentioned, toWhom, type Room, type Sending } from "./logic";
+import { useMentions } from "./useMentions";
 import { useFollow } from "./follow";
 import { FileCard } from "./parts";
 import { RuleLists } from "./Rules";
@@ -100,7 +101,7 @@ export function Live({ bot, computer, onDetails, named }: { bot: Bot; computer: 
         {writing && <span className="line-clamp-2 text-xs text-faint">{writing.slice(-220)}</span>}
       </div>
       <button className="flex items-center gap-1 text-xs hover:text-fg" onClick={() => onDetails(bot.job!)}><ListTree className="size-3.5" />Details</button>
-      <button className="flex items-center gap-1 text-xs hover:text-danger" onClick={() => void actOn(computer, () => botsApi.stop(computer, bot.id))}><Square className="size-3" />Stop</button>
+      <button title="Ends what it does, and drops what waits for it" className="flex items-center gap-1 text-xs hover:text-danger" onClick={() => void actOn(computer, () => botsApi.stop(computer, bot.id))}><Square className="size-3" />Stop</button>
     </div>
   );
 }
@@ -131,7 +132,7 @@ function Welcome({ bot }: { bot: Bot }) {
 const Who = ({ children }: { children: ReactNode }) => <div className="flex items-center gap-1.5 text-xs text-muted"><BotIcon className="size-3.5 text-accent" />{children}</div>;
 
 export const Entry = memo(function Entry({ item: i, bot, computer, onDetails, first, last, group, to }: { item: Item; bot: Bot; computer: Where; onDetails: (job: string) => void; first: boolean; /** The last entry of its task. */ last: boolean; /** In a group chat: who a message is for. */ group?: boolean; /** In a group chat: the names of all who got it. */ to?: string }) {
-  const mine = i.from.kind === "user";
+  const mine = byUser(i);
   const details = last && i.job && !mine && i.kind !== "notice" && (
     <button title="Every step of this task" className="flex items-center gap-1 self-start text-[11px] text-faint hover:text-fg" onClick={() => onDetails(i.job)}><ListTree className="size-3" />Details · {hm(i.at)}</button>
   );
@@ -334,6 +335,8 @@ function ChangeCard({ item: i, bot, computer }: { item: Item; bot: Bot; computer
 
 const ALL = "*";
 const drafts = new Map<string, string>();
+/** Who can be written to. No `bot`: one on a computer that only `computer` reaches, which passes the message on. */
+interface Person { key: string; name: string; admin: boolean; bot?: Bot; computer: Where; where: string }
 /** `team`: the others that can be written to from here. `room`: the topic whose group chat this is. */
 export function Composer({ bot, computer, team, starters, room, last }: { bot: Bot; computer: Where; team: Placed[]; starters: string[]; room?: Room; /** The chat's last entry. */ last: string | null }) {
   const key = room?.key ?? chatKey(computer, bot.id);
@@ -344,23 +347,39 @@ export function Composer({ bot, computer, team, starters, room, last }: { bot: B
   const box = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { drafts.set(key, text); }, [key, text]);
   useLayoutEffect(() => { const el = box.current; if (el) { el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 220)}px`; } }, [text]);
-  const other = team.find((p) => chatKey(p.computer, p.bot.id) === to);
+  const people = useMemo((): Person[] => [
+    ...[{ bot, computer, where: "" }, ...team].map((p) => ({ key: chatKey(p.computer, p.bot.id), name: p.bot.name, admin: p.bot.admin, ...p })),
+    ...(room?.members ?? []).filter((m) => !m.id && m.where).map((m) => ({ key: `${m.where}:${m.name}`, name: m.name, admin: false, computer: m.computer || null, where: m.where })),
+  ], [bot, computer, team, room]);
+  const crew = people.filter((p) => !p.admin);
   // (in a topic: all its bots at once. The Admin answers for all when it's asked itself)
-  const everyone = room && to === ALL ? [{ bot, computer }, ...team].filter((p) => !p.bot.admin) : null;
-  const target = other?.bot ?? bot;
-  const there = other ? other.computer : computer;
-  const away = !everyone && target.status === "elsewhere";
-  const remote = everyone ? everyone.some((p) => p.computer) : !!there;
+  const picked = room && to === ALL ? crew : [people.find((p) => p.key === to) ?? people[0]];
+  // in a topic an @ says who it's for, one or several
+  const named = !!room && mentioned(text, [...people.map((p) => p.name), EVERYONE]).length > 0;
+  const got = room ? toWhom(text, people, picked) : picked;
+  const at = useMentions(text, setText, box, room ? people : null);
+  const gone = got.find((p) => p.bot?.status === "elsewhere");
+  const away = !room && !!gone;
+  const remote = got.some((p) => p.computer || !p.bot);
+  const far = got.filter((p) => !p.bot);
+  const names = !named && to === ALL && room ? "all bots" : got.map((p) => p.name).join(", ");
+  const states = useBots((s) => s.states);
 
   const send = async () => {
-    if (!text.trim() && !files.length) return;
+    if ((!text.trim() && !files.length) || (remote && files.length)) return;
+    if (gone) return void toast.error(`${gone.name} still runs in its old program: move it to DevCat first (its settings → Where it runs)`);
+    const old = far.find((p) => !states[p.computer ?? ""]?.passes);
+    if (old) return void toast.error(cantPass(old.name, old.where));
+    const target = got[0];
     const [t, f] = [text, files];
     setText(""); setFiles([]);
     // (written to another bot, it goes to that one's chat)
-    const where = room || target === bot ? key : chatKey(there, target.id);
-    const targets = everyone?.map((p) => ({ computer: p.computer, bot: p.bot.id })) ?? [{ computer: there, bot: target.id }];
-    if (!(await sendTo(where, where === key ? last : null, targets, t, f, room))) { setText((now) => now || t); setFiles((now) => (now.length ? now : f)); return; }
-    if (!room && target !== bot) toast.success(`${target.name} has it`);
+    const where = room || target === people[0] ? key : target.key;
+    // (those that one computer passes it on to are one message)
+    const via = [...new Set(far.map((p) => p.computer))].map((c) => ({ computer: c, names: far.filter((p) => p.computer === c).map((p) => p.name) }));
+    const targets = [...got.flatMap((p) => (p.bot ? [{ computer: p.computer, bot: p.bot.id }] : [])), ...via];
+    if (!(await sendTo(where, where === key ? last : null, targets, t, f, room, got.length > 1))) { setText((now) => now || t); setFiles((now) => (now.length ? now : f)); return; }
+    if (!room && target !== people[0]) toast.success(`${target.name} has it`);
   };
   const add = async (list: File[]) => {
     for (const f of list) {
@@ -379,22 +398,34 @@ export function Composer({ bot, computer, team, starters, room, last }: { bot: B
           onDragOver={(e) => { if (!remote) e.preventDefault(); }}
           onDrop={(e) => { if (remote) return; e.preventDefault(); void add([...e.dataTransfer.files]); }}>
           {files.length > 0 && <div className="flex flex-wrap gap-1.5">{files.map((f) => <span key={f} className="flex items-center gap-1 rounded bg-raised px-2 py-0.5 text-xs"><Paperclip className="size-3" />{basename(f)}<button title="Remove" onClick={() => setFiles(files.filter((x) => x !== f))}><X className="size-3" /></button></span>)}</div>}
-          <textarea ref={box} rows={1} value={text} disabled={away} onChange={(e) => setText(e.target.value)}
-            placeholder={away ? `${target.name} still runs in its old program: move it to DevCat first (Settings → Where it runs)` : room ? `Write in ${room.name}, to ${everyone ? "all bots" : target.name}` : bot.admin && target === bot ? "Ask or instruct the team" : `Tell ${target.name} what to do`}
+          {at.names.length > 0 && (
+            <div role="listbox" aria-label="Bots" className="flex max-h-[min(40vh,300px)] flex-col gap-0.5 overflow-y-auto border-b border-line pb-1.5">
+              {at.names.map((n, k) => { const p = people.find((x) => x.name === n); return (
+                <button key={n} ref={(el) => { if (k === at.row) el?.scrollIntoView({ block: "nearest" }); }} role="option" aria-selected={k === at.row} onMouseDown={(e) => { e.preventDefault(); at.choose(n); }}
+                  className={clsx("flex min-w-0 shrink-0 items-center gap-2 rounded-md px-2 py-1 text-left text-[12.5px]", k === at.row ? "bg-hover" : "hover:bg-hover/60")}>
+                  {p ? <BotIcon className="size-4 shrink-0 text-accent" /> : <Users className="size-4 shrink-0 text-accent" />}
+                  <span className="shrink-0 text-fg">{n}</span><span className="min-w-0 truncate text-[11.5px] text-faint">{p ? [p.admin ? "Gives it to the right bot" : p.bot?.role, p.where && `on ${p.where}`].filter(Boolean).join(" · ") : "Every bot of this topic"}</span>
+                </button>
+              ); })}
+            </div>
+          )}
+          <textarea ref={box} rows={1} value={text} disabled={away} onChange={(e) => { setText(e.target.value); at.onSelect(e); }} onSelect={at.onSelect}
+            placeholder={away ? `${got[0].name} still runs in its old program: move it to DevCat first (Settings → Where it runs)` : room ? `Write in ${room.name}, to ${names}. @ names one or more` : bot.admin && got[0] === people[0] ? "Ask or instruct the team" : `Tell ${got[0].name} what to do`}
             className="max-h-56 w-full resize-none bg-transparent px-1 leading-5 outline-none placeholder:text-faint"
             onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.length && !remote) { e.preventDefault(); void add(f); } }}
-            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
+            onKeyDown={(e) => { if (!at.onKey(e) && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
           <div className="flex items-center gap-1.5">
-            {team.length > 0 && (
+            {named ? <span className="min-w-0 truncate px-1 text-xs text-accent" title="Who gets this message: the bots it mentions">To: {names}</span> : people.length > 1 && (
               <select value={to} onChange={(e) => setTo(e.target.value)} title="Who gets this message" className="h-6 rounded-full border border-line bg-transparent px-2 text-xs text-muted outline-none hover:text-fg">
                 <option value="">To: {bot.name}</option>
-                {room && team.length > 1 && <option value={ALL}>To: all bots</option>}
-                {team.map((p) => <option key={chatKey(p.computer, p.bot.id)} value={chatKey(p.computer, p.bot.id)}>To: {p.bot.name}{p.computer && p.computer !== computer ? ` (on ${p.where})` : ""}</option>)}
+                {room && crew.length > 1 && <option value={ALL}>To: all bots</option>}
+                {people.slice(1).map((p) => <option key={p.key} value={p.key}>To: {p.name}{!p.bot || (p.computer && p.computer !== computer) ? ` (on ${p.where})` : ""}</option>)}
               </select>
             )}
             {!remote && <button title="Attach files" className="flex size-6 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg" onClick={() => void pickFiles({ multiple: true }).then((r) => { if (r) setFiles((x) => [...x, ...(Array.isArray(r) ? r : [r])]); })}><Paperclip className="size-3.5" /></button>}
             <span className="flex-1" />
-            {!everyone && target.queued > 0 && <span className="text-[11px] text-faint">{target.queued} waiting</span>}
+            {far.length > 0 && <span className="min-w-0 truncate text-[11px] text-faint" title="Its answer comes back here">{far.map((p) => p.name).join(", ")}: sent when {[...new Set(far.map((p) => p.where))].join(" and ")} is connected</span>}
+            {got.length === 1 && !!got[0].bot?.queued && <span className="text-[11px] text-faint">{got[0].bot.queued} waiting</span>}
             <button title="Send (Enter)" disabled={away || (!text.trim() && !files.length) || (remote && files.length > 0)} onClick={() => void send()} className="flex size-7 items-center justify-center rounded-full bg-accent text-accent-fg disabled:opacity-40"><ArrowUp className="size-4" /></button>
           </div>
         </div>

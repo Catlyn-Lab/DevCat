@@ -183,7 +183,7 @@ function Row({ bot: b, computer, note }: { bot: Bot; computer: Where; note?: str
     ...(computer ? [] : [{ label: "Rules and settings", icon: <Settings2 className="size-3.5" />, onClick: () => openBot(b, null, "setup") }]),
     "separator",
     { label: b.paused ? "Switch on" : "Switch off", icon: b.paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />, onClick: () => void act(() => botsApi.pause(computer, b.id, !b.paused)).then(() => loadState(computer)) },
-    ...(b.job ? [{ label: "Stop what it does", icon: <Square className="size-3.5" />, onClick: () => void actOn(computer, () => botsApi.stop(computer, b.id)) }] : []),
+    ...(b.job ? [{ label: "Stop, and drop what waits", icon: <Square className="size-3.5" />, onClick: () => void actOn(computer, () => botsApi.stop(computer, b.id)) }] : []),
     // (the Admin is always there)
     ...(b.admin ? [] : [{ label: "Delete…", icon: <Trash2 className="size-3.5" />, danger: true, onClick: () => void confirmDialog({ title: `Delete ${b.name}`, message: `Its chat, rules and plans are deleted${where ? ` on ${where}` : ""}, and it leaves its topics.${b.service ? " Its old program isn't touched." : ""} This can't be undone.`, confirmLabel: "Delete", danger: true }).then((ok) => { if (ok) void act(() => botsApi.remove(computer, b.id), `${b.name} is deleted`).then(() => loadState(computer)); }) }]),
   ];

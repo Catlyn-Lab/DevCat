@@ -66,7 +66,14 @@ impl Links {
     }
 
     pub fn team(&self, project: &str) -> Vec<String> {
-        self.others.values().flat_map(|o| o.bots.iter().filter(|b| s(b, "project").eq_ignore_ascii_case(project) && b["admin"] != json!(true)).map(|b| format!("{}: {} (on {}, {})", s(b, "name"), s(b, "role"), o.name, s(b, "status"))).collect::<Vec<_>>()).collect()
+        self.mates(project, |o, b| format!("{}: {} (on {}, {})", s(b, "name"), s(b, "role"), o, s(b, "status")))
+    }
+
+    /// The bots of this project elsewhere, as `f(computer, bot)` says each, always in the same order.
+    pub fn mates(&self, project: &str, f: impl Fn(&str, &Value) -> String) -> Vec<String> {
+        let mut all: Vec<String> = self.others.values().flat_map(|o| o.bots.iter().filter(|b| s(b, "project").eq_ignore_ascii_case(project) && b["admin"] != json!(true)).map(|b| f(&o.name, b)).collect::<Vec<_>>()).collect();
+        all.sort();
+        all
     }
 
     /// That bot, as a member of a topic here.
@@ -80,6 +87,12 @@ impl Links {
         body["bot"] = to;
         self.send(&id, body);
         Some(name)
+    }
+
+    /// Tell every computer that has bots of this project.
+    pub fn send_all(&mut self, project: &str, body: Value) {
+        let to: Vec<String> = self.others.iter().filter(|(_, o)| o.bots.iter().any(|b| s(b, "project").eq_ignore_ascii_case(project))).map(|(id, _)| id.clone()).collect();
+        to.iter().for_each(|c| self.send(c, body.clone()));
     }
 
     pub fn send(&mut self, computer: &str, mut body: Value) {
@@ -141,7 +154,7 @@ pub fn hear(e: &Engine, computer: &str, name: &str, said: &Value) -> Vec<String>
         // the topic it comes from (DevCat 0.46 named one after each task: only one that is here counts)
         let topic = |to: &Bot| match s(&i, "topic") {
             "" => None,
-            t if i["made"] == json!(true) => e.join(to, t, s(&i, "about"), by_there()),
+            t if i["made"] == json!(true) => e.join(to, t, s(&i, "about"), by_there(), i["since"].as_u64().unwrap_or(0)),
             t => super::topics::named(&e.store.lock().topics, &to.project_id, t).map(|t| t.id.clone()),
         };
         let r = match s(&i, "kind") {
@@ -157,20 +170,33 @@ pub fn hear(e: &Engine, computer: &str, name: &str, said: &Value) -> Vec<String>
                 // (not in the `and_then` chain of this: the lock would last through `write`)
                 let to = e.store.lock().bot(bot).cloned();
                 to.and_then(|to| {
-                let from = From { kind: "computer".into(), id: s(&i, "from").into(), name: format!("{by} on {name}"), computer: computer.into(), ..Default::default() };
+                // (`user`: what the user wrote in the topic there. Still from a computer: it answers no card here)
+                let via = if i["user"] == json!(true) { "user" } else { "" };
+                let from = From { kind: "computer".into(), id: s(&i, "from").into(), name: format!("{by} on {name}"), computer: computer.into(), via: via.into() };
                 let kind = if s(&i, "job") == "note" { "note" } else { "task" };
-                let text: String = s(&i, "text").chars().take(8000).collect();
-                e.write(&to.id, kind, &text, from, hops, json!({ "topic": topic(&to), "msg": i["msg"], "to": i["to"] }))
+                let text: String = s(&i, "text").chars().take(super::engine::MAX_PASSED).collect();
+                e.write(&to.id, kind, &text, from, hops, json!({ "topic": topic(&to), "msg": i["msg"], "to": i["to"], "several": i["several"] }))
                 })
             }
+            "topicGone" => serde_json::from_value(i["gone"].clone()).map(|g| e.topic_gone(g)).map_err(Into::into),
             // (an agent in a terminal gave it: it asks with bot_status, nobody to tell)
             "result" if bot.is_empty() => Ok(()),
             "result" => {
                 let from = From { kind: "bot".into(), name: format!("{by} on {name}"), ..Default::default() };
                 // the topic of the work it answers, by what was given (older DevCats don't say it)
-                let given = e.store.lock().chat(bot).iter().rev().find(|g| (g.kind == "task" && g.data["computer"].is_string() || g.data["msg"].is_string() && g.from.id == bot) && Engine::title(&g.text) == s(&i, "title")).map(|g| (g.data["topic"].clone(), g.job.clone()));
-                let (topic, job) = given.unwrap_or_default();
-                e.put(bot, Engine::item(from.clone(), "text", s(&i, "text"), json!({ "about": s(&i, "title"), "topic": topic })));
+                let given = e.store.lock().chat(bot).iter().rev().find(|g| (g.kind == "task" && g.data["computer"].is_string() || g.data["msg"].is_string() && (g.from.id == bot || g.data["passed"] == json!(true) && g.from.kind == "user")) && Engine::title(&g.text) == s(&i, "title")).map(|g| (g.data["topic"].clone(), g.job.clone(), g.data["passed"] == json!(true)));
+                let (topic, job, passed) = given.unwrap_or_default();
+                // (the user asked, in the topic: it's for them, and the bot whose chat keeps it has nothing to do)
+                if passed {
+                    e.put(bot, Engine::item(from, "text", s(&i, "text"), json!({ "about": s(&i, "title"), "topic": topic, "passed": true })));
+                    continue;
+                }
+                // (the user stopped it there: this one isn't woken, or it would give the work again)
+                let stopped = i["stopped"] == json!(true);
+                e.put(bot, Engine::item(from.clone(), "text", s(&i, "text"), json!({ "about": s(&i, "title"), "topic": topic, "later": stopped })));
+                if stopped {
+                    continue;
+                }
                 e.add_job(bot, "reply", &format!("{by} answered"), &format!("{by} (on {name}) answered on \"{}\":\n\n{}", s(&i, "title"), s(&i, "text")), from, None, hops).map(|id| e.carry_to(topic.as_str(), &job, &id))
             }
             _ => Ok(()),

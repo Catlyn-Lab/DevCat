@@ -15,6 +15,8 @@ export const bots = {
   file: (bot: string, file: string) => read<{ data: string }>("file", { bot, file }),
   /** `topic`: written in that topic's group chat. `all`: one id for the same message to several bots there. */
   send: (bot: string, text: string, files: string[], topic?: string, all?: string) => write<void>("send", { bot, text, files, topic: topic ?? null, all: all ?? null }),
+  /** The same to bots of the topic that run on other computers, by name: this one passes it on (DevCat 0.48 and later). */
+  pass: (to: string[], text: string, topic: string, all?: string) => write<void>("send", { to, text, topic, all: all ?? null }),
   /** Make a topic, or (`topic`) change one. Its id. */
   topicSave: (p: { topic: string | null; projectId: string; name: string; about: string; bots: TopicMember[] }) => write<string>("topic_save", p),
   topicDelete: (topic: string) => write<void>("topic_delete", { topic }),

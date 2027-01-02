@@ -1,7 +1,7 @@
 // The bots' shared view logic (src/features/bots/logic.ts): node --experimental-strip-types --test scripts/bots.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cardLine, nothingNew, plainText, remindText, topicOrder, waitingIn, withoutQuiet, DAY, bar, canHandOver, changes, chatTitle, helpers, links, newest, newestOf, onTheWay, pairedAs, plainTool, remembered, request, rooms, statusText, talk, unreachable, waitsAt, waitsText, withItem, membersFor, pickable, toNames } from "../src/features/bots/logic.ts";
+import { cardLine, nothingNew, plainText, remindText, topicOrder, waitingIn, withoutQuiet, DAY, bar, canHandOver, changes, chatTitle, helpers, links, newest, newestOf, onTheWay, pairedAs, plainTool, remembered, request, rooms, statusText, talk, unreachable, waitsAt, waitsText, withItem, membersFor, pickable, toNames, mentioned, toWhom, mentionBeing, namesFor, withMention, gotBy } from "../src/features/bots/logic.ts";
 
 const now = 1_800_000_000_000;
 const job = (bot, from, x = {}) => ({ id: bot + from, bot, kind: "task", from: { kind: "bot", id: from }, state: "done", createdAt: now - 1000, startedAt: now - 1000, finishedAt: now, ...x });
@@ -216,4 +216,59 @@ test("reminders in words", () => {
   assert.equal(r(5, "08:00", "22:00"), "Every 5 minutes, 08:00 to 22:00");
   assert.equal(r(60, "", "", [1, 2]), "Every hour, day and night, Mon Tue");
   assert.equal(remindText({ on: false, minutes: 5, hours: { from: "", to: "", days: [] } }), "Off");
+});
+
+// ---------------------------------------------------------------- who a message is for
+
+const team = [{ name: "Admin", admin: true }, { name: "nova", admin: false }, { name: "nova-2", admin: false }, { name: "Ada Two", admin: false }];
+const names = (l) => l.map((p) => p.name);
+
+test("an @ says who gets it", () => {
+  const all = names(team);
+  assert.deepEqual(mentioned("@nova-2, and @NOVA: look", all), ["nova-2", "nova"]);
+  assert.deepEqual(mentioned("(@ada two) @nova's part. Ask @nova", all), ["Ada Two", "nova"]);
+  assert.deepEqual(mentioned("@nova,@admin?", all), ["nova", "Admin"]);
+  // part of another name, of an address or of a package
+  assert.deepEqual(mentioned("@nova-3 @novax me@nova a/@nova @ nova", all), []);
+  assert.deepEqual(names(toWhom("hi", team, [team[0]])), ["Admin"]);
+  assert.deepEqual(names(toWhom("@nova and @Ada Two, go", team, [team[0]])), ["nova", "Ada Two"]);
+  assert.deepEqual(names(toWhom("@all status?", team, [team[0]])), ["nova", "nova-2", "Ada Two"]);
+  assert.deepEqual(names(toWhom("@all @admin", team, [])), all);
+  const twin = { name: "Nova", admin: false };
+  assert.deepEqual(toWhom("@nova", [...team, twin], []), [team[1]]);
+  assert.equal(toWhom("@all", [...team, twin], []).length, 4);
+});
+
+test("names are offered while an @ is typed", () => {
+  assert.deepEqual(mentionBeing("Ask @nov", 8), { start: 4, query: "nov" });
+  assert.deepEqual(mentionBeing("@", 1), { start: 0, query: "" });
+  for (const [t, n] of [["Ask @nov now", 12], ["me@nov", 6], ["Ask", 3]]) assert.equal(mentionBeing(t, n), null);
+  assert.deepEqual(namesFor("nov", team), ["nova", "nova-2"]);
+  assert.deepEqual(namesFor("nova", [team[2], team[1]]), ["nova", "nova-2"], "the whole name first");
+  assert.deepEqual(namesFor("two", team), ["Ada Two"]);
+  assert.deepEqual(namesFor("", team), ["Admin", "nova", "nova-2", "Ada Two", "all"]);
+  assert.deepEqual(namesFor("", team.slice(0, 2)), ["Admin", "nova"]);
+  assert.deepEqual(withMention("Ask @nov now", 4, 8, "nova"), { text: "Ask @nova now", caret: 10 });
+  assert.deepEqual(withMention("Ask", 3, 3, "nova"), { text: "Ask @nova ", caret: 10 });
+  assert.deepEqual(withMention("", 0, 0, "nova"), { text: "@nova ", caret: 6 });
+});
+
+test("what went to a bot on another computer says who got it, once", () => {
+  const mine = (bot, id, at, data, from = { kind: "user", via: "phone" }) => ({ bot, item: { id, at, kind: "text", text: "Status?", data, from, state: "", job: "" } });
+  const kept = mine("admin", "1", 1, { msg: "m", to: ["Rex"], passed: true });
+  const got = mine("b", "2", 2, { msg: "m" });
+  const there = mine("r", "3", 3, { msg: "m", to: ["Rex"] }, { kind: "computer", via: "user" });
+  const name = (_, b) => ({ admin: "Admin", b: "Bob", r: "Rex" })[b];
+  const show = (...parts) => talk(parts.map((items, n) => ({ computer: n ? "c" : "", items, more: false }))).map((x) => [x.item.id, gotBy(x, name)]);
+  assert.deepEqual(show([kept]), [["1", "Rex"]]);
+  assert.deepEqual(show([kept, got]), [["1", "Bob, Rex"]]);
+  assert.deepEqual(show([kept, got], [there]), [["1", "Bob, Rex"]]);
+  assert.deepEqual(show([got]), [["2", undefined]]);
+  // its answer is shown even when there was nothing new, and once where both computers are
+  const answer = { bot: "admin", item: { id: "4", at: 4, kind: "text", text: "Nothing new", data: { about: "Status?", passed: true }, from: { kind: "bot", name: "Rex on Mini" }, state: "", job: "" } };
+  const own = { bot: "r", item: { id: "5", at: 4, kind: "text", text: "Nothing new", data: null, from: { kind: "bot", id: "r" }, state: "", job: "j" } };
+  assert.deepEqual(show([kept, answer]).map(([id]) => id), ["1", "4"]);
+  assert.deepEqual(show([kept, answer], [{ ...there, item: { ...there.item, job: "j" } }, own]).map(([id]) => id), ["1", "5"]);
+  // the Admin's own chat has none of it
+  assert.deepEqual(withItem([], kept.item), []);
 });

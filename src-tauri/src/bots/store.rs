@@ -3,7 +3,7 @@
 //! wait for new tokens), `chats/<bot>.jsonl` and `files/<bot>/`. Only the bots' process writes here
 //! (`host.rs`, one at a time by a lock on `owner.lock`).
 use super::model::*;
-use super::topics::Topic;
+use super::topics::{Gone, Topic};
 use crate::error::{AppError, AppResult};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::HashMap;
@@ -20,6 +20,8 @@ pub struct Store {
     pub bots: Vec<Bot>,
     pub jobs: Vec<Job>,
     pub topics: Vec<Topic>,
+    /// Topics the user deleted: work from another computer doesn't bring one back.
+    pub gone: Vec<Gone>,
     /// AI connection → when it has tokens again (ms).
     pub limits: HashMap<String, u64>,
     chats: HashMap<String, Vec<Item>>,
@@ -49,7 +51,7 @@ impl Store {
     pub fn open(dir: PathBuf) -> AppResult<Store> {
         std::fs::create_dir_all(dir.join("chats"))?;
         std::fs::create_dir_all(dir.join("files"))?;
-        let s = Store { bots: read(&dir.join("bots.json"))?, jobs: read(&dir.join("jobs.json"))?, topics: read(&dir.join("topics.json"))?, limits: read(&dir.join("limits.json"))?, chats: HashMap::new(), lines: HashMap::new(), dir };
+        let s = Store { bots: read(&dir.join("bots.json"))?, jobs: read(&dir.join("jobs.json"))?, topics: read(&dir.join("topics.json"))?, gone: read(&dir.join("topics-deleted.json"))?, limits: read(&dir.join("limits.json"))?, chats: HashMap::new(), lines: HashMap::new(), dir };
         Ok(s)
     }
 
@@ -75,6 +77,12 @@ impl Store {
 
     pub fn save_topics(&self) -> AppResult<()> {
         write(&self.dir.join("topics.json"), &self.topics)
+    }
+
+    pub fn save_gone(&mut self) -> AppResult<()> {
+        let extra = self.gone.len().saturating_sub(300);
+        self.gone.drain(..extra);
+        write(&self.dir.join("topics-deleted.json"), &self.gone)
     }
 
     pub fn save_limits(&self) -> AppResult<()> {
