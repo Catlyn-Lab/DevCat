@@ -12,6 +12,8 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+## 0.48.0 - 2027-01-03
+
 - **Bots stay quiet when nothing happened.** No message and no notification that only says there is nothing new, neither from a plan
   nor from another bot. What you ask yourself is still answered.
 - **The Bots page on the phone is in order:** what needs your review first, then the topics with the running ones on top, then each
