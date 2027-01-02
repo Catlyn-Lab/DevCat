@@ -142,6 +142,15 @@ pub fn of<'a>(all: &'a [Topic], job: &str) -> Option<&'a Topic> {
     all.iter().filter(|t| !job.is_empty() && t.jobs.iter().any(|j| j == job)).max_by_key(|t| t.at)
 }
 
+/// The topic in whose group chat an entry is shown.
+pub fn shown_in<'a>(all: &'a [Topic], i: &Item) -> Option<&'a Topic> {
+    match i.data["topic"].as_str() {
+        Some(id) => all.iter().find(|t| t.id == id),
+        None => of(all, &i.job),
+    }
+    .filter(|t| t.made)
+}
+
 /// What follows from `from` belongs where it did. Whether that changed something.
 pub fn carry(all: &mut [Topic], from: &str, to: &str, at: u64) -> bool {
     let mut any = false;
@@ -225,7 +234,14 @@ pub fn lately(st: &mut Store, id: &str, job: &str, max: usize) -> Vec<String> {
         .filter_map(|i| {
             let who = if i["from"]["kind"] == "user" { "The user" } else { i["from"]["name"].as_str()? };
             let text: String = i["text"].as_str()?.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect();
-            (!text.is_empty()).then(|| format!("{who}: {text}"))
+            // (what the user said to a question is in its card, not in a message)
+            let became = match (i["kind"].as_str(), i["state"].as_str()) {
+                (Some("question"), Some("answered")) => format!(" (the user answered: {})", i["data"]["answer"]["answers"].as_object().map(|a| a.values().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default().chars().take(300).collect::<String>()),
+                (Some("question" | "approval"), Some("open")) => " (the user was asked, no answer yet)".into(),
+                (_, Some("cancelled")) => " (the user set this aside)".into(),
+                _ => String::new(),
+            };
+            (!text.is_empty()).then(|| format!("{who}: {text}{became}"))
         })
         .collect();
     lines[lines.len().saturating_sub(max)..].to_vec()

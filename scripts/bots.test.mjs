@@ -1,7 +1,7 @@
 // The bots' shared view logic (src/features/bots/logic.ts): node --experimental-strip-types --test scripts/bots.test.mjs
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DAY, bar, canHandOver, changes, chatTitle, helpers, links, newest, newestOf, onTheWay, pairedAs, plainTool, remembered, request, rooms, statusText, talk, unreachable, waitsAt, waitsText, withItem, membersFor, pickable, toNames } from "../src/features/bots/logic.ts";
+import { cardLine, nothingNew, plainText, remindText, topicOrder, waitingIn, withoutQuiet, DAY, bar, canHandOver, changes, chatTitle, helpers, links, newest, newestOf, onTheWay, pairedAs, plainTool, remembered, request, rooms, statusText, talk, unreachable, waitsAt, waitsText, withItem, membersFor, pickable, toNames } from "../src/features/bots/logic.ts";
 
 const now = 1_800_000_000_000;
 const job = (bot, from, x = {}) => ({ id: bot + from, bot, kind: "task", from: { kind: "bot", id: from }, state: "done", createdAt: now - 1000, startedAt: now - 1000, finishedAt: now, ...x });
@@ -177,4 +177,43 @@ test("a bot's computer is found among the paired ones", () => {
   assert.equal(pairedAs(m, "Laptop", "a"), undefined);
   assert.equal(pairedAs(m, "Twin", "a"), undefined);
   assert.equal(pairedAs(m, "Other"), undefined);
+});
+
+test("a run with nothing to tell isn't in the chat, what the user asked is", () => {
+  const i = (id, kind, text, job, from = { kind: "bot" }) => ({ id, at: 1, from, kind, text, job, state: "", data: null });
+  const plan = { kind: "schedule" };
+  const list = [
+    i("1", "task", "Look", "a", plan), i("2", "text", "Tidak ada yang baru.", "a"),
+    i("3", "task", "Look", "b", plan), i("4", "text", "#12 waits for you", "b"),
+    i("5", "text", "Anything new?", "c", { kind: "user" }), i("6", "text", "Nothing new.", "c"),
+    i("7", "task", "Look", "d", plan), i("8", "text", "No changes", ""),
+  ];
+  assert.deepEqual(withoutQuiet(list, "d").map((x) => x.id), ["3", "4", "5", "6", "7"]);
+  const fine = list.slice(2, 6);
+  assert.equal(withoutQuiet(fine, null), fine, "the same list: nothing is drawn again");
+  assert.ok(nothingNew("NOTHING_NEW") && nothingNew("**Tidak ada yang baru.**") && !nothingNew("Nothing new in #12, #13 is merged") && !nothingNew(""));
+  assert.deepEqual(talk([{ computer: "", more: false, items: list.slice(0, 2).map((item) => ({ bot: "x", item })) }]).map((x) => x.item.id), ["1"]);
+});
+
+test("what waits, in a line, and where", () => {
+  const card = (kind, text, data = {}) => ({ id: kind, kind, text, data, state: "open" });
+  assert.deepEqual(cardLine(card("approval", "May I do this? x", { purpose: "Merge **#7**", detail: "gh pr merge 7", tool: "Bash" })), { what: "Approval", text: "Merge #7" });
+  assert.deepEqual(cardLine(card("approval", "May I run this?", { run: "make x" })), { what: "Approval", text: "make x" });
+  assert.deepEqual(cardLine(card("change", "c", { bot: "Ada", what: "Merges by itself" })), { what: "Rule change", text: "Ada: Merges by itself" });
+  assert.equal(plainText("**Rex merged [#9](https://x.y/9)**\n\n> `ok`"), "Rex merged #9 ok");
+  const all = [{ bot: "a", topic: "t", item: {} }, { bot: "a", topic: null, item: {} }, { bot: "b", topic: "t", item: {} }];
+  assert.deepEqual([waitingIn(all, { bot: "a" }).length, waitingIn(all, { topic: "t" }).length], [2, 2]);
+});
+
+test("topics that go on come first and are never folded away", () => {
+  const r = (id, x = {}) => ({ key: id, name: id, made: true, parts: [{ computer: "", id }], jobs: [], needs: 0, ...x });
+  const o = topicOrder([r("quiet"), r("works", { made: false, jobs: ["/j"] }), r("asks", { made: false }), r("over", { made: false })], [{ bot: "a", topic: "asks", item: {} }]);
+  assert.deepEqual([o.running, o.quiet, o.over].map((l) => l.map((x) => x.key)), [["works", "asks"], ["quiet"], ["over"]]);
+});
+
+test("reminders in words", () => {
+  const r = (minutes, from, to, days = []) => remindText({ on: true, minutes, hours: { from, to, days } });
+  assert.equal(r(5, "08:00", "22:00"), "Every 5 minutes, 08:00 to 22:00");
+  assert.equal(r(60, "", "", [1, 2]), "Every hour, day and night, Mon Tue");
+  assert.equal(remindText({ on: false, minutes: 5, hours: { from: "", to: "", days: [] } }), "Off");
 });

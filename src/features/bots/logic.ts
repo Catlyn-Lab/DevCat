@@ -1,6 +1,6 @@
 // What the bots' views on the computer and on the phone both need, without anything of a window
 // (checked by scripts/bots.test.mjs).
-import type { Bot, BotsState, Item, Job, Rule, Said, Step, Tell, Told, TopicMember } from "./api";
+import type { Bot, BotsState, Item, Job, Remind, Rule, Said, Step, Tell, Told, TopicMember, Waiting } from "./api";
 
 export const DAY = 86_400_000;
 export const hm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -25,7 +25,7 @@ export function statusText(b: Pick<Bot, "status" | "doing" | "tokensAt" | "last"
 }
 
 export const TELL: [Tell, string][] = [["all", "Every message"], ["needs", "Only when it needs me"], ["off", "Off"]];
-export const OUTCOME: Record<string, string> = { allowed: "You said yes", denied: "You said no", answered: "Answered", expired: "It doesn't wait for this any more" };
+export const OUTCOME: Record<string, string> = { allowed: "You said yes", denied: "You said no", cancelled: "Cancelled", answered: "Answered", expired: "It doesn't wait for this any more" };
 
 /** Put an entry where it belongs: a new one at the end, a changed one in its place. */
 export function withItem(items: Item[], item: Item): Item[] {
@@ -35,6 +35,50 @@ export function withItem(items: Item[], item: Item): Item[] {
   next[i] = item;
   return next;
 }
+
+// ------------------------------------------------------------------ nothing new
+
+const SAYS = new Set(["nothing new", "nothing is new", "there is nothing new", "nothing new to report", "nothing to report", "nothing changed", "nothing has changed", "no changes", "no change", "no news", "no new activity", "no activity", "no updates", "no update",
+  "tidak ada yang baru", "tak ada yang baru", "belum ada yang baru", "tidak ada hal baru", "tidak ada perubahan", "belum ada perubahan", "tidak ada aktivitas", "tidak ada aktivitas baru", "belum ada aktivitas baru", "tidak ada kabar baru", "tidak ada pembaruan", "tidak ada update", "tidak ada update baru"]);
+/** A bot's word that there was nothing to tell (the same list as `nothing_new` in crates/remote-client). */
+export const nothingNew = (text: string) => text.length <= 200 && SAYS.has(text.replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase());
+
+/** A chat without the runs that had nothing to tell (DevCat 0.47 and older wrote each of them down). What the user
+ *  asked for stays answered. `job`: the task that goes on now. */
+export function withoutQuiet(items: Item[], job: string | null): Item[] {
+  const asked = new Set(items.filter((i) => i.from.kind === "user").map((i) => i.job));
+  const quiet = (i: Item) => (i.kind === "text" || i.kind === "say") && i.from.kind !== "user" && !(i.job && asked.has(i.job)) && nothingNew(i.text);
+  const told = new Set(items.filter((i) => i.kind !== "task" && !quiet(i)).map((i) => i.job));
+  const kept = items.filter((i) => !quiet(i) && !(i.kind === "task" && i.from.kind === "schedule" && i.job && i.job !== job && !told.has(i.job)));
+  return kept.length === items.length ? items : kept;
+}
+
+// ------------------------------------------------------------------ what waits for the user
+
+/** Markdown as one line of plain text. */
+export const plainText = (t: string) => t.replace(/!?\[([^\]\n]+)\]\([^)\s]+\)/g, "$1").replace(/\*\*|__|`+|^#{1,6}\s+|^>\s?/gm, "").replace(/\s+/g, " ").trim();
+const WHAT: Partial<Record<Item["kind"], string>> = { approval: "Approval", question: "Question", draft: "New bot", change: "Rule change" };
+/** A card in a list: what it is, and what it asks. */
+export function cardLine(i: Item): { what: string; text: string } {
+  const text = i.kind === "approval" ? request(i) : null;
+  return { what: WHAT[i.kind] ?? "Question", text: plainText(text ? (text.plain ? text.title : text.code || text.title) : i.kind === "change" && i.data?.bot ? `${i.data.bot}: ${i.data.what}` : i.kind === "draft" && i.data?.bot?.name ? `${i.data.bot.name}: ${i.data.bot.role ?? ""}` : i.text) };
+}
+/** What waits in a chat of `bots` (one bot's), or in a topic's (`topic`). */
+export const waitingIn = (all: Waiting[], at: { bot?: string; topic?: string }) => all.filter((w) => (at.topic ? w.topic === at.topic : w.bot === at.bot));
+
+/** A project's topics in the order they matter: those that go on or need the user, the others the user made; then, apart,
+ *  DevCat's own of before that are over. */
+export function topicOrder(rooms: Room[], waiting: Waiting[]): { running: Room[]; quiet: Room[]; over: Room[] } {
+  const on = (r: Room) => r.jobs.length > 0 || r.needs > 0 || waiting.some((w) => r.parts.some((p) => p.id === w.topic));
+  return { running: rooms.filter(on), quiet: rooms.filter((r) => r.made && !on(r)), over: rooms.filter((r) => !r.made && !on(r)) };
+}
+
+export const REMIND: Remind = { on: true, minutes: 5, hours: { from: "08:00", to: "22:00", days: [] } };
+export const REMIND_MINUTES = [5, 10, 15, 30, 60, 120, 240];
+export const everyText = (m: number) => (m < 60 ? `${m} minutes` : m === 60 ? "hour" : m % 60 ? `${m} minutes` : `${m / 60} hours`);
+/** "Every 5 minutes, 08:00 to 22:00". */
+export const remindText = (r: Remind) => (r.on ? `Every ${everyText(r.minutes)}, ${r.hours.from && r.hours.to ? `${r.hours.from} to ${r.hours.to}` : "day and night"}${r.hours.days.length && r.hours.days.length < 7 ? `, ${r.hours.days.map((d) => DAYS[d - 1]).join(" ")}` : ""}` : "Off");
+export const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 /** Tasks between two bots in the last day, both ways counted together. */
 export function links(jobs: Job[], bots: Pick<Bot, "id">[], now: number): { a: string; b: string; n: number; active: boolean }[] {
@@ -231,7 +275,7 @@ const words = (i: Item) => i.text.replace(/^(I|It) couldn't do it: /, "").slice(
 /** The group chat of a topic: what each computer has of it, in order. A task or an answer is in two chats
  *  (who wrote it, who got it): it's shown once. Nothing before what every part has loaded. */
 export function talk(parts: { computer: string; items: Said[]; more: boolean }[]): RoomEntry[] {
-  const all = parts.flatMap((p) => p.items.map((x) => ({ ...x, computer: p.computer })));
+  const all = parts.flatMap((p) => { const keep = new Set(withoutQuiet(p.items.map((x) => x.item), null)); return p.items.filter((x) => keep.has(x.item) || x.item.kind === "task").map((x) => ({ ...x, computer: p.computer })); });
   const from = Math.max(0, ...parts.filter((p) => p.more && p.items.length).map((p) => p.items[0].item.at));
   const given = new Set(all.filter((x) => x.item.kind === "task" && !x.item.data?.to).map((x) => x.item.text));
   const answers = new Set(all.filter((x) => (x.item.kind === "text" || x.item.kind === "problem") && !x.item.data?.about).map((x) => words(x.item)));

@@ -144,6 +144,10 @@ impl Watch {
         if self.visible.load(Ordering::Relaxed) && !n.test {
             return;
         }
+        // (the computer doesn't send these any more; one with DevCat 0.47 or older does)
+        if !n.needs_you && !n.test && n.open.as_ref().is_some_and(|o| o["kind"] == "bot") && devcat_remote_client::nothing_new(&n.body) {
+            return;
+        }
         // which computer it's on goes with what to open. It isn't in the text: only the message is
         let open = n.open.clone().filter(Value::is_object).map(|mut o| {
             o["host"] = json!(machine_id);
@@ -419,6 +423,17 @@ mod tests {
         assert!(got[1].is_none(), "nothing to open: the app just opens");
         assert_eq!(link(&json!({ "host": "M", "kind": "bot", "item": "a&b 1", "topic": null }), 7).unwrap(), "devcat://open?host=M&item=a%26b%201&kind=bot&n=7");
         assert!(link(&json!({}), 7).is_none());
+    }
+
+    #[test]
+    fn a_bot_that_found_nothing_new_is_not_shown() {
+        let (w, got) = watch("quiet");
+        let note = |seq: u64, body: &str, kind: &str| json!({ "boot": "A", "seq": seq, "title": "Message · Ada", "body": body, "open": { "kind": kind, "botId": "b" } });
+        w.on_event("M", "agent-notify", &note(1, "Tidak ada yang baru.", "bot"));
+        assert!(got.lock().is_empty());
+        w.on_event("M", "agent-notify", &note(2, "Nothing new in #12, #13 waits", "bot"));
+        w.on_event("M", "agent-notify", &note(3, "No changes", "chat"));
+        assert_eq!(got.lock().len(), 2);
     }
 
     #[test]

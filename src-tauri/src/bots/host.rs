@@ -256,6 +256,9 @@ fn apply(b: &mut Bot, p: &Value) -> AppResult<()> {
     }
     if p.get("telegram").is_some() {
         let t: TelegramSettings = get_arg(p, "telegram")?;
+        if let Some(why) = t.remind.problem() {
+            return Err(AppError::msg(why));
+        }
         b.telegram = TelegramSettings { username: b.telegram.username.clone(), chat: b.telegram.chat.clone(), chat_name: b.telegram.chat_name.clone(), user: b.telegram.user.clone(), ..t };
     }
     Ok(())
@@ -354,6 +357,15 @@ async fn handle_it(cmd: &str, a: Value) -> AppResult<Value> {
             apply(&mut b, &p)?;
             e.set(&bot, |b| drop(apply(b, &p)))?;
             super::telegram::follow(e);
+            done
+        }
+        // how often Telegram says again what waits, and when: nothing else of its Telegram
+        "remind" => {
+            let r: Remind = get_arg(&a, "remind")?;
+            if let Some(why) = r.problem() {
+                return Err(AppError::msg(why));
+            }
+            e.set(&bot, |b| b.telegram.remind = r)?;
             done
         }
         "change" => {

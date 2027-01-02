@@ -16,6 +16,9 @@ assert.deepEqual(parsePlace(page.replace("open.html", "")), p);
 // a topic opens its group chat, else the bot's own
 assert.deepEqual(last(routesOf(p)), { s: "botroom", topic: "t1", item: "i 1&x=2", botId: "b-1" });
 assert.deepEqual(last(routesOf({ ...p, topic: undefined })), { s: "botchat", botId: "b-1", item: "i 1&x=2" });
+// what waits for an answer opens there
+assert.deepEqual(last(routesOf(parsePlace(`${page}&tab=review`)!)), { s: "botroom", topic: "t1", item: "i 1&x=2", botId: "b-1", tab: "review" });
+assert.deepEqual(last(routesOf({ kind: "bot", botId: "b-1", tab: "other" })), { s: "botchat", botId: "b-1", item: undefined });
 assert.deepEqual(last(routesOf({ kind: "terminal", ptyId: "T" })), { s: "terminal", id: "T" });
 assert.equal(routesOf({ kind: "chat", sessionId: "s" }), null);
 assert.equal(routesOf({ kind: "later" }), null);

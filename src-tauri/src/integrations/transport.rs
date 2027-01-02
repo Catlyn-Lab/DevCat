@@ -117,6 +117,20 @@ impl Telegram {
         Ok(me["username"].as_str().unwrap_or("bot").to_string())
     }
 
+    /// Send a message. Its number, for `delete`.
+    pub async fn post(&self, chat: &str, msg: &Outgoing) -> AppResult<i64> {
+        let mut body = json!({ "chat_id": chat, "text": msg.text, "link_preview_options": { "is_disabled": true } });
+        if !msg.buttons.is_empty() {
+            body["reply_markup"] = Telegram::keyboard(&msg.buttons);
+        }
+        Ok(self.call("sendMessage", body).await?["message_id"].as_i64().unwrap_or(0))
+    }
+
+    /// Take back a message of the bot's own.
+    pub async fn delete(&self, chat: &str, message: i64) -> AppResult<()> {
+        self.call("deleteMessage", json!({ "chat_id": chat, "message_id": message })).await.map(|_| ())
+    }
+
     fn keyboard(buttons: &[Vec<Button>]) -> Value {
         json!({ "inline_keyboard": buttons.iter().map(|row| row.iter().map(|b| match b {
             Button::Action { label, data } => json!({ "text": label, "callback_data": data }),
@@ -146,11 +160,7 @@ impl Transport for Telegram {
         45_000_000
     }
     async fn send(&self, chat: &str, msg: &Outgoing) -> AppResult<()> {
-        let mut body = json!({ "chat_id": chat, "text": msg.text, "link_preview_options": { "is_disabled": true } });
-        if !msg.buttons.is_empty() {
-            body["reply_markup"] = Telegram::keyboard(&msg.buttons);
-        }
-        self.call("sendMessage", body).await.map(|_| ())
+        self.post(chat, msg).await.map(|_| ())
     }
     async fn send_file(&self, chat: &str, name: &str, bytes: Vec<u8>, caption: &Outgoing) -> AppResult<()> {
         let mut form = reqwest::multipart::Form::new()

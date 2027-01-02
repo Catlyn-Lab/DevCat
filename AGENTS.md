@@ -627,7 +627,8 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
 - **Three lists say who may ask what** (`bots/mod.rs`): `WINDOW`, `DEVICE_READ` and `DEVICE_WRITE` (phones, paired
   computers; writing needs Full). How a bot is set up (accounts, mode, hours, Telegram, its rules by hand, its old program)
   is for the computer's window only. A full-access device may also set topics up
-  (`topic_save`, `topic_delete`) and delete a bot (a computer with only `devcat serve` has no window). A full-access phone may say yes to a card the Admin made. Of the bots on other computers
+  (`topic_save`, `topic_delete`), set when Telegram reminds (`remind`: on, minutes and hours, nothing else of Telegram) and delete
+  a bot (a computer with only `devcat serve` has no window). A full-access phone may say yes to a card the Admin made. Of the bots on other computers
   a device gets names, roles and states only (`others`), no ids. A device names a project,
   never a folder, and may attach only files it may read.
 - **A bot's rules** are Claude Code's permission rules (`rules.rs`). Order: never, then the danger floor, then ask, then
@@ -652,6 +653,21 @@ Agents that work by themselves in a project, each with rules, AI accounts in ord
   there (`join`). Deleting one leaves the bots' chats.
 - **A notification** (`Engine::note`) has the action and the bot as its title ("Approval · Otto in Checkout") and only the message as its
   text, never the computer's name. `open` names the entry (`botId`, `item`, `topic`): the tap and Telegram's button use it.
+- **Nothing happened means nothing is said.** A run the user didn't ask for that found nothing ends with `NOTHING_NEW`
+  (`devcat_remote_client::nothing_new` also knows the usual ways to say it, as the whole text only): no entry, no notification, no
+  Telegram, and a plan's "It's time for" is written with the first thing told (`Running::opening`). The window and the phone hide
+  what an older DevCat wrote (`logic.ts` `withoutQuiet`, `watch.rs`). What the user asks is always answered.
+- **What waits for the user** is in `state.waiting` (bot, topic, entry), for the phone's **Needs review**. A state without it is from
+  0.47 or older: such a computer knows neither Cancel nor reminders, so the window and the phone don't offer them there.
+- **The user is asked once** (`asked_already`). A question, or an approval of the very same command, that waits in a topic isn't
+  asked again by another bot of it, nor one a bot asked already; an answer to a question reaches every bot that had it too
+  (`data.also`). One the user cancelled isn't asked again for a day, unless they write to the bot themselves. An approval still counts
+  only for the bot and the call it was given to.
+- **Cancel** (`{decision: "cancel"}`, state `cancelled`) sets a card aside: nothing runs and no task starts because of it. A
+  tool call that waits live is refused, never allowed.
+- **Reminders** (`telegram::remind`, `TelegramSettings::remind`): what waits is said again on the bot's linked Telegram every few minutes
+  (5, from 08:00 to 22:00, unless the user chose otherwise), with a button to its place. One message, which replaces the last one and is
+  deleted once all is answered. Never with `sendQuestions` off.
 - **An agent that a bot's agent starts** is a part of the same task: `Ev::Agent` / `AgentEnd` / `Of`, steps with `agent` (its id),
   put together by `logic.ts` `helpers`. What it says is never the bot's answer. Claude Code's may work on in the background
   after a `result`, and ask: `RunState` keeps stdin open until none is left (`agents`), not for background commands, which

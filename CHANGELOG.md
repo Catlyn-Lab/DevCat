@@ -12,6 +12,21 @@ Plain Markdown only: the app's dialog doesn't render HTML tags.
 
 ## Unreleased
 
+- **Bots stay quiet when nothing happened.** No message and no notification that only says there is nothing new, neither from a plan
+  nor from another bot. What you ask yourself is still answered.
+- **The Bots page on the phone is in order:** what needs your review first, then the topics with the running ones on top, then each
+  bot. Topics that go on are never folded away.
+- **Needs review** is a tab of its own in each bot's chat and each topic, with everything that still waits for you. A tap on
+  something under Needs review, on a notification or on the Telegram button opens it right there, and **Next** takes you to the next one.
+- **Cancel** on every question and approval, on the phone and the computer: for what isn't needed any more. Nothing is done, and the
+  bot doesn't start work because of it.
+- **Asked once.** What a bot already asked you in a topic isn't asked again by the others or in their own chats; they all hear your answer.
+- **Reminders on Telegram:** a bot that is linked with Telegram reminds you of what still waits for your answer, every 5 minutes
+  between 08:00 and 22:00, with a button that opens it on your phone. Turn it off or change the minutes, hours and days under the bell
+  on the phone's Bots page, or in the bot's Telegram settings on the computer.
+- Notifications and Telegram messages of bots no longer show Markdown signs like `**`.
+- These need the new DevCat on the computer where the bots run as well as on the phone.
+
 ## 0.47.0 - 2027-01-02
 
 - **Bots: topics are yours to set up.** A topic is a group chat about one subject with the bots you choose, also ones on your

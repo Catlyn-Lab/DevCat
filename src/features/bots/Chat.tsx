@@ -2,8 +2,8 @@
 // (Details.tsx), like the agent's own terminal.
 import { open as pickFiles } from "@tauri-apps/plugin-dialog";
 import clsx from "clsx";
-import { ArrowDown, ArrowUp, ArrowUpRight, Bot as BotIcon, Check, ChevronRight, CircleHelp, Clock, ListTree, MessageSquareShare, Paperclip, PencilLine, Play, ShieldQuestion, Square, TriangleAlert, X } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Ban, Bot as BotIcon, Check, ChevronRight, CircleHelp, Clock, ListTree, MessageSquareShare, Paperclip, PencilLine, Play, ShieldQuestion, Square, TriangleAlert, X } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Spinner } from "../../components/ui";
 import { errMsg } from "../../lib/api";
 import { toast } from "sonner";
@@ -12,7 +12,7 @@ import { basename } from "../files/format";
 import type { Placed } from "./MapView";
 import { botsApi, type Answer, type Bot, type Item, type Told, type Where } from "./api";
 import { actOn, chatKey, loadChat, look, sendTo, showChat, useBots, useUnreachable } from "./store";
-import { OUTCOME, agentName, agentsText, changes, hm, onTheWay, plainTool, request, toNames, waitsAt, waitsText, type Room, type Sending } from "./logic";
+import { OUTCOME, agentName, agentsText, changes, hm, onTheWay, plainTool, request, toNames, waitsAt, waitsText, withoutQuiet, type Room, type Sending } from "./logic";
 import { useFollow } from "./follow";
 import { FileCard } from "./parts";
 import { RuleLists } from "./Rules";
@@ -25,7 +25,8 @@ export function Chat({ bot, computer, team, onDetails, starters }: { bot: Bot; c
   const chat = useBots((s) => s.chats[key]);
   const live = useBots((s) => s.live[key]);
   useEffect(() => showChat(computer, bot.id), [computer, bot.id]);
-  const items = chat?.items ?? [];
+  const all = chat?.items;
+  const items = useMemo(() => withoutQuiet(all ?? [], bot.job), [all, bot.job]);
   const sending = onTheWay(items, useBots((s) => s.sending[key]) ?? NONE);
   const { scroller, inner, up, toEnd, hold, onScroll } = useFollow([items.length, items[items.length - 1]?.state, live, bot.status, sending.length]);
   const card = waitsAt(bot, items);
@@ -50,7 +51,7 @@ export function Chat({ bot, computer, team, onDetails, starters }: { bot: Bot; c
       {up && <button title="To the newest message" className="absolute bottom-36 left-1/2 flex size-7 -translate-x-1/2 items-center justify-center rounded-full border border-line bg-raised text-muted shadow-lg hover:text-fg" onClick={toEnd}><ArrowDown className="size-4" /></button>}
       {away && computer && <Away text={away} onRetry={() => look(computer)} />}
       {card && (bot.queued > 0 || up) && <Waits text={waitsText(bot)} onShow={() => { hold(); inner.current?.querySelector(`[data-entry="${card.id}"]`)?.scrollIntoView({ block: "center" }); }} />}
-      <Composer bot={bot} computer={computer} team={team} starters={items.length < 3 ? starters : []} last={items[items.length - 1]?.id ?? null} />
+      <Composer bot={bot} computer={computer} team={team} starters={items.length < 3 ? starters : []} last={all?.[all.length - 1]?.id ?? null} />
     </div>
   );
 }
@@ -195,6 +196,12 @@ function useAnswer(item: Item, bot: Bot, computer: Where) {
   return { busy, answer: async (a: Answer) => { setBusy(true); await actOn(computer, () => botsApi.answer(computer, bot.id, item.id, a)); setBusy(false); } };
 }
 
+/** Sets the card aside: nothing runs, and the bot isn't woken for it. Not for a computer with DevCat 0.47 or older. */
+function CancelBtn({ computer, busy, answer }: { computer: Where; busy: boolean; answer: (a: Answer) => Promise<void> }) {
+  const can = useBots((s) => !!s.states[computer ?? ""]?.waiting);
+  return can ? <Button variant="ghost" disabled={busy} title="Not needed any more: nothing is done, and the bot doesn't start work because of it" onClick={() => void answer({ decision: "cancel" })}><Ban className="size-3.5" />Cancel</Button> : null;
+}
+
 const Card = ({ icon, title, children, open }: { icon: ReactNode; title: ReactNode; children: ReactNode; open: boolean }) => (
   <div className={clsx("flex flex-col gap-2.5 rounded-lg border p-3", open ? "border-warn/50 bg-warn/5" : "border-line bg-panel")}>
     <div className="flex items-start gap-2 font-medium"><span className="mt-0.5 shrink-0">{icon}</span><span className="selectable min-w-0">{title}</span></div>
@@ -233,6 +240,7 @@ function Approval({ item: i, bot, computer }: { item: Item; bot: Bot; computer: 
           <Button variant="primary" loading={busy} onClick={() => void answer({ decision: "allow" })}>Yes</Button>
           {i.data.always && <Button disabled={busy} onClick={() => void answer({ decision: "always" })} title="Not asked again for this until the task is done">Yes, for this whole task</Button>}
           <Button disabled={busy} onClick={() => setNo(true)}>No</Button>
+          <CancelBtn computer={computer} busy={busy} answer={answer} />
         </div>
       )}
     </Card>
@@ -272,7 +280,7 @@ function Question({ item: i, bot, computer }: { item: Item; bot: Bot; computer: 
           )}
         </div>
       ))}
-      {!open ? <Outcome item={i} /> : <Button variant="primary" className="self-start" disabled={!ready} loading={busy} onClick={() => void answer({ answers: picked })}>Answer</Button>}
+      {!open ? <Outcome item={i} /> : <div className="flex gap-2"><Button variant="primary" disabled={!ready} loading={busy} onClick={() => void answer({ answers: picked })}>Answer</Button><CancelBtn computer={computer} busy={busy} answer={answer} /></div>}
     </Card>
   );
 }
@@ -292,6 +300,7 @@ function Draft({ item: i, bot, computer }: { item: Item; bot: Bot; computer: Whe
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="primary" loading={busy} onClick={() => void answer({ decision: "allow" })}>Create {b.name}</Button>
           <Button disabled={busy} onClick={() => setOther(true)}>Change something</Button>
+          <CancelBtn computer={computer} busy={busy} answer={answer} />
           <span className="text-xs text-faint">You can change all of it later.</span>
         </div>
       )}
@@ -316,6 +325,7 @@ function ChangeCard({ item: i, bot, computer }: { item: Item; bot: Bot; computer
         <div className="flex gap-2">
           <Button variant="primary" loading={busy} onClick={() => void answer({ decision: "allow" })}>Yes, change it</Button>
           <Button disabled={busy} onClick={() => setNo(true)}>No</Button>
+          <CancelBtn computer={computer} busy={busy} answer={answer} />
         </div>
       )}
     </Card>

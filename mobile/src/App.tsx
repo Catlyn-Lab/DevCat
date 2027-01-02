@@ -65,9 +65,9 @@ function screen(r: Route) {
     case "file": return <FileView key={r.path} path={r.path} root={r.root} />;
     case "git": return r.cwd ? <Git key={r.cwd} cwd={r.cwd} /> : <GitHome />;
     case "bots": return <Bots />;
-    case "botroom": return <BotRoom key={r.topic} topic={r.topic} item={r.item} botId={r.botId} />;
+    case "botroom": return <BotRoom key={r.topic} topic={r.topic} item={r.item} botId={r.botId} tab={r.tab} />;
     case "botteam": return <BotTeam key={r.projectId} projectId={r.projectId} />;
-    case "botchat": return <BotChat key={r.botId} botId={r.botId} item={r.item} />;
+    case "botchat": return <BotChat key={r.botId} botId={r.botId} item={r.item} tab={r.tab} />;
     case "botjob": return <BotJob key={r.job} botId={r.botId} job={r.job} />;
     case "botabout": return <BotAbout key={r.botId} botId={r.botId} />;
     case "botstart": return <BotStart />;
